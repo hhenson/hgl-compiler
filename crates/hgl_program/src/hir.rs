@@ -1301,7 +1301,7 @@ pub enum ExprKind {
         variant_proven: bool,
     },
     /// A delta that is a type of its own made from its properties:
-    /// `delta<set<i64>>(added: [1, 2], removed: [3])`, `delta<i64?>()`,
+    /// `delta<set<i64>>(added: {1, 2}, removed: {3,})`, `delta<i64?>()`,
     /// `delta<Quote>(bid: 1.0)` (TYPE-16). The expression's type is
     /// the delta.
     Delta {

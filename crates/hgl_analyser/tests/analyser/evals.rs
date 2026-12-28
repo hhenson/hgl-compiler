@@ -76,7 +76,7 @@ test publications {
     let basket = Basket(legs: legs, row: row)
     assert eval seen(what: [basket]) == ["a"]
     assert eval seen(what: [Basket(legs: {"x": Share(id: "a")}, row: [Share(id: "a")])]) == ["a"]
-    assert eval seen(what: [Basket(legs: ["x": share], row: [share])]) == ["a"]
+    assert eval seen(what: [Basket(legs: {"x": share}, row: [share])]) == ["a"]
     assert eval seen(what: [Basket(legs: legs, row: row)]) == ["a"]
     assert eval structural(what: [Basket(legs: legs, row: row)]) == ["a"]
 }
@@ -94,10 +94,10 @@ fn trace_constructors_infer_generic_collection_fields() {
 struct Basket<K> { legs: dict<K, atomic<Share>> }
 fn seen(what: atomic<Basket<str>>) -> str => "a"
 test publications {
-    let basket = Basket(legs: ["x": Share(id: "a")])
+    let basket = Basket(legs: {"x": Share(id: "a")})
     assert eval seen(what: [basket]) == ["a"]
-    assert eval seen(what: [Basket(legs: ["x": Share(id: "a")])]) == ["a"]
-    assert eval seen(what: [Basket<str>(legs: ["x": Share(id: "a")])]) == ["a"]
+    assert eval seen(what: [Basket(legs: {"x": Share(id: "a")})]) == ["a"]
+    assert eval seen(what: [Basket<str>(legs: {"x": Share(id: "a")})]) == ["a"]
 }
 "#,
     );
@@ -185,8 +185,8 @@ fn an_eval_is_the_call_of_its_target_with_traces() {
         "    eval sink(value: [7, _, 9])\n",
         "    (eval sink(value: []))\n",
         // A structural input and result: each cell is its delta.
-        "    assert eval relay(enabled: [true, _], members: [_, delta<set<i64>>(added: [1])])\n",
-        "        == [_, delta<set<i64>>(added: [1])]\n",
+        "    assert eval relay(enabled: [true, _], members: [_, delta<set<i64>>(added: {1,})])\n",
+        "        == [_, delta<set<i64>>(added: {1,})]\n",
         // A generic target: its cells say what T is.
         "    let sums = eval same(lhs: [1, 2], rhs: [3, 4])\n",
         "    assert sums == [4, 6]\n",
@@ -814,7 +814,7 @@ fn a_const_fn_is_given_a_trace_as_the_list_of_its_publications() {
         "    let one: i64 = first(seen, 1)\n",
         // A structural result is given as its deltas; a nullable
         // scalar's as the optional that holds what was published.
-        "    let members = eval relay(enabled: [true], members: [delta<set<i64>>(added: [1])])\n",
+        "    let members = eval relay(enabled: [true], members: [delta<set<i64>>(added: {1,})])\n",
         "    assert changes(members) == 0\n",
         "    assert nulls(eval maybe(value: [1, null])) == 0\n",
         // Rejected: a parameter of another type; and a trace of `i64`
@@ -1126,17 +1126,17 @@ fn an_atomic_struct_is_no_payload_but_its_own_lifted_helpers() {
 fn a_malformed_delta_is_reported_once() {
     let checked = module(concat!(
         "fn kept_set(values: set<i64>) -> set<i64> {\n",
-        "    when { return delta<set<i64>>(added: [1], removed: [1]) }\n",
+        "    when { return delta<set<i64>>(added: {1,}, removed: {1,}) }\n",
         "}\n",
         "test overlapping {\n",
-        "    assert eval kept_set(values: [delta<set<i64>>(added: [2], removed: [2])]) == [[2]]\n",
+        "    assert eval kept_set(values: [delta<set<i64>>(added: {2,}, removed: {2,})]) == [{2,}]\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:32:57 type/delta.overlap TYPE-16",
-            "m.hgl:35:73 type/delta.overlap TYPE-16",
+            "m.hgl:32:58 type/delta.overlap TYPE-16",
+            "m.hgl:35:74 type/delta.overlap TYPE-16",
         ]
     );
 }
@@ -1356,9 +1356,9 @@ fn a_dictionary_cell_supplies_a_generic_argument() {
     let checked = module(concat!(
         "fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values\n",
         "test record_dictionary {\n",
-        "    assert eval take_dict([[\"row\": 7]]) == [[\"row\": 7]]\n",
-        "    assert eval take_dict<i64>([[\"row\": 7]]) == [[\"row\": 7]]\n",
-        "    let written = eval take_dict<i64>([[\"row\": 7]])\n",
+        "    assert eval take_dict([{\"row\": 7}]) == [{\"row\": 7}]\n",
+        "    assert eval take_dict<i64>([{\"row\": 7}]) == [{\"row\": 7}]\n",
+        "    let written = eval take_dict<i64>([{\"row\": 7}])\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -1411,9 +1411,9 @@ fn an_empty_dictionary_cell_does_not_hide_the_member_type() {
     let checked = module(concat!(
         "fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values\n",
         "test record_dictionary {\n",
-        "    assert eval take_dict([[], [\"row\": 7]]) == [[], [\"row\": 7]]\n",
-        "    assert eval take_dict([[\"row\": 7], []]) == [[\"row\": 7], []]\n",
-        "    let empty_first = eval take_dict([[], [\"row\": 7]])\n",
+        "    assert eval take_dict([{:}, {\"row\": 7}]) == [{:}, {\"row\": 7}]\n",
+        "    assert eval take_dict([{\"row\": 7}, {:}]) == [{\"row\": 7}, {:}]\n",
+        "    let empty_first = eval take_dict([{:}, {\"row\": 7}])\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

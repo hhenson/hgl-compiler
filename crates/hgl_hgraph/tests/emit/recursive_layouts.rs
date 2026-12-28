@@ -146,14 +146,14 @@ fn shared_nullable_layouts_are_visited_once_even_with_a_back_edge() {
     for cyclic in [false, true] {
         let mut source = String::from("module m\n");
         source.push_str(if cyclic {
-            "struct D0 { back: atomic<dict<str, D40>> = [] }\n"
+            "struct D0 { back: atomic<dict<str, D40>> = {:} }\n"
         } else {
             "struct D0 { n: i64 }\n"
         });
         for level in 1..=40 {
             let field = format!("dict<str, D{}>", level - 1);
             let field = if cyclic {
-                format!("atomic<{field}> = []")
+                format!("atomic<{field}> = {{:}}")
             } else {
                 field
             };

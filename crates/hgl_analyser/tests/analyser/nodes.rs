@@ -693,7 +693,7 @@ fn a_capability_is_used_and_not_retained() {
         // `state`, and what is published.
         "        let pair = (scheduler, value)\n",
         "        let listed = [clock]\n",
-        "        let keyed: dict<str, i64> = [\"at\": (clock)]\n",
+        "        let keyed: dict<str, i64> = {\"at\": (clock)}\n",
         "        let entry = Kept(value: logger)\n",
         "        held = clock\n",
         "        out = scheduler\n",

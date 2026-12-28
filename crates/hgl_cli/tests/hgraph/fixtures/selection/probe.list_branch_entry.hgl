@@ -14,7 +14,7 @@ fn gated_size(open: bool, values: list<i64>) -> i64? {
 test a_branch_list_delta_carries_the_held_size {
     assert eval gated_size(
         open: [false, _, true],
-        values: [[10, 20], delta<list<i64>>(updated: [1: 21]), _],
+        values: [[10, 20], delta<list<i64>>(updated: {1: 21}), _],
     ) == [_, _, 2]
 }
 
@@ -54,7 +54,7 @@ fn observe_empty(pulse: bool, direct: list<i64>, selected: list<i64>) -> tuple<i
         let b = delta_value(selected)
         let a = delta_value(direct)
         let all_four: set<i64> = {0, 1, 2, 3}
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (a.size_modified, b.size_modified, a.removed == all_four, b.removed == none)
     }
 }
@@ -111,7 +111,7 @@ test forwarded_sparse_list_preserves_trailing_vacancies {
 fn read_size_checked(values: list<i64>) -> tuple<bool, i64?, bool> {
     when modified(values) {
         let d = delta_value(values)
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (d.size_modified != null, d.size_modified, d.removed == none)
     }
 }
@@ -143,7 +143,7 @@ fn nested_info(rows: list<list<i64>>) -> tuple<i64?, i64?, bool> {
     when modified(rows) {
         let d = delta_value(rows)
         let inner = d.updated[0]
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (d.size_modified, inner.size_modified, inner.removed == none)
     }
 }
@@ -156,7 +156,7 @@ fn nested_child_info(rows: list<list<i64>>) -> tuple<i64?, bool> {
     when modified(rows) {
         if modified(rows[0]) {
             let inner = delta_value(rows[0])
-            let none: set<i64> = []
+            let none: set<i64> = {,}
             return (inner.size_modified, inner.removed == none)
         }
     }
@@ -197,7 +197,7 @@ struct Box {
 fn box_info(b: Box) -> tuple<i64?, bool> {
     when modified(b) {
         let d = delta_value(b).xs
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (d.size_modified, d.removed == none)
     }
 }
@@ -210,7 +210,7 @@ fn box_child_info(b: Box) -> tuple<i64?, bool> {
     when modified(b) {
         if modified(b.xs) {
             let d = delta_value(b.xs)
-            let none: set<i64> = []
+            let none: set<i64> = {,}
             return (d.size_modified, d.removed == none)
         }
     }
@@ -243,7 +243,7 @@ fn tuple_info(t: tuple<list<i64>, i64>) -> tuple<i64?, bool> {
     when modified(t) {
         let td = delta_value(t)
         let d = td.updated[0]
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         if d != null {
             return (d.size_modified, d.removed == none)
         }
@@ -274,7 +274,7 @@ fn write_win_list(x: i64) -> list<rolling_window<i64, 3, 1>> {
 fn win_list_info(ws: list<rolling_window<i64, 3, 1>>) -> tuple<i64?, bool> {
     when modified(ws) {
         let d = delta_value(ws)
-        let none: dict<i64, i64> = []
+        let none: dict<i64, i64> = {:}
         return (d.size_modified, d.updated == none)
     }
 }
@@ -301,7 +301,7 @@ fn pick_list(sel: i64, a: list<i64>, b: list<i64>) -> ref list<i64> {
 fn list_detail(xs: list<i64>) -> tuple<i64?, bool, bool> {
     when modified(xs) {
         let d = delta_value(xs)
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (d.size_modified, d.removed == none, d.updated == {0: 10})
     }
 }
@@ -322,7 +322,7 @@ test ref_list_rebind_samples {
 fn map_child_delta(key: str, entry: i64, xs: list<i64>) -> tuple<i64?, bool> {
     when modified(xs) {
         let d = delta_value(xs)
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (d.size_modified, d.removed == none)
     }
 }

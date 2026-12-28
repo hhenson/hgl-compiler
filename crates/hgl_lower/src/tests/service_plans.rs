@@ -684,7 +684,7 @@ fn a_child_that_is_not_asked_for_is_admitted() {
         );
         failures(&[("m.hgl", &text)])
     };
-    let dict = ("dict<str, f64>", "[\"a\": 1.0]");
+    let dict = ("dict<str, f64>", "{\"a\": 1.0}");
     let row = ("list<f64, 2>", "[1.0, 2.0]");
     for (body, (input, given)) in [
         ("map(send<f64>, xs)\n    1.0", row),

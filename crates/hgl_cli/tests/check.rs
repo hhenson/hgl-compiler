@@ -1165,7 +1165,7 @@ fn entry(xs: dict<str, f64>) -> f64 =>
     reduce{associative: true, commutative: true}(
         fn(a: f64, b: f64) => combine<f64>(a, b), xs, 0.0)
 "#,
-            r#"entry([["a": 1.0]])"#,
+            r#"entry([{"a": 1.0}])"#,
         ),
         (
             "two-list-map",

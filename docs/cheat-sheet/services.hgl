@@ -40,8 +40,8 @@ fn order(symbol: str) -> i64 {
 fn at_b(symbol: str) -> i64 => price{path: "venue.b"}(symbol)
 
 test an_office {
-    bind office{prices: ["VOD.L": 70]}
-    bind office{prices: ["VOD.L": 71]} at "venue.b"
+    bind office{prices: {"VOD.L": 70}}
+    bind office{prices: {"VOD.L": 71}} at "venue.b"
     assert eval order(symbol: ["VOD.L"]) == [_, _, _, 25]
     assert eval at_b(symbol: ["VOD.L"]) == [_, 71]
 }

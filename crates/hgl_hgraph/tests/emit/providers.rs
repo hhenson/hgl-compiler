@@ -1320,7 +1320,7 @@ fn a_call_with_no_provider_says_why() {
          native const fn trim(value: str) -> str\n\
          native const fn flags(value: set<i64>) -> i64\n\
          test calls { assert trim(\"a\") == \"a\" }\n\
-         test other { assert flags([1]) == 1 }\n";
+         test other { assert flags({1,}) == 1 }\n";
     for (given, wanted) in [
         (
             true,
@@ -1909,11 +1909,11 @@ fn a_property_that_is_a_key_is_held_before_the_value() {
          native type Wire { side: Side }\n\
          const fn bump(var n: i64, by: i64) { n += by }\n\
          const fn given(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n bump(d[w.side], 1 // z)\n}\n\
+         var d: dict<Side, i64> = {:}\n bump(d[w.side], 1 // z)\n}\n\
          const fn assigned(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n d[w.side] = 1 // z\n}\n\
+         var d: dict<Side, i64> = {:}\n d[w.side] = 1 // z\n}\n\
          const fn compound(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n d[w.side] += 1 // z\n}\n",
+         var d: dict<Side, i64> = {:}\n d[w.side] += 1 // z\n}\n",
     );
     for name in ["given", "assigned", "compound"] {
         let start = text.find(&format!("\n// {name}("));

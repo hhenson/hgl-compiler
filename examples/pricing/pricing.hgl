@@ -104,7 +104,7 @@ export fn price_from_either(prices: dict<str, f64>) -> f64? {
 }
 
 test the_backup_fills_in_for_a_venue_with_no_price {
-    assert eval price_from_either(prices: [["XLON": 99.5], ["XLON": 99.5, "XNYS": 100.0], ["XPAR": 98.0]]) ==
+    assert eval price_from_either(prices: [{"XLON": 99.5}, {"XLON": 99.5, "XNYS": 100.0}, {"XPAR": 98.0}]) ==
         [99.5, 100.0, null]
 }
 
@@ -150,7 +150,7 @@ export fn close_update(reference: tuple<f64, str>) -> f64? {
 test a_withdrawn_close_is_told_from_one_left_alone {
     assert eval close_update(reference: [(100.0, "XNYS"),
                                          delta<tuple<f64, str>>(updated: (null, "XLON")),
-                                         delta<tuple<f64, str>>(removed: [0])]) == [100.0, _, null]
+                                         delta<tuple<f64, str>>(removed: {0,})]) == [100.0, _, null]
 }
 
 /** The latest of two marks supplied in chronological order. */
@@ -162,7 +162,7 @@ test the_latest_mark_is_the_last_in_the_pair {
 
 # TYPE-16: the feed can update a mark and set the displayed depth in one tick.
 fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
-    when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }
+    when { return delta<list<f64>>(updated: {slot: mark}, size_modified: depth) }
 }
 
 fn first_displayed_mark(slot: i64, mark: f64, depth: i64) -> f64 => resize_marks(slot, mark, depth)[0]

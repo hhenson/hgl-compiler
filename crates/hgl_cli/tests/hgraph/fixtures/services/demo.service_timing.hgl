@@ -26,7 +26,7 @@ fn published<T>(value: atomic<T>) -> T {
     when { return value }
 }
 
-const fn table(unit: i64) -> dict<i64, i64> => [1: unit, 2: unit * 2]
+const fn table(unit: i64) -> dict<i64, i64> => {1: unit, 2: unit * 2}
 
 fn looked_up(key: i64) -> i64 => scaled(key)
 

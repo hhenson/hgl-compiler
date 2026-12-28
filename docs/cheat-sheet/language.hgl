@@ -190,7 +190,7 @@ test scalar_calls_on_connections {
 }
 
 test an_operator_by_name {
-    assert eval lowered(sizes: [["a": 5]], by: [["a": 2]]) == [["a": 3]]
+    assert eval lowered(sizes: [{"a": 5}], by: [{"a": 2}]) == [{"a": 3}]
 }
 
 const day: date = @2026-07-24

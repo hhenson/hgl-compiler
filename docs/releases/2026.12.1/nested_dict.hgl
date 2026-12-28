@@ -8,7 +8,7 @@ fn position(books: dict<str, dict<str, i64>>, account: str, symbol: str) -> i64 
 
 test a_guarded_nested_entry_is_read {
     assert eval position(
-        books:   [["fund": ["AAPL": 100]], _, ["fund": ["AAPL": 150]]],
+        books:   [{"fund": {"AAPL": 100}}, _, {"fund": {"AAPL": 150}}],
         account: ["fund", _, _],
         symbol:  ["AAPL", "MSFT", "AAPL"],
     ) == [100, _, 150]

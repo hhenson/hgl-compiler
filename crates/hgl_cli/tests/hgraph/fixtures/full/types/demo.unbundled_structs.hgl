@@ -40,7 +40,7 @@ fn first_pair(xs: atomic<list<Pairs>>) -> i64 {
 fn through_pairs(x: i64) -> i64 => first_pair(pairs(x))
 
 fn units(x: i64) -> atomic<dict<str, Unit>> {
-    when { return ["a": Unit(unit: (), size: x)] }
+    when { return {"a": Unit(unit: (), size: x)} }
 }
 fn unit_size(xs: atomic<dict<str, Unit>>) -> i64 {
     when { return xs["a"].size }

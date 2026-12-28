@@ -40,11 +40,11 @@ export fn order(symbol: str, quantity: i64) -> str {
 }
 
 test an_order_is_approved {
-    bind office{prices: ["VOD.L": 70], limit: 1_000}
+    bind office{prices: {"VOD.L": 70}, limit: 1_000}
     assert eval order(symbol: ["VOD.L"], quantity: [10]) == [_, _, _, "705 approved, 295 to spare"]
 }
 
 test an_order_is_over_the_limit {
-    bind office{prices: ["VOD.L": 70], limit: 500}
+    bind office{prices: {"VOD.L": 70}, limit: 500}
     assert eval order(symbol: ["VOD.L"], quantity: [10]) == [_, _, _, "705 refused: over the limit"]
 }

@@ -1050,10 +1050,10 @@ const fn plain_branch(xs: list<i64, 3>, c: bool) -> i64 {
 }
 const fn names_always(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
-    return names(["a": ({
+    return names({"a": ({
         y = 7
         xs
-    })[:2]], y)
+    })[:2]}, y)
 }
 const fn names_branch(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
@@ -1089,11 +1089,11 @@ operator by_name(v: dict<str, list<i64, 2>>) -> i64
 impl const fn by_name(v: dict<str, list<i64, 2>>) -> i64 => 1
 operator by_any<T>(v: dict<str, list<T, 2>>) -> i64
 impl const fn by_any<T>(v: dict<str, list<T, 2>>) -> i64 => 1
-const fn any_named(xs: list<i64, 3>) -> i64 => by_any<i64>(["a": xs[:2]])
+const fn any_named(xs: list<i64, 3>) -> i64 => by_any<i64>({"a": xs[:2]})
 const fn row(xs: list<i64, 3>) -> i64 => pick((xs[:2], 0))
 const fn listed(xs: list<i64, 3>) -> i64 => each_of([xs[:2], xs[1:]])
 const fn nested(xs: list<i64, 3>) -> i64 => deep(((xs[1:], 1), 0))
-const fn keyed(xs: list<i64, 3>) -> i64 => by_name(["a": xs[1:]])
+const fn keyed(xs: list<i64, 3>) -> i64 => by_name({"a": xs[1:]})
 const fn chosen(xs: list<i64, 3>, c: bool) -> i64 => pick(if c { (xs[:2], 0) } else { ({ xs[1:] }, 1) })
 const fn beside(xs: list<i64, 3>, ys: list<i64, 2>, c: bool) -> i64 => pick((if c { ys } else { xs[:2] }, 0))
 const fn listed_beside(xs: list<i64, 3>, ys: list<i64, 2>) -> i64 => each_of([ys, xs[:2]])
@@ -1215,13 +1215,13 @@ const fn keyed<K, T>(v: dict<K, list<T, 2>>, one: T) -> T => one
 const fn sets<T>(v: set<list<T, 2>>) -> i64 => 1
 const fn nested<T>(v: list<dict<str, list<T, 2>>>) -> i64 => 1
 struct Rows<T> { rows: dict<str, list<T, 2>> }
-const fn in_a_dict(xs: list<i64, 3>) -> i64 => named(["a": xs[:2]])
-const fn in_an_explicit_dict(xs: list<i64, 3>) -> i64 => named<i64>(["a": xs[:2]])
-const fn in_two_entries(xs: list<i64, 3>) -> i64 => keyed(["a": xs[:2], "b": xs[1:]], 3)
-const fn in_a_set(xs: list<i64, 3>) -> i64 => sets([xs[:2]])
-const fn in_a_nested_dict(xs: list<i64, 3>) -> i64 => nested([["a": xs[:2]]])
-const fn in_a_field(xs: list<i64, 3>) -> Rows<i64> => Rows(rows: ["a": xs[:2]])
-const fn in_a_chosen_dict(xs: list<i64, 3>, c: bool) -> i64 => named(if c { ["a": xs[:2]] } else { ["b": xs[1:]] })
+const fn in_a_dict(xs: list<i64, 3>) -> i64 => named({"a": xs[:2]})
+const fn in_an_explicit_dict(xs: list<i64, 3>) -> i64 => named<i64>({"a": xs[:2]})
+const fn in_two_entries(xs: list<i64, 3>) -> i64 => keyed({"a": xs[:2], "b": xs[1:]}, 3)
+const fn in_a_set(xs: list<i64, 3>) -> i64 => sets({xs[:2],})
+const fn in_a_nested_dict(xs: list<i64, 3>) -> i64 => nested([{"a": xs[:2]}])
+const fn in_a_field(xs: list<i64, 3>) -> Rows<i64> => Rows(rows: {"a": xs[:2]})
+const fn in_a_chosen_dict(xs: list<i64, 3>, c: bool) -> i64 => named(if c { {"a": xs[:2]} } else { {"b": xs[1:]} })
 const fn assigned(xs: list<i64, 3>) -> i64 {
     var y: i64
     return beside(({
@@ -1259,8 +1259,8 @@ const fn unsized(xs: list<i64, 3>) -> i64 => all(xs[:2]) + len(whole(xs[1:]))
 const fn fewer(xs: list<i64, 3>) -> i64 => d(xs[2:]) #! type/type.mismatch TYPE-10
 const fn fewer_explicit(xs: list<i64, 3>) -> i64 => d<i64>(xs[2:]) #! type/type.mismatch TYPE-10
 const fn another(xs: list<i64, 3>) -> i64 => d<str>(xs[:2]) #! type/type.mismatch EXPR-5
-const fn fewer_named(xs: list<i64, 3>) -> i64 => named(["a": xs[2:]]) #! type/type.mismatch TYPE-10
-const fn fewer_named_explicit(xs: list<i64, 3>) -> i64 => named<i64>(["a": xs[2:]]) #! type/type.mismatch TYPE-10
+const fn fewer_named(xs: list<i64, 3>) -> i64 => named({"a": xs[2:]}) #! type/type.mismatch TYPE-10
+const fn fewer_named_explicit(xs: list<i64, 3>) -> i64 => named<i64>({"a": xs[2:]}) #! type/type.mismatch TYPE-10
 const fn uncounted(xs: list<i64, 3>) -> i64 => count(xs[:2]) #! type/type.mismatch TYPE-10
 const fn unassigned(xs: list<i64, 3>) -> i64 {
     var y: i64

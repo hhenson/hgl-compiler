@@ -17,7 +17,7 @@
 //! | `[1, 2]` as a set, `["a": 1]` | `::hglrt::set<K>{1, 2}`, `::hglrt::dict_of<K, V>({{"a", 1}})` |
 //! | `book[key]`, `book[key] = value`, `book[key] += value` | `::hglrt::entry_at(book, key)`, which fails with `value.missing_key` (ERR-6); `::hglrt::entry(book, key) = value`, which adds the key (EXPR-3); `::hglrt::entry_at(book, key) = ...`; `bump(book[key])` gives `::hglrt::entry_at(book, key)`, which fails where the key is not there (FN-15) |
 //! | `for x in members`, `for k, v in book` | `for (const K& x : members)`, `for (const auto& [k, v] : book)` |
-//! | `delta<set<i64>>(added: [1])`, of a dictionary, a list, a tuple, a nullable, a struct | `::hglrt::set_delta<::hgraph::Int>{...}`, `::hglrt::dict_delta`, `::hglrt::list_delta_of<L>(...)`, `::hglrt::tuple_delta_of<D>(...)`, `::hglrt::nullable_delta<T, D>{...}`, `d_::Point{...}` |
+//! | `delta<set<i64>>(added: {1,})`, of a dictionary, a list, a tuple, a nullable, a struct | `::hglrt::set_delta<::hgraph::Int>{...}`, `::hglrt::dict_delta`, `::hglrt::list_delta_of<L>(...)`, `::hglrt::tuple_delta_of<D>(...)`, `::hglrt::nullable_delta<T, D>{...}`, `d_::Point{...}` |
 //! | `Side(1)`, `Side("buy")` | `::hglrt::enum_member<Side, ::hgraph::Int>(1, {{0, Side::buy}, ...})` |
 //! | `change == count` of a `delta<i64?>?` and an `i64?` | `(change == ::std::optional<::hglrt::nullable_delta<...>>(count))`: the narrower is made the wider, null where it is null (TYPE-16g) |
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |

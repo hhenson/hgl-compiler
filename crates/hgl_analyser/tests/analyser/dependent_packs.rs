@@ -51,7 +51,7 @@ fn a_named_pack_of_function_parameters_and_call_exclusions_are_bound() {
     // the independent argument pack bind to different generic parameters.
     // An exclusion may supply a single name or a set.
     let checked = module(
-        r#"operator pass<R, ...Ps, ...As, const key: str = "key", const given: set<str> = []>(
+        r#"operator pass<R, ...Ps, ...As, const key: str = "key", const given: set<str> = {,}>(
     f: fn(fixed: i64, ...{Ps}{1:*}) -> R,
     args: ...{As for f without key, given},
 ) -> R"#,
@@ -287,7 +287,7 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
         "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
         ") -> i64 => args[\"depth\"] + args[\"charge\"]\n",
         "const fn unexpected() -> i64 {\n",
-        "    return depth_of{hold: [\"face\"]}(blast, 9, 1, true, 5)\n",
+        "    return depth_of{hold: {\"face\",}}(blast, 9, 1, true, 5)\n",
         "}\n",
         "fn unknown(x: i64) -> i64 {\n",
         "    return sum(blast, x, nope: 1)\n",
@@ -303,7 +303,7 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:10:56 type/argument.unexpected FN-8",
+            "m.hgl:10:57 type/argument.unexpected FN-8",
             "m.hgl:13:26 name/argument.unknown FN-8",
             "m.hgl:16:33 name/argument.duplicate EXPR-2",
             "m.hgl:19:12 operator/operator.no_candidate OPS-1",

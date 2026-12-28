@@ -183,16 +183,16 @@ test a_send_that_changes_nothing {
 # ---- Arrivals are deltas (SVC-16 item 7, CSVC-11, CSVC-20) -----------------------------
 
 fn gaining() -> dict<str, i64> {
-    yield 0us: ["a": 1]
-    yield 1us: ["b": 2]
+    yield 0us: {"a": 1}
+    yield 1us: {"b": 2}
 }
 adaptor books serves book, book_whole {
     book = gaining()
     book_whole = gaining_whole()
 }
 fn gaining_whole() -> atomic<dict<str, i64>> {
-    yield 0us: ["a": 1]
-    yield 1us: ["b": 2]
+    yield 0us: {"a": 1}
+    yield 1us: {"b": 2}
 }
 fn text_of(change: dict<str, i64>) -> str {
     when modified(change) {
@@ -243,7 +243,7 @@ test deltas_that_merged {
 test an_atomic_replaces {
     bind books
     bind whole_plain
-    assert eval holds() == [_, ["a": 1], ["b": 2]]
+    assert eval holds() == [_, {"a": 1}, {"b": 2}]
 }
 test a_burst_of_whole_values {
     bind books
@@ -269,9 +269,9 @@ test an_arrival_may_leave_a_field_unset {
 
 # A part of an entry that is not whole keeps the dictionary from being sent.
 fn entries() -> dict<i64, tuple<i64, i64>> {
-    yield 0us: delta<dict<i64, tuple<i64, i64>>>(updated: [1: (1, null)])
-    yield 1us: delta<dict<i64, tuple<i64, i64>>>(updated: [2: (3, 4)])
-    yield 1us: delta<dict<i64, tuple<i64, i64>>>(updated: [1: (null, 2)])
+    yield 0us: delta<dict<i64, tuple<i64, i64>>>(updated: {1: (1, null)})
+    yield 1us: delta<dict<i64, tuple<i64, i64>>>(updated: {2: (3, 4)})
+    yield 1us: delta<dict<i64, tuple<i64, i64>>>(updated: {1: (null, 2)})
 }
 adaptor quoter serves link_state { quotes(entries())
     link_state = status_of(quotes.status) }

@@ -313,7 +313,7 @@ fn above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool {
 
 fn part_signs(x: f64) -> bool => differ(above_part(x, ([0.0], 1)), above_part(x, ([-0.0], 1)))
 
-fn signs(x: f64) -> bool => differ(above(x, ([1], 0.0)), above(x, ([1], -0.0)))
+fn signs(x: f64) -> bool => differ(above(x, ({1,}, 0.0)), above(x, ({1,}, -0.0)))
 
 fn over(x: f64, const by: f64) -> bool {
     when { return x /{zero: .ieee} by > 0.0 }
@@ -357,8 +357,8 @@ fn tagged_scaled(x: f64, const s: TaggedScale) -> bool {
 
 fn tagged_signs(x: f64) -> bool =>
     differ(
-        tagged_scaled(x, TaggedScale(tags: [[1]], factor: 0.0)),
-        tagged_scaled(x, TaggedScale(tags: [[1]], factor: -0.0)),
+        tagged_scaled(x, TaggedScale(tags: {{1,},}, factor: 0.0)),
+        tagged_scaled(x, TaggedScale(tags: {{1,},}, factor: -0.0)),
     )
 
 const fn over_value(x: f64, by: f64) -> bool => x /{zero: .ieee} by > 0.0
@@ -378,7 +378,7 @@ const fn member_of(x: i64, members: set<i64>) -> bool {
     return false
 }
 
-fn checked(x: i64) -> bool => member_of(x, [1, 2])
+fn checked(x: i64) -> bool => member_of(x, {1, 2})
 
 const fn looked(x: str, book: dict<str, i64>) -> i64 {
     let found: i64? = get(book, x)
@@ -386,7 +386,7 @@ const fn looked(x: str, book: dict<str, i64>) -> i64 {
     return found
 }
 
-fn booked(x: str) -> i64 => looked(x, ["a": 1])
+fn booked(x: str) -> i64 => looked(x, {"a": 1})
 
 # A branch that captures a set.
 fn summed(key: str, const members: set<i64>) -> i64 {
@@ -407,8 +407,8 @@ fn branch(flag: bool, key: str, const members: set<i64>) -> i64 {
 }
 
 test sources_are_given_a_set_and_a_dictionary {
-    assert eval from_members(members: [7]) == [1s: 7]
-    assert eval from_book(book: ["a": 7]) == [1s: 7]
+    assert eval from_members(members: {7,}) == [1s: 7]
+    assert eval from_book(book: {"a": 7}) == [1s: 7]
 }
 
 test nodes_are_given_any_value {
@@ -422,10 +422,10 @@ test nodes_are_given_any_value {
     assert eval pair_or(x: [1], t: (5, 6)) == [6]
     assert eval pair_or(x: [1], t: null) == [1]
     assert eval held_first(x: [1], hs: [Holder(xs: [], n: 4)]) == [5]
-    assert eval tagged_or(x: [1], t: Tagged(tags: [1], n: 2)) == [3]
+    assert eval tagged_or(x: [1], t: Tagged(tags: {1,}, n: 2)) == [3]
     assert eval tagged_or(x: [1], t: null) == [1]
-    assert eval tagged_value(x: [1], t: Tagged(tags: [1], n: 4)) == [5]
-    assert eval tagged_first(x: [1], tagged: [Tagged(tags: [], n: 4)]) == [5]
+    assert eval tagged_value(x: [1], t: Tagged(tags: {1,}, n: 4)) == [5]
+    assert eval tagged_first(x: [1], tagged: [Tagged(tags: {,}, n: 4)]) == [5]
     assert eval paired(x: [1], ts: [(5, 6)]) == [7]
     assert eval fixed(x: [1], fs: [5, 6]) == [7]
     assert eval fixed_or(x: [1], fs: [5, 6]) == [7]
@@ -433,7 +433,7 @@ test nodes_are_given_any_value {
     assert eval nested_parts(x: [1], t: (10, [(2, "a"), (100, "b")])) == [111]
     assert eval nullable_part(x: [1], t: ((5, 6), 7)) == [8]
     assert eval nullable_part(x: [1], t: (null, 9)) == [10]
-    assert eval opaque_part(x: [1], t: ([2], 4)) == [5]
+    assert eval opaque_part(x: [1], t: ({2,}, 4)) == [5]
     assert eval failed_label(x: [1], failure: error(message: "bad")) == ["bad"]
     assert eval failed_label(x: [1], failure: error(message: "bad", code: "c")) == ["c:bad"]
     assert eval error_or(x: [1], failure: error(message: "bad")) == ["bad"]
@@ -466,7 +466,7 @@ test configurations_that_differ_are_two_nodes {
 test lifted_calls_and_branches_are_given_any_value {
     assert eval checked(x: [1, 3]) == [true, false]
     assert eval booked(x: ["a", "b"]) == [1, -1]
-    assert eval branch(flag: [true, false], key: ["a", "b"], members: [1, 2]) == [3, 7]
+    assert eval branch(flag: [true, false], key: ["a", "b"], members: {1, 2}) == [3, 7]
 }
 
 errors { "a", "b", "c" }

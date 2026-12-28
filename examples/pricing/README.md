@@ -274,7 +274,7 @@ export fn close_update(reference: tuple<f64, str>) -> f64? {
 test a_withdrawn_close_is_told_from_one_left_alone {
     assert eval close_update(reference: [(100.0, "XNYS"),
                                          delta<tuple<f64, str>>(updated: (null, "XLON")),
-                                         delta<tuple<f64, str>>(removed: [0])]) == [100.0, _, null]
+                                         delta<tuple<f64, str>>(removed: {0,})]) == [100.0, _, null]
 }
 ```
 
@@ -291,7 +291,7 @@ An update at or beyond that depth fails with `value.index_out_of_range`
 
 ```hgl
 fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
-    when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }
+    when { return delta<list<f64>>(updated: {slot: mark}, size_modified: depth) }
 }
 ```
 

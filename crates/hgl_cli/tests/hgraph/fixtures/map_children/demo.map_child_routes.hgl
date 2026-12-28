@@ -367,7 +367,7 @@ test outside_switch {
 
 # A branch that gives no map: a node's own dictionary, one key at a time.
 fn written(x: i64, y: dict<i64, i64>) -> dict<i64, i64> {
-    when modified(x) { return delta<dict<i64, i64>>(updated: [x: x]) }
+    when modified(x) { return delta<dict<i64, i64>>(updated: {x: x}) }
 }
 
 fn mixed(first: bool, a: dict<i64, i64>, x: i64) -> set<i64> =>

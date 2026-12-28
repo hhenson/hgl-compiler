@@ -21,7 +21,7 @@ const fn places_and_expressions(flag: bool, e: Ended?, m: Mid?) -> bool {
     holder.next = Ended()
     holder.next = e
     let xs: list<Chain?> = [Ended(), e, m]
-    let kv: dict<str, Chain?> = ["a": Ended(), "b": e]
+    let kv: dict<str, Chain?> = {"a": Ended(), "b": e}
     let tup: tuple<Chain?, Chain?> = (e, m)
     let picked: Chain? = if flag { a } else { e }
     return a == e && a != m && b == e && c == m && picked != null && xs[0] != null && kv["a"] != null && tup[0] == e && d == e

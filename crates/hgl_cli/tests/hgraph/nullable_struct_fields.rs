@@ -314,7 +314,7 @@ fn a_struct_with_a_nullable_struct_field_runs_on_the_sdk() {
                 "    yield 1s: delta<Book>(working: delta<Order?>())\n",
                 "}\n",
                 "fn by_name(book: atomic<Book>) -> dict<str, atomic<Book>> {\n",
-                "    when { return delta<dict<str, atomic<Book>>>(updated: [book.name: book]) }\n",
+                "    when { return delta<dict<str, atomic<Book>>>(updated: {book.name: book}) }\n",
                 "}\n",
                 "fn working_of(books: dict<str, atomic<Book>>, key: str) -> i64 {\n",
                 "    when {\n",

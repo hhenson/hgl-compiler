@@ -401,9 +401,9 @@ fn guard_keys_normalize_negative_positions_for_tuples_and_fixed_lists_only() {
 #[test]
 fn delta_negative_positions_stay_refused() {
     let checked = module(concat!(
-        "const fn growing() -> delta<list<i64>> => delta<list<i64>>(updated: [-1: 5])\n",
-        "const fn fixed() -> delta<list<i64, 3>> => delta<list<i64, 3>>(updated: [-1: 5])\n",
-        "const fn removed_tuple() -> delta<tuple<i64, str>> => delta<tuple<i64, str>>(removed: [-1])\n",
+        "const fn growing() -> delta<list<i64>> => delta<list<i64>>(updated: {-1: 5})\n",
+        "const fn fixed() -> delta<list<i64, 3>> => delta<list<i64, 3>>(updated: {-1: 5})\n",
+        "const fn removed_tuple() -> delta<tuple<i64, str>> => delta<tuple<i64, str>>(removed: {-1,})\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -962,7 +962,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         "const fn read_last(p: Pick<-1, i64, str>) -> str => p.value\n",
         "const fn read_penult(p: Pick<-2, i64, str>) -> i64 => p.value\n",
         "const fn stable_set() -> i64 {\n",
-        "    let s: set<Pick<-1, f64, i64>> = [Pick<-1, f64, i64>(value: 7)]\n",
+        "    let s: set<Pick<-1, f64, i64>> = {Pick<-1, f64, i64>(value: 7),}\n",
         "    return s.size\n",
         "}\n",
         "fn ok_delta(d: delta<Pick<-1, Type, i64>>) -> i64 => 0\n",
@@ -979,7 +979,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         "    value: Ts[key]\n",
         "}\n",
         "const fn float_in_set() -> i64 {\n",
-        "    let s: set<Pick<-1, i64, f64>> = []\n",
+        "    let s: set<Pick<-1, i64, f64>> = {,}\n",
         "    return s.size\n",
         "}\n",
         "fn type_in_delta(d: delta<Pick<-1, i64, Type>>) -> i64 => 0\n",

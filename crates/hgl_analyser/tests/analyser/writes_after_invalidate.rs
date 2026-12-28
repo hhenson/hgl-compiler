@@ -142,13 +142,13 @@ fn a_delta_written_out_rejects_where_it_gives_a_value() {
     };
     // One that names no change makes a collection valid and empty.
     for (result, value) in [
-        ("set<i64>", "delta<set<i64>>(removed: [1])"),
+        ("set<i64>", "delta<set<i64>>(removed: {1,})"),
         ("set<i64>", "delta<set<i64>>()"),
         ("dict<i64, i64>", "delta<dict<i64, i64>>()"),
         ("list<i64>", "delta<list<i64>>()"),
         ("list<i64>", "delta<list<i64>>(size_modified: 0)"),
-        ("list<i64>", "delta<list<i64>>(updated: [0: x])"),
-        ("list<i64, 2>", "delta<list<i64, 2>>(updated: [0: x])"),
+        ("list<i64>", "delta<list<i64>>(updated: {0: x})"),
+        ("list<i64, 2>", "delta<list<i64, 2>>(updated: {0: x})"),
         ("i64?", "delta<i64?>()"),
         ("i64?", "null"),
         ("tuple<f64, i64>", "(null, x)"),
@@ -276,10 +276,10 @@ fn a_list_delta_is_read_with_the_size_an_earlier_write_leaves() {
     ));
     // A list in a list, and a write that moves no list's size.
     let nested = |before: &str, value: &str| after("x: i64", "list<list<i64>>", before, value);
-    let empty = "delta<list<list<i64>>>(updated: [0: delta<list<i64>>()])";
+    let empty = "delta<list<list<i64>>>(updated: {0: delta<list<i64>>()})";
     assert!(nested("", empty));
     assert!(!nested(
-        "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])",
+        "out = delta<list<list<i64>>>(updated: {0: delta<list<i64>>(size_modified: 2)})",
         empty
     ));
     assert!(after(
@@ -331,13 +331,13 @@ fn each_list_has_the_size_the_writes_of_its_own_place_leave() {
 
     // A position that a list drops comes back empty.
     let nested = |before: &str, value: &str| after("x: i64", "list<list<i64>>", before, value);
-    let sized = "delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])";
-    let empty = |at: &str| format!("delta<list<list<i64>>>(updated: [{at}: delta<list<i64>>()])");
+    let sized = "delta<list<list<i64>>>(updated: {0: delta<list<i64>>(size_modified: 2)})";
+    let empty = |at: &str| format!("delta<list<list<i64>>>(updated: {{{at}: delta<list<i64>>()}})");
     assert!(nested(&format!("out = {sized}"), &empty("1")));
     assert!(!nested(&format!("out = {sized}"), &empty("0")));
     assert!(!nested(&format!("out = {sized}"), &empty("x")));
-    let dropped = "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2), \
-                   1: delta<list<i64>>(size_modified: 2)])\n\
+    let dropped = "out = delta<list<list<i64>>>(updated: {0: delta<list<i64>>(size_modified: 2), \
+                   1: delta<list<i64>>(size_modified: 2)})\n\
                    out = delta<list<list<i64>>>(size_modified: -1)";
     assert!(nested(dropped, &empty("1")));
     assert!(!nested(dropped, &empty("0")));
@@ -396,7 +396,7 @@ fn a_loop_reads_a_list_as_an_earlier_pass_leaves_it() {
 #[test]
 fn an_update_outside_the_size_its_delta_gives_is_left_to_the_run() {
     let quotes = |updated: &str, size: &str| {
-        format!("delta<list<Quote>>(updated: [{updated}], size_modified: {size})")
+        format!("delta<list<Quote>>(updated: {{{updated}}}, size_modified: {size})")
     };
     let two = "out = delta<list<Quote>>(size_modified: 2)";
     let cleared = format!("if clear {{ {two} }}");
@@ -422,22 +422,22 @@ fn an_update_outside_the_size_its_delta_gives_is_left_to_the_run() {
     quote(two, format!("0: {gives}"), "-1", true);
     quote("", format!("1: {gives}"), "2", true);
     quote(two, format!("0: {gives}, 1: {gives}"), "-1", false);
-    quote(two, String::new(), "-2", true);
+    quote(two, ":".to_string(), "-2", true);
     // Only the run says whether it fits.
     quote("", format!("0: {gives}"), "x", false);
     quote(&cleared, format!("0: {gives}"), "-1", false);
     // A list in a list, and a fixed one that has no position.
-    let inner = "delta<list<i64>>(updated: [0: 1], size_modified: -1)";
+    let inner = "delta<list<i64>>(updated: {0: 1}, size_modified: -1)";
     rows.push((
         "list<list<i64>>",
         String::new(),
-        format!("delta<list<list<i64>>>(updated: [0: {inner}])"),
+        format!("delta<list<list<i64>>>(updated: {{0: {inner}}})"),
         false,
     ));
     rows.push((
         "list<i64, 0>",
         String::new(),
-        "delta<list<i64, 0>>(updated: [x: 1])".to_string(),
+        "delta<list<i64, 0>>(updated: {x: 1})".to_string(),
         false,
     ));
 
@@ -468,7 +468,7 @@ fn an_update_outside_the_size_its_delta_gives_is_left_to_the_run() {
 fn a_loop_keeps_what_no_pass_moves() {
     let (one, two, three) = ("list<i64>", "list<list<i64>>", "list<list<list<i64>>>");
     let sized = |of: &str, size: &str| format!("delta<{of}>(size_modified: {size})");
-    let part = |of: &str, at: &str, entry: &str| format!("delta<{of}>(updated: [{at}: {entry}])");
+    let part = |of: &str, at: &str, entry: &str| format!("delta<{of}>(updated: {{{at}: {entry}}})");
     let first = |delta: &str| format!("out = ({delta}, null)");
     let start = [
         "invalidate(out)".to_string(),
@@ -522,7 +522,7 @@ fn lists_nested_deep_are_read_once_where_paths_meet() {
         let ty = |depth: usize| format!("{}i64{}", "list<".repeat(depth), ">".repeat(depth));
         let nested = |inner: &str| {
             (2..=DEEP).fold(inner.to_string(), |entry, depth| {
-                format!("delta<{}>(updated: [0: {entry}])", ty(depth))
+                format!("delta<{}>(updated: {{0: {entry}}})", ty(depth))
             })
         };
         let before = format!(
@@ -606,7 +606,7 @@ fn a_constant_size_is_read_as_a_literal_is() {
 fn a_delta_inside_a_delta_is_read_with_the_part_it_names() {
     let part = |inputs: &str, result: &str, value: &str| after(inputs, result, "", value);
     let list = "list<tuple<i64, i64>, 1>";
-    let entry = |value: &str| format!("delta<{list}>(updated: [0: {value}])");
+    let entry = |value: &str| format!("delta<{list}>(updated: {{0: {value}}})");
     assert!(!part("x: i64", list, &entry("(null, null)")));
     assert!(part("x: i64", list, &entry("(null, x)")));
     let held = "tuple<tuple<i64, i64>, i64>";
@@ -627,7 +627,7 @@ fn an_entry_that_a_later_one_may_replace_does_not_decide() {
             "i: i64",
             "list<Quote, 2>",
             "",
-            &format!("delta<list<Quote, 2>>(updated: [{entries}])"),
+            &format!("delta<list<Quote, 2>>(updated: {{{entries}}})"),
         )
     };
     let (gives, empty) = ("delta<Quote>(bid: 1.0)", "delta<Quote>()");
@@ -651,7 +651,7 @@ fn a_grouped_constant_key_is_told_from_another() {
             rejected(&format!(
                 "const one: i64 = 1\nstruct Quote {{ bid: f64 }}\n\
                  fn node(step: i64) -> list<Quote, 2> {{\n inject out\n when {{\n invalidate(out)\n\
-                 return delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 1.0), {key}: delta<Quote>()])\n}} }}\n"
+                 return delta<list<Quote, 2>>(updated: {{0: delta<Quote>(bid: 1.0), {key}: delta<Quote>()}})\n}} }}\n"
             )),
             lines,
             "{key}"
@@ -775,7 +775,7 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
         "out.bid = step",
         "out = delta<Quote>()",
         "out = delta<Quote>(bid: 1.0)",
-        "out = delta<Quote>(removed: [\"ask\"])",
+        "out = delta<Quote>(removed: {\"ask\",})",
         // An input passed on is left to the run, as after `invalidate(out)`.
         "if all_valid(held) { out = held }",
     ] {
@@ -789,7 +789,7 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
         ("out[0] = at", false),
         ("out = (1, null)", false),
         (
-            "out = delta<tuple<i64, i64>>(updated: (1, null), removed: [1])",
+            "out = delta<tuple<i64, i64>>(updated: (1, null), removed: {1,})",
             false,
         ),
     ] {
@@ -801,10 +801,10 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
     }
     for (write, rejects) in [
         ("out = [1, 2]", true),
-        ("out = delta<list<i64, 2>>(updated: [1: 5])", true),
-        ("out = delta<list<i64, 2>>(updated: [0: 5])", false),
+        ("out = delta<list<i64, 2>>(updated: {1: 5})", true),
+        ("out = delta<list<i64, 2>>(updated: {0: 5})", false),
         // Which position it writes, only the run says.
-        ("out = delta<list<i64, 2>>(updated: [at: 5])", false),
+        ("out = delta<list<i64, 2>>(updated: {at: 5})", false),
     ] {
         assert_eq!(after("list<i64, 2>", "out[1]", write), rejects, "{write}");
     }
@@ -822,7 +822,7 @@ fn a_whole_list_that_grows_is_left_to_the_run() {
         (
             "list<i64>",
             "out[0]",
-            "out = delta<list<i64>>(updated: [0: 7])",
+            "out = delta<list<i64>>(updated: {0: 7})",
             true,
         ),
         ("list<i64, 1>", "out[0]", "out = [7]", true),
@@ -857,12 +857,12 @@ fn an_index_from_the_end_names_an_invalidated_position() {
     for (part, write, rejects) in [
         (
             "out[-1]",
-            "out = delta<list<i64, 2>>(updated: [1: 7])",
+            "out = delta<list<i64, 2>>(updated: {1: 7})",
             true,
         ),
         (
             "out[-1]",
-            "out = delta<list<i64, 2>>(updated: [0: 7])",
+            "out = delta<list<i64, 2>>(updated: {0: 7})",
             false,
         ),
         ("out[-1]", "out[1] = at", true),
@@ -925,7 +925,7 @@ fn a_part_that_the_program_does_not_show_invalidated_is_left_to_the_run() {
         // The program does not say how long the list is, nor so which is last.
         (
             "list<f64>",
-            "invalidate(out[-1])\nout = delta<list<f64>>(updated: [1: 2.0])",
+            "invalidate(out[-1])\nout = delta<list<f64>>(updated: {1: 2.0})",
         ),
     ] {
         assert_eq!(

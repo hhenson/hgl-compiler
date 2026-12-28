@@ -12,7 +12,7 @@ struct Only {
 fn only(step: i64, name: str) -> Only? {
     when {
         if step == 1 { return Only(tag: 7) }
-        return delta<Only?>(value: delta<Only>(removed: [name]))
+        return delta<Only?>(value: delta<Only>(removed: {name,}))
     }
 }
 

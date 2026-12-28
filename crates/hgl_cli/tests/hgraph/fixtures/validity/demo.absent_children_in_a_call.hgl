@@ -47,24 +47,24 @@ fn guarded(d: dict<str, f64>) -> f64 {
 }
 
 test the_form_of_the_place {
-    assert eval nullable(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval nullable(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
     assert eval position(xs: [[1.0]]) == [null]
-    assert eval is_absent(d: [["b": 1.0], ["a": 2.0]]) == [true, false]
-    assert eval failure(d: [["b": 1.0], ["a": 2.0]]) == ["value.unset_read", "held"]
-    assert eval nested(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval is_absent(d: [{"b": 1.0}, {"a": 2.0}]) == [true, false]
+    assert eval failure(d: [{"b": 1.0}, {"a": 2.0}]) == ["value.unset_read", "held"]
+    assert eval nested(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
 }
 test a_generic_hook {
-    assert eval generic(d: [["b": 1], ["a": 3]]) == [null, 3]
+    assert eval generic(d: [{"b": 1}, {"a": 3}]) == [null, 3]
 }
 test a_branch_not_taken_reads_nothing {
-    assert eval untaken(d: [["b": 1.0]], go: [false]) == [0.0]
+    assert eval untaken(d: [{"b": 1.0}], go: [false]) == [0.0]
 }
 test a_held_or_guarded_child {
-    assert eval plain(d: [["a": 1.0]]) == [1.0]
-    assert eval guarded(d: [["b": 1.0], ["a": 2.0]]) == [_, 2.0]
+    assert eval plain(d: [{"a": 1.0}]) == [1.0]
+    assert eval guarded(d: [{"b": 1.0}, {"a": 2.0}]) == [_, 2.0]
 }
 test an_absent_child_read_for_its_value {
-    assert raises("value.unset_read") { eval plain(d: [["b": 1.0]]) }
+    assert raises("value.unset_read") { eval plain(d: [{"b": 1.0}]) }
 }
 
 const fn total(d: dict<str, f64>) -> f64 {
@@ -103,9 +103,9 @@ fn both(d: dict<str, f64>) -> f64 {
     }
 }
 test a_key_known_when_it_runs {
-    assert eval computed(d: [["b": 1.0], ["a": 2.0]], k: ["a"]) == [null, 2.0]
+    assert eval computed(d: [{"b": 1.0}, {"a": 2.0}], k: ["a"]) == [null, 2.0]
 }
 test a_child_and_the_whole_in_calls_of_a_call {
-    assert eval both(d: [["b": 1.0], ["a": 2.0]]) == [11.0, 4.0]
-    assert eval both_given(d: [["b": 1.0], ["a": 2.0]]) == [12.0, 6.0]
+    assert eval both(d: [{"b": 1.0}, {"a": 2.0}]) == [11.0, 4.0]
+    assert eval both_given(d: [{"b": 1.0}, {"a": 2.0}]) == [12.0, 6.0]
 }

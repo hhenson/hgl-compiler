@@ -195,7 +195,7 @@ subscribe after_key(key: i64) -> i64
 request after_asked{timeout: duration = 1s}(value: i64) -> response<i64, i64>
 
 const fn one_more(value: i64) -> i64 => value + 1
-const fn same_for(value: i64) -> dict<i64, i64> => [1: value]
+const fn same_for(value: i64) -> dict<i64, i64> => {1: value}
 fn unanswered(value: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> { when { let read = value } }
 
 adaptor reads_feed serves after { after = one_more(front()) }

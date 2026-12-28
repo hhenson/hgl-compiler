@@ -41,7 +41,7 @@ test ordinary_lists_compose_in_order {
 }
 
 # EXPR-17, UNIT-13: both collections give two entries, in either order.
-const S: set<i64> = [1, 2]
+const S: set<i64> = {1, 2}
 const D: dict<str, i64> = {"a": 1, "b": 2}
 fn members(offset: i64) -> i64 => summed([for item in S: item + offset])
 fn entries(offset: i64) -> i64 =>

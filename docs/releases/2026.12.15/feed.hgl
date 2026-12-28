@@ -80,6 +80,6 @@ fn quote(bid: i64, ask: i64?) -> tuple<i64, i64> {
 test the_offer_is_withdrawn {
     assert eval quote(bid: [7, 8], ask: [9, null]) == [
         (7, 9),
-        delta<tuple<i64, i64>>(updated: (8, null), removed: [1]),
+        delta<tuple<i64, i64>>(updated: (8, null), removed: {1,}),
     ]
 }

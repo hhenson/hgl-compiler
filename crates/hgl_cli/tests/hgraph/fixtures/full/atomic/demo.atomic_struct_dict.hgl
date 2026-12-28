@@ -13,7 +13,7 @@ struct Fill {
 
 # The latest fill of each instrument (TIME-7: a delta, published as that change).
 fn by_instrument(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
-    when { return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill]) }
+    when { return delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill}) }
 }
 
 fn seen(fills: dict<str, atomic<Fill>>) -> bool {
@@ -74,8 +74,8 @@ fn book(fills: dict<str, atomic<Fill>>) -> str {
 # A zero quantity closes the instrument (TYPE-16: `removed`).
 fn open_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
     when {
-        if fill.quantity == 0 { return delta<dict<str, atomic<Fill>>>(removed: [fill.instrument]) }
-        return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill])
+        if fill.quantity == 0 { return delta<dict<str, atomic<Fill>>>(removed: {fill.instrument,}) }
+        return delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill})
     }
 }
 
@@ -108,11 +108,11 @@ test a_dictionary_is_published_whole {
 fn netted(fill: atomic<Fill>, other: atomic<Fill>) -> dict<str, atomic<Fill>> {
     inject out
     when {
-        out = delta<dict<str, atomic<Fill>>>(updated: ["x": other])
-        out = delta<dict<str, atomic<Fill>>>(removed: ["x"])
+        out = delta<dict<str, atomic<Fill>>>(updated: {"x": other})
+        out = delta<dict<str, atomic<Fill>>>(removed: {"x",})
         if fill.quantity > 0 {
-            out = delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: other])
-            out = delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill])
+            out = delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: other})
+            out = delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill})
         }
     }
 }
@@ -130,7 +130,7 @@ test writes_in_one_evaluation_are_one_change {
 fn by_desk(fill: atomic<Fill>) -> dict<str, dict<str, atomic<Fill>>> {
     when {
         return delta<dict<str, dict<str, atomic<Fill>>>>(
-            updated: ["desk": delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill])],
+            updated: {"desk": delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill})},
         )
     }
 }
@@ -161,11 +161,11 @@ fn size(fill: atomic<Fill>) -> i64 {
 }
 
 fn fed() -> dict<str, i64> => map(size, feed([
-    delta<dict<str, atomic<Fill>>>(updated: ["a": Fill(instrument: "a", quantity: 1)]),
-    delta<dict<str, atomic<Fill>>>(updated: ["b": Fill(instrument: "b", quantity: 2)]),
+    delta<dict<str, atomic<Fill>>>(updated: {"a": Fill(instrument: "a", quantity: 1)}),
+    delta<dict<str, atomic<Fill>>>(updated: {"b": Fill(instrument: "b", quantity: 2)}),
 ]))
 
 test a_source_feeds_a_map {
-    assert eval fed() == [1s: ["a": 1], 2s: ["a": 1, "b": 2]]
+    assert eval fed() == [1s: {"a": 1}, 2s: {"a": 1, "b": 2}]
 }
 # eval-run: compiler, 8 tests: Hgraph TSD of TS<S> entries, entry delta and staged keyed writes for dict<K, atomic<S>> #1224

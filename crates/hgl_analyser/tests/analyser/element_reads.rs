@@ -549,7 +549,7 @@ fn written_index_fits() {
     marked(&[(
         "m.hgl",
         r#"module m
-const fn entry() -> i64 => getitem_<dict<str, i64>, str, i64>(["a": 1], "a")
+const fn entry() -> i64 => getitem_<dict<str, i64>, str, i64>({"a": 1}, "a")
 const fn fixed(xs: list<i64, 2>) -> i64 => getitem_<list<i64>>(xs, 0)
 const fn past(xs: list<i64, 2>) -> i64 => getitem_<list<i64>>(xs, 2) #! type/list.index EXPR-7
 fn lifted(xs: rolling_window<i64, 3>) -> i64 => getitem_<list<i64>>(xs, 0)

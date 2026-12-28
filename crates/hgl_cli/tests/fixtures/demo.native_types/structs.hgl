@@ -74,7 +74,7 @@ fn listener(n: i64) -> atomic<Listener> {
 }
 fn numbered(n: i64, const from: Listener) -> i64 { when { return n + from.streams[1].number } }
 fn configured(n: i64) -> i64 =>
-    numbered(n, Listener(streams: [1: at(1)], seen: {at(1),}, failure: error(message: "no")))
+    numbered(n, Listener(streams: {1: at(1)}, seen: {at(1),}, failure: error(message: "no")))
 
 test connections {
     assert eval output(n: [1]) == [Output(stream: at(1), data: "d")]

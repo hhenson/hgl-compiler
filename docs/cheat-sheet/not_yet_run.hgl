@@ -7,7 +7,7 @@ const fn plus(total: i64, item: i64) -> i64 => total + item
 fn values_of(book: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(plus, book)
 
 test values_of_a_dictionary {
-    assert eval values_of(book: [["a": 1, "b": 2]]) == [3]
+    assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
 const day: date = @2026-07-24
@@ -17,7 +17,7 @@ test a_part_of_a_date {
 }
 
 fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: ["a": price]) }
+    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": price}) }
 }
 fn passed_on(held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
     when { return held }

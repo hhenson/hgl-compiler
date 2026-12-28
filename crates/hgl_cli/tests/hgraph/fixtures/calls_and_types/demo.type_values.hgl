@@ -3,11 +3,11 @@ module demo.type_values
 # TYPE-18: descriptor keys in collection literals written with brackets.
 test identity_and_keys {
     let integer: Type = type(1)
-    let keys: set<Type> = [integer, type(2), type(1.0)]
-    let names: dict<Type, str> = [type(1): "integer", type(1.0): "real"]
+    let keys: set<Type> = {integer, type(2), type(1.0)}
+    let names: dict<Type, str> = {type(1): "integer", type(1.0): "real"}
     assert integer == type(2)
     assert integer != type(1.0)
-    assert keys == [type(1), type(1.0)]
+    assert keys == {type(1), type(1.0)}
     assert names[integer] == "integer"
     assert names[type(1.0)] == "real"
 }

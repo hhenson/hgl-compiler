@@ -74,10 +74,10 @@ fn reversed_keys(x: dict<str, f64>, y: dict<i64, f64>) -> dict<str, i64> {
 }
 
 test map_requires_a_shared_key_only_for_split_arguments {
-    assert eval mapped_keys(x: [["a": 1.0, "b": 2.0]], y: [[10: 3.0]]) ==
-        [["a": 7, "b": 7]]
-    assert eval reversed_keys(x: [["a": 1.0, "b": 2.0]], y: [[10: 3.0]]) ==
-        [["a": 7, "b": 7]]
+    assert eval mapped_keys(x: [{"a": 1.0, "b": 2.0}], y: [{10: 3.0}]) ==
+        [{"a": 7, "b": 7}]
+    assert eval reversed_keys(x: [{"a": 1.0, "b": 2.0}], y: [{10: 3.0}]) ==
+        [{"a": 7, "b": 7}]
 }
 
 operator typed<O, T>(value: T) -> O

@@ -76,7 +76,7 @@ and do not tick ([TIME-7][temporal]):
 
 ```hgl
 export fn quantities(fill: atomic<Fill>) -> dict<str, i64> {
-    when { return delta<dict<str, i64>>(updated: [fill.instrument: fill.quantity]) }
+    when { return delta<dict<str, i64>>(updated: {fill.instrument: fill.quantity}) }
 }
 ```
 
@@ -116,10 +116,10 @@ test a_position_nets_its_fills {
         Fill(instrument: "AAPL", quantity: -40),
         Fill(instrument: "AAPL", quantity: -40),
     ]) == [
-        ["AAPL": 100],
-        ["AAPL": 100, "MSFT": 50],
-        ["AAPL": 60, "MSFT": 50],
-        ["AAPL": 20, "MSFT": 50],
+        {"AAPL": 100},
+        {"AAPL": 100, "MSFT": 50},
+        {"AAPL": 60, "MSFT": 50},
+        {"AAPL": 20, "MSFT": 50},
     ]
 }
 ```
@@ -137,9 +137,9 @@ test a_fill_changes_one_entry {
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "AAPL", quantity: -40),
     ]) == [
-        delta<dict<str, i64>>(updated: ["AAPL": 100]),
-        delta<dict<str, i64>>(updated: ["MSFT": 50]),
-        delta<dict<str, i64>>(updated: ["AAPL": 60]),
+        delta<dict<str, i64>>(updated: {"AAPL": 100}),
+        delta<dict<str, i64>>(updated: {"MSFT": 50}),
+        delta<dict<str, i64>>(updated: {"AAPL": 60}),
     ]
 }
 ```
@@ -169,8 +169,8 @@ in the third its price arrives:
 test exposure_needs_a_position_and_a_price {
     assert eval exposures(
         fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _],
-        prices: [["AAPL": 10.0], _, ["AAPL": 10.0, "MSFT": 20.5]],
-    ) == [["AAPL": 1000.0], _, ["AAPL": 1000.0, "MSFT": 1025.0]]
+        prices: [{"AAPL": 10.0}, _, {"AAPL": 10.0, "MSFT": 20.5}],
+    ) == [{"AAPL": 1000.0}, _, {"AAPL": 1000.0, "MSFT": 1025.0}]
 }
 ```
 
@@ -186,16 +186,16 @@ test an_instrument_without_a_price_leaves_the_book {
     assert eval exposures(
         fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _, _],
         prices: [
-            ["AAPL": 10.0, "MSFT": 20.0],
+            {"AAPL": 10.0, "MSFT": 20.0},
             _,
-            delta<dict<str, f64>>(removed: ["MSFT"]),
-            delta<dict<str, f64>>(updated: ["MSFT": 21.0]),
+            delta<dict<str, f64>>(removed: {"MSFT",}),
+            delta<dict<str, f64>>(updated: {"MSFT": 21.0}),
         ],
     ) == [
-        delta<dict<str, f64>>(updated: ["AAPL": 1000.0]),
-        delta<dict<str, f64>>(updated: ["MSFT": 1000.0]),
-        delta<dict<str, f64>>(removed: ["MSFT"]),
-        delta<dict<str, f64>>(updated: ["MSFT": 1050.0]),
+        delta<dict<str, f64>>(updated: {"AAPL": 1000.0}),
+        delta<dict<str, f64>>(updated: {"MSFT": 1000.0}),
+        delta<dict<str, f64>>(removed: {"MSFT",}),
+        delta<dict<str, f64>>(updated: {"MSFT": 1050.0}),
     ]
 }
 ```
@@ -216,7 +216,7 @@ test the_instruments_change_only_when_one_arrives {
         Fill(instrument: "AAPL", quantity: 100),
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "MSFT", quantity: -50),
-    ]) == [["AAPL"], ["AAPL", "MSFT"], _]
+    ]) == [{"AAPL",}, {"AAPL", "MSFT"}, _]
 }
 ```
 
@@ -227,7 +227,7 @@ and the delta of an entry is the fill ([TYPE-16][types]):
 
 ```hgl
 export fn last_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
-    when { return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill]) }
+    when { return delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill}) }
 }
 ```
 
@@ -253,9 +253,9 @@ test the_last_fill_of_each_instrument_is_kept_whole {
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "AAPL", quantity: -40),
     ]) == [
-        ["AAPL": 100],
-        ["AAPL": 100, "MSFT": 50],
-        ["AAPL": -40, "MSFT": 50],
+        {"AAPL": 100},
+        {"AAPL": 100, "MSFT": 50},
+        {"AAPL": -40, "MSFT": 50},
     ]
 }
 ```
@@ -281,7 +281,7 @@ test each_last_fill_uses_the_same_reference {
     assert eval fill_differences(
         fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50)],
         reference: [Fill(instrument: "reference", quantity: 40)],
-    ) == [["AAPL": 60], ["AAPL": 60, "MSFT": 10]]
+    ) == [{"AAPL": 60}, {"AAPL": 60, "MSFT": 10}]
 }
 ```
 
@@ -296,8 +296,8 @@ export enum Side { buy, sell }
 ```hgl
 fn sizes(fill: atomic<Fill>) -> dict<Side, i64> {
     when {
-        if fill.quantity < 0 { return delta<dict<Side, i64>>(updated: [Side.sell: -fill.quantity]) }
-        return delta<dict<Side, i64>>(updated: [Side.buy: fill.quantity])
+        if fill.quantity < 0 { return delta<dict<Side, i64>>(updated: {Side.sell: -fill.quantity}) }
+        return delta<dict<Side, i64>>(updated: {Side.buy: fill.quantity})
     }
 }
 ```
@@ -315,9 +315,9 @@ test each_side_of_the_market_keeps_its_own_total {
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "AAPL", quantity: -40),
     ]) == [
-        delta<dict<Side, i64>>(updated: [Side.buy: 100]),
-        delta<dict<Side, i64>>(updated: [Side.buy: 150]),
-        delta<dict<Side, i64>>(updated: [Side.sell: 40]),
+        delta<dict<Side, i64>>(updated: {Side.buy: 100}),
+        delta<dict<Side, i64>>(updated: {Side.buy: 150}),
+        delta<dict<Side, i64>>(updated: {Side.sell: 40}),
     ]
 }
 ```
@@ -368,10 +368,10 @@ eval desk(
         Fill(instrument: "AAPL", quantity: -40),
     ],
     prices: [
-        delta<dict<str, f64>>(updated: ["AAPL": 10.0, "MSFT": 20.0]),
-        delta<dict<str, f64>>(updated: ["AAPL": 10.5]),
-        delta<dict<str, f64>>(removed: ["MSFT"]),
-        delta<dict<str, f64>>(updated: ["MSFT": 21.0]),
+        delta<dict<str, f64>>(updated: {"AAPL": 10.0, "MSFT": 20.0}),
+        delta<dict<str, f64>>(updated: {"AAPL": 10.5}),
+        delta<dict<str, f64>>(removed: {"MSFT",}),
+        delta<dict<str, f64>>(updated: {"MSFT": 21.0}),
     ],
 )
 ```
@@ -550,7 +550,7 @@ const fn row_quantity(snapshot: PositionSnapshot, instrument: str) -> i64 {
 }
 
 test a_snapshot_projects_to_reporting_rows {
-    let snapshot = PositionSnapshot(quantities: ["AAPL": 60, "MSFT": 50])
+    let snapshot = PositionSnapshot(quantities: {"AAPL": 60, "MSFT": 50})
     assert row_quantity(snapshot, "AAPL") == 60
     assert row_quantity(snapshot, "MSFT") == 50
     assert row_quantity(snapshot, "GOOG") == 0
@@ -583,11 +583,11 @@ fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
 
 test a_returning_price_starts_a_new_session {
     assert eval quote_sessions(prices: [
-        ["AAPL": 10.0], ["AAPL": 11.0],
-        delta<dict<str, f64>>(removed: ["AAPL"]), ["AAPL": 12.0],
+        {"AAPL": 10.0}, {"AAPL": 11.0},
+        delta<dict<str, f64>>(removed: {"AAPL",}), {"AAPL": 12.0},
     ]) == [
-        ["AAPL": 1], ["AAPL": 1],
-        delta<dict<str, i64>>(removed: ["AAPL"]), ["AAPL": 2],
+        {"AAPL": 1}, {"AAPL": 1},
+        delta<dict<str, i64>>(removed: {"AAPL",}), {"AAPL": 2},
     ]
 }
 ```
@@ -611,9 +611,9 @@ fn feed_sessions(use_backup: bool, primary: dict<str, f64>, backup: dict<str, f6
 test a_feed_switch_keeps_an_uninterrupted_session {
     assert eval feed_sessions(
         use_backup: [false, true, true, false],
-        primary: [["AAPL": 10.0]],
-        backup: [["MSFT": 25.0, "AAPL": 10.0]],
-    ) == [["AAPL": 1], ["AAPL": 1, "MSFT": 2], _, ["AAPL": 1]]
+        primary: [{"AAPL": 10.0}],
+        backup: [{"MSFT": 25.0, "AAPL": 10.0}],
+    ) == [{"AAPL": 1}, {"AAPL": 1, "MSFT": 2}, _, {"AAPL": 1}]
 }
 ```
 

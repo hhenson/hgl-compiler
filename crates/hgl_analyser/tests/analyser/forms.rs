@@ -786,7 +786,7 @@ fn a_result_contract_compares_known_parts_of_a_generic_result() {
         "operator generic<const N: i64>(x: list<i64, N>) -> list<i64, N>\n",
         "impl const fn generic<const M: i64>(x: list<i64, M>) -> list<str, M> => []\n",
         "operator dictionary<T, U>(x: T) -> dict<T, U>\n",
-        "impl const fn dictionary(x: i64) -> dict<str, bool> => [\"a\": true]\n",
+        "impl const fn dictionary(x: i64) -> dict<str, bool> => {\"a\": true}\n",
         "operator fixed<const N: i64>(x: list<i64, N>) -> list<i64, N>\n",
         "impl const fn fixed(x: list<i64, 2>) -> list<i64> => []\n",
     ));

@@ -16,9 +16,9 @@ const fn named<T>(v: dict<str, list<T, 2>>) -> i64 => 1
 operator tags<T>(v: result<list<T, 2>, error>) -> i64
 impl const fn tags<T>(v: result<list<T, 2>, error>) -> i64 => 1
 const fn by_name<T>(v: result<list<T, 2>, error>) -> i64 => 1
-const fn inferred(ys: list<i64, 2>) -> i64 => by_any(["a": ys])
+const fn inferred(ys: list<i64, 2>) -> i64 => by_any({"a": ys})
 const fn placed(ys: list<i64, 2>) -> i64 => tags<i64>(ok(ys))
-const fn control(ys: list<i64, 2>) -> i64 => by_any<i64>(["a": ys]) + named(["a": ys]) + by_name<i64>(ok(ys))
+const fn control(ys: list<i64, 2>) -> i64 => by_any<i64>({"a": ys}) + named({"a": ys}) + by_name<i64>(ok(ys))
 "#,
     )]);
 }

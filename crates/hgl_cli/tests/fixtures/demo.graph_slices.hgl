@@ -132,7 +132,7 @@ fn by_brackets(xs: list<i64>, by: i64) -> list<i64> => xs[::by]
 fn by_name(xs: list<i64>, by: i64) -> list<i64> => slice(xs, step: by)
 
 test children {
-    assert eval outer(xs: [[1, 2, 3, 4], delta<list<i64, 4>>(updated: [3: 9])]) == [[2, 3], _]
+    assert eval outer(xs: [[1, 2, 3, 4], delta<list<i64, 4>>(updated: {3: 9})]) == [[2, 3], _]
     assert eval tail(row: [null, (1, "a", 2.0)]) == [_, ("a", 2.0)]
     assert eval cell(row: [null, (1, "a")]) == [_, "a"]
     assert eval packed_cell(row: [null, (1, "a")]) == [_, ("a",)]
@@ -156,8 +156,8 @@ test ends_of_the_build {
     assert eval both_built(xs: [[1, 2, 3]], n: 1) == [[1, 2]]
     # It ticks with the children taken alone.
     assert eval both_built(
-        xs: [[1, 2, 3], delta<list<i64, 3>>(updated: [2: 9]), delta<list<i64, 3>>(updated: [0: 7])], n: 1,
-    ) == [[1, 2], _, delta<list<i64>>(updated: [0: 7])]
+        xs: [[1, 2, 3], delta<list<i64, 3>>(updated: {2: 9}), delta<list<i64, 3>>(updated: {0: 7})], n: 1,
+    ) == [[1, 2], _, delta<list<i64>>(updated: {0: 7})]
 }
 
 test evaluated_once {
@@ -198,7 +198,7 @@ test lifted {
     assert eval of_fixed(xs: [[1, 2, 3], _], n: [_, 2]) == [_, [1, 2]]
     # The list is all valid before the call is made (FN-12).
     assert eval of_fixed(
-        xs: [delta<list<i64, 3>>(updated: [0: 1, 1: 2]), delta<list<i64, 3>>(updated: [2: 3])], n: [2],
+        xs: [delta<list<i64, 3>>(updated: {0: 1, 1: 2}), delta<list<i64, 3>>(updated: {2: 3})], n: [2],
     ) == [_, [1, 2]]
     assert eval of_atomic(xs: [[1, 2, 3], _], n: [_, 1]) == [_, [1]]
     assert eval of_octets(data: [convert<bytes>("abc")], n: [1]) == [convert<bytes>("bc")]

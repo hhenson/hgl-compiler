@@ -1,2 +1,13 @@
 # For a correction to existing release notes, add a new line with the version,
 # a space, and a reason for the correction.
+2026.12.1 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.2 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.3 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.4 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.9 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.10 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.11 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.12 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.14 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.15 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).
+2026.12.18 Write sets and dictionaries in braces (hgl_spec#275, EXPR-9).

@@ -22,7 +22,7 @@ test argument_type_fails_equality {
 }
 
 test argument_type_fails_membership {
-    let prices: dict<i64, f64> = [1: 2.0]
+    let prices: dict<i64, f64> = {1: 2.0}
     # expect-error(constraint, "requires.unmet")
     assert membership<str>(scaled, prices, factor: 3.0) == 25
 }

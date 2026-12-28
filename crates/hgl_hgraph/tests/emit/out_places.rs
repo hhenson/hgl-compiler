@@ -188,15 +188,15 @@ fn a_delta_that_the_target_does_not_write_is_reported_at_a_part_of_out() {
     let source = "module m\n\
         struct Pair { a: i64 = 1\n    b: i64 = 2 }\n\
         struct Own { note: Pair?\n    plain: Pair }\n\
-        fn lost(x: i64) -> Pair? { when { return delta<Pair>(removed: [\"a\"]) } }\n\
+        fn lost(x: i64) -> Pair? { when { return delta<Pair>(removed: {\"a\",}) } }\n\
         fn field(x: i64) -> Own { inject out\n    when { out.note = Pair() } }\n\
-        fn inside(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: [\"b\"])) } }\n\
+        fn inside(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: {\"b\",})) } }\n\
         fn index(x: i64) -> list<Own, 1> { inject out\n    when { out[0] = Own(note: null, plain: Pair()) } }\n\
-        fn again(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: [\"b\"])) } }\n\
+        fn again(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: {\"b\",})) } }\n\
         fn key(x: i64) -> dict<str, Own> { inject out\n    when { out[\"k\"] = Own(note: null, plain: Pair()) } }\n\
         fn some(x: i64) -> tuple<i64, i64>? { when { return delta<tuple<i64, i64>>(updated: (1, null)) } }\n\
         fn position(x: i64) -> tuple<tuple<i64, i64>?, i64> { inject out\n    when { out[0] = (1, 2) } }\n\
-        fn kept(x: i64) -> Pair { when { return delta<Pair>(removed: [\"a\"]) } }\n\
+        fn kept(x: i64) -> Pair { when { return delta<Pair>(removed: {\"a\",}) } }\n\
         fn own(x: i64) -> Own { inject out\n    when { out.plain = Pair() } }\n";
     let (sources, mut program, mut diagnostics) = analysed(&[("m.hgl", source)]);
     let module = program.modules.iter_mut().find(|module| module.path == "m");

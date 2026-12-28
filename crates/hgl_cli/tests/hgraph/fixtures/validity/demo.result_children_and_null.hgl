@@ -16,7 +16,7 @@ fn input(x: result<i64, error>) -> bool { when { return x == null } }
 fn input_after(a: i64) -> bool => input(held(a))
 test t_at { assert eval at(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
 test t_at_not { assert eval at_not(xs: [[err(error(message: "no"))]], i: [0, 1]) == [true, false] }
-test t_entry { assert eval entry(d: [["a": err(error(message: "no"))]], k: ["a", "b"]) == [false, true] }
+test t_entry { assert eval entry(d: [{"a": err(error(message: "no"))}], k: ["a", "b"]) == [false, true] }
 test t_bound { assert eval bound(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
 test t_input { assert eval input_after(a: [1]) == [true] }
 fn constant(xs: list<result<i64, error>>) -> bool { when all_valid(xs) { return xs[0] == null } }

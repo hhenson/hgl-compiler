@@ -81,7 +81,7 @@ fn last_prices(name: str, price: f64) -> dict<str, f64> {
 
 test one_entry {
     assert eval last_prices(name: ["a", "b"], price: [1.0, 2.0]) ==
-        [["a": 1.0], delta<dict<str, f64>>(updated: ["b": 2.0])]
+        [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
 }
 
 /** The price while it is one: a negative price clears the result. */
@@ -112,7 +112,7 @@ fn one_side(price: f64) -> Quote {
 }
 
 test clears_a_field {
-    assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: ["ask"])]
+    assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: {"ask",})]
 }
 
 fn cleared_first(price: f64) -> f64 {

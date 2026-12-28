@@ -1565,7 +1565,7 @@ adaptor skipped{fast: bool} serves heard {
     heard = quiet<i64>(1)
     if [fast || true][0] { } else { wire(wire(1)) }
     if Flag(on: fast && false).on { wire(wire(1)) }
-    let settings: dict<str, bool> = ["set": fast || true]
+    let settings: dict<str, bool> = {"set": fast || true}
     if settings["set"] { } else { wire(wire(1)) }
     let flags = [fast || true]
     if flags[0] { } else { wire(wire(1)) }
@@ -1591,9 +1591,9 @@ fn ordinary_projections_keep_known_entries_with_unknown_siblings() {
         (
             "let settings: dict<str, bool>",
             r#"settings["set"]"#,
-            r#"["set": "#,
+            r#"{"set": "#,
             r#", "other": "#,
-            "]",
+            "}",
         ),
     ] {
         let collection =
@@ -1640,17 +1640,17 @@ fn ordinary_dictionary_projection_respects_entry_order() {
     channels(
         r#"adaptor last_known{fast: bool, key: str} serves heard {
     heard = quiet<i64>(1)
-    let settings: dict<str, bool> = [key: fast, "set": fast || true]
+    let settings: dict<str, bool> = {key: fast, "set": fast || true}
     if settings["set"] { } else { wire(wire(1)) }
 }
 adaptor later_possible{fast: bool, key: str} serves heard {
     heard = quiet<i64>(1)
-    let settings: dict<str, bool> = ["set": fast || true, key: fast]
+    let settings: dict<str, bool> = {"set": fast || true, key: fast}
     if settings["set"] { } else { wire(wire(1)) } #! local:type/channel.call SVC-13
 }
 adaptor duplicate{fast: bool} serves heard {
     heard = quiet<i64>(1)
-    let settings: dict<str, bool> = ["set": fast, "set": true] #! type/dict.duplicate_key EXPR-9
+    let settings: dict<str, bool> = {"set": fast, "set": true} #! type/dict.duplicate_key EXPR-9
 }
 "#,
     );

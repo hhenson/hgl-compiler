@@ -827,9 +827,9 @@ fn a_trace_cell_is_written_whole_or_as_a_delta() {
         "        Quote(bid: 1.0, ask: 2.0),\n",
         "        delta<Quote>(ask: 3.0),\n",
         "    ]) == [Quote(bid: 1.0, ask: 2.0), Quote(bid: 1.0, ask: 3.0)]\n",
-        "    assert eval book(prices: [[\"a\": 1], delta<dict<str, i64>>(removed: [\"a\"])]) ==\n",
-        "        [[\"a\": 1], [\"a\": 1, \"b\": 2]]\n",
-        "    assert eval members(values: [[1, 2], delta<set<i64>>(added: [3])]) == [[1, 2], [1, 2, 3]]\n",
+        "    assert eval book(prices: [{\"a\": 1}, delta<dict<str, i64>>(removed: {\"a\",})]) ==\n",
+        "        [{\"a\": 1}, {\"a\": 1, \"b\": 2}]\n",
+        "    assert eval members(values: [{1, 2}, delta<set<i64>>(added: {3,})]) == [{1, 2}, {1, 2, 3}]\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE);
@@ -845,11 +845,11 @@ fn a_trace_cell_is_written_whole_or_as_a_delta() {
 #[test]
 fn a_constant_position_of_a_list_delta_is_within_its_bounds() {
     let checked = module(concat!(
-        "const fn past() -> delta<list<i64, 2>> => delta<list<i64, 2>>(updated: [2: 1])\n",
-        "const fn below() -> delta<list<i64>> => delta<list<i64>>(updated: [-1: 1])\n",
-        "const fn gone() -> delta<list<i64, 2>> => delta<list<i64, 2>>(removed: [5])\n",
-        "const fn within() -> delta<list<i64, 2>> => delta<list<i64, 2>>(updated: [1: 1])\n",
-        "const fn longer() -> delta<list<i64>> => delta<list<i64>>(updated: [7: 1])\n",
+        "const fn past() -> delta<list<i64, 2>> => delta<list<i64, 2>>(updated: {2: 1})\n",
+        "const fn below() -> delta<list<i64>> => delta<list<i64>>(updated: {-1: 1})\n",
+        "const fn gone() -> delta<list<i64, 2>> => delta<list<i64, 2>>(removed: {5,})\n",
+        "const fn within() -> delta<list<i64, 2>> => delta<list<i64, 2>>(updated: {1: 1})\n",
+        "const fn longer() -> delta<list<i64>> => delta<list<i64>>(updated: {7: 1})\n",
         "const fn shorter() -> delta<list<i64>> => delta<list<i64>>(size_modified: -3)\n",
     ));
     assert_eq!(
@@ -871,16 +871,16 @@ fn a_constant_position_of_a_list_delta_is_within_its_bounds() {
 fn an_overlap_is_found_by_the_constants_value() {
     let checked = module(concat!(
         "enum Side { buy, sell }\n",
-        "const fn negative() -> delta<set<i64>> => delta<set<i64>>(added: [-1], removed: [-1])\n",
-        "const fn member() -> delta<set<Side>> => delta<set<Side>>(added: [.buy], removed: [.buy])\n",
-        "const fn equivalent() -> delta<dict<tenor, i64>> => delta<dict<tenor, i64>>(updated: [1Y: 1], removed: [12M])\n",
-        "const fn apart() -> delta<set<Side>> => delta<set<Side>>(added: [.buy], removed: [.sell])\n",
+        "const fn negative() -> delta<set<i64>> => delta<set<i64>>(added: {-1,}, removed: {-1,})\n",
+        "const fn member() -> delta<set<Side>> => delta<set<Side>>(added: {.buy,}, removed: {.buy,})\n",
+        "const fn equivalent() -> delta<dict<tenor, i64>> => delta<dict<tenor, i64>>(updated: {1Y: 1}, removed: {12M,})\n",
+        "const fn apart() -> delta<set<Side>> => delta<set<Side>>(added: {.buy,}, removed: {.sell,})\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:82 type/delta.overlap TYPE-16",
-            "m.hgl:4:84 type/delta.overlap TYPE-16",
+            "m.hgl:3:83 type/delta.overlap TYPE-16",
+            "m.hgl:4:85 type/delta.overlap TYPE-16",
             "m.hgl:5:105 type/delta.overlap TYPE-16",
         ]
     );

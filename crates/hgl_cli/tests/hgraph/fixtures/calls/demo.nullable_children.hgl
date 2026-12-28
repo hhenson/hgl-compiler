@@ -13,14 +13,14 @@ fn outer(first: dict<str, i64>, second: dict<str, i64>) -> dict<str, i64> =>
     map{join: .outer}(sum, first, second)
 
 test an_entry_missing {
-    assert eval outer(first: [["x": 1, "y": 2]], second: [["y": 10]]) == [["x": 1, "y": 12]]
+    assert eval outer(first: [{"x": 1, "y": 2}], second: [{"y": 10}]) == [{"x": 1, "y": 12}]
 }
 
 fn beside(members: dict<str, i64>, offset: i64) -> dict<str, i64> => map(sum, members, offset)
 
 test a_whole_argument {
-    assert eval beside(members: [["a": 1], ["a": 1, "b": 2]], offset: [_, 10]) ==
-        [["a": 1], ["a": 11, "b": 12]]
+    assert eval beside(members: [{"a": 1}, {"a": 1, "b": 2}], offset: [_, 10]) ==
+        [{"a": 1}, {"a": 11, "b": 12}]
 }
 
 # MAP-6: by position over a growing list.
@@ -46,19 +46,19 @@ fn relayed(members: dict<str, i64>) -> dict<str, i64?> => map(relay, members)
 fn noted(members: dict<str, i64>, offset: i64) -> dict<str, i64> => map(seen, members, offset)
 
 test a_node_and_a_graph {
-    assert eval nodes(first: [["x": 1, "y": 2]], second: [["y": 10]]) == [["x": -1, "y": 12]]
-    assert eval relayed(members: [["a": 1], ["a": 1, "b": 2]]) == [["a": 1], ["a": 1, "b": 2]]
-    assert eval noted(members: [["a": 1]], offset: [_, 5]) == [["a": -1], ["a": 6]]
+    assert eval nodes(first: [{"x": 1, "y": 2}], second: [{"y": 10}]) == [{"x": -1, "y": 12}]
+    assert eval relayed(members: [{"a": 1}, {"a": 1, "b": 2}]) == [{"a": 1}, {"a": 1, "b": 2}]
+    assert eval noted(members: [{"a": 1}], offset: [_, 5]) == [{"a": -1}, {"a": 6}]
 }
 
 # A dictionary given whole to a parameter of `dict<str, i64>?` is not split.
 const fn found(key: str, table: dict<str, i64>?, member: i64?) -> i64 {
-    if table != null { return or_zero(member) + (if table == ["a": 7] { 100 } else { 0 }) }
+    if table != null { return or_zero(member) + (if table == ({"a": 7}) { 100 } else { 0 }) }
     return or_zero(member)
 }
 fn looked(table: dict<str, i64>, members: dict<str, i64>) -> dict<str, i64> =>
     map(found, table: table, member: members)
 
 test a_dictionary_given_whole {
-    assert eval looked(table: [["a": 7]], members: [["a": 1, "b": 2]]) == [["a": 101, "b": 102]]
+    assert eval looked(table: [{"a": 7}], members: [{"a": 1, "b": 2}]) == [{"a": 101, "b": 102}]
 }

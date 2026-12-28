@@ -393,8 +393,8 @@ fn case_one_beside_case_hexadecimal_one_is_a_duplicate() {
 fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
     expect(
         concat!(
-            "const fn s() -> delta<set<f64>> => delta<set<f64>>(added: [0.0], removed: [-0.0])\n",
-            "const fn d() -> delta<dict<f64, i64>> => delta<dict<f64, i64>>(updated: [-0.0: 1], removed: [0.0])\n",
+            "const fn s() -> delta<set<f64>> => delta<set<f64>>(added: {0.0,}, removed: {-0.0,})\n",
+            "const fn d() -> delta<dict<f64, i64>> => delta<dict<f64, i64>>(updated: {-0.0: 1}, removed: {0.0,})\n",
         ),
         &[
             "2 key.unstable",
@@ -406,7 +406,7 @@ fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
         ],
     );
     expect(
-        "const fn n() -> delta<set<f64>> => delta<set<f64>>(added: [0.0 / 0.0], removed: [0.0 / 0.0])\n",
+        "const fn n() -> delta<set<f64>> => delta<set<f64>>(added: {0.0 / 0.0,}, removed: {0.0 / 0.0,})\n",
         &["2 key.unstable", "2 key.unstable"],
     );
 }

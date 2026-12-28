@@ -143,13 +143,13 @@ the desk:
 
 ```hgl
 test a_payment_is_priced_and_reserved {
-    bind treasury{cash: 1_000, rates: ["EUR": 1.5]}
+    bind treasury{cash: 1_000, rates: {"EUR": 1.5}}
     bind books
     # TST-5, SVC-3: check the default treasury's fee directly.
     assert eval fee() == [25]
     # The rate comes one step after the client asks for it, and the reply two
     # steps after the request.
-    assert eval desk(payments: [["EUR": 200]]) == [_, _, _, ["EUR": "reserved 325, 675 left"]]
+    assert eval desk(payments: [{"EUR": 200}]) == [_, _, _, {"EUR": "reserved 325, 675 left"}]
 }
 ```
 
@@ -167,7 +167,7 @@ as an error with the code `request.timeout` ([SVC-7][services],
 test a_treasury_that_does_not_answer {
     bind stalled
     bind books
-    assert eval desk(payments: [0s: ["EUR": 200]]) == [1.000002s: ["EUR": "not paid: request.timeout"]]
+    assert eval desk(payments: [0s: {"EUR": 200}]) == [1.000002s: {"EUR": "not paid: request.timeout"}]
 }
 ```
 
@@ -175,7 +175,7 @@ An application binds its adaptors in the same way, before its run statement
 ([SVC-11][services], [UNIT-14][units]):
 
 ```hgl
-bind payments::treasury{cash: 1_000, rates: ["EUR": 1.5, "CHF": 2.0, "USD": 1.25]}
+bind payments::treasury{cash: 1_000, rates: {"EUR": 1.5, "CHF": 2.0, "USD": 1.25}}
 bind payments::books
 
 eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])

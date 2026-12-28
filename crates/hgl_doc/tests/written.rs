@@ -440,7 +440,7 @@ fn header_name_classes() {
          fn id<T>{n: i64}(x: T) -> T => x\n\
          const sample: dict<i64, i64> = {\n\
              let key = 1\n\
-             [key: 2]\n\
+             {key: 2}\n\
          }\n\
          struct Record { key: i64 }\n\
          const record: Record = {\n\

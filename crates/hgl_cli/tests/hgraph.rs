@@ -162,7 +162,7 @@ const FLAGS: &str = concat!(
     "}\n",
     "\n",
     "test evaluates {\n",
-    "    assert eval pass(value: [[[true]]]) == [[[true]]]\n",
+    "    assert eval pass(value: [{{true,},}]) == [{{true,},}]\n",
     "}\n",
 );
 
@@ -1315,10 +1315,10 @@ fn a_source_yields_whole_values_and_deltas_on_the_sdk() {
 
 fn mixed(const step: duration) -> list<i64> {
     yield step: [1, 2]
-    yield step: delta<list<i64>>(updated: [2: 3])
+    yield step: delta<list<i64>>(updated: {2: 3})
     yield step: delta<list<i64>>()
     yield step: [8]
-    yield step: delta<list<i64>>(updated: [1: 9])
+    yield step: delta<list<i64>>(updated: {1: 9})
 }
 
 fn read(items: list<i64>) -> i64 {
@@ -1924,7 +1924,7 @@ fn a_loop_form_in_an_entry_argument_reads_a_snapshot_on_the_sdk() {
                     "use demo.apps::{{ticks, overwrite}}\n",
                     "inject run_config{{length: 10s}}\n",
                     "eval ticks(values: {{\n",
-                    "    var book: dict<i64, i64> = [0: 10]\n",
+                    "    var book: dict<i64, i64> = {{0: 10}}\n",
                     "    let seen = [for k, v in book: {{\n",
                     "        {change}\n",
                     "        v\n",
@@ -2154,15 +2154,15 @@ fn add_bonus(member: i64, catalog: dict<str, i64>) -> i64 {
 fn add_two(member: i64, bonus: i64) -> i64 => member + bonus
 
 export fn inline_catalog(items: dict<str, i64>) -> dict<str, i64> =>
-    map(add_bonus, items, ["bonus": 5])
+    map(add_bonus, items, {"bonus": 5})
 
 export fn typed_catalog(items: dict<str, i64>) -> dict<str, i64> {
-    let catalog: dict<str, i64> = ["bonus": 5]
+    let catalog: dict<str, i64> = {"bonus": 5}
     return map(add_bonus, items, catalog)
 }
 
 export fn split_literal(bonus: i64) -> dict<str, i64> =>
-    map(add_two, ["a": 1, "b": 2], bonus)
+    map(add_two, {"a": 1, "b": 2}, bonus)
 "#,
     );
     let out = root.join("out");
@@ -2550,9 +2550,9 @@ fn keyed_output_observers_of_scalar_dictionaries_write_directly() {
 export fn observes_all_valid(step: i64) -> dict<i64, i64> {
     inject out
     when {
-        if step == 1 { return [5: 1] }
-        out = delta<dict<i64, i64>>(updated: [8: step])
-        if all_valid(out) { out = delta<dict<i64, i64>>(removed: [8]) }
+        if step == 1 { return {5: 1} }
+        out = delta<dict<i64, i64>>(updated: {8: step})
+        if all_valid(out) { out = delta<dict<i64, i64>>(removed: {8,}) }
     }
 }
 "#,
@@ -2590,10 +2590,10 @@ fn keyed_invalidation_keeps_staging_for_multiple_writes() {
 export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
-        if step == 1 { return [1: [10]] }
+        if step == 1 { return {1: {10,}} }
         if step == 2 {
-            out = delta<dict<i64, set<i64>>>(removed: [1])
-            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12])])
+            out = delta<dict<i64, set<i64>>>(removed: {1,})
+            out = delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {12,})})
         }
         if step == 99 { invalidate(out) }
     }
@@ -2602,26 +2602,26 @@ export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
 export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
     inject out
     when {
-        if step == 0 { return ["a": [1, 2], "z": [8]] }
+        if step == 0 { return {"a": {1, 2}, "z": {8,}} }
         if step == 1 { invalidate(out) }
-        return ["a": [1, 2], "z": [9]]
+        return {"a": {1, 2}, "z": {9,}}
     }
 }
 
 export fn staged_invalidate_inside_return_literal(step: i64) -> dict<str, set<i64>> {
     inject out
     when {
-        return ["a": [1, 2], "z": [if step > 0 {
+        return {"a": {1, 2}, "z": {if step > 0 {
             invalidate(out)
             9
-        } else { 8 }]]
+        } else { 8 },}}
     }
 }
 
 export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
-        if step == 1 { return [1: [10]] }
+        if step == 1 { return {1: {10,}} }
         if step == 99 { invalidate(out) }
     }
 }
@@ -2629,7 +2629,7 @@ export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
 export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
-        if step == 1 { out = [1: [10]] }
+        if step == 1 { out = {1: {10,}} }
         else { invalidate(out) }
     }
 }
@@ -2673,21 +2673,21 @@ fn keyed_cancelling_shapes_stage_their_writes() {
 export fn two_handlers(step: i64) -> dict<i64, i64> {
     inject out
     when {
-        if step == 1 { return [5: 1] }
-        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+        if step == 1 { return {5: 1} }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: {8: 1}) }
     }
     when {
-        if step == 2 { out = delta<dict<i64, i64>>(removed: [8]) }
+        if step == 2 { out = delta<dict<i64, i64>>(removed: {8,}) }
     }
 }
 
 export fn looped(step: i64) -> set<i64> {
     inject out
     when {
-        if step == 1 { return [5] }
+        if step == 1 { return {5,} }
         for member in [8] {
-            out = delta<set<i64>>(added: [member])
-            out = delta<set<i64>>(removed: [member])
+            out = delta<set<i64>>(added: {member,})
+            out = delta<set<i64>>(removed: {member,})
         }
     }
 }
@@ -2695,11 +2695,11 @@ export fn looped(step: i64) -> set<i64> {
 export fn sequenced(step: i64) -> set<i64> {
     inject out
     when {
-        if step == 1 { return [5] }
+        if step == 1 { return {5,} }
         if step == 2 {
-            out = delta<set<i64>>(removed: [8])
-            out = delta<set<i64>>(added: [8])
-            out = delta<set<i64>>(removed: [8])
+            out = delta<set<i64>>(removed: {8,})
+            out = delta<set<i64>>(added: {8,})
+            out = delta<set<i64>>(removed: {8,})
         }
     }
 }
@@ -2735,8 +2735,8 @@ fn single_keyed_write_needs_no_staging() {
 export fn selected(step: i64) -> set<i64> {
     inject out
     when {
-        if step == 1 { out = delta<set<i64>>(added: [5]) }
-        else { out = delta<set<i64>>(removed: [5]) }
+        if step == 1 { out = delta<set<i64>>(added: {5,}) }
+        else { out = delta<set<i64>>(removed: {5,}) }
     }
 }
 "#,

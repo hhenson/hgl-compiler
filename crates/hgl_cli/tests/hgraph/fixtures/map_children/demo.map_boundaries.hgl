@@ -8,7 +8,7 @@ test positional_identity {
     assert eval echoed(items: [[], [1, 2], [3], [4, 5], _]) == [
         [],
         [1, 2],
-        delta<list<i64>>(updated: [0: 3], removed: [1], size_modified: 1),
+        delta<list<i64>>(updated: {0: 3}, removed: {1,}, size_modified: 1),
         [4, 5],
         _,
     ]
@@ -18,12 +18,12 @@ test positional_identity {
 test positional_removal_without_resize {
     assert eval echoed(items: [
         [4, 9],
-        delta<list<i64>>(removed: [1]),
-        delta<list<i64>>(updated: [1: 12]),
+        delta<list<i64>>(removed: {1,}),
+        delta<list<i64>>(updated: {1: 12}),
     ]) == [
         [4, 9],
-        delta<list<i64>>(removed: [1]),
-        delta<list<i64>>(updated: [1: 12]),
+        delta<list<i64>>(removed: {1,}),
+        delta<list<i64>>(updated: {1: 12}),
     ]
 }
 
@@ -32,24 +32,24 @@ fn by_entry(items: dict<i64, i64>) -> dict<i64, i64> => map(echo, items)
 
 # MAP-7, MAP-8, MAP-10, SET-1: the key outlives the split entry. The entry has
 # no value meanwhile, and `keys` is silent (hgl_core#678).
-fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: [1, 2]}(echo, items)
+fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: {1, 2}}(echo, items)
 fn published(items: dict<i64, i64>) -> set<i64> => keys(selected(items))
 
 test explicit_keys_keep_the_child_alive {
     assert eval selected(items: [
-        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
+        {1: 5, 2: 6}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {2: 8}),
     ]) == [
-        [1: 5, 2: 6],
-        delta<dict<i64, i64>>(removed: [2]),
-        delta<dict<i64, i64>>(updated: [2: 8]),
+        {1: 5, 2: 6},
+        delta<dict<i64, i64>>(removed: {2,}),
+        delta<dict<i64, i64>>(updated: {2: 8}),
     ]
 }
 
 test explicit_keys_keep_the_result_key {
     assert eval published(items: [
-        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
+        {1: 5, 2: 6}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {2: 8}),
     ]) == [
-        [1, 2], _, _,
+        {1, 2}, _, _,
     ]
 }
 
@@ -60,9 +60,9 @@ fn outer_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
 
 test an_outer_child_keeps_its_key {
     assert eval outer_keys(a: [
-        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
-    ], b: [[2: 9]]) == [
-        [1, 2], _, _,
+        {1: 5, 2: 6}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {2: 8}),
+    ], b: [{2: 9}]) == [
+        {1, 2}, _, _,
     ]
 }
 
@@ -74,9 +74,9 @@ fn left_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(label, y: b, x: a)
 
 test joins_follow_callback_order {
-    assert eval common(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[2: 2]]
-    assert eval either(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[1: 1, 2: 2, 3: 3]]
-    assert eval left_keys(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[1: 1, 2: 2]]
+    assert eval common(a: [{1: 5, 2: 6}], b: [{2: 7, 3: 8}]) == [{2: 2}]
+    assert eval either(a: [{1: 5, 2: 6}], b: [{2: 7, 3: 8}]) == [{1: 1, 2: 2, 3: 3}]
+    assert eval left_keys(a: [{1: 5, 2: 6}], b: [{2: 7, 3: 8}]) == [{1: 1, 2: 2}]
 }
 
 # ERR-7, SET-1: the nested graph returns the dictionary's key-set projection.
@@ -87,8 +87,8 @@ fn observed(items: dict<i64, i64>) -> set<i64> {
 }
 
 test captured_keys_ignore_value_updates {
-    assert eval observed(items: [[1: 5], [1: 6], [1: 6, 2: 8]]) == [
-        [1], _, delta<set<i64>>(added: [2]),
+    assert eval observed(items: [{1: 5}, {1: 6}, {1: 6, 2: 8}]) == [
+        {1,}, _, delta<set<i64>>(added: {2,}),
     ]
 }
 # eval-run: compiler, 7 tests: Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798

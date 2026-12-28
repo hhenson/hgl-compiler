@@ -190,12 +190,12 @@ const fn f(flag: bool) -> i64 => S(b: 1).b + (if flag { return 10 } else { 2 })"
         (
             "a set of `any` (TYPE-1)",
             "const fn f(x: any, flag: bool) -> tuple<set<any>, i64> =>
-    ([x], if flag { return ([], 10) } else { 2 })",
+    ({x,}, if flag { return ({,}, 10) } else { 2 })",
         ),
         (
             "a dictionary keyed by `any` (TYPE-1)",
             "const fn f(x: any, flag: bool) -> tuple<dict<any, i64>, i64> =>
-    ([x: 1], if flag { return ([], 10) } else { 2 })",
+    ({x: 1}, if flag { return ({:}, 10) } else { 2 })",
         ),
         (
             "an `==` the program declares (OPS-2)",

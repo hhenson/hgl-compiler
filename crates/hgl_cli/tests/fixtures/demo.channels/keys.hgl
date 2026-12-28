@@ -29,7 +29,7 @@ fn asked(requests: dict<tuple<requestor_id, request_id>, atomic<i64>>) -> atomic
 fn answered(one: atomic<Answer>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
     when modified(one) {
         return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(
-            updated: [(one.client, one.request): one.value],
+            updated: {(one.client, one.request): one.value},
         )
     }
 }

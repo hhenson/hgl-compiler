@@ -846,10 +846,10 @@ struct Commands {{ asked: list<Asked> }}
 struct Event {{ asked: atomic<Asked> }}
 fn listed(all: atomic<list<Asked>>) -> atomic<Commands> {{ when {{ return Commands(asked: all) }} }}
 fn event(one: atomic<Asked>) -> dict<i64, Event> {{
-    when {{ return delta<dict<i64, Event>>(updated: [1: delta<Event>(asked: one)]) }}
+    when {{ return delta<dict<i64, Event>>(updated: {{1: delta<Event>(asked: one)}}) }}
 }}
 fn parts(one: atomic<Asked>) -> Asked {{ when {{ return one }} }}
-fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return [1: one] }} }}
+fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return {{1: one}} }} }}
 "
         )
     };

@@ -1363,8 +1363,8 @@ fn graph_instances_settle_iteration_bindings() {
         "impl const fn items<T>(input: T) -> list<i64, 1> => [1]\n",
         "impl fn items(input: i64) -> list<i64, 1> { when { return [input] } }\n",
         "operator entries<T>(input: T) -> dict<str, i64>\n",
-        "impl const fn entries<T>(input: T) -> dict<str, i64> => [\"key\": 1]\n",
-        "impl fn entries(input: i64) -> dict<str, i64> { when { return [\"key\": input] } }\n",
+        "impl const fn entries<T>(input: T) -> dict<str, i64> => {\"key\": 1}\n",
+        "impl fn entries(input: i64) -> dict<str, i64> { when { return {\"key\": input} } }\n",
         "const fn needs_const(const input: i64) -> i64 => input\n",
         "const fn needs_key(const input: str) -> str => input\n",
         "fn through_list<T>(const input: T) -> i64 {\n",
@@ -2045,20 +2045,20 @@ fn graph_instances_fit_dictionary_and_set_entries() {
         "impl fn predicate(input: f64) -> bool { when { return input > 0.0 } }\n",
         "fn wrong_value<T>(const input: T) -> dict<str, str> {\n",
         "    let chosen = if predicate(input) { 1 }\n",
-        "    return [\"key\": chosen]\n",
+        "    return {\"key\": chosen}\n",
         "}\n",
         "fn wrong_key<T>(const input: T) -> dict<str, i64> {\n",
         "    let chosen = if predicate(input) { 1 }\n",
-        "    return [chosen: 1]\n",
+        "    return {chosen: 1}\n",
         "}\n",
         "fn wrong_set<T>(const input: T) -> set<str> {\n",
         "    let chosen = if predicate(input) { 1 }\n",
-        "    return [chosen]\n",
+        "    return {chosen,}\n",
         "}\n",
         "fn right<T>(const input: T) -> dict<str, i64> {\n",
         "    let key = if predicate(input) { \"key\" }\n",
         "    let value = if predicate(input) { 1 }\n",
-        "    return [key: value]\n",
+        "    return {key: value}\n",
         "}\n",
         "fn bad_value() -> dict<str, str> => wrong_value(1)\n",
         "fn bad_key() -> dict<str, i64> => wrong_key(1)\n",
@@ -2118,7 +2118,7 @@ fn graph_instances_propagate_indexed_types_and_reads() {
         "}\n",
         "fn nullable_index<T>(const input: T) -> i64 {\n",
         "    let key = if predicate(input) { \"key\" }\n",
-        "    let values: dict<str, i64> = [\"key\": 1]\n",
+        "    let values: dict<str, i64> = {\"key\": 1}\n",
         "    return values[key]\n",
         "}\n",
         "fn wrong<T>(const input: T) -> str {\n",
@@ -2236,7 +2236,7 @@ fn graph_instances_reject_indexed_sets() {
         "operator predicate<T>(input: T) -> bool\n",
         "impl const fn predicate<T>(input: T) -> bool => true\n",
         "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-        "const fn items() -> set<i64> => [1]\n",
+        "const fn items() -> set<i64> => {1,}\n",
         "const fn result_items() -> result<set<i64>, error> => ok(items())\n",
         "fn bad<T>(const input: T) -> i64 {\n",
         "    let values = if predicate(input) { items() }\n",
@@ -2594,7 +2594,7 @@ struct BarePair<U> {
 }
 fn through<T>(const input: T) -> Side {
     let chosen = if predicate(input) { Side.buy }
-    let values = Pair(first: chosen, second: (.sell), seen: [], tags: [], entries: [], optional: null)
+    let values = Pair(first: chosen, second: (.sell), seen: [], tags: {,}, entries: {:}, optional: null)
     return values.second
 }
 fn unknown_member<T>(const input: T) -> i64 {
@@ -2734,7 +2734,7 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn dict_loop<T>(const input: T) -> i64 {\n",
-        "    let entries: dict<str, i64> = [\"key\": 1]\n",
+        "    let entries: dict<str, i64> = {\"key\": 1}\n",
         "    for key, value in (if predicate(input) { entries }) {\n",
         "        let copied_key = key\n",
         "        let copied_value = value\n",
@@ -4746,7 +4746,7 @@ fn settled_pack_replays_nested_collections() {
     for (ty, literal) in [
         ("list<tuple<...Ps>?>", "[null]"),
         ("list<list<tuple<...Ps>>>", "[[]]"),
-        ("dict<str, tuple<...Ps>?>", "[\"k\": null]"),
+        ("dict<str, tuple<...Ps>?>", "{\"k\": null}"),
     ] {
         let declaration = format!(
             "const fn f<...Ps>(tag: tuple<...Ps>, extra: {ty}) -> bool requires each T in types(Ps) {{ T == str }} => true"
@@ -5388,7 +5388,7 @@ fn settled_pack_infers_from_contextual_children() {
             "Pair<U, tuple<...Ps>?>",
             "Pair(first: chosen, second: null)",
         ),
-        ("dict<U, tuple<...Ps>?>", "[chosen: null]"),
+        ("dict<U, tuple<...Ps>?>", "{chosen: null}"),
         ("result<U, tuple<...Ps>>", "ok(chosen)"),
         ("set<tuple<U, tuple<...Ps>?>>", "{(chosen, null),}"),
     ] {
@@ -5428,7 +5428,7 @@ fn settled_pack_finds_a_tuple_in_the_selected_result_side() {
 #[test]
 fn settled_pack_finds_a_tuple_in_a_dictionary_entry() {
     let declaration = "const fn f<...Ps>(extra: dict<str, tuple<...Ps>?>) -> bool requires each T in types(Ps) { T == str } => true";
-    let checked = late_pack_call(declaration, "(1,)", "f([\"a\": chosen, \"b\": null])");
+    let checked = late_pack_call(declaration, "(1,)", "f({\"a\": chosen, \"b\": null})");
     assert_eq!(
         checked.summary(),
         ["m.hgl:10:24 constraint/requires.unmet GEN-3"],

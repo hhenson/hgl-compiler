@@ -405,7 +405,7 @@ Example (c) (`cx.out(self.out).update(Str::lit("A"), 7).at(1)?`, line 137) and Â
 ```hgl
 fn bad_book(k: str, bad: i64) -> dict<str, i64> {
     when {
-        return delta<dict<str, i64>>(updated: ["A": 1, k: 10 // bad], removed: [k])
+        return delta<dict<str, i64>>(updated: {"A": 1, k: 10 // bad}, removed: {k,})
     }
 }
 fn safe_book(k: str, bad: i64) -> dict<str, i64> => capture(bad_book, k, bad).value
@@ -413,7 +413,7 @@ fn safe_book(k: str, bad: i64) -> dict<str, i64> => capture(bad_book, k, bad).va
 fn bad_list(slot: i64) -> list<i64> {
     when {
         if slot < 0 { return [1, 2, 3] }
-        return delta<list<i64>>(updated: [0: 99, slot: 9], size_modified: 2)
+        return delta<list<i64>>(updated: {0: 99, slot: 9}, size_modified: 2)
     }
 }
 fn safe_list(slot: i64) -> list<i64> => capture(bad_list, slot).value

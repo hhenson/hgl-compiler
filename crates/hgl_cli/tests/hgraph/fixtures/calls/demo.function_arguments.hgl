@@ -287,12 +287,12 @@ test bound_child_captures {
     assert eval delayed_child(parts: [[3, 4]], position: [1], read: [true]) == [5]
     assert eval delayed_child(parts: [[3, 4]], position: [2], read: [false]) == [-1]
     assert raises("value.unset_read") {
-        eval delayed_child(parts: [delta<list<i64, 2>>(updated: [0: 3])], position: [1], read: [true])
+        eval delayed_child(parts: [delta<list<i64, 2>>(updated: {0: 3})], position: [1], read: [true])
     }
     assert eval binds_inside_callback(parts: [[3, 4]]) == [4]
     assert eval binds_inside_nested_callback(parts: [[3, 4]]) == [4]
     assert eval observes_inside_callback(
-        parts: [delta<list<i64, 2>>(updated: [0: 3]), _, _],
+        parts: [delta<list<i64, 2>>(updated: {0: 3}), _, _],
         position: [0, 1, 2],
         inspect: [true, _, false],
     ) == [4, -1, -1]
@@ -529,9 +529,9 @@ fn both_list_shapes_fit(items: list<list<i64, 2>, 2>) -> i64 => nested_callback(
 
 test bare_callbacks_keep_known_outer_bindings {
     assert eval list_binding(items: [[5, 6]]) == [70]
-    assert eval dict_binding(items: [["a": 8]]) == [72]
+    assert eval dict_binding(items: [{"a": 8}]) == [72]
     assert eval list_split(items: [[5, 6]]) == [70]
-    assert eval dict_split(items: [["a": 8]]) == [72]
+    assert eval dict_split(items: [{"a": 8}]) == [72]
     assert eval fixed_list_binding(items: [[5, 6]]) == [70]
     assert eval result_list_binding(items: [[5, 6]]) == [71]
     assert eval operator_list_binding(items: [[5, 6]]) == [70]

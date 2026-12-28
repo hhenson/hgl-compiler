@@ -65,9 +65,9 @@ fn nested(step: i64) -> dict<i64, set<i64>> {
     inject out, clock
     cache changed: datetime? = null
     when {
-        out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [step])])
+        out = delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {step,})})
         if last_modified(out) != changed { return {:} }
-        out = delta<dict<i64, set<i64>>>(updated: [2: delta<set<i64>>(added: [step])])
+        out = delta<dict<i64, set<i64>>>(updated: {2: delta<set<i64>>(added: {step,})})
         changed = clock.evaluation_time
     }
 }
@@ -75,8 +75,8 @@ fn nested(step: i64) -> dict<i64, set<i64>> {
 test a_part_and_a_staged_write_do_not_move_it {
     assert eval quoted(step: [1, 2]) == [Quote(bid: 1, ask: 1), Quote(bid: 2, ask: 2)]
     assert eval nested(step: [1, 2]) == [
-        [1: [1], 2: [1]],
-        delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [2]), 2: delta<set<i64>>(added: [2])]),
+        {1: {1,}, 2: {1,}},
+        delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {2,}), 2: delta<set<i64>>(added: {2,})}),
     ]
 }
 

@@ -92,7 +92,7 @@ test a_list_entry {
     bind rows_now
     bind rows_later
     bind teller
-    assert eval listed(event: [[1, 2], delta<list<i64>>(updated: [1: 5]), [7], []]) ==
+    assert eval listed(event: [[1, 2], delta<list<i64>>(updated: {1: 5}), [7], []]) ==
         [_, ["[1, 2] {,} 2", "[1, 2] {,} 2"], ["[1, 5] {,} -", "[1, 5] {,} -"], ["[7] {1,} 1", "[7] {1,} 1"], ["[] {0,} 0", "[] {0,} 0"]]
 }
 fn chosen(first: bool, a: list<i64>, b: list<i64>) -> list<i64> { if first { a } else { b } }
@@ -144,7 +144,7 @@ test a_window_in_a_struct {
         [_, ["1 [1] -", "1 [1] -"], ["2 [1, 2] 2", "2 [1, 2] 2"], ["3 [1, 2, 3] 3", "3 [1, 2, 3] 3"], ["4 [2, 3, 4] 4", "4 [2, 3, 4] 4"]]
 }
 fn window_rows(x: i64) -> list<rolling_window<i64, 2, 1>> {
-    when { return delta<list<rolling_window<i64, 2, 1>>>(updated: [x % 2: x]) }
+    when { return delta<list<rolling_window<i64, 2, 1>>>(updated: {x % 2: x}) }
 }
 fn window_text(book: dict<requestor_id, list<rolling_window<i64, 2, 1>>>) -> str {
     when modified(book) {

@@ -28,12 +28,12 @@ fn listen(step: i64) -> Listener {
     inject out
     when {
         if step == 0 { out.failure = error(message: "bad") }
-        if step == 1 { out.streams = [1: Peer(id: 1, last: "a")] }
-        if step == 2 { out = delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [1: delta<Peer>(last: "b")])) }
-        if step == 3 { out = delta<Listener>(streams: delta<dict<i64, Peer>>(removed: [1], updated: [2: delta<Peer>(id: 2, last: "c")])) }
+        if step == 1 { out.streams = {1: Peer(id: 1, last: "a")} }
+        if step == 2 { out = delta<Listener>(streams: delta<dict<i64, Peer>>(updated: {1: delta<Peer>(last: "b")})) }
+        if step == 3 { out = delta<Listener>(streams: delta<dict<i64, Peer>>(removed: {1,}, updated: {2: delta<Peer>(id: 2, last: "c")})) }
         if step == 4 {
-            out = delta<Listener>(streams: delta<dict<i64, Peer>>(removed: [2]))
-            out = delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [2: delta<Peer>(last: "z")]))
+            out = delta<Listener>(streams: delta<dict<i64, Peer>>(removed: {2,}))
+            out = delta<Listener>(streams: delta<dict<i64, Peer>>(updated: {2: delta<Peer>(last: "z")}))
         }
     }
 }
@@ -50,7 +50,7 @@ fn chosen(c: bool, step: i64) -> dict<i64, Peer> {
 }
 
 fn boxed(b: Box<Peer>) -> Box<Peer> { when { return delta_value(b) } }
-fn w(n: i64) -> Wins { when { return delta<Wins>(rows: delta<dict<str, rolling_window<i64, 2, 1>>>(updated: ["a": n])) } }
+fn w(n: i64) -> Wins { when { return delta<Wins>(rows: delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": n})) } }
 
 fn wins(n: i64) -> i64 {
     let r = w(n).rows
@@ -72,11 +72,11 @@ fn swapped(l: Listener, s: dict<i64, Peer>) -> Listener {
 }
 
 test mapped_over_the_values {
-    assert eval mapped(step: [0, 1, 2, 3]) == [_, [1: 10], [1: 10], delta<dict<i64, i64>>(removed: [1], updated: [2: 20])]
+    assert eval mapped(step: [0, 1, 2, 3]) == [_, {1: 10}, {1: 10}, delta<dict<i64, i64>>(removed: {1,}, updated: {2: 20})]
 }
 
 test mapped_over_the_endpoints {
-    assert eval mapped2(step: [0, 1, 2, 3]) == [_, [1: "a"], [1: "b"], delta<dict<i64, str>>(removed: [1], updated: [2: "c"])]
+    assert eval mapped2(step: [0, 1, 2, 3]) == [_, {1: "a"}, {1: "b"}, delta<dict<i64, str>>(removed: {1,}, updated: {2: "c"})]
 }
 
 test a_field_of_an_entry {
@@ -85,15 +85,15 @@ test a_field_of_an_entry {
 
 # TYPE-16i: the entry given again has no `id`, which the one removed had.
 test a_restored_entry {
-    assert eval all(step: [3, 4]) == [delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [2: delta<Peer>(id: 2, last: "c")])), delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [2: delta<Peer>(last: "z", removed: ["id"])]))]
+    assert eval all(step: [3, 4]) == [delta<Listener>(streams: delta<dict<i64, Peer>>(updated: {2: delta<Peer>(id: 2, last: "c")})), delta<Listener>(streams: delta<dict<i64, Peer>>(updated: {2: delta<Peer>(last: "z", removed: {"id",})}))]
 }
 
 test a_branch_over_one {
-    assert eval chosen(c: [false], step: [0]) == [[1: Peer(id: 1, last: "a")]]
+    assert eval chosen(c: [false], step: [0]) == [{1: Peer(id: 1, last: "a")}]
 }
 
 test a_generic_struct {
-    assert eval boxed(b: [Box<Peer>(rows: ["a": Peer(id: 1, last: "x")], n: 1)]) == [Box<Peer>(rows: ["a": Peer(id: 1, last: "x")], n: 1)]
+    assert eval boxed(b: [Box<Peer>(rows: {"a": Peer(id: 1, last: "x")}, n: 1)]) == [Box<Peer>(rows: {"a": Peer(id: 1, last: "x")}, n: 1)]
 }
 
 test windows_of_a_field {
@@ -101,7 +101,7 @@ test windows_of_a_field {
 }
 
 test a_field_rebound {
-    assert eval swapped(l: [delta<Listener>(failure: error(message: "q"))], s: [[4: Peer(id: 4, last: "s")]]) == [delta<Listener>(streams: delta<dict<i64, Peer>>(updated: [4: delta<Peer>(id: 4, last: "s")]), failure: error(message: "q"))]
+    assert eval swapped(l: [delta<Listener>(failure: error(message: "q"))], s: [{4: Peer(id: 4, last: "s")}]) == [delta<Listener>(streams: delta<dict<i64, Peer>>(updated: {4: delta<Peer>(id: 4, last: "s")}), failure: error(message: "q"))]
 }
 
 # eval-run: compiler, 8 tests: The connection of a struct's dictionary field, mapped, projected, rebound and selected by a branch (#2834)

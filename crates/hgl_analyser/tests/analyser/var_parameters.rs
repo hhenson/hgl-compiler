@@ -432,7 +432,7 @@ fn a_value_candidate_says_which_of_its_arguments_are_places() {
         "const fn used() -> i64 {\n",
         "    var entries: list<i64> = [1]\n",
         "    push(entries, 2)\n",
-        "    var seen: dict<str, i64> = []\n",
+        "    var seen: dict<str, i64> = {:}\n",
         "    push(seen, \"a\")\n",
         "    return entries[1]\n",
         "}\n",

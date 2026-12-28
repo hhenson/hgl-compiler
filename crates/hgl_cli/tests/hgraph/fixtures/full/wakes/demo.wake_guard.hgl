@@ -273,7 +273,7 @@ test a_part_lost_is_a_wake {
             Sides(bid: [1], ask: [2]),
             delta<Sides>(bid: delta<list<i64>>(removed: {0,})),
             delta<Sides>(ask: delta<list<i64>>(removed: {0,})),
-            delta<Sides>(ask: delta<list<i64>>(updated: [0: 3])),
+            delta<Sides>(ask: delta<list<i64>>(updated: {0: 3})),
         ],
     ) == [2, 1, 0, 1]
 }
@@ -511,7 +511,7 @@ fn choose_any<T>(other: bool, ref a: T, ref b: T) -> ref T {
 fn sides_at(step: i64) -> Sides {
     inject out
     when {
-        if step == 0 { out = delta<Sides>(bid: delta<list<i64>>(updated: [0: 1])) }
+        if step == 0 { out = delta<Sides>(bid: delta<list<i64>>(updated: {0: 1})) }
         if step == 1 { out = delta<Sides>(bid: delta<list<i64>>(removed: {0,})) }
         if step == 2 { out = delta<Sides>(bid: delta<list<i64>>(size_modified: 3)) }
         if step == 3 { invalidate(out) }
@@ -521,7 +521,7 @@ fn sides_at(step: i64) -> Sides {
 fn nested_at(step: i64) -> Nested {
     inject out
     when {
-        if step == 0 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(updated: [0: 1]))) }
+        if step == 0 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(updated: {0: 1}))) }
         if step == 1 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))) }
         if step == 2 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))) }
         if step == 3 { invalidate(out) }
@@ -530,9 +530,9 @@ fn nested_at(step: i64) -> Nested {
 fn rows_at(step: i64) -> list<Sides> {
     inject out
     when {
-        if step == 0 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(updated: [0: 1]))]) }
-        if step == 1 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))]) }
-        if step == 2 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))]) }
+        if step == 0 { out = delta<list<Sides>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(updated: {0: 1}))}) }
+        if step == 1 { out = delta<list<Sides>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))}) }
+        if step == 2 { out = delta<list<Sides>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))}) }
         if step == 3 { invalidate(out) }
         if step == 5 { out = delta<list<Sides>>(size_modified: 1) }
     }
@@ -576,10 +576,10 @@ test rows_cut { assert eval rows_life([0, 5, 5]) == [true, false, _] }
 test list_resized_then_cleared { assert eval list_life([_, 2, 3, 0, 3]) == [_, _, _, true, false] }
 test list_empty_then_resized { assert eval list_life([4, 2, 3]) == [true, false, _] }
 test tuple_resized {
-    assert eval tuple_has_value(quote: [_, (delta<list<i64>>(size_modified: 2), null), (delta<list<i64>>(updated: [0: 1]), null)]) == [_, _, true]
+    assert eval tuple_has_value(quote: [_, (delta<list<i64>>(size_modified: 2), null), (delta<list<i64>>(updated: {0: 1}), null)]) == [_, _, true]
 }
 test fixed_rows_resized {
-    let vacant = delta<list<Sides, 2>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))])
+    let vacant = delta<list<Sides, 2>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
     assert eval rows_have_value(quote: [_, vacant]) == [_, _]
 }
 test struct_moves { assert eval sides_move([false, _, true, false], [0, 1], [2]) == [true, false, _, _] }

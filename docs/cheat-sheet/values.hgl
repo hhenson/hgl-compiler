@@ -43,11 +43,11 @@ const fn spread<T>(levels: set<T>) -> i64 {
 struct Limits<K, T> { sizes: dict<K, T> }
 
 test brackets_say_the_types {
-    assert spread([1, 2]) == 2
-    let limits = Limits(sizes: ["a": 1])
+    assert spread({1, 2}) == 2
+    let limits = Limits(sizes: {"a": 1})
     let sizes: dict<str, i64> = limits.sizes
-    assert sizes == ["a": 1]
-    let prices = getattr_<Limits<str, f64>>(Limits(sizes: ["a": 1]), "sizes")
+    assert sizes == {"a": 1}
+    let prices = getattr_<Limits<str, f64>>(Limits(sizes: {"a": 1}), "sizes")
     assert prices["a"] == 1.0
 }
 
@@ -55,7 +55,7 @@ test brackets_say_the_types {
 const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
 
 const fn maybe_levels(empty: bool) -> bool =>
-    accepts_levels(if empty { [] } else { ["bid": [1, 2]] })
+    accepts_levels(if empty { [] } else { {"bid": {1, 2}} })
 
 test empty_brackets_beside_nested_collections {
     assert maybe_levels(true)
@@ -94,9 +94,9 @@ fn first_change(pair: tuple<i64, i64>) -> i64 {
 fn pair_kept(pair: tuple<i64, i64>) -> tuple<i64, i64> => pair
 
 test a_removed_part {
-    assert eval kept(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]) == [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]
-    assert eval gone(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: ["ask"])]) == [[], ["ask"]]
-    assert eval pair_kept(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: [1])]) == [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: [1])]
+    assert eval kept(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: {"ask",})]) == [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: {"ask",})]
+    assert eval gone(quote: [Quote(bid: 1, ask: 2), delta<Quote>(bid: 1, removed: {"ask",})]) == [{,}, {"ask",}]
+    assert eval pair_kept(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: {1,})]) == [(3, 4), delta<tuple<i64, i64>>(updated: (1, null), removed: {1,})]
     assert eval first_change(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (null, 5)), delta<tuple<i64, i64>>(updated: (1, null))]) == [3, _, 1]
 }
 
@@ -126,7 +126,7 @@ test a_position_of_an_atomic {
     assert second(quote) == 0
     assert eval second_size(xs: [[4, 5]]) == [5]
     assert getitem_<list<i64>, i64, i64>(sizes, 0) == 4
-    assert getitem_<dict<str, i64>, str, i64>(["bid": 4], "bid") == 4
+    assert getitem_<dict<str, i64>, str, i64>({"bid": 4}, "bid") == 4
     assert getitem_<tuple<f64, i64>, i64, f64>((1, 2), 0) == 1.0
     assert getattr_<Quote, i64>({bid: 1, ask: 2}, "bid") == 1
     assert getattr_<Quote, i64>(quote, "bid") == 1
@@ -204,7 +204,7 @@ test slices {
     assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
     assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
     # The third level is not taken, so its tick is none of the slice's.
-    assert eval top_of(levels: [[1, 2, 3], delta<list<i64, 3>>(updated: [2: 9])], depth: 2) == [[1, 2], _]
+    assert eval top_of(levels: [[1, 2, 3], delta<list<i64, 3>>(updated: {2: 9})], depth: 2) == [[1, 2], _]
 }
 
 struct Desk {
@@ -216,7 +216,7 @@ const fn twice(size: i64) -> i64 => size * 2
 fn doubled(desk: Desk) -> dict<str, i64> => map(twice, desk.sizes)
 
 test a_dictionary_in_a_struct {
-    assert eval doubled(desk: [Desk(sizes: ["a": 1], open: true), delta<Desk>(open: false)]) == [["a": 2], _]
+    assert eval doubled(desk: [Desk(sizes: {"a": 1}, open: true), delta<Desk>(open: false)]) == [{"a": 2}, _]
 }
 
 fn quoted(bid: i64) -> Quote => Quote(bid: bid, ask: 3)
@@ -242,9 +242,9 @@ test of_connections {
     assert eval quoted(bid: [1, 2]) == [Quote(bid: 1, ask: 3), delta<Quote>(bid: 2)]
     assert eval both(bid: [1], ask: [2]) == [(1, 2)]
     assert eval listed(bid: [1], ask: [2]) == [[1, 2]]
-    assert eval by_name(bid: [1]) == [["bid": 1]]
-    assert eval members(bid: [1, _], ask: [_, 2]) == [_, [1, 2]]
-    assert eval under(name: ["a"], bid: [_, 1]) == [_, ["a": 1]]
+    assert eval by_name(bid: [1]) == [{"bid": 1}]
+    assert eval members(bid: [1, _], ask: [_, 2]) == [_, {1, 2}]
+    assert eval under(name: ["a"], bid: [_, 1]) == [_, {"a": 1}]
     assert eval side_of(n: [0, 1]) == [Side.buy, Side.sell]
     assert eval side_named(name: ["sell"]) == [Side.sell]
     assert eval replaced(pair: [[1, 2]], ask: [3]) == [[1, 3]]
@@ -268,8 +268,8 @@ fn changed(prices: dict<str, i64>) -> i64 {
 }
 
 test value_and_delta {
-    assert eval held(prices: [["a": 1, "b": 2], delta<dict<str, i64>>(updated: ["a": 3])]) == [2, 2]
-    assert eval changed(prices: [["a": 1, "b": 2], delta<dict<str, i64>>(updated: ["a": 3])]) == [2, 1]
+    assert eval held(prices: [{"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"a": 3})]) == [2, 2]
+    assert eval changed(prices: [{"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"a": 3})]) == [2, 1]
 }
 
 const fn lots(quantity: i64) -> result<i64, error> {
@@ -311,9 +311,9 @@ fn listed_price(prices: dict<str, i64>) -> i64 {
 }
 
 test an_entry_in_a_hook {
-    assert eval entry_listed(prices: [["a": 1], ["b": 2]]) == [false, true]
-    assert eval listed_or_null(prices: [["a": 1], ["b": 2]]) == [null, 2]
-    assert raises("value.unset_read") { eval listed_price(prices: [["a": 1]]) }
+    assert eval entry_listed(prices: [{"a": 1}, {"b": 2}]) == [false, true]
+    assert eval listed_or_null(prices: [{"a": 1}, {"b": 2}]) == [null, 2]
+    assert raises("value.unset_read") { eval listed_price(prices: [{"a": 1}]) }
 }
 
 test connections {
@@ -330,7 +330,7 @@ test value_code {
     let n: i64 = lots(300)
     let p: i64? = lots(250)
     assert n == 3 && p == null
-    let prices: dict<str, i64> = ["a": 1]
+    let prices: dict<str, i64> = {"a": 1}
     assert get(prices, "b", 0) == 0
     let found: i64? = get(prices, "b")
     assert found == null
@@ -350,8 +350,8 @@ fn resting(book: dict<Level, i64>) -> i64 {
 }
 
 test keys_with_parts {
-    assert eval bought(book: [[Side.buy: 1, Side.sell: 2]]) == [1]
-    assert eval resting(book: [[Level(side: Side.buy, price: 10): 7]]) == [7]
+    assert eval bought(book: [{Side.buy: 1, Side.sell: 2}]) == [1]
+    assert eval resting(book: [{Level(side: Side.buy, price: 10): 7}]) == [7]
 }
 
 abstract struct Shape { area: f64 }

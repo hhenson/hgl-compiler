@@ -2477,7 +2477,7 @@ impl<'a> Typer<'a> {
 }
 
 impl<'a> Typer<'a> {
-    /// `delta<set<i64>>(added: [1, 2], removed: [3])`: a delta made
+    /// `delta<set<i64>>(added: {1, 2}, removed: {3,})`: a delta made
     /// from its properties.
     ///
     /// TYPE-16: "One that is a type of its own is constructed by its

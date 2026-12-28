@@ -13,6 +13,6 @@ fn added(base: i64, pair: list<i64, 2>) -> i64 {
 }
 
 test members_that_change_take_a_map {
-    assert eval all_doubled(sizes: [["VOD.L": 1], ["BP.L": 3]]) == [["VOD.L": 2], ["BP.L": 6]]
+    assert eval all_doubled(sizes: [{"VOD.L": 1}, {"BP.L": 3}]) == [{"VOD.L": 2}, {"BP.L": 6}]
     assert eval added(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
 }

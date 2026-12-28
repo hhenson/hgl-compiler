@@ -149,7 +149,7 @@ fn the_keyed_example_reports_an_unmatched_existential_at_the_call() {
         "module m\n",
         "const fn keyed<K, R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>\n",
         " requires any arg in arg_keys(As) { As[arg] == dict<K, Ps[arg]> }\n",
-        " && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} } => []\n",
+        " && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} } => {:}\n",
         "const fn scaled(price: f64, factor: f64) -> f64 => price * factor\n",
     );
     let rejected = check(&[(

@@ -82,22 +82,22 @@ const fn bool_proxy_is_materialized() -> bool {
 }
 const fn containers() -> bool {
     let items: list<any> = [1, 1.0, "hi", true]
-    let entries: dict<str, any> = ["i": 1, "f": 1.0]
+    let entries: dict<str, any> = {"i": 1, "f": 1.0}
     let pair: tuple<any, any> = (1, "hi")
     let h = Holder(v: 1)
     return items[0] == 1 && items[0] != items[1] && entries["i"] != entries["f"] && pair[0] == 1 && h.v == 1 && h.o == null
 }
-const fn unstable_set() -> set<any> => [1.0]
-const fn unstable_dict() -> dict<any, i64> => [1.0: 7]
+const fn unstable_set() -> set<any> => {1.0,}
+const fn unstable_dict() -> dict<any, i64> => {1.0: 7}
 # TYPE-1, TYPE-8 (#2075). A boxed delta is checked as a key.
 const fn unstable_delta() -> set<any> {
-    let d = delta<dict<str, f64>>(updated: ["x": 0.0 / 0.0])
-    return [d]
+    let d = delta<dict<str, f64>>(updated: {"x": 0.0 / 0.0})
+    return {d,}
 }
-const fn unstable_cyclic_set() -> set<any> => [CyclicA()]
+const fn unstable_cyclic_set() -> set<any> => {CyclicA(),}
 const fn unstable_empty_abstract_list() -> set<any> {
     let xs: list<Quote> = []
-    return [xs]
+    return {xs,}
 }
 const fn publish_any(p: any) -> delta<any?> => p
 const fn publish_any_opt(p: any) -> delta<any?>? => p
@@ -120,10 +120,10 @@ const fn take_set(s: set<any>, n: i64) -> i64 => n
 const fn take_dict(d: dict<any, i64>, n: i64) -> i64 => n
 const fn eq_set_item(p: any, items: list<any>) -> bool => {p,} == items[5]
 const fn eq_item_set(items: list<any>, p: any) -> bool => items[5] == {p,}
-const fn set_arg_fails_before_div(p: any) -> i64 => take_set([p], 1 // 0)
-const fn dict_arg_fails_before_div(p: any) -> i64 => take_dict([p: 1], 1 // 0)
+const fn set_arg_fails_before_div(p: any) -> i64 => take_set({p,}, 1 // 0)
+const fn dict_arg_fails_before_div(p: any) -> i64 => take_dict({p: 1}, 1 // 0)
 const fn stable_keys() -> bool {
-    let d: dict<any, i64> = [1: 10, "1": 20, true: 30]
+    let d: dict<any, i64> = {1: 10, "1": 20, true: 30}
     return d[1] == 10 && d["1"] == 20 && d[true] == 30
 }
 const fn box_item(items: list<i64>, idx: i64) -> any => items[idx]

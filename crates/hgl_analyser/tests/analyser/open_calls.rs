@@ -1035,8 +1035,8 @@ export const fn total<...Ps>(row: Row, rest: tuple<...Ps>) -> i64 {
 #[test]
 fn a_literal_is_asked_beside_another_candidate() {
     let text = "module lib
-impl const fn make_set_(entries: ...str) -> set<str> => [\"a\"]
-impl const fn make_dict_(entries: ...tuple<str, str>) -> dict<str, str> => [\"a\": \"b\"]
+impl const fn make_set_(entries: ...str) -> set<str> => {\"a\",}
+impl const fn make_dict_(entries: ...tuple<str, str>) -> dict<str, str> => {\"a\": \"b\"}
 export fn members(a: i64, b: i64) -> set<i64> => {a, b}
 export fn entries(k: i64, v: i64) -> dict<i64, i64> => {k: v}
 ";

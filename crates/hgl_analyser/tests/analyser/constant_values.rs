@@ -156,11 +156,11 @@ fn tenors_are_compared_by_their_counts() {
 #[test]
 fn one_duration_written_two_ways_is_one_key() {
     expect(
-        "const fn d() -> delta<set<duration>> => delta<set<duration>>(added: [60s], removed: [1m])\n",
+        "const fn d() -> delta<set<duration>> => delta<set<duration>>(added: {60s,}, removed: {1m,})\n",
         &["2 delta.overlap"],
     );
     expect(
-        "const fn d() -> delta<set<duration>> => delta<set<duration>>(added: [61s], removed: [1m])\n",
+        "const fn d() -> delta<set<duration>> => delta<set<duration>>(added: {61s,}, removed: {1m,})\n",
         &[],
     );
 }
@@ -608,12 +608,12 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
         "const fn pair<const P: tuple<f64, str>>() -> tuple<f64, str> => P\n",
         "const fn listed() -> list<i64> => values<[1, 0x2]>()\n",
         "const fn paired() -> tuple<f64, str> => pair<(1, \"\\u{61}\")>()\n",
-        "const excluded: set<str> = [\"key\", \"index\"]\n",
-        "const fn names<const N: set<str> = [\"key\", \"index\"]>() -> set<str> => N\n",
+        "const excluded: set<str> = {\"key\", \"index\"}\n",
+        "const fn names<const N: set<str> = {\"key\", \"index\"}>() -> set<str> => N\n",
         "const fn by_default() -> set<str> => names()\n",
-        "const fn by_configuration() -> set<str> => names{N: [\"index\", \"key\"]}()\n",
+        "const fn by_configuration() -> set<str> => names{N: {\"index\", \"key\"}}()\n",
         "const fn by_name() -> set<str> => names{N: excluded}()\n",
-        "const fn empty() -> set<str> => names{N: []}()\n",
+        "const fn empty() -> set<str> => names{N: {,}}()\n",
     ));
     assert_eq!(found(&checked), [""; 0], "{}", checked.report);
     let returned = |name: &str| -> ExprKind {
@@ -703,8 +703,8 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
 fn a_string_set_is_identified_by_its_members() {
     let checked = module(concat!(
         "struct Tagged<const N: set<str>> { marker: i64 }\n",
-        "const fn same(names: Tagged<[\"key\", \"index\"]>) -> Tagged<[\"index\", \"key\"]> => names\n",
-        "const fn different(names: Tagged<[\"key\", \"index\"]>) -> Tagged<[\"key\"]> => names\n",
+        "const fn same(names: Tagged<{\"key\", \"index\"}>) -> Tagged<{\"index\", \"key\"}> => names\n",
+        "const fn different(names: Tagged<{\"key\", \"index\"}>) -> Tagged<{\"key\",}> => names\n",
     ));
     assert_eq!(found(&checked), ["4 type.mismatch"], "{}", checked.report);
 }
@@ -714,12 +714,12 @@ fn a_string_set_is_identified_by_its_members() {
 #[test]
 fn a_string_set_rejects_repeated_constant_members() {
     let checked = module(concat!(
-        "operator choose<const N: set<str> = [\"default\"]>() -> i64\n",
+        "operator choose<const N: set<str> = {\"default\",}>() -> i64\n",
         "impl const fn choose<const N: set<str>>() -> i64 => 11\n",
         "const fn duplicate_override() -> i64 => choose{N: [\"key\", \"\\u{6b}ey\"]}()\n",
-        "const fn duplicate_fallback<const N: set<str> = [\"key\", \"key\"]>() -> i64 => 0\n",
-        "const repeated: set<str> = [\"key\", \"key\"]\n",
-        "const fn literal_with_runtime(name: str) -> set<str> => [\"key\", name, \"key\"]\n",
+        "const fn duplicate_fallback<const N: set<str> = {\"key\", \"key\"}>() -> i64 => 0\n",
+        "const repeated: set<str> = {\"key\", \"key\"}\n",
+        "const fn literal_with_runtime(name: str) -> set<str> => {\"key\", name, \"key\"}\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -1521,8 +1521,8 @@ fn a_local_list_size_resolves_ordinary_block_and_dictionary_selectors() {
     let selector = |before: &str, value: &str| {
         format!(
             "const NUMBER: i64 = 8\n\
-             const WORDS: dict<str, i64> = [\"primary\": 8, \"secondary\": 9]\n\
-             const NUMBERS: dict<i64, i64> = [0: 8, 1: 9]\n\
+             const WORDS: dict<str, i64> = {{\"primary\": 8, \"secondary\": 9}}\n\
+             const NUMBERS: dict<i64, i64> = {{0: 8, 1: 9}}\n\
              fn measured(input: i64) -> i64 {{\n\
                  let first = {before}\n\
                  let second = first + 1\n\

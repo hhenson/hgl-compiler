@@ -898,7 +898,7 @@ fn a_sequence_takes_its_type_from_its_place_or_its_values() {
         "    let real = [1, 2.5]\n",
         "    let mixed = [1, \"a\"]\n",
         "    let wanted: list<f64> = [1, a]\n",
-        "    let members: set<i64> = [1, 2]\n",
+        "    let members: set<i64> = {1, 2}\n",
         "    let wrong: list<str> = [\"a\", 2]\n",
         "    let empty = []\n",
         "    let pair = (1, \"a\")\n",
@@ -906,7 +906,7 @@ fn a_sequence_takes_its_type_from_its_place_or_its_values() {
         "    let wrong_pair: tuple<i64, i64> = (1, \"a\")\n",
         // TYPE-14: a `T?` is "either a T or null", so what is expected
         // of a sequence or a tuple that is no `null` is the `T`.
-        "    let maybe: set<i64>? = [1, 2]\n",
+        "    let maybe: set<i64>? = {1, 2}\n",
         "    let maybe_real: list<f64>? = [1, a]\n",
         "    let maybe_pair: tuple<f64, str>? = (a, \"a\")\n",
         "    let maybe_wrong: list<str>? = [1]\n",
@@ -923,7 +923,7 @@ fn a_sequence_takes_its_type_from_its_place_or_its_values() {
         "    let ordered = [{\n        late = 1\n        null\n    }, late]\n",
         "    let nothing = [null]\n",
         "}\n",
-        "const fn member_set() -> set<i64>? => [1, 2]\n",
+        "const fn member_set() -> set<i64>? => {1, 2}\n",
         "const fn trio() -> list<i64, 2> => [1, 2, 3]\n",
     ));
     assert_eq!(
@@ -1039,7 +1039,7 @@ fn entries_of_two_types_are_judged_only_where_nothing_is_expected() {
         "    let empty: i64 = []\n",
         "    let nested: list<i64> = [[1, \"x\"]]\n",
         // A dictionary's entries are for a later pass.
-        "    let named: dict<str, i64> = []\n",
+        "    let named: dict<str, i64> = {:}\n",
         "}\n",
     ));
     assert_eq!(
@@ -1549,7 +1549,7 @@ fn a_call_of_an_operator_selects_a_value_candidate() {
         // EXPR-5, EXPR-9: a sequence or a tuple written out is read as
         // the parameter's type, as in a function's call.
         "    let summed = total([1])\n",
-        "    let size = count([1])\n",
+        "    let size = count({1,})\n",
         "    let couple = count((1, \"x\"))\n",
         "    let unfit = count([1.5])\n",
         // TYPE-7: `.member` is of the enum the parameter expects.
@@ -4376,8 +4376,8 @@ fn comparison_requirements_do_not_freeze_integer_literals() {
         "const fn compares(m: Meter, xs: list<f64>, d: dict<str, f64>, t: tuple<f64, str>) {\n",
         "    let list_eq = xs == [1, 2]\n",
         "    let list_ne = xs != [1, 2]\n",
-        "    let dict_eq = d == [\"a\": 1]\n",
-        "    let dict_ne = d != [\"a\": 1]\n",
+        "    let dict_eq = d == {\"a\": 1}\n",
+        "    let dict_ne = d != {\"a\": 1}\n",
         "    let tuple_eq = t == (1, \"a\")\n",
         "    let tuple_ne = t != (1, \"a\")\n",
         "    let direct_eq = m == 1\n",
@@ -4940,12 +4940,12 @@ fn collections_reject_only_repeated_constants() {
 const NAME: str = "bid"
 const FOUR: i64 = 4
 const fn collect(k: str, n: i64) {
-    let bad: dict<str, i64> = ["bid": 1, NAME: 9]
-    let ints: set<i64> = [4, FOUR]
-    let flags: set<bool> = [true, false, true]
-    let aliases: dict<duration, i64> = [1s: 1, 1000ms: 9]
-    let good: dict<str, i64> = [k: 1, "bid": 9]
-    let mixed: set<i64> = [n, FOUR]
+    let bad: dict<str, i64> = {"bid": 1, NAME: 9}
+    let ints: set<i64> = {4, FOUR}
+    let flags: set<bool> = {true, false, true}
+    let aliases: dict<duration, i64> = {1s: 1, 1000ms: 9}
+    let good: dict<str, i64> = {k: 1, "bid": 9}
+    let mixed: set<i64> = {n, FOUR}
     let occurrences = [4, FOUR]
 }
 "#,
@@ -4976,9 +4976,9 @@ fn recovered_non_pair_is_no_dictionary_key() {
         concat!(
             "module m\n",
             "const fn f(x: str) -> str => x\n",
-            "const fn grouped() -> dict<str, i64> => [\"a\": 1, (\"a\")]\n",
-            "const fn called() -> dict<str, i64> => [\"a\": 1, f(\"a\")]\n",
-            "const fn repeated() -> dict<str, i64> => [\"a\": 1, \"a\": 2, (\"a\")]\n",
+            "const fn grouped() -> dict<str, i64> => {\"a\": 1, (\"a\")}\n",
+            "const fn called() -> dict<str, i64> => {\"a\": 1, f(\"a\")}\n",
+            "const fn repeated() -> dict<str, i64> => {\"a\": 1, \"a\": 2, (\"a\")}\n",
         ),
     )]);
     // The parser keeps its error for each mixed sequence.
@@ -5003,17 +5003,17 @@ fn pairs_are_a_dictionary_where_one_is_expected() {
         "const fn made() -> dict<str, f64> {\n",
         // An integer literal is an `f64` where one is expected; no
         // entries make an empty dictionary; a value may be a sequence.
-        "    let book: dict<str, f64> = [\"a\": 1.0, \"b\": 2]\n",
-        "    let empty: dict<str, i64> = []\n",
-        "    let nested: dict<str, list<i64>> = [\"a\": [1, 2], \"b\": []]\n",
+        "    let book: dict<str, f64> = {\"a\": 1.0, \"b\": 2}\n",
+        "    let empty: dict<str, i64> = {:}\n",
+        "    let nested: dict<str, list<i64>> = {\"a\": [1, 2], \"b\": []}\n",
         // With no dictionary expected, these are tuples in a list.
         "    let loose = [\"a\": 1.0]\n",
         // A key, and a value, of another type; a place that takes no
         // dictionary.
-        "    let keyed: dict<str, f64> = [1: 1.0]\n",
-        "    let valued: dict<str, f64> = [\"a\": \"text\"]\n",
+        "    let keyed: dict<str, f64> = {1: 1.0}\n",
+        "    let valued: dict<str, f64> = {\"a\": \"text\"}\n",
         "    let listed: list<f64> = [\"a\": 1.0]\n",
-        "    return [\"x\": 1.5]\n",
+        "    return {\"x\": 1.5}\n",
         "}\n",
     ));
     assert_eq!(
@@ -5054,9 +5054,9 @@ fn pairs_are_a_dictionary_where_one_is_expected() {
         "impl const fn each(book: dict<str, i64>) -> str => \"whole\"\n",
         "impl const fn each(book: dict<str, f64>) -> str => \"real\"\n",
         "impl const fn each(book: dict<str, list<f64>>) -> str => \"lists\"\n",
-        "const fn chosen() -> str => each([\"a\": 1])\n",
-        "const fn widened() -> str => each([\"a\": 1.5])\n",
-        "const fn nested() -> str => each([\"a\": [1, 2]])\n",
+        "const fn chosen() -> str => each({\"a\": 1})\n",
+        "const fn widened() -> str => each({\"a\": 1.5})\n",
+        "const fn nested() -> str => each({\"a\": [1, 2]})\n",
     ));
     assert_eq!(selected.summary(), NONE);
     let candidate = |name: &str| {
@@ -5109,7 +5109,7 @@ fn a_place_inside_a_value_is_assigned() {
         "    point.y = 2\n",
         "    var line = Line(first: origin, last: point)\n",
         "    line.last.x = by\n",
-        "    var counts: dict<str, i64> = []\n",
+        "    var counts: dict<str, i64> = {:}\n",
         "    counts[\"a\"] = 1\n",
         "    counts[\"a\"] += 1\n",
         "    var row = rows\n",
@@ -5128,7 +5128,7 @@ fn a_place_inside_a_value_is_assigned() {
         "    pair[2] = 1\n",
         "    point.x += \"a\"\n",
         // A set has no place.
-        "    var members: set<i64> = [1]\n",
+        "    var members: set<i64> = {1,}\n",
         "    members[0] = 2\n",
         "    return point\n",
         "}\n",

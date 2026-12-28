@@ -92,7 +92,7 @@ export fn traders(beat: i64, mids: dict<str, i64>, const names: list<str>, const
 
 /** Each order under its instrument: one entry changes for each order. */
 export fn by_instrument(order: atomic<Order>) -> dict<str, atomic<Order>> {
-    when { return delta<dict<str, atomic<Order>>>(updated: [order.instrument: order]) }
+    when { return delta<dict<str, atomic<Order>>>(updated: {order.instrument: order}) }
 }
 
 /** The desk's limits, the same for each instrument. */
@@ -474,15 +474,15 @@ test a_seed_gives_the_same_numbers_every_time {
 
 test the_market_walks_each_instrument_from_its_open {
     assert eval{length: 3s} market(instruments: ["AAPL": 18750, "MSFT": 41520], seed: 71, volatility: 15, every: 1s) == [
-        1s: ["AAPL": 18749, "MSFT": 41535],
-        2s: ["AAPL": 18764, "MSFT": 41537],
+        1s: {"AAPL": 18749, "MSFT": 41535},
+        2s: {"AAPL": 18764, "MSFT": 41537},
     ]
 }
 
 test the_traders_are_seeded_too {
     assert eval traders(
         beat: [1, 2],
-        mids: [["AAPL": 18750, "MSFT": 41520], _],
+        mids: [{"AAPL": 18750, "MSFT": 41520}, _],
         names: ["AAPL", "MSFT"],
         seed: 72,
         reach: 60,

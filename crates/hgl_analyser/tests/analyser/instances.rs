@@ -521,7 +521,7 @@ fn a_computed_pack_entry_checks_its_nested_instance() {
              impl const fn items_of(value: i64) -> list<i64, 3> => [value, value + 1, value + 2]\n\
              operator marker<T, C>(value: T) -> C\n\
              impl const fn marker<T>(value: T) -> list<i64, 1> => [9]\n\
-             impl const fn marker(value: list<i64, {extent}>) -> set<i64> => [3]\n\
+             impl const fn marker(value: list<i64, {extent}>) -> set<i64> => {{3,}}\n\
              const fn first<T>(value: T) -> i64 => marker(value)[0]\n\
              const fn take_one(x: i64) -> i64 => x\n\
              const fn over<...A>(xs: ...A) -> i64 =>\n\
@@ -829,7 +829,7 @@ fn an_instance_rejects_an_index_into_its_selected_set() {
     let checked = module(concat!(
         "operator items<T, C>(value: T) -> C\n",
         "impl const fn items<T>(value: T) -> list<i64, 2> => [1, 2]\n",
-        "impl const fn items(value: bool) -> set<i64> => [3]\n",
+        "impl const fn items(value: bool) -> set<i64> => {3,}\n",
         "const fn first<T>(value: T) -> i64 => items(value)[0]\n",
         "const fn concrete() -> i64 => first(true)\n",
     ));
@@ -872,7 +872,7 @@ fn an_instance_checks_the_consumer_of_its_selected_result() {
         "impl const fn items(value: i64) -> list<i64, 3> => [1, 2, 3]\n",
         "operator marker<T, C>(value: T) -> C\n",
         "impl const fn marker<T>(value: T) -> list<i64, 2> => [1, 2]\n",
-        "impl const fn marker(value: list<i64, 3>) -> set<i64> => [3]\n",
+        "impl const fn marker(value: list<i64, 3>) -> set<i64> => {3,}\n",
         "const fn first<T>(value: T) -> i64 => marker(value)[0]\n",
         "const fn outer<T>(value: T) -> i64 {\n",
         "    let values = items(value)\n",
@@ -986,7 +986,7 @@ const PROVISIONAL_RESULTS: &str = concat!(
     "impl const fn items_of(value: i64) -> list<i64, 3> => [1, 2, 3]\n",
     "operator marker<T, C>(value: T) -> C\n",
     "impl const fn marker<T>(value: T) -> list<i64, 1> => [9]\n",
-    "impl const fn marker(value: list<i64, 2>) -> set<i64> => [3]\n",
+    "impl const fn marker(value: list<i64, 2>) -> set<i64> => {3,}\n",
     "const fn first<T>(value: T) -> i64 => marker(value)[0]\n",
 );
 

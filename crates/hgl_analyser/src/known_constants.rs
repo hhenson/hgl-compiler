@@ -1911,10 +1911,10 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
             .add(
                 "m.hgl",
                 r#"module m
-const A: dict<i64, i64> = [1: 23, 12: 34]
-const B: dict<i64, i64> = [12: 3, 1: 234]
-const C: dict<i64, i64> = [1: 2, 3: 4]
-const D: dict<i64, i64> = [3: 4, 1: 2]
+const A: dict<i64, i64> = {1: 23, 12: 34}
+const B: dict<i64, i64> = {12: 3, 1: 234}
+const C: dict<i64, i64> = {1: 2, 3: 4}
+const D: dict<i64, i64> = {3: 4, 1: 2}
 "#,
             )
             .unwrap();

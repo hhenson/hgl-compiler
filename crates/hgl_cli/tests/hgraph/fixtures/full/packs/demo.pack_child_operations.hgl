@@ -14,12 +14,12 @@ fn ordinary_delta(items: list<i64>) -> i64 {
 
 test packed_delta_reads_only_the_selected_child {
     assert eval child_delta([
-        delta<list<i64>>(size_modified: 2, updated: [1: 7]),
-        delta<list<i64>>(updated: [0: 9]),
+        delta<list<i64>>(size_modified: 2, updated: {1: 7}),
+        delta<list<i64>>(updated: {0: 9}),
     ]) == [_, 9]
     assert eval ordinary_delta([
-        delta<list<i64>>(size_modified: 2, updated: [1: 7]),
-        delta<list<i64>>(updated: [0: 9]),
+        delta<list<i64>>(size_modified: 2, updated: {1: 7}),
+        delta<list<i64>>(updated: {0: 9}),
     ]) == [_, 9]
 }
 

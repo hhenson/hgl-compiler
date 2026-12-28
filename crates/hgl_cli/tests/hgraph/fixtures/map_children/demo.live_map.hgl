@@ -30,11 +30,11 @@ fn mapped(items: dict<str, i64>, const step: i64) -> dict<str, i64> {
 # removal stops it and re-entry sees the previous composition's write.
 test visits_at_entry {
     assert eval mapped(items: [
-        {:}, ["a": 1], ["a": 2], delta<dict<str, i64>>(removed: ["a"]),
-        ["b": 7], ["b": 7, "a": 3],
+        {:}, {"a": 1}, {"a": 2}, delta<dict<str, i64>>(removed: {"a",}),
+        {"b": 7}, {"b": 7, "a": 3},
     ], step: 5) == [
-        {:}, ["a": 16], ["a": 17], delta<dict<str, i64>>(removed: ["a"]),
-        ["b": 7], ["b": 7, "a": 28],
+        {:}, {"a": 16}, {"a": 17}, delta<dict<str, i64>>(removed: {"a",}),
+        {"b": 7}, {"b": 7, "a": 28},
     ]
 }
 
@@ -79,7 +79,7 @@ fn pair(member: i64) -> Pair {
 
 fn project_field(member: i64) -> i64 => pair(member).first
 fn positional(items: list<i64>) -> list<i64> => map(project_field, items)
-fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: [1]}(project_field, items)
+fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: {1,}}(project_field, items)
 fn project_sum(a: i64, b: i64) -> i64 => pair(a + b).first
 fn joined(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map(project_sum, a, b)
 
@@ -88,11 +88,11 @@ test positional_projection {
 }
 
 test explicit_keys_projection {
-    assert eval selected(items: [[1: 4], [1: 5]]) == [[1: 4], [1: 5]]
+    assert eval selected(items: [{1: 4}, {1: 5}]) == [{1: 4}, {1: 5}]
 }
 
 test joined_projection {
-    assert eval joined(a: [[1: 3], [1: 4]], b: [[1: 1], _]) == [[1: 4], [1: 5]]
+    assert eval joined(a: [{1: 3}, {1: 4}], b: [{1: 1}, _]) == [{1: 4}, {1: 5}]
 }
 
 # MAP-10, EXPR-9: a growing-list projection is backed by a reference.
@@ -103,7 +103,7 @@ fn project_element(member: i64) -> i64 => values(member)[0]
 fn by_key(items: dict<i64, i64>) -> dict<i64, i64> => map(project_element, items)
 
 test reference_projection {
-    assert eval by_key(items: [{:}, [1: 4], [1: 5]]) == [{:}, [1: 4], [1: 5]]
+    assert eval by_key(items: [{:}, {1: 4}, {1: 5}]) == [{:}, {1: 4}, {1: 5}]
 }
 
 # TYPE-14, FN-9, MAP-10: widen an input or a local field on first entry.
@@ -121,10 +121,10 @@ fn by_member(items: dict<i64, i64>) -> dict<i64, i64?> => map(visited, items)
 fn by_field(items: dict<i64, i64>) -> dict<i64, i64?> => map(visited_field, items)
 
 test widened_input {
-    assert eval by_member(items: [{:}, [1: 4]]) == [{:}, [1: 4]]
+    assert eval by_member(items: [{:}, {1: 4}]) == [{:}, {1: 4}]
 }
 test widened_field {
-    assert eval by_field(items: [{:}, [1: 4]]) == [{:}, [1: 4]]
+    assert eval by_field(items: [{:}, {1: 4}]) == [{:}, {1: 4}]
 }
 
 # TYPE-14, MAP-10: a member already nullable still publishes a held null.
@@ -132,8 +132,8 @@ fn optional_identity(member: i64?) -> i64? => member
 fn unchanged(items: dict<i64, i64?>) -> dict<i64, i64?> => map(optional_identity, items)
 
 test nullable_identity {
-    assert eval unchanged(items: [{:}, [1: 4], [1: null], [1: 5]]) ==
-        [{:}, [1: 4], [1: null], [1: 5]]
+    assert eval unchanged(items: [{:}, {1: 4}, {1: null}, {1: 5}]) ==
+        [{:}, {1: 4}, {1: null}, {1: 5}]
 }
 
 # FN-9: a graph cannot pass a member connection to a store call.

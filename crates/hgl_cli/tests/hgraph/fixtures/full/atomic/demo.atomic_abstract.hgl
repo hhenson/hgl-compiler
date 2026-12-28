@@ -141,8 +141,8 @@ test atomic_parent_forwards_invalidation {
 # 5. `dict<str, atomic<Shape>>`, updates, reads, delta, removals, and `map`.
 fn by_name(shape: atomic<Shape>) -> dict<str, atomic<Shape>> {
     when {
-        if shape.name == "" { return delta<dict<str, atomic<Shape>>>(removed: ["r"]) }
-        return delta<dict<str, atomic<Shape>>>(updated: [shape.name: shape])
+        if shape.name == "" { return delta<dict<str, atomic<Shape>>>(removed: {"r",}) }
+        return delta<dict<str, atomic<Shape>>>(updated: {shape.name: shape})
     }
 }
 
@@ -173,11 +173,11 @@ test dictionary_of_atomic_shapes {
     let s = Square(name: "s", sides: 4, side: 2.0)
     let drop = Round(name: "", radius: 0.0)
     assert eval keyed_summary(shape: [r, s, drop]) == ["r", "r,s", ",s"]
-    assert eval mapped_shape_names(shape: [r, s]) == [["r": "r"], ["r": "r", "s": "s"]]
+    assert eval mapped_shape_names(shape: [r, s]) == [{"r": "r"}, {"r": "r", "s": "s"}]
     let other = Square(name: "r", sides: 4, side: 2.0)
     assert eval latest_r(shape: [r, other, r]) == [r, other, r]
-    assert eval latest(book: [["r": r], ["r": other]]) == [r, other]
-    assert eval by_name(shape: [r, other]) == [["r": r], ["r": other]]
+    assert eval latest(book: [{"r": r}, {"r": other}]) == [r, other]
+    assert eval by_name(shape: [r, other]) == [{"r": r}, {"r": other}]
 }
 
 # 6. `atomic<Box>` where `Box` has a field `shape: Shape`, and `Box` with

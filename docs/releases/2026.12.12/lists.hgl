@@ -6,7 +6,7 @@ fn rows(step: i64) -> list<list<i64>> {
     when {
         if step == 0 { return [[1, 2]] }
         out = []
-        return delta<list<list<i64>>>(updated: [0: delta<list<i64>>(updated: [0: 9])], size_modified: 1)
+        return delta<list<list<i64>>>(updated: {0: delta<list<i64>>(updated: {0: 9})}, size_modified: 1)
     }
 }
 

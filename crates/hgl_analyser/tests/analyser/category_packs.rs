@@ -1384,7 +1384,7 @@ fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
     // GEN-3: retain equations, without rereading values or guessing partitions.
     for (ty, value) in [
         ("list<tuple<...As, ...Bs>>", "[(1, \"a\")]"),
-        ("dict<str, tuple<...As, ...Bs>>", "[\"k\": (1, \"a\")]"),
+        ("dict<str, tuple<...As, ...Bs>>", "{\"k\": (1, \"a\")}"),
         ("tuple<...As, ...Bs>?", "(1, \"a\")"),
         ("tuple<tuple<...As, ...Bs>>", "((1, \"a\"),)"),
     ] {

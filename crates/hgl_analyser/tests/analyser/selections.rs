@@ -204,7 +204,7 @@ impl const fn widen(a: Parent, b: any, c: f64, d: delta<i64?>, e: i64?) -> i64 =
 operator kinds<A, B, C>(a: A, b: B, c: C) -> i64
 impl const fn kinds(a: set<i64>, b: dict<str, i64>, c: tuple<i64>) -> i64 => 0
 const fn f(x: Child, d: delta<i64>) -> i64 => widen(x, true, 3, d, e: 4)
-const fn g() -> i64 => kinds([1], ["a": 1], (2,))
+const fn g() -> i64 => kinds({1,}, {"a": 1}, (2,))
 "#,
         &[],
     );
@@ -875,7 +875,7 @@ struct Box<T> {
     pair: tuple<i64, list<T>> = (seed(1), [seed(2)])
     more: list<T>? = [seed(3)]
     fixed: list<T> = [seed<i64, i64>(4)]
-    entries: dict<i64, T> = [seed(5): seed(6)]
+    entries: dict<i64, T> = {seed(5): seed(6)}
     unknown: T = [seed(7)]
     wrapped: T = [wrap(seed(10))]
     fixed_input: T = wrap<f64>(seed(11))

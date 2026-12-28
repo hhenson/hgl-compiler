@@ -149,12 +149,12 @@ fn each_error(book: dict<str, i64>) -> dict<str, error> => map(guarded_error, bo
 
 test a_capture_and_a_map {
     let negative = error(message: "negative input", code: "lots.negative")
-    assert eval each_member(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1, "b": 6]), delta<dict<str, i64>>(updated: ["a": 9])]) ==
-        [["a": 1, "b": 1], delta<dict<str, i64>>(updated: ["b": 2]), delta<dict<str, i64>>(updated: ["a": 1])]
-    assert eval whole_map(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1]), _]) == [_, negative]
-    assert eval whole_values(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1]), delta<dict<str, i64>>(updated: ["a": 9, "b": 6])]) ==
-        [["a": 1, "b": 1], _, delta<dict<str, i64>>(updated: ["a": 1, "b": 1])]
-    assert eval each_error(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1])]) == [_, delta<dict<str, error>>(updated: ["a": negative])]
+    assert eval each_member(book: [{"a": 8, "b": 5}, delta<dict<str, i64>>(updated: {"a": -1, "b": 6}), delta<dict<str, i64>>(updated: {"a": 9})]) ==
+        [{"a": 1, "b": 1}, delta<dict<str, i64>>(updated: {"b": 2}), delta<dict<str, i64>>(updated: {"a": 1})]
+    assert eval whole_map(book: [{"a": 8, "b": 5}, delta<dict<str, i64>>(updated: {"a": -1}), _]) == [_, negative]
+    assert eval whole_values(book: [{"a": 8, "b": 5}, delta<dict<str, i64>>(updated: {"a": -1}), delta<dict<str, i64>>(updated: {"a": 9, "b": 6})]) ==
+        [{"a": 1, "b": 1}, _, delta<dict<str, i64>>(updated: {"a": 1, "b": 1})]
+    assert eval each_error(book: [{"a": 8, "b": 5}, delta<dict<str, i64>>(updated: {"a": -1})]) == [_, delta<dict<str, error>>(updated: {"a": negative})]
 }
 
 # A failure is raised where a value is taken from an `err`.

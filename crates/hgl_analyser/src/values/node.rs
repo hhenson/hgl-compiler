@@ -956,7 +956,7 @@ impl<'a> Typer<'a> {
             return (value, Publication::Whole);
         }
         // A delta, read as one whatever was expected of it:
-        // `delta_value(input)`, `delta<set<i64>>(added: [1])`.
+        // `delta_value(input)`, `delta<set<i64>>(added: {1,})`.
         let given_whole = self.admits(&whole, &value.ty);
         let given_delta = delta != whole && !given_whole && self.admits(&delta, &value.ty);
         if clean {

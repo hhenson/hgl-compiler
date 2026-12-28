@@ -826,7 +826,7 @@ fn recovered_dictionary_check_ignores_a_non_pair() {
     for (item, duplicates) in [(r#"f("a")"#, 0), (r#"("a")"#, 0)] {
         let source = format!(
             "module m\nconst fn f(x: str) -> str => x\n\
-             const fn bad() -> dict<str, i64> => [\"a\": 1, {item}]\n"
+             const fn bad() -> dict<str, i64> => {{\"a\": 1, {item}}}\n"
         );
         let checked = common::check_broken(&[("m.hgl", &source)]);
         assert_eq!(checked.front_end_errors, 1);
@@ -1051,7 +1051,7 @@ fn aggregate_integer_literals_beside_a_callback_take_the_candidates_type() {
             format!("nested_fold({callback}, [1.5, 2.0], [[1], []]) == 2.5"),
             format!("tuple_list_fold({callback}, [1.5, 2.0], [(1, 2), (3, 4)]) == 2.5"),
             format!("dict_fold({callback}, [1.5, 2.0], {{\"a\": 1}}) == 3.5"),
-            format!("str_dict_fold({callback}, [1.5, 2.0], [\"a\": 1]) == 3.5"),
+            format!("str_dict_fold({callback}, [1.5, 2.0], {{\"a\": 1}}) == 3.5"),
             format!("str_dict_fold({callback}, [1.5, 2.0], {{\"a\": 1}}) == 3.5"),
             format!("set_fold({callback}, [1, 2], {{1, 2}}) == 3"),
             format!("keyed_fold({callback}, [1.5, 2.0], (\"x\", 1)) == 2.5"),
@@ -1216,8 +1216,8 @@ fn callback_context_leaves_incompatible_peers_to_the_candidate() {
 fn callback_context_keeps_the_peers_collection_type() {
     for (ty, literal) in [
         ("list<f64, 2>", "[1, 2]"),
-        ("set<i64>", "[1, 2]"),
-        ("dict<str, f64>", "[\"a\": 1]"),
+        ("set<i64>", "{1, 2}"),
+        ("dict<str, f64>", "{\"a\": 1}"),
     ] {
         let checked = module(&format!(
             "operator check_pack<T, ...Ps>(f: const fn(...{{Ps}}) -> T, a: T, b: T) -> T\n\

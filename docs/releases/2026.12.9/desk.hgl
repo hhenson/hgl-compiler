@@ -29,7 +29,7 @@ fn filled(quantity: i64) -> i64 {
 export fn working(quantities: dict<str, i64>) -> set<str> => keys(map(filled, quantities))
 
 test an_order_is_listed_before_it_fills {
-    assert eval working(quantities: [["A": 0], delta<dict<str, i64>>(updated: ["A": 2])]) == [["A"], _]
+    assert eval working(quantities: [{"A": 0}, delta<dict<str, i64>>(updated: {"A": 2})]) == [{"A",}, _]
 }
 
 /** The mean of a desk's marks, or null where it gives none. */

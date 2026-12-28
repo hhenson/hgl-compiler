@@ -36,7 +36,7 @@ test an_index_read_by_name {
     assert getitem_(rows, 0) == 7
     assert first("x") == 4
     assert second((1, "b")) == "b"
-    assert entry(["a": 3]) == 3
+    assert entry({"a": 3}) == 3
     assert getitem_(Track(points: [2.5]), 0) == 2.5
     assert eval wired(xs: [[1, 2]]) == [2]
 }
@@ -57,9 +57,9 @@ test a_nullable_beside_a_written_collection {
     assert ys == [1]
     let none: list<i64>? = null
     assert none != []
-    let book: dict<str, i64>? = ["a": 1]
-    assert book == ["a": 1]
-    assert book != ["b": 1]
+    let book: dict<str, i64>? = {"a": 1}
+    assert book == {"a": 1}
+    assert book != {"b": 1}
 }
 
 # GEN-5g condition 9: the list a literal's entries make is preferred to
@@ -104,7 +104,7 @@ fn settled<T>(const input: T, const book: dict<Side, i64>) -> i64 {
     let one = if chosen(input) { book }
     return getitem_(one, .buy)
 }
-fn settled_key() -> i64 => settled(1, [Side.buy: 3])
+fn settled_key() -> i64 => settled(1, {Side.buy: 3})
 
 test a_key_read_once_its_container_settles {
     assert eval settled_key() == [3]

@@ -3388,7 +3388,7 @@ fn an_application_of_a_dictionary_of_atomic_structs_is_written() {
                         "    quantity: i64\n",
                         "}}\n",
                         "fn fills() -> dict<str, atomic<Fill>> {{\n",
-                        "    yield 1s: delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])\n",
+                        "    yield 1s: delta<dict<str, atomic<Fill>>>(updated: {{\"a\": Fill(quantity: 1)}})\n",
                         "}}\n",
                         "{} fills()\n",
                     ),
@@ -3816,11 +3816,11 @@ fn a_nullable_dictionary_value_is_written() {
                 "fn pass_enums(a: dict<str, Side?>) -> dict<str, Side?> => a\n",
                 "\n",
                 "test dict_of_nullable {\n",
-                "    assert eval pass_dict(a: [[\"x\": 1, \"y\": null]]) == [[\"x\": 1, \"y\": null]]\n",
+                "    assert eval pass_dict(a: [{\"x\": 1, \"y\": null}]) == [{\"x\": 1, \"y\": null}]\n",
                 "}\n",
                 "\n",
                 "test enum_of_nullable {\n",
-                "    assert eval pass_enums(a: [[\"x\": Side.buy, \"y\": null]]) == [[\"x\": Side.buy, \"y\": null]]\n",
+                "    assert eval pass_enums(a: [{\"x\": Side.buy, \"y\": null}]) == [{\"x\": Side.buy, \"y\": null}]\n",
                 "}\n",
             ),
         )],
@@ -3889,13 +3889,13 @@ fn a_dictionary_of_atomic_structs_is_written() {
 #[test]
 fn nested_and_atomic_dictionary_writes_stay_staged() {
     for (entry, first, last) in [
-        ("dict<i64, i64>", "out = [1: []]", "[2: []]"),
-        ("dict<i64, atomic<Fill>>", "out = [1: []]", "[2: []]"),
+        ("dict<i64, i64>", "out = {1: {:}}", "{2: {:}}"),
+        ("dict<i64, atomic<Fill>>", "out = {1: {:}}", "{2: {:}}"),
         ("atomic<Fill>", "invalidate(out)", "{:}"),
         (
             "atomic<Fill>",
             "out = {:}",
-            "delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])",
+            "delta<dict<i64, atomic<Fill>>>(updated: {1: Fill(quantity: step)})",
         ),
     ] {
         let source = format!(
@@ -3933,7 +3933,7 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
     for (read, staged) in [
         ("", true),
-        ("when valid(out) && seen(out) { return [4: []] }\n", false),
+        ("when valid(out) && seen(out) { return {4: {:}} }\n", false),
         ("when step > 1 { let seen = out }\n", false),
         ("stop { let seen = out }\n", true),
     ] {
@@ -3942,8 +3942,8 @@ fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
 const fn seen(values: dict<i64, dict<i64, i64>>) -> bool => true
 export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     inject out
-    when step > 0 {{ out = [1: []] }}
-    when step <= 0 {{ return [2: []] }}
+    when step > 0 {{ out = {{1: {{:}}}} }}
+    when step <= 0 {{ return {{2: {{:}}}} }}
     {read}}}
 "#
         );
@@ -3966,13 +3966,13 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
 /// that assigns `out` and may continue makes two.
 #[test]
 fn handlers_that_only_return_write_directly() {
-    for (first, staged) in [("return [1: []]", false), ("out = [1: []]", true)] {
+    for (first, staged) in [("return {1: {:}}", false), ("out = {1: {:}}", true)] {
         let source = format!(
             r#"module m
 export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     inject out
     when step > 0 {{ {first} }}
-    when step <= 0 {{ return [2: []] }}
+    when step <= 0 {{ return {{2: {{:}}}} }}
 }}
 "#
         );
@@ -4005,7 +4005,7 @@ fn keyed_unit(source: &str, case: &str) -> String {
 #[test]
 fn a_whole_set_read_of_out_is_reported() {
     for read in [
-        "when valid(out) && seen(out) { return [2] }\n",
+        "when valid(out) && seen(out) { return {2,} }\n",
         "when step > 1 { let seen = out }\n",
         "stop { let seen = out }\n",
     ] {
@@ -4014,7 +4014,7 @@ fn a_whole_set_read_of_out_is_reported() {
 const fn seen(values: set<i64>) -> bool => true
 export fn grow(step: i64) -> set<i64> {{
     inject out
-    when step > 0 {{ return [1] }}
+    when step > 0 {{ return {{1,}} }}
     {read}}}
 "#
         );
@@ -4043,7 +4043,7 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
                 "    quantity: i64\n",
                 "}\n",
                 "fn by_key(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {\n",
-                "    when { return delta<dict<str, atomic<Fill>>>(updated: [\"a\": fill]) }\n",
+                "    when { return delta<dict<str, atomic<Fill>>>(updated: {\"a\": fill}) }\n",
                 "}\n",
                 "fn count(fills: dict<str, atomic<Fill>>) -> i64 {\n",
                 "    when { return 1 }\n",
@@ -4053,11 +4053,11 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
                 "}\n",
                 "test written {\n",
                 "    assert eval by_key(fill: [Fill(quantity: 1)]) == [\n",
-                "        delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)]),\n",
+                "        delta<dict<str, atomic<Fill>>>(updated: {\"a\": Fill(quantity: 1)}),\n",
                 "    ]\n",
                 "}\n",
                 "test replayed {\n",
-                "    assert eval count(fills: [delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])]) == [1]\n",
+                "    assert eval count(fills: [delta<dict<str, atomic<Fill>>>(updated: {\"a\": Fill(quantity: 1)})]) == [1]\n",
                 "}\n",
             ),
         )],
@@ -4230,7 +4230,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
-                "fn constant_members() -> set<i64> => [1, 2]\n",
+                "fn constant_members() -> set<i64> => {1, 2}\n",
                 "\n",
                 "fn entry_a(book: dict<str, dict<str, i64>>) -> i64 {\n",
                 "    when { if valid(book[\"A\"][\"B\"]) { return book[\"A\"][\"B\"] } }\n",
@@ -4239,19 +4239,19 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "fn child_a(book: dict<str, i64>) -> i64 => book[\"A\"]\n",
                 "\n",
                 "test enum_keys {\n",
-                "    assert eval sides(values: [[{Side.buy,}: 1]]) == [1]\n",
+                "    assert eval sides(values: [{{Side.buy,}: 1}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_constant_set {\n",
-                "    assert eval constant_members() == [[1, 2]]\n",
+                "    assert eval constant_members() == [{1, 2}]\n",
                 "}\n",
                 "\n",
                 "test an_entry_of_an_entry {\n",
-                "    assert eval entry_a(book: [[\"A\": [\"B\": 1]]]) == [1]\n",
+                "    assert eval entry_a(book: [{\"A\": {\"B\": 1}}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_child_in_a_graph {\n",
-                "    assert eval child_a(book: [[\"A\": 1]]) == [1]\n",
+                "    assert eval child_a(book: [{\"A\": 1}]) == [1]\n",
                 "}\n",
             ),
         )],
@@ -4290,12 +4290,12 @@ fn nested_dictionary_reads_of_out_are_reported() {
                 "fn output(key: str) -> dict<str, dict<str, i64>> {{\n",
                 "    inject out\n",
                 "    when valid(key) {{\n",
-                "        if valid(out) && {read} == 1 {{ return [\"A\": [\"B\": 2]] }}\n",
-                "        return [\"A\": [\"B\": 1]]\n",
+                "        if valid(out) && {read} == 1 {{ return {{\"A\": {{\"B\": 2}}}} }}\n",
+                "        return {{\"A\": {{\"B\": 1}}}}\n",
                 "    }}\n",
                 "}}\n",
                 "test output_read {{\n",
-                "    assert eval output(key: [\"B\"]) == [[\"A\": [\"B\": 1]]]\n",
+                "    assert eval output(key: [\"B\"]) == [{{\"A\": {{\"B\": 1}}}}]\n",
                 "}}\n",
             ),
             read = read,
@@ -4326,7 +4326,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
                 "    when {\n",
                 "        var held: i64 = 0\n",
                 "        if valid(out) { held = get(out, key, 0) }\n",
-                "        return delta<dict<str, i64>>(updated: [key: held + quantity])\n",
+                "        return delta<dict<str, i64>>(updated: {key: held + quantity})\n",
                 "    }\n",
                 "}\n",
                 "fn grown(value: i64) -> list<i64> {\n",
@@ -4339,7 +4339,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
                 "    }\n",
                 "}\n",
                 "test a_dictionary_out {\n",
-                "    assert eval net(key: [\"a\", \"a\"], quantity: [1, 2]) == [[\"a\": 1], [\"a\": 3]]\n",
+                "    assert eval net(key: [\"a\", \"a\"], quantity: [1, 2]) == [{\"a\": 1}, {\"a\": 3}]\n",
                 "}\n",
                 "test a_list_out { assert eval grown(value: [1, 2]) == [[1], [1, 2]] }\n",
             ),
@@ -4366,7 +4366,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
 #[test]
 fn an_entry_or_element_of_a_collection_out_is_reported() {
     for (result, read, value) in [
-        ("dict<str, i64>", "out[\"A\"]", "[\"A\": 1]"),
+        ("dict<str, i64>", "out[\"A\"]", "{\"A\": 1}"),
         ("list<i64>", "out[0]", "[1]"),
     ] {
         let source = format!(
@@ -4748,7 +4748,7 @@ fn a_delta_into_a_nested_nullable_tuple_is_reported() {
                 "    when modified(x) {\n",
                 "        let d: delta<tuple<i64, i64>> = (null, x)\n",
                 "        let o: delta<tuple<tuple<i64, i64>?, i64>> = (delta<tuple<i64, i64>?>(value: d), null)\n",
-                "        return delta<list<tuple<tuple<i64, i64>?, i64>>>(updated: [0: o])\n",
+                "        return delta<list<tuple<tuple<i64, i64>?, i64>>>(updated: {0: o})\n",
                 "    }\n",
                 "}\n",
                 "fn drive() -> tuple<tuple<i64, i64>?, i64> {\n",
@@ -4925,7 +4925,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
                 "}\n",
                 "\n",
                 "test a_list {\n",
-                "    assert eval first(values: [[[1, 2]]]) == [1]\n",
+                "    assert eval first(values: [{{1, 2},}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_scheduler {\n",
@@ -6357,10 +6357,10 @@ fn atomic_member_deltas_are_written() {
                 "const fn pages(change: delta<Pages>) -> bool => true\n",
                 "const fn plain(change: delta<list<list<i64>>>) -> bool => true\n",
                 "const fn made() -> delta<list<atomic<list<i64>?>>> =>\n",
-                "    delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [1])\n",
-                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]])\n",
+                "    delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>()}, removed: {1,})\n",
+                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: {0: [1, 2]})\n",
                 "const fn made_book() -> delta<dict<str, atomic<list<i64>>>> =>\n",
-                "    delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]])\n",
+                "    delta<dict<str, atomic<list<i64>>>>(updated: {\"a\": [1]})\n",
                 "test atomic_members {\n",
                 "    assert made() == made()\n",
                 "    assert bare() != made()\n",
@@ -6430,7 +6430,7 @@ fn abstract_fields_and_dictionary_entries_are_places() {
             "    return value.x\n",
             "}\n",
             "const fn entry() -> i64 {\n",
-            "    var values: dict<str, i64> = [\"k\": 4]\n",
+            "    var values: dict<str, i64> = {\"k\": 4}\n",
             "    values[\"new\"] = 8\n",
             "    bump(values[\"k\"])\n",
             "    set_with(values[\"k\"], {\n",

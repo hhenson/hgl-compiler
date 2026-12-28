@@ -25,9 +25,9 @@ test an_abstract_field_is_a_place {
 }
 
 test a_dictionary_entry_is_a_var_argument {
-    var positions: dict<str, i64> = ["abc": 200]
+    var positions: dict<str, i64> = {"abc": 200}
     add_lot(positions["abc"])
-    assert positions == ["abc": 300]
+    assert positions == {"abc": 300}
     assert raises("value.missing_key") {
         add_lot(positions["xyz"])
     }
