@@ -123,6 +123,16 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_lifted_output",
+        "GEN-5c(5) and (6), GEN-11a(2): the written type binds a candidate's result (#4070), a value function takes the window or the `atomic` of an operator's call (#4071)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_sequence_reading",
+        "EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
+    ),
+    (
         "hgl_spec/spec/language/expressions-and-bindings.md",
         "examples.atomic_fields",
         "EXPR-7: field types read from an atomic struct (#3865)",
@@ -460,6 +470,11 @@ fn on_analyser_stack(work: impl FnOnce() + Send + 'static) {
         .unwrap();
 }
 
+/// The finding's `category/code`, without the mark of the compiler's own.
+fn warning_code(finding: &common::Finding) -> &str {
+    finding.code.trim_start_matches("local:")
+}
+
 /// Checks that the `findings` reported on `files` (each named by `origin`)
 /// match the expected warnings from `conformance_warnings.toml` for those
 /// files, and nothing else (errors or unlisted warnings fail).
@@ -472,7 +487,7 @@ fn check_expected_warnings(files: &[(&str, &str)], findings: &[&common::Finding]
             let (at_file, line_str) = at_file.rsplit_once(':').unwrap();
             let _ = rest;
             let line: usize = line_str.parse().unwrap();
-            (*finding, at_file, line, finding.code.as_str())
+            (*finding, at_file, line, warning_code(finding))
         })
         .collect();
     for entry in &warnings {
@@ -778,14 +793,14 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
         let warnings: Vec<&common::Finding> = checked
             .findings
             .iter()
-            .filter(|finding| finding.code.starts_with("warning/"))
+            .filter(|finding| warning_code(finding).starts_with("warning/"))
             .collect();
         check_expected_warnings(&files, &warnings, &checked.report);
         let mut found: Vec<String> = checked
             .front_end_findings
             .iter()
             .chain(&checked.findings)
-            .filter(|finding| !finding.code.starts_with("warning/"))
+            .filter(|finding| !warning_code(finding).starts_with("warning/"))
             .map(|finding| {
                 let mut at = finding.at.rsplitn(3, ':');
                 let column = at.next().unwrap().parse().unwrap();
