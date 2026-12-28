@@ -6,7 +6,7 @@
 //! packed programs in a step that each long step needs (#3954).
 //! `check-source-lists` runs just the static checks without Git (#4015).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use crate::{Result, analyser_layers, packed::children};
 
 mod checkout;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod source_tests;
 
 /// The analyser's layer table, from the workspace's root.
@@ -378,22 +378,33 @@ pub(crate) fn check_sources(list: bool, names: &[String]) -> Result<bool> {
         }
         return Ok(true);
     }
-    run_sources(cargo_test(), names)
+    let selected = source_checks(names)?;
+    println!(
+        "check-source-lists: skipping pin verification, pin tests, tracked Python file check and base comparison (no Git)"
+    );
+    // Cargo applies --lib and every --test to all packages in a command.
+    // Keep each package with its own targets, even when two have the same name.
+    let mut passed = true;
+    for (package, checks) in selected {
+        let mut command = cargo_test();
+        command.args(["-p", package]);
+        passed &= run_cargo(command, &checks, &[])?;
+    }
+    Ok(passed)
 }
 
 /// Select exact names before starting Cargo so an unknown name cannot pass
 /// by running zero tests. A shared name selects each of its programs.
-fn run_sources(mut command: Command, names: &[String]) -> Result<bool> {
+fn source_checks(names: &[String]) -> Result<BTreeMap<&'static str, Vec<Check>>> {
     let mut wanted: BTreeSet<_> = names.iter().map(String::as_str).collect();
-    let mut selected = Vec::new();
-    let mut packages = BTreeSet::new();
+    let mut selected = BTreeMap::new();
     for check in STATIC {
         for name in check.tests {
             if names.is_empty() || names.iter().any(|n| n == name) {
                 wanted.remove(name);
-                packages.insert(check.krate);
+                let package = selected.entry(check.krate).or_insert_with(Vec::new);
                 // Borrow one name as a slice and keep its original crate and program.
-                selected.push(Check {
+                package.push(Check {
                     tests: std::slice::from_ref(name),
                     ..*check
                 });
@@ -403,13 +414,7 @@ fn run_sources(mut command: Command, names: &[String]) -> Result<bool> {
     if let Some(name) = wanted.first() {
         return Err(format!("unknown source check `{name}`: see check-source-lists --list").into());
     }
-    println!(
-        "check-source-lists: skipping pin verification, pin tests, tracked Python file check and base comparison (no Git)"
-    );
-    for package in packages {
-        command.args(["-p", package]);
-    }
-    run_cargo(command, &selected, &[])
+    Ok(selected)
 }
 
 fn cargo_test() -> Command {
