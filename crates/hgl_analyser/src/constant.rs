@@ -2285,11 +2285,10 @@ fn integer_zero_policy<'b>(
     left: &Typed,
     right: &Typed,
 ) -> Option<&'b str> {
+    use BinaryOperator as Op;
+    let division = matches!(operator, Op::FloorDivide | Op::Modulo);
     let integer = Some(Type::Scalar(Scalar::I64));
-    if !matches!(operator, BinaryOperator::FloorDivide | BinaryOperator::Modulo)
-        || left.ty != integer
-        || right.ty != integer
-    {
+    if !division || left.ty != integer || right.ty != integer {
         return None;
     }
     let Term::Apply { inputs, .. } = at.term() else {
