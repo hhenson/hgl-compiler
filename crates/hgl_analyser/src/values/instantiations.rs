@@ -648,16 +648,13 @@ fn operator_arguments<'a>(
         if first + 1 != slots.len() || arguments.len() <= first {
             return None;
         }
-        let Some(types) = arguments[first..]
+        let types = arguments[first..]
             .iter()
             .map(|argument| match argument {
                 Argument::Type(ty) if is_concrete_type(ty) => Some(ty.clone()),
                 _ => None,
             })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return None;
-        };
+            .collect::<Option<Vec<_>>>()?;
         supplied.push(hir::TypePackArgument::positional(slot, types));
         &arguments[..first]
     } else {
