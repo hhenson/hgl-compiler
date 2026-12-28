@@ -1,5 +1,5 @@
 //! Lower a call of a dispatch to a switch over the number of the
-//! implementation that the selector's value takes (GEN-39e, CTRL-2).
+//! implementation that the selector's value takes: GEN-39 (GEN-39e), CTRL-2.
 //!
 //! ```text
 //! worth(what, spot) --[choices of each program]--> Call { inputs, dispatch: arms }

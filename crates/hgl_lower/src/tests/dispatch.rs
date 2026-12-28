@@ -1,4 +1,4 @@
-//! GEN-39e to GEN-39g: a call of a dispatch as a switch over the number of
+//! GEN-39 (GEN-39e to GEN-39g): a call of a dispatch as a switch over the number of
 //! the implementation, with what each program can choose there.
 
 use hgl_analyser::{DeclarationKind, Detail, Program};
