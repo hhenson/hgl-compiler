@@ -901,6 +901,7 @@ impl<'a> Typer<'a> {
                 (None, item.clone())
             };
             let time = time.and_then(|time| self.trace_time(&time, &mut key, &mut last));
+            let reported = self.results.diagnostics.len();
             let value = if value.hole() {
                 if timed {
                     self.placeholder(
@@ -979,6 +980,11 @@ impl<'a> Typer<'a> {
                 Some((value, publication)) => (Some(value), publication),
                 None => (None, Publication::Whole),
             };
+            if let Some(value) = &value
+                && self.results.diagnostics.len() == reported
+            {
+                self.check_trace_data(value, "a trace cell", "TST-5");
+            }
             cells.push(hir::Cell {
                 time,
                 value,
@@ -993,7 +999,9 @@ impl<'a> Typer<'a> {
         // place keeps a part of its type open is such a place: a generic
         // target's dictionary supplies the parameter's member type from
         // its entries (#838).
-        let cell = if open(cell) || matches!(cell, Type::Dict { .. }) && !whole(cell) {
+        // An `any` cell already has a type: each publication is boxed on its own.
+        let infer_cell = matches!(cell, Type::Unknown | Type::Dict { .. }) && !whole(cell);
+        let cell = if infer_cell {
             let known: Vec<&Type> = cells
                 .iter()
                 .filter_map(|cell| cell.value.as_ref())
@@ -1046,7 +1054,13 @@ impl<'a> Typer<'a> {
             );
             return None;
         }
+        let reported = self.results.diagnostics.len();
         let time = self.expression(node, None);
+        if self.results.diagnostics.len() == reported
+            && !self.check_trace_data(&time, "a trace key", "TST-7")
+        {
+            return None;
+        }
         match &time.ty {
             Type::Scalar(scalar @ (Scalar::Duration | Scalar::Datetime)) => match key {
                 Some(first) if first != scalar => {
@@ -1109,6 +1123,21 @@ impl<'a> Typer<'a> {
             *last = Some(now);
         }
         Some(time)
+    }
+
+    /// Trace data must be available before replay starts (TST-5, TST-7).
+    fn check_trace_data(&mut self, value: &Expr, place: &str, rule: &'static str) -> bool {
+        if self.category(value) != ValueCategory::Connection {
+            return true;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Phase,
+            codes::CONNECTION_AS_CONSTANT,
+            value.at,
+            format!("{place} must be known before replay, and this is a connection"),
+            rule,
+        ));
+        false
     }
 
     /// Reports a `_` where none stands (EXPR-8, TST-7).

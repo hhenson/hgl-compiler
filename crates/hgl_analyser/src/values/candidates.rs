@@ -1164,14 +1164,22 @@ impl<'a> Typer<'a> {
         // slot just because the child can fail when read.
         let mut with_results = Cow::Borrowed(given);
         for (position, (argument, place)) in given.iter().zip(&bound).enumerate() {
-            if !argument.reads_child() {
-                continue;
-            }
             let Some(index) = place.parameter() else {
                 continue;
             };
+            // TST-3, TST-16: a value candidate sees the trace's ordinary
+            // publication list during inference and admission.
+            if candidate.kind.role() == Some(Role::Value)
+                && matches!(argument.value.ty, Type::Trace { .. })
+            {
+                let argument = &mut with_results.to_mut()[position];
+                argument.value = super::held::publications(argument.value.clone());
+                argument.explicit = None;
+                continue;
+            }
             let expected = &signature.parameters[index].ty;
-            if matches!(expected, Type::Result { error, .. } if **error == Type::Error)
+            if argument.reads_child()
+                && matches!(expected, Type::Result { error, .. } if **error == Type::Error)
                 && let Some(result) = checked_child_result(&argument.value)
                 && (names_parameter(expected) || self.admits(expected, &result.ty))
             {

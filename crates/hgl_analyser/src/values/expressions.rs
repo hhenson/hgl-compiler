@@ -525,6 +525,31 @@ impl<'a> Typer<'a> {
             }
             _ => (ExprKind::Unread, Type::Unknown),
         };
+        // TST-3: a collection cannot store a trace, even in an `any` entry.
+        let mut escaped = false;
+        let mut check_entry = |entry: &Expr| {
+            if super::held::holds_trace(&entry.ty) {
+                self.trace_storage(entry.at);
+                escaped = true;
+            }
+        };
+        match &kind {
+            ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => {
+                entries.iter().for_each(&mut check_entry);
+            }
+            ExprKind::Pairs(entries) => {
+                for (key, value) in entries {
+                    check_entry(key);
+                    check_entry(value);
+                }
+            }
+            _ => {}
+        }
+        let (kind, ty) = if escaped {
+            (ExprKind::Unread, Type::Unknown)
+        } else {
+            (kind, ty)
+        };
         if matches!(kind, ExprKind::Unread) && !node.lambda() {
             self.forget();
         }
@@ -1572,6 +1597,10 @@ impl<'a> Typer<'a> {
     }
 
     fn check_inferred_key(&mut self, ty: &Type, node: &SourceUse) {
+        // TST-3 reports a trace at the entry before its key type matters.
+        if matches!(ty, Type::Set(key) | Type::Dict { key, .. } if super::held::holds_trace(key)) {
+            return;
+        }
         if crate::key_types::check_inferred_key(
             self.env.program,
             ty,
@@ -1591,6 +1620,10 @@ impl<'a> Typer<'a> {
         place: &str,
         fit: ExpressionFit,
     ) -> Expr {
+        if super::held::holds_trace(&value.ty) {
+            self.trace_storage(value.at);
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         let pattern_type = fit.input_type(&value, expected);
         self.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
     }
@@ -1787,28 +1820,10 @@ impl<'a> Typer<'a> {
         // traces; outside them a sequence is ordinary data and a
         // placeholder is not a value." Where what is expected is not
         // known, it may be a trace, and nothing is reported (ERR-9).
-        let mut holes = Vec::new();
-        for item in &items {
-            if item.direct() && item.view().pair() {
-                holes.extend(
-                    item.view()
-                        .entries()
-                        .map(Written::retain)
-                        .filter(SourceUse::hole),
-                );
-            } else if item.hole() {
-                holes.push(item.clone());
-            }
-        }
+        let holes = sequence_holes(&items);
         if !holes.is_empty() {
-            if !expected.is_some_and(open) {
-                for hole in &holes {
-                    self.placeholder(
-                        hole,
-                        "`_` is no value: it stands for no publication, in a trace of a test",
-                        "EXPR-8",
-                    );
-                }
+            if !matches!(expected, Some(Type::Unknown)) {
+                self.report_sequence_holes(&holes);
             }
             return (ExprKind::Unread, Type::Unknown);
         }
@@ -1945,6 +1960,21 @@ impl<'a> Typer<'a> {
             self.signal_entries(&elements, "an entry of a list", "EXPR-9");
             return (ExprKind::Sequence(elements), unjudged);
         }
+        if read
+            .iter()
+            .flatten()
+            .any(|entry| super::held::holds_trace(&entry.ty))
+        {
+            let elements = items
+                .iter()
+                .enumerate()
+                .map(|(position, item)| match read[position].take() {
+                    Some(entry) if !ordered => entry,
+                    _ => self.expression(item, Some(&Type::Unknown)),
+                })
+                .collect();
+            return (ExprKind::Sequence(elements), Type::Unknown);
+        }
         let known: Vec<&Type> = read.iter().flatten().map(|entry| &entry.ty).collect();
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
         // inferred type, even when another entry supplies a type now.
@@ -2042,6 +2072,27 @@ impl<'a> Typer<'a> {
             size: None,
         };
         (ExprKind::Sequence(elements), ty)
+    }
+
+    /// EXPR-8: a symbol's ordinary operand cannot be a trace literal.
+    pub(super) fn operand_holes(&mut self, operand: &SourceUse) -> bool {
+        let operand = operand.ungrouped();
+        if operand.view().aggregate() != Some(Aggregate::Sequence) {
+            return false;
+        }
+        let holes = sequence_holes(&operand.entries());
+        self.report_sequence_holes(&holes);
+        !holes.is_empty()
+    }
+
+    fn report_sequence_holes(&mut self, holes: &[SourceUse]) {
+        for hole in holes {
+            self.placeholder(
+                hole,
+                "`_` is no value: it stands for no publication, in a trace of a test",
+                "EXPR-8",
+            );
+        }
     }
 
     /// Reports each of `entries` that is a connection of `signal` or of
@@ -2496,4 +2547,22 @@ impl<'a> Typer<'a> {
             }
         }
     }
+}
+
+/// EXPR-8: collect placeholders at the entries and the parts of colon entries.
+fn sequence_holes(items: &[SourceUse]) -> Vec<SourceUse> {
+    let mut holes = Vec::new();
+    for item in items {
+        if item.direct() && item.view().pair() {
+            holes.extend(
+                item.view()
+                    .entries()
+                    .map(Written::retain)
+                    .filter(SourceUse::hole),
+            );
+        } else if item.hole() {
+            holes.push(item.clone());
+        }
+    }
+    holes
 }

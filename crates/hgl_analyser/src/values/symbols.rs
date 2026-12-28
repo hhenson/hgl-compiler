@@ -437,13 +437,42 @@ impl<'a> Typer<'a> {
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
         // cannot change it."
-        if self.env.testing()
+        let trace = self.env.testing()
             && read.is_none()
-            && config.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-            && (self.gives_trace(&left) || self.gives_trace(&right))
-        {
-            return self.trace_comparison(operator, &left, &right);
+            && (self.gives_trace(&left) || self.gives_trace(&right));
+        if trace {
+            if let Some(config) = config {
+                let mut unknown = false;
+                for (name, _) in config.configuration() {
+                    let text = name.text.as_ref();
+                    if !matches!(text, "abs" | "rel") {
+                        self.results.diagnostics.emit(error(
+                            Category::Name,
+                            codes::ARGUMENT_UNKNOWN,
+                            Location::new(self.env.file, name.span),
+                            format!(
+                                "`{}` has no trace comparison option `{text}`",
+                                operator.symbol()
+                            ),
+                            "TST-4",
+                        ));
+                        unknown = true;
+                    }
+                }
+                if unknown {
+                    return (ExprKind::Unread, BOOL);
+                }
+            } else {
+                return self.trace_comparison(operator, &left, &right);
+            }
+        }
+        if !trace {
+            let left_holes = self.operand_holes(&left);
+            let right_holes = self.operand_holes(&right);
+            if left_holes || right_holes {
+                return (ExprKind::Unread, Type::Unknown);
+            }
         }
         if config.is_none()
             && let Some(value) = self.pack_pass_key_comparison(operator, &left, &right)

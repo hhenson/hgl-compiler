@@ -761,6 +761,10 @@ impl<'a> Typer<'a> {
                 })
             });
             match &annotation {
+                Some(_) if super::held::holds_trace(&value.ty) => {
+                    self.trace_storage(value.at);
+                    Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at)
+                }
                 Some(annotation) => self.fit(value, annotation, "the type written for it"),
                 None => value,
             }
@@ -870,10 +874,9 @@ impl<'a> Typer<'a> {
         self.flow.settle_category(local, category);
     }
 
-    /// TST-3: a trace is bound with `let`, even if another statement in
-    /// its initializer reported a field escape. Until #2394 diagnoses
-    /// trace elements and entries, check collections here too. A struct's
-    /// type arguments can still name a trace after its field was rejected.
+    /// TST-3: a trace is bound with `let`, even when another statement in
+    /// its initializer reported a field escape. Check an inferred type
+    /// containing a trace when its initializer has no escape diagnostic.
     fn check_trace_variable(&mut self, ty: &Type, at: Location, reports_before: usize) {
         let rejects = match ty {
             Type::Trace { .. } => true,
