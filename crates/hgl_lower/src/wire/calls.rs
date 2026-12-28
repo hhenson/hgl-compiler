@@ -113,6 +113,18 @@ impl Builder<'_, '_> {
                 // be wired here. Leave other natives (including MAP-6 packs)
                 // to the target to diagnose at the call, before binding slots.
                 let kind = &program.modules[module].declarations[declaration].kind;
+                // MESH-1: retain the ask as a call. Its default block is not
+                // an ordinary graph instance, even for a generic mesh.
+                if *kind == DeclarationKind::Mesh {
+                    return self.call_with(
+                        expr,
+                        held,
+                        callee,
+                        &declared.parameters,
+                        arguments,
+                        Placed::Declared,
+                    );
+                }
                 // SVC-2: an interface has no body and no instance of one.
                 // Admission says what serves it (`crate::services`), and a
                 // target makes a client of what a run opens for it.
@@ -211,15 +223,15 @@ impl Builder<'_, '_> {
         let at = held.named.unwrap_or(expr.at);
         let site = self.site;
         let program = site.program;
-        let interface = callee.declaration().and_then(|(module, declaration)| {
-            let kind = &program.modules[module].declarations[declaration].kind;
-            kind.interface()
-        });
-        let service = interface.is_some();
+        let kind = callee
+            .declaration()
+            .map(|(module, declaration)| program.modules[module].declarations[declaration].kind);
+        let interface = kind.and_then(DeclarationKind::interface);
+        let takes_path = interface.is_some() || kind == Some(DeclarationKind::Mesh);
         // SVC-3: a `path` says which instance the call names, and is known
         // where the program is lowered. It is no input of the call.
         let names_instance = |parameter: &Parameter| {
-            service && parameter.configuration && parameter.name == INTERFACE_PATH
+            takes_path && parameter.configuration && parameter.name == INTERFACE_PATH
         };
         let parameter_for = |arg: &Argument| placed.parameter(arg);
         // ERR-12, ERR-15: a boundary that already read an input supplies

@@ -393,7 +393,8 @@ impl Emitter<'_> {
             }
             // GEN-39e: a call runs an arm of its plan (`wire::Dispatched`),
             // which this target does not write yet (#3848).
-            DeclarationKind::Dispatch
+            DeclarationKind::Mesh
+            | DeclarationKind::Dispatch
             | DeclarationKind::Operator
             | DeclarationKind::Interface(_)
             | DeclarationKind::NativeAdaptor
