@@ -1091,14 +1091,20 @@ fn a_failing_default_of_a_losing_candidate_does_not_reject() {
             "const fn u() -> i64 => tie(1, 2, a: 0)\n",
             Some("m.hgl:8:24 operator/operator.ambiguous GEN-5"),
         ),
+        (
+            "const fn u() -> i64 => tie(1, 2, a: 1)\n",
+            Some("m.hgl:8:24 operator/operator.ambiguous GEN-5"),
+        ),
     ] {
         let checked = module(&format!("{wide}{uses}"));
-        assert_eq!(
-            checked.summary(),
-            Vec::from_iter(expected),
-            "{uses}{}",
-            checked.report
-        );
+        // GEN-6h: both declarations match tie(1, 2, a: 1) equally,
+        // even in modules whose only call is to wide.
+        let mut findings = vec![
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:7:15 warning/operator.candidates_tie GEN-6",
+        ];
+        findings.extend(expected);
+        assert_eq!(checked.summary(), findings, "{uses}{}", checked.report);
     }
 }
 
