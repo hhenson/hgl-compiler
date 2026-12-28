@@ -201,6 +201,7 @@ impl<'a> Typer<'a> {
                     declared
                 };
                 let value = self.default_expression(written, expected, declared);
+                let expected = default_place(expected, declared, &value.ty);
                 let place = format!("the parameter `{}`", parameter.name);
                 // TYPE-12: "A `signal` input takes no default but
                 // `null`": it has no payload a constant could supply.
@@ -252,9 +253,8 @@ impl<'a> Typer<'a> {
     /// type."
     ///
     /// A default is cold, as a parameter's is: it reads no field of the
-    /// struct (UNIT-7, which the resolver holds it to). A field whose
-    /// type names a generic parameter of the struct has a type only a
-    /// construction gives, and its default is not held to one. One of a
+    /// struct (UNIT-7, which the resolver holds it to). A construction
+    /// supplies open slots after the known shape is checked. One of a
     /// temporal shape publishes an ordinary value, as a parameter's
     /// does: a window's arrival (TYPE-11) and an atomic's whole payload
     /// (TYPE-9).
@@ -294,13 +294,12 @@ impl<'a> Typer<'a> {
                 };
                 let invalid_shape = shaped(&ty);
                 let reported = self.results.diagnostics.len();
-                let value = self.default_expression(
-                    written,
-                    &expected,
-                    parameter_default_type(declared.unwrap_or(&Type::Unknown), field.null_default),
-                );
+                let published =
+                    parameter_default_type(declared.unwrap_or(&Type::Unknown), field.null_default);
+                let value = self.default_expression(written, &expected, published);
                 let place = format!("the field `{}`", field.name);
-                let value = self.fit_default(value, &ty, &expected, &place);
+                let place_type = default_place(&expected, published, &value.ty);
+                let value = self.fit_default(value, &ty, place_type, &place);
                 // UNIT-8, ERR-9: a field default is required constant,
                 // with the same evaluation order as a parameter default.
                 if !invalid_shape
@@ -368,14 +367,57 @@ impl<'a> Typer<'a> {
         let env = &self.env;
         let annotation = |key| env.written_at(key);
         let identities = property_identities(env.program, env.declaration, annotation);
+        self.leave_formals_out();
         for (identity, expected) in identities {
             // Keep only the diagnostics from each read.
             let mut mark = self.mark();
+            let before = self.results.diagnostics.len();
             let value = self.expression_use(identity, Some(expected));
             self.fit(value, expected, "the identity's domain");
+            if self.results.diagnostics.len() == before {
+                if matches!(
+                    self.typed_value(identity, Some(expected)),
+                    Err(crate::constant::Fault::NotConstant)
+                ) {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        identity.at(),
+                        format!("the identity must give a constant value of `{expected}`"),
+                        "GEN-9a",
+                    ));
+                } else {
+                    self.report_failed_constant(identity, expected, identity.at(), "the identity");
+                }
+            }
             self.results.discard_selections(&mark.results);
             self.restore_read(&mut mark, false);
         }
+    }
+}
+
+/// UNIT-8: an open element or length cannot turn a scalar into a
+/// collection. Keep the ordinary fit for a mismatch already known here,
+/// leaving compatible literals to be read with their specialized context.
+fn default_place<'a>(expected: &'a Type, declared: &'a Type, actual: &Type) -> &'a Type {
+    let payload = match declared {
+        Type::Nullable(inner) => inner.as_ref(),
+        other => other,
+    };
+    if matches!(expected, Type::Unknown)
+        && matches!(actual, Type::Scalar(_))
+        && matches!(
+            payload,
+            Type::List { .. }
+                | Type::Set(_)
+                | Type::Dict { .. }
+                | Type::Tuple(_)
+                | Type::Named { .. }
+        )
+    {
+        declared
+    } else {
+        expected
     }
 }
 
@@ -410,7 +452,9 @@ fn property_identities<'a>(
                     .filter_map(|domain| {
                         annotation(program.body_tree.annotation_key(owner, domain))
                     })
-                    .filter(|ty| !names_parameter(ty) && !matches!(ty, Type::Unknown))
+                    .filter(|ty| {
+                        !crate::type_facts::mentions_any(ty) && !matches!(ty, Type::Unknown)
+                    })
                     .map(|expected| (identity, expected)),
             );
         }

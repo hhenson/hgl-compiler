@@ -1048,6 +1048,23 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
+                // ERR-9, GEN-7l: a fixed argument can still fail. Revisit
+                // a symbolic constant when the instance supplies its value.
+                if takes == Takes::Parameters
+                    && slot.constant
+                    && !self.modes.graph()
+                    && !self.modes.value_code()
+                    && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
+                    && !self.defer_value_check(&read.value, node.view())
+                    && read.evaluation_failed()
+                {
+                    self.report_failed_constant(
+                        node.view(),
+                        &value.ty,
+                        value.at,
+                        "a constant argument",
+                    );
+                }
                 self.fit_argument(value, slot, traced, takes)
             }
         };

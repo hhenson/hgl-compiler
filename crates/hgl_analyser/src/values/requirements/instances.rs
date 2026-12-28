@@ -133,6 +133,90 @@ pub(in crate::values) fn check_bind_instances(
     instances_hold(program, given, &source, None, 0, diagnostics);
 }
 
+/// GEN-7p, ERR-9: a call rejected as a generic constant is absent from
+/// the lowered body. Check its own instance before blaming the enclosing
+/// argument. Keep the constant diagnostic if the instance succeeds.
+pub(in crate::values) fn check_constant_calls(
+    program: &Program,
+    source: &IndependentSourceBodies,
+    diagnostics: &mut Diagnostics,
+) {
+    use crate::values::written::OperandUses;
+    let refused: HashSet<_> = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|report| report.code == Code::Catalogued(codes::GENERIC_ARGUMENT_CONSTANT))
+        .map(|report| report.primary)
+        .collect();
+    if refused.is_empty() {
+        return;
+    }
+    let _apart = program.read_apart();
+    let mut made = Vec::new();
+    for module in &program.modules {
+        let mut readers = None;
+        for (key, call) in module.applications() {
+            if !call.arguments.iter().any(|(at, _)| refused.contains(at)) {
+                continue;
+            }
+            let Some(declaration) = module
+                .declarations
+                .iter()
+                .find(|d| d.owner == Some(key.owner()))
+            else {
+                continue;
+            };
+            let body = program.body_tree.owner(key.owner());
+            let used = crate::body::Use {
+                term: key.term(),
+                at: body.term_site(key.term()),
+            };
+            for (entry, (at, _)) in crate::read::generic_entries(body, used)
+                .into_iter()
+                .zip(&call.arguments)
+            {
+                if !refused.contains(at)
+                    || !matches!(
+                        body.term(entry.term),
+                        Term::Apply {
+                            head: Head::Callable(_),
+                            ..
+                        }
+                    )
+                {
+                    continue;
+                }
+                let readers = readers
+                    .get_or_insert_with(|| values::tables::BareReaders::new(program, module));
+                let mut reports = Diagnostics::new();
+                let expr = readers
+                    .reader(declaration, &mut reports)
+                    .expression_use(program.operand_use(key.owner(), entry), None);
+                if reports.is_empty() && matches!(expr.kind, ExprKind::Call { .. }) {
+                    made_by(program, &expr, &mut made);
+                }
+            }
+        }
+    }
+    if made.is_empty() {
+        return;
+    }
+    let mut reports = Diagnostics::new();
+    instances_hold(program, made, source, None, 0, &mut reports);
+    for report in reports.as_slice() {
+        if report.severity == Severity::Error
+            && refused.contains(&report.primary)
+            && let Some(index) = diagnostics.as_slice().iter().position(|old| {
+                old.primary == report.primary
+                    && old.code == Code::Catalogued(codes::GENERIC_ARGUMENT_CONSTANT)
+            })
+        {
+            diagnostics.remove(index);
+            diagnostics.emit(report.clone());
+        }
+    }
+}
+
 /// GEN-7, ERR-10: a concrete call that needs no further checking
 /// uses the declaration's body and conditions if its arguments fit.
 /// An error fitting its result to another call is independent (EXPR-5).
@@ -321,6 +405,15 @@ pub(in crate::values) fn instances_hold(
                 dependent_patterns.insert((index, position));
             }
             for (call_index, call) in made.into_iter().enumerate() {
+                // GEN-7c, ERR-9: a struct rejected with the body's own
+                // arguments must not be judged again with each substitution.
+                if call.required.is_none()
+                    && program.modules[call.callee.0].declarations[call.callee.1].kind
+                        == DeclarationKind::Struct
+                    && rejected_instance(program, (call.callee, call.at), call.given(), diagnostics)
+                {
+                    continue;
+                }
                 // FN-19 and GEN-7: in a body that forwards packs, a call
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk
