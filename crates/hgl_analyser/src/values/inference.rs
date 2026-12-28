@@ -83,7 +83,11 @@ fn written_shape(node: &SourceUse) -> Type {
     }
     if node.view().aggregate() == Some(Aggregate::Product) && node.spreads().next().is_none() {
         let entries = node.view().entries();
-        return Type::Tuple(entries.map(|entry| written_shape(&entry.retain())).collect());
+        return Type::Tuple(
+            entries
+                .map(|entry| written_shape(&entry.retain()))
+                .collect(),
+        );
     }
     Type::Unknown
 }
