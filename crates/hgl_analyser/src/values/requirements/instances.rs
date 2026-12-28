@@ -1153,6 +1153,12 @@ pub(in crate::values) fn instances_hold(
                             );
                         } else {
                             typer.instance_met(call.outermost(), callee, &generics, || {
+                                let chain = InstanceChain {
+                                    made: &made,
+                                    from: &root_calls,
+                                    parent,
+                                    parents: &parents,
+                                };
                                 let applied =
                                     MakingCall::new(program, callee, &generics, &type_packs, at);
                                 let defaults = via.iter().flat_map(|path| path.calls().skip(1));
