@@ -270,7 +270,11 @@ hgraph: partial
 - A child graph's calls act on the run's one store (`hglrt::run_store`), as hgraph
   gives the wiring of a child a store of its own. Captured aliases name it too (CRUN-7).
 - A node of a child that reads the store in `start` reads it at each start.
-- Left: statements that two arms reach after a nested partial `return` are evaluated once for each (CTRL-5, #4096).
+- What follows a returning temporal `if` or `switch` and is reached by several of its
+  branches is wired in each. Its store calls are made once, in the first copy, and the
+  others take what those gave (CTRL-5, `hglrt::Continuation`, `demo.shared_continuation`).
+- Left: a later branch's own store call that meets such a statement on one key, a `put`
+  among the two, belongs before it. The run fails its construction and says so (#4096).
 - Left: several split growing lists (#370).
 
 ## FN-10

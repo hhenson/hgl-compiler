@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -367,6 +368,80 @@ TEST_CASE("a child's wiring reads and writes the run's store, once and at any de
         CHECK(hglrt::get_GlobalState_str<i64>(hglrt::run_store(wiring), "visits") == 5);
     });
     CHECK(ran.get<i64>("visits") == 5);
+}
+
+namespace {
+
+/// `visits += 1` on the run's store.
+i64 count_visit(hgraph::Wiring& wiring) {
+    const hglrt::GlobalState store = hglrt::run_store(wiring);
+    const i64 seen = hglrt::get_GlobalState_str<i64>(store, "visits");
+    hglrt::put_GlobalState_str_V<i64>(store, "visits", seen + 1);
+    return seen;
+}
+
+/// The visits that `wired` leaves, which starts at none.
+i64 visits_after(const std::function<void(hgraph::Wiring&)>& wired) {
+    return hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+               hglrt::put_GlobalState_str_V<i64>(hglrt::run_store(wiring), "visits", 0);
+               wired(wiring);
+           })
+        .get<i64>("visits");
+}
+
+} // namespace
+
+TEST_CASE("the copies of a continuation call the store once, and each sees the same (FN-3, CTRL-5)") {
+    CHECK(visits_after([](hgraph::Wiring& wiring) {
+              const hglrt::SharedContinuation shared{1};
+              for (int copy = 0; copy < 3; ++copy) {
+                  const hglrt::Continuation continuation{1};
+                  CHECK(hglrt::has_GlobalState_str(hglrt::run_store(wiring), "visits"));
+                  CHECK(count_visit(wiring) == 0);
+                  // An inner one has copies in each copy of the outer.
+                  const hglrt::SharedContinuation inner{2};
+                  for (int nested = 0; nested < 2; ++nested) {
+                      const hglrt::Continuation within{2};
+                      CHECK(count_visit(wiring) == 1);
+                  }
+              }
+          }) == 2);
+}
+
+TEST_CASE("a branch's own call on the store is no continuation's (FN-3)") {
+    CHECK(visits_after([](hgraph::Wiring& wiring) {
+              const hglrt::SharedContinuation shared{1};
+              CHECK(count_visit(wiring) == 0);
+              {
+                  const hglrt::Continuation continuation{1};
+                  CHECK(count_visit(wiring) == 1);
+              }
+              // Another key does not meet the continuation's.
+              hglrt::put_GlobalState_str_V<i64>(hglrt::run_store(wiring), "other", 7);
+          }) == 2);
+}
+
+TEST_CASE("a branch's call that belongs before a wired continuation fails and is not misordered (#4096)") {
+    const auto own = [](const auto& call) {
+        return [=] {
+            (void)visits_after([&](hgraph::Wiring& wiring) {
+                const hglrt::SharedContinuation shared{1};
+                {
+                    const hglrt::Continuation continuation{1};
+                    count_visit(wiring);
+                }
+                call(hglrt::run_store(wiring));
+            });
+        };
+    };
+    CHECK_THROWS_WITH(own([](const hglrt::GlobalState& store) {
+                          hglrt::put_GlobalState_str_V<i64>(store, "visits", 9);
+                      })(),
+                      doctest::Contains("this order is not written yet"));
+    CHECK_THROWS_WITH(own([](const hglrt::GlobalState& store) {
+                          (void)hglrt::get_GlobalState_str<i64>(store, "visits");
+                      })(),
+                      doctest::Contains("this order is not written yet"));
 }
 
 void fails_while_building_child() {

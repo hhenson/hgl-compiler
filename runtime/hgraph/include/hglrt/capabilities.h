@@ -33,10 +33,10 @@
 
 #include <hgraph/runtime/global_state.h>
 #include <hgraph/types/generated.h>
-#include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value.h>
 
+#include <any>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -47,6 +47,12 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
+
+// Its header is hgraph's full front end, which no public header takes.
+namespace hgraph {
+class Wiring;
+}
 
 namespace hglrt {
 
@@ -390,6 +396,89 @@ class RootWiring {
   private:
     hgraph::Wiring* before_;
 };
+
+/// What a call on the store does with its key.
+enum class StoreAccess { has, get, put };
+
+/// One call on the store that a continuation made, and what it gave.
+struct StoreCall {
+    StoreAccess access;
+    std::string key;
+    std::any given;
+};
+} // namespace detail
+
+/// What follows a returning `if` or `switch` over a connection, where several
+/// of its branches reach it (CTRL-5). Each branch is a graph of its own and wires
+/// a copy, and wiring evaluates each statement once (FN-3). This stands around
+/// the wiring of the branches, and each copy inside a [`Continuation`] of the
+/// same `id`. The first copy wired makes its calls on the store. The ordinary
+/// values of the others are the same, so each of their calls gives what the
+/// first one's gave and does nothing.
+class SharedContinuation {
+  public:
+    explicit SharedContinuation(std::size_t id) noexcept;
+    ~SharedContinuation();
+    SharedContinuation(const SharedContinuation&) = delete;
+    SharedContinuation& operator=(const SharedContinuation&) = delete;
+
+  private:
+    friend class Continuation;
+    friend struct ContinuedCalls;
+
+    std::size_t id_;
+    SharedContinuation* outer_;
+    mutable std::vector<detail::StoreCall> calls_{};
+    mutable bool wired_ = false;
+};
+
+/// One copy, while it is wired, of what the innermost [`SharedContinuation`] of
+/// `id` stands for.
+class Continuation {
+  public:
+    explicit Continuation(std::size_t id);
+    ~Continuation();
+    Continuation(const Continuation&) = delete;
+    Continuation& operator=(const Continuation&) = delete;
+
+  private:
+    friend struct ContinuedCalls;
+
+    Continuation* outer_;
+    const SharedContinuation* of_;
+    bool repeats_;
+    mutable std::size_t next_ = 0;
+};
+
+/// The calls on the store of the continuations being wired on this thread.
+struct ContinuedCalls {
+    /// Whether a call may be one of a continuation, or stand beside one. False
+    /// in a node's hook.
+    [[nodiscard]] static bool any() noexcept;
+    /// What the first copy's call gave, where this one repeats it, and
+    /// otherwise null. Fails where this one is a branch's own and belongs before
+    /// a continuation that is wired already and uses the same key.
+    [[nodiscard]] static const std::any* repeated(detail::StoreAccess access, std::string_view key);
+    /// Keeps what the call that `repeated` was last asked for gave.
+    static void keep(detail::StoreAccess access, std::string_view key, const std::any& given);
+};
+
+namespace detail {
+/// The call `made` on the store under `key`, or what it gave in the first copy
+/// of the continuation that is being wired (FN-3, CTRL-5).
+template <class Made>
+std::invoke_result_t<Made> store_call(StoreAccess access, std::string_view key, Made made) {
+    using Given = std::invoke_result_t<Made>;
+    if (!ContinuedCalls::any()) {
+        return made();
+    }
+    if (const std::any* const given = ContinuedCalls::repeated(access, key)) {
+        return std::any_cast<Given>(*given);
+    }
+    Given given = made();
+    ContinuedCalls::keep(access, key, given);
+    return given;
+}
 } // namespace detail
 
 /// Forward declaration of the list-field value schema (`structs.h`) so the
@@ -616,22 +705,24 @@ bool has_GlobalState_str(const GlobalState& store, std::string_view key);
 /// copy of the value or an error (CAP-6). A held null is a success.
 template <class V>
 result<V> get_store_result(const GlobalState& store, std::string_view key) {
-    if (!store.view().contains(key)) {
-        return std::unexpected(detail::store_missing(key));
-    }
-    if constexpr (detail::store_as_native<V>) {
-        const hgraph::ValueView held = store.view().get(key);
-        if (!detail::holds_native<V>(held)) {
-            return std::unexpected(detail::store_type(key));
+    return detail::store_call(detail::StoreAccess::get, key, [&]() -> result<V> {
+        if (!store.view().contains(key)) {
+            return std::unexpected(detail::store_missing(key));
         }
-        return result<V>{std::in_place, held.template checked_as<V>()};
-    } else {
-        const detail::Stored<V>* held = store.view().get(key).template try_as<detail::Stored<V>>();
-        if (held == nullptr) {
-            return std::unexpected(detail::store_type(key));
+        if constexpr (detail::store_as_native<V>) {
+            const hgraph::ValueView held = store.view().get(key);
+            if (!detail::holds_native<V>(held)) {
+                return std::unexpected(detail::store_type(key));
+            }
+            return result<V>{std::in_place, held.template checked_as<V>()};
+        } else {
+            const detail::Stored<V>* held = store.view().get(key).template try_as<detail::Stored<V>>();
+            if (held == nullptr) {
+                return std::unexpected(detail::store_type(key));
+            }
+            return result<V>{std::in_place, held->value};
         }
-        return result<V>{std::in_place, held->value};
-    }
+    });
 }
 
 /// The value of a store result where the runtime's own caller requires
@@ -647,18 +738,22 @@ V get_GlobalState_str(const GlobalState& store, std::string_view key,
 template <class V>
 void put_GlobalState_str_V(const GlobalState& store, std::string_view key, const V& value,
                            std::source_location where = std::source_location::current()) {
-    if constexpr (detail::store_as_native<V>) {
-        if (store.view().contains(key) && !detail::holds_native<V>(store.view().get(key))) {
-            raise(detail::store_type(key), where);
+    // It gives nothing, which is kept as true.
+    (void)detail::store_call(detail::StoreAccess::put, key, [&] {
+        if constexpr (detail::store_as_native<V>) {
+            if (store.view().contains(key) && !detail::holds_native<V>(store.view().get(key))) {
+                raise(detail::store_type(key), where);
+            }
+            store.view().set(key, hgraph::Value{value});
+        } else {
+            if (store.view().contains(key) && store.view().get(key).template try_as<detail::Stored<V>>() == nullptr) {
+                raise(detail::store_type(key), where);
+            }
+            detail::store_registered<V>();
+            store.view().set(key, hgraph::Value{detail::Stored<V>{value}});
         }
-        store.view().set(key, hgraph::Value{value});
-    } else {
-        if (store.view().contains(key) && store.view().get(key).template try_as<detail::Stored<V>>() == nullptr) {
-            raise(detail::store_type(key), where);
-        }
-        detail::store_registered<V>();
-        store.view().set(key, hgraph::Value{detail::Stored<V>{value}});
-    }
+        return true;
+    });
 }
 
 // ---- The run's configuration (CAP-7) -----------------------------------------

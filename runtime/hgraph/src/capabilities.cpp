@@ -2,9 +2,11 @@
 #include "instant_text.h"
 
 #include <hgraph/runtime/diagnostic_path.h>
+#include <hgraph/types/graph_wiring.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/temporal.h>
 
+#include <algorithm>
 #include <format>
 #include <optional>
 #include <string>
@@ -16,6 +18,11 @@ namespace {
 
 /// The wiring of the root graph being wired on this thread; none outside one.
 thread_local hgraph::Wiring* root_wiring = nullptr;
+
+/// The innermost continuation that several branches being wired on this thread
+/// reach, and the innermost copy of one that is being wired.
+thread_local SharedContinuation* shared_continuation = nullptr;
+thread_local Continuation* wired_continuation = nullptr;
 
 /// hgraph's levels, on spdlog's scale, of core's `LogLevel` members, in
 /// core's order.
@@ -74,6 +81,70 @@ detail::RootWiring::RootWiring(hgraph::Wiring& root) noexcept
 
 detail::RootWiring::~RootWiring() {
     root_wiring = before_;
+}
+
+SharedContinuation::SharedContinuation(std::size_t id) noexcept
+    : id_(id), outer_(std::exchange(shared_continuation, this)) {}
+
+SharedContinuation::~SharedContinuation() {
+    shared_continuation = outer_;
+}
+
+Continuation::Continuation(std::size_t id) : outer_(wired_continuation), of_(shared_continuation) {
+    while (of_ != nullptr && of_->id_ != id) {
+        of_ = of_->outer_;
+    }
+    if (of_ == nullptr) {
+        fail_uncoded("a continuation is wired outside the selection that it follows");
+    }
+    repeats_ = of_->wired_;
+    wired_continuation = this;
+}
+
+Continuation::~Continuation() {
+    of_->wired_ = true;
+    wired_continuation = outer_;
+}
+
+bool ContinuedCalls::any() noexcept {
+    return shared_continuation != nullptr;
+}
+
+const std::any* ContinuedCalls::repeated(detail::StoreAccess access, std::string_view key) {
+    // A copy wired first inside one that repeats takes that one's calls.
+    for (const Continuation* copy = wired_continuation; copy != nullptr; copy = copy->outer_) {
+        if (!copy->repeats_) {
+            continue;
+        }
+        const auto& calls = copy->of_->calls_;
+        if (copy->next_ == calls.size() || calls[copy->next_].access != access || calls[copy->next_].key != key) {
+            fail_uncoded(std::format("two copies of what follows a selection use the store's key '{}' apart", key));
+        }
+        const std::any& given = calls[copy->next_++].given;
+        for (const Continuation* inner = wired_continuation; inner != copy; inner = inner->outer_) {
+            inner->of_->calls_.push_back({access, std::string{key}, given});
+        }
+        return &given;
+    }
+    using detail::StoreAccess;
+    for (const SharedContinuation* shared = shared_continuation; shared != nullptr; shared = shared->outer_) {
+        const auto orders = [&](const detail::StoreCall& call) {
+            return call.key == key && (access == StoreAccess::put || call.access == StoreAccess::put);
+        };
+        if (shared->wired_ && std::ranges::any_of(shared->calls_, orders)) {
+            fail_uncoded(std::format("a branch uses the store's key '{}' before what follows its `if` or `switch`, "
+                                     "which an earlier branch reaches too and which uses that key: this order is "
+                                     "not written yet (hgl-compiler#4096)",
+                                     key));
+        }
+    }
+    return nullptr;
+}
+
+void ContinuedCalls::keep(detail::StoreAccess access, std::string_view key, const std::any& given) {
+    for (const Continuation* copy = wired_continuation; copy != nullptr; copy = copy->outer_) {
+        copy->of_->calls_.push_back({access, std::string{key}, given});
+    }
 }
 
 // ---- The logger ----------------------------------------------------------------
@@ -225,7 +296,7 @@ void require_store_key(std::string_view key, std::source_location where) {
 }
 
 bool has_GlobalState_str(const GlobalState& store, std::string_view key) {
-    return store.view().contains(key);
+    return detail::store_call(detail::StoreAccess::has, key, [&] { return store.view().contains(key); });
 }
 
 error detail::store_missing(std::string_view key) {

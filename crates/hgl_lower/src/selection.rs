@@ -30,7 +30,7 @@ use crate::{
     statement::{self, Evaluate, Statement},
     wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Collector},
 };
-use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
+use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
@@ -258,6 +258,11 @@ pub struct Selection {
     pub captures: Rc<Captures>,
     /// Connections the selection gives the enclosing graph.
     pub gives: Vec<Output>,
+    /// Set where several branches reach the statements after the selection,
+    /// each with a copy of them: what those copies are marked with
+    /// ([`Block::shared`](crate::choice::Block::shared)). Wiring evaluates
+    /// each statement once (FN-3, CTRL-5).
+    pub shared: Option<Location>,
     /// Child graphs in source order, including a fallback for a switch.
     pub branches: Vec<Branch>,
 }
@@ -708,6 +713,49 @@ fn continue_block(
     statements
 }
 
+/// CTRL-5, FN-3: `rest`, which `reached` branches of the selection at `at`
+/// reach, as the one block that each has a copy of, marked so that a target
+/// evaluates its store calls once. `None` where one branch alone reaches it,
+/// where it calls nothing, and where it is such a block already, of a
+/// selection around this one.
+fn shared_rest(rest: &[Stmt], reached: usize, at: Location) -> Option<Vec<Stmt>> {
+    if reached < 2 || matches!(rest, [lone] if shared_block(lone).is_some()) {
+        return None;
+    }
+    let mut calls = false;
+    walk_statement_nodes(rest, &mut |node| {
+        calls |= matches!(
+            node,
+            Node::Expression(Expr {
+                kind: ExprKind::Call { .. },
+                ..
+            })
+        );
+    });
+    calls.then(|| vec![statement_block(rest.to_vec(), shared_mark(at))])
+}
+
+/// What marks the copies of what follows the selection at `at`: the empty
+/// place where it begins, which no written block has.
+fn shared_mark(at: Location) -> Location {
+    let mut mark = at;
+    mark.span.end = mark.span.start;
+    mark
+}
+
+/// The mark of `statement` where it is a copy that [`shared_rest`] made.
+pub(crate) fn shared_block(statement: &Stmt) -> Option<Location> {
+    match statement {
+        Stmt::Expr(Expr {
+            kind: ExprKind::Block { value: None, .. },
+            ty: Type::Unknown,
+            at,
+            ..
+        }) if at.span.start == at.span.end => Some(*at),
+        _ => None,
+    }
+}
+
 /// A statement block whose statements produce no trailing value (UNIT-12).
 fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
     Stmt::Expr(Expr {
@@ -878,7 +926,15 @@ fn returned(
             reason: &reasons::UNROLLED_RETURN,
         });
     }
-    let branches = branches
+    let reached = branches
+        .iter()
+        .filter(|(key, statements)| {
+            !matches!(key, Key::Unmatched) && !always_returns(site.program, statements)
+        })
+        .count();
+    let copies = shared_rest(rest, reached, at);
+    let rest = copies.as_deref().unwrap_or(rest);
+    let branches: Vec<_> = branches
         .into_iter()
         .map(|(key, statements)| Pending {
             statements: match key {
@@ -890,6 +946,12 @@ fn returned(
             value: None,
         })
         .collect();
+    // The copies may have been put in the branches before (`returned_value`).
+    let mark = shared_mark(at);
+    let shared = branches
+        .iter()
+        .any(|branch| branch.statements.last().and_then(shared_block) == Some(mark))
+        .then_some(mark);
     let mut builder = Builder::new(site);
     selection(
         &mut builder,
@@ -903,6 +965,9 @@ fn returned(
         },
         at,
     )?;
+    if let Some(Step::Selection(selection)) = builder.steps.last_mut() {
+        selection.shared = shared;
+    }
     Ok(builder.steps)
 }
 
@@ -918,6 +983,14 @@ fn returned_value(
     rest: &[Stmt],
 ) -> Result<Vec<Step>, Unwritten> {
     let mut written = Vec::new();
+    let reached = branches
+        .iter()
+        .filter(|branch| {
+            branch.is_some_and(|(statements, _)| !always_returns(site.program, statements))
+        })
+        .count();
+    let copies = shared_rest(rest, reached, at);
+    let rest = copies.as_deref().unwrap_or(rest);
     for (key, branch) in [true, false].into_iter().zip(branches) {
         let (statements, value) = branch.unwrap_or((&[], None));
         let statements = match value {
@@ -1272,6 +1345,7 @@ fn selection(
         at,
         captures,
         gives,
+        shared: None,
         branches,
     }));
     Ok(name)

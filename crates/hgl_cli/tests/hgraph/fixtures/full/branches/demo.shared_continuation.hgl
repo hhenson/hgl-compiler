@@ -1,0 +1,138 @@
+module demo.shared_continuation
+
+# FN-3, CTRL-5 (#2429, #4096): several branches reach what follows a returning
+# `if` or `switch`. Wiring evaluates each of its statements once all the same.
+
+fn visits_now(n: i64) -> i64 {
+    inject global_state
+    when modified(n) { return get<i64>(global_state, "continued_visits") }
+}
+fn times(n: i64, const k: i64) -> i64 { when { return n * k } }
+
+fn nested(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    if b { if c { return 100 } }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(n)
+}
+test a_nested_return {
+    assert eval nested([false], [false], [1]) == [1]
+    assert eval nested([false, true, true], [false, _, true], [1]) == [1, 1, 100]
+}
+
+fn cased(choice: i64, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    var from = n
+    switch choice {
+        case 1: return 100
+        case 2: from = n + 1
+        default: from = n + 2
+    }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(from) + from * 10
+}
+test a_switch_with_two_continuing_cases {
+    assert eval cased([2, 3, 1, 2], [5]) == [61, 71, 100, 61]
+}
+
+# One branch reaches it: the control.
+fn single(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    if b { return 100 }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(n)
+}
+test one_continuing_branch {
+    assert eval single([false, true, false], [1]) == [1, 100, 1]
+}
+
+# The calls of a graph that the lone `return` after the `if` calls.
+fn visited(n: i64) -> i64 {
+    inject global_state
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return times(n, visits)
+}
+fn lone(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 1)
+    if b { if c { return 100 } }
+    return visited(n)
+}
+test each_copy_has_the_same_configuration {
+    assert eval lone([true, false], [false], [5]) == [5, 5]
+}
+
+# What follows a second such `if` is inside what follows the first.
+fn guarded(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    if b { if c { return 100 } }
+    let first = visited(n)
+    if c { if b { return 200 } }
+    let second = visited(n)
+    return visits_now(n) * 100 + first * 10 + second
+}
+test one_after_another {
+    assert eval guarded([false, true, false, true], [false, _, true, _], [1]) == [201, 201, 201, 100]
+}
+
+fn valued(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    let from = if b {
+        if c { return 100 }
+        n + 1
+    } else { n }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(from)
+}
+test after_a_value {
+    assert eval valued([false, true, true], [false, _, true], [1]) == [1, 1, 100]
+}
+
+# CTRL-15: each pass of a loop is a statement of its own, evaluated once.
+fn passes(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    for item in 0..<2 {
+        if b { if c { return 100 } }
+        let visits: i64 = get(global_state, "continued_visits")
+        put(global_state, "continued_visits", visits + 1)
+    }
+    return visits_now(n)
+}
+test each_pass_counts {
+    assert eval passes([false, true, true], [false, _, true], [1]) == [2, 2, 100]
+}
+
+fn mapped(b: bool, c: bool, items: dict<str, i64>, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 1)
+    if b { if c { return 100 } }
+    return map(visited, items)["a"] * 10 + visits_now(n)
+}
+test a_mapped_function {
+    assert eval mapped([false, true], [false], [["a": 3]], [1]) == [32, 32]
+}
+
+# A branch's own call comes first where it uses another key, or none does after.
+fn own(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    if b { if c { return 100 } } else { put(global_state, "continued_other", 7) }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(n)
+}
+test a_branchs_own_put {
+    assert eval own([false, true], [false], [1]) == [1, 1]
+}
+# eval-run: compiler, 9 tests: Store calls of a continuation that several branches reach, made once in wiring #2429, #4096

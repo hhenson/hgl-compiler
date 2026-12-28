@@ -503,8 +503,13 @@ impl<'a> Printer<'a> {
         let mut line = Line::default();
         let from = self.taken(&mut line, block.from.as_ref());
         line.text = format!(
-            "{} = block{from} {}",
+            "{} = block{from}{} {}",
             self.outputs(block.gives.as_slice()),
+            if block.shared.is_some() {
+                " shared"
+            } else {
+                ""
+            },
             at(block.at)
         );
         self.flush(out, indent, line);
@@ -954,7 +959,7 @@ impl<'a> Printer<'a> {
         let key = self.operand(&mut line, &selection.key);
         let gives = self.outputs(&selection.gives);
         line.text = format!(
-            "{gives} = selection {} {key}: {} {}{} {} {}",
+            "{gives} = selection {} {key}: {} {}{} {} {}{}",
             selection.form.keyword(),
             self.ty(&selection.key_ty),
             at(selection.key_at),
@@ -964,7 +969,10 @@ impl<'a> Printer<'a> {
                 ""
             },
             self.captures(&selection.captures, Names::Locals),
-            at(selection.at)
+            at(selection.at),
+            selection
+                .shared
+                .map_or_else(String::new, |mark| format!(" shared {}", at(mark)))
         );
         self.flush(out, indent, line);
         for branch in &selection.branches {

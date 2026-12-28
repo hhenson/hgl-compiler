@@ -1233,6 +1233,65 @@ fn a_branch_binds_the_store_under_each_name() {
     }
 }
 
+/// FN-3, CTRL-5 (#4096): what follows a returning selection is marked as shared
+/// where several branches reach it and it calls something. One branch has it to
+/// itself, and a `return` of a name has nothing to evaluate.
+#[test]
+fn what_several_branches_reach_is_shared() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn told(n: i64, const k: i64) -> i64 { when { return n * k } }
+fn nested(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return told(n, 2)
+}
+fn cased(choice: i64, n: i64) -> i64 {
+    switch choice {
+        case 1: return n
+        case 2: let two = 2
+        default: let more = 3
+    }
+    return told(n, 2)
+}
+fn valued(b: bool, c: bool, n: i64) -> i64 {
+    let from = if b {
+        if c { return n }
+        n
+    } else { n }
+    return told(from, 2)
+}
+fn single(b: bool, n: i64) -> i64 {
+    if b { return n }
+    return told(n, 2)
+}
+fn named(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return n
+}
+"#,
+    )]);
+    for (name, shared) in [
+        ("nested", true),
+        ("cased", true),
+        ("valued", true),
+        ("single", false),
+        ("named", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let (selection, ends) = selection(at.lower(0));
+        assert!(ends, "{name}");
+        assert_eq!(selection.shared.is_some(), shared, "{name}");
+        // The false branch, or the last case, ends in the copy.
+        let last = selection.branches.last().unwrap().body.body.last();
+        let copied = last.and_then(|last| match last.steps.last() {
+            Some(Step::Block(block)) => block.shared,
+            _ => None,
+        });
+        assert_eq!(copied, selection.shared, "{name}");
+    }
+}
+
 /// FN-3, CTRL-2: each ordinary operation of an arm, one that may fail too, is a
 /// step of the arm's own graph, which is wired with the graph around it.
 #[test]

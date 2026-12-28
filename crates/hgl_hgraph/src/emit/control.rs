@@ -16,7 +16,7 @@
 //! | Selected outer bindings and a consumed `if` value (CTRL-4, CTRL-13, CTRL-14) | one port for a single result, or a structural bundle with a typed field per connection |
 //! | What a reader outside gets as a branch is selected (CTRL-13: "In that cycle the connection samples a result that holds a value") | `::hglrt::selected_result(wiring_, key_, selected_)` over what `switch_` gives, `selected_results` for several connections; in a branch, a result that may itself be selected goes through `::hglrt::branch_result`, which passes its sample on |
 //! | One that assigns nothing (CTRL-3: "An outputless if has no synthetic result") | branches with no result, wired through `::hglrt::if_sink_` for `if` and `::hglrt::switch_<void>` for `switch` |
-//! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives |
+//! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives. Statements that several branches reach are written in each, under `::hglrt::Continuation`, which has the calls on the store made once (FN-3) |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
 //! | `var x = c`, `x = d`, with `c`, `d` connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
 //! | `x.bid = d`, a field of a struct or a constant position of a tuple of a `var` that holds a connection, at any depth (EXPR-15) | `x = ::hglrt::replaced_field<0>(x, d);`: a new structural port of `x`'s other children and `d`, so that a `let` that took `x` before keeps what it took |
@@ -233,6 +233,15 @@ impl Emitter<'_> {
             },
             Step::Block(block) => {
                 text.push_str(&format!("{indent}{{\n"));
+                // FN-3, CTRL-5: a later copy takes what the first one's calls
+                // on the store gave.
+                if let Some(mark) = block.shared {
+                    text.push_str(&format!(
+                        "{indent}{INDENT}const ::{}::Continuation continuation_{{{}}};\n",
+                        runtime::NAMESPACE,
+                        mark.span.start
+                    ));
+                }
                 self.body(scope, &block.body, depth + 1, text);
                 text.push_str(&format!("{indent}}}\n"));
             }
@@ -757,6 +766,14 @@ impl Emitter<'_> {
         }
         let deeper = INDENT.repeat(2);
         let mut wiring = String::new();
+        if let Some(mark) = selection.shared {
+            // FN-3, CTRL-5: several branches reach what follows.
+            wiring.push_str(&format!(
+                "{deeper}const ::{}::SharedContinuation continued_{{{}}};\n",
+                runtime::NAMESPACE,
+                mark.span.start
+            ));
+        }
         if holds.any() {
             // SVC-13: what `holding` below finds is what these children hold.
             let library = super::services::LIBRARY;
