@@ -17,7 +17,7 @@ use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
 use crate::program::LocalKind;
-use crate::types::{Argument, CallArguments, ConstantValue, Scalar, Signature, Type};
+use crate::types::{Argument, CallArguments, Constant, ConstantValue, Scalar, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
@@ -540,11 +540,15 @@ impl<'a> Typer<'a> {
         selector: ConstantValue,
     ) -> (ExprKind, Type) {
         let at = name.at();
+        let name = name.text().to_string();
         let member = Expr::unsettled(
             ExprKind::DeferredMember {
                 base: Box::new(base),
-                name: name.text().to_string(),
-                instance_name: Some(selector),
+                name: name.clone(),
+                instance_name: Some(Constant {
+                    text: name,
+                    value: selector,
+                }),
                 at,
                 variant_proven: false,
             },

@@ -340,21 +340,22 @@ impl<'a> Typer<'a> {
                 name,
                 instance_name,
                 ..
-            } if (matches!(
+            } => {
+                let dependent = dependent_projection(value);
+                if !(matches!(
                     base.ty,
                     Type::Named {
                         kind: NamedKind::Struct,
                         ..
                     }
-                ) || dependent_projection(value))
-                    && !self.reads_atomic(base) =>
-            {
-                let (mut origin, at) =
-                    self.projection_steps(base, dependent_child_type(&base.ty))?;
-                if !self.may_have_dependent_field(&base.ty) {
+                ) || dependent)
+                    || self.reads_atomic(base)
+                    || !self.may_have_dependent_field(&base.ty)
+                {
                     return None;
                 }
-                let dependent = dependent_projection(value);
+                let (mut origin, at) =
+                    self.projection_steps(base, dependent_child_type(&base.ty))?;
                 let field = if dependent {
                     let receiver = self.declaration_child_type(base);
                     match receiver {
@@ -1790,17 +1791,11 @@ impl<'a> Typer<'a> {
         // TIME-9, GEN-7, ERR-14: a guard on a dependent leaf or its
         // inferred alias already proves its known ancestors valid.
         // The leaf's all_valid fact must wait for specialization.
-        if let Some((
-            ChildOrigin {
-                input,
-                entry,
-                parent: Some(steps),
-                dependent: true,
-                ..
-            },
-            _,
-        )) = self.steps_of(child)
+        if let Some((origin, _)) = self.steps_of(child)
+            && origin.dependent
+            && let Some(steps) = origin.parent
         {
+            let (input, entry) = (origin.input, origin.entry);
             if entry.is_none() && steps.is_empty() {
                 return vec![Fact::Valid(input)];
             }
@@ -1925,7 +1920,7 @@ impl<'a> Typer<'a> {
                     ..
                 } => {
                     suffix.push(match instance_name {
-                        Some(selector) => WrittenStep::InstanceMember(selector.clone()),
+                        Some(selector) => WrittenStep::InstanceMember(selector.value.clone()),
                         None => WrittenStep::Member(name.clone()),
                     });
                     root = base;

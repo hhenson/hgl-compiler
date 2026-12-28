@@ -1293,7 +1293,7 @@ pub enum ExprKind {
         /// The written field name, or the expression that supplies it.
         name: String,
         /// GEN-8c: the field name awaits generic fitting.
-        instance_name: Option<crate::types::ConstantValue>,
+        instance_name: Option<crate::types::Constant>,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base
