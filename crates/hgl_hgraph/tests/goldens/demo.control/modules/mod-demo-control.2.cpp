@@ -291,7 +291,7 @@ struct impl_
         {
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_, n_hgl)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hgraph::boundary_of<branch_01_>(), ::hglrt::deferred_composer([configuration_00_ = n_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_01_>("demo.control:if on line 322:branch 1", live_, configuration_00_); }), "demo.control:if on line 322:branch 1"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, n_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{x_hgl.erased()};
             ::hglrt::if_sink_(wiring_, key_.erased(), inputs_, ::std::move(branches_));
         }

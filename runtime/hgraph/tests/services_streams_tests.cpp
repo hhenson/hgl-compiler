@@ -118,7 +118,6 @@ TEST_CASE("a client in a child joins as it is built and leaves as it is removed 
                         "7: keys -3"},
                        8};
     CHECK(run_subscribe(in_switch<Subscribes>({3}, {0, 1, _, 0, 1, _, 0})) == expected);
-    CHECK(run_subscribe(in_switch<Subscribes>({3}, {0, 1, _, 0, 1, _, 0}, true)) == expected);
 }
 
 // ---- As the compiler writes them ------------------------------------------------------
@@ -262,20 +261,16 @@ struct FeedsSet {
     }
 };
 
-TEST_CASE("a child built later reads all of a feed's set as added (SVC-22, SVC-37)") {
-    const auto run = [](bool deferred) {
-        return ran([=](Wiring& wiring) {
-            services::open_feed<hgraph::TSS<i64>>(recent);
-            services::serve_feed(wiring, recent,
-                                 hgraph::wire<Collected>(wiring, replayed(wiring, Dense<i64>{1, 2, _, 4})));
-            const auto on = replayed(wiring, Dense<i64>{0, _, 1, _, 0, 1});
-            services::holds(wiring, child_node<TS<i64>>(wiring, switched<FeedsSet>(wiring, on, on, deferred)), {recent});
-            services::close(wiring, recent);
-        });
-    };
-    const Ran expected{{"2: keys +1 +2", "3: keys +4", "5: keys +1 +2 +4"}, 6};
-    CHECK(run(false) == expected);
-    CHECK(run(true) == expected);
+TEST_CASE("a child selected later reads all of a feed's set as added (SVC-22, SVC-37)") {
+    const auto run = ran([](Wiring& wiring) {
+        services::open_feed<hgraph::TSS<i64>>(recent);
+        services::serve_feed(wiring, recent,
+                             hgraph::wire<Collected>(wiring, replayed(wiring, Dense<i64>{1, 2, _, 4})));
+        const auto on = replayed(wiring, Dense<i64>{0, _, 1, _, 0, 1});
+        services::holds(wiring, child_node<TS<i64>>(wiring, switched<FeedsSet>(wiring, on, on)), {recent});
+        services::close(wiring, recent);
+    });
+    CHECK(run == Ran{{"2: keys +1 +2", "3: keys +4", "5: keys +1 +2 +4"}, 6});
 }
 
 TEST_CASE("a client from the start reads the feed's first value as its delta (SVC-22, TYPE-11)") {
@@ -350,7 +345,7 @@ struct OneFeed {
 TEST_CASE("a child is ranked by the clients it composes, not by one left out (CTRL-15, SVC-39, #2729)") {
     // The adaptor of `test::b` reads what the child gives: a cycle, where the
     // child holds a client of it.
-    const auto run = [](const auto& child, bool deferred) {
+    const auto run = [](const auto& child) {
         using Child = std::remove_cvref_t<decltype(child)>;
         return ran([=](Wiring& wiring) {
             services::open_feed<TS<i64>>("test::a");
@@ -358,18 +353,7 @@ TEST_CASE("a child is ranked by the clients it composes, not by one left out (CT
             services::serve_feed(wiring, "test::a", replayed(wiring, Dense<i64>{1, 2}));
             const auto on = replayed(wiring, Dense<i64>{1});
             std::vector<hgraph::SwitchBranchGraph> branches;
-            if (deferred) {
-                hgraph::SwitchBranchGraph branch;
-                branch.key = hgraph::Value{i64{1}};
-                branch.boundary = hgraph::boundary_of<Child>();
-                branch.compose = services::deferred_composer(
-                    [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); },
-                    {"test::a", "test::b"});
-                branch.checkpoint_signature = "test.services.one_feed";
-                branches.push_back(std::move(branch));
-            } else {
-                branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
-            }
+            branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
             branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Idle>(wiring)});
             const std::array<hgraph::WiringPortRef, 1> inputs{on.erased()};
             const Port<TS<i64>> child{
@@ -381,11 +365,8 @@ TEST_CASE("a child is ranked by the clients it composes, not by one left out (CT
             services::close(wiring, "test::b");
         });
     };
-    CHECK(run(OneFeed<true>{}, false) == Ran{{"0: read 1", "1: read 2"}, 2});
-    CHECK_THROWS_WITH(run(OneFeed<false>{}, false), doctest::Contains("cycle"));
-    // Which one a child composed later has is not known before: it is ranked by
-    // both.
-    CHECK_THROWS_WITH(run(OneFeed<true>{}, true), doctest::Contains("cycle"));
+    CHECK(run(OneFeed<true>{}) == Ran{{"0: read 1", "1: read 2"}, 2});
+    CHECK_THROWS_WITH(run(OneFeed<false>{}), doctest::Contains("cycle"));
 }
 
 } // namespace

@@ -1224,7 +1224,7 @@ hgraph::Port<V> keyed_map_child_result(hgraph::Wiring& wiring, hgraph::Port<V> s
         const auto* node = source.node();
         if (node && source.path().empty()) {
             // A logical Port<V> can hide a REF<V> terminal (e.g. tsl_element).
-            // Deferred maps require the declared schema even for a single split.
+            // The declared schema is needed even for a single split.
             const auto* type = node->builder.type().schema();
             if (type && hgraph::time_series_schema_equivalent(type->output_schema, keyed_detail::ts_meta<V>()) &&
                 (!OwnTerminal || (node->builder.output_endpoint().empty() && type->output_endpoint_schema.empty()))) {

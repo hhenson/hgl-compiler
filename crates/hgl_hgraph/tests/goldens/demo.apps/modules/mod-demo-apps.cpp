@@ -147,7 +147,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
+        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{::hglrt::run_store(wiring_)};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"}), limit_hgl);
         [[maybe_unused]] const ::hgraph::Int seen_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current());
         const auto port_00_ = ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgl::core_hgl::m_::c_::mul_1_1i64_1duration_1hgl_d54_(seen_hgl, ::hgraph::TimeDelta{1000000}));

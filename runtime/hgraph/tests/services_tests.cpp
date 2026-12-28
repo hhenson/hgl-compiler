@@ -313,7 +313,6 @@ TEST_CASE("two replies in one cycle, in each row and each kind of child (SVC-24,
                     4};
     CHECK(run_request(Row::third, in_root({1, 5})) == third);
     CHECK(run_request(Row::third, in_switch({1, 5}, {1})) == third);
-    CHECK(run_request(Row::third, in_switch({1, 5}, {1}, true)) == third);
     CHECK(run_request(Row::third, in_map({1, 5}, {1})) == third);
     CHECK(run_request(Row::third, in_switch<MapInSwitch>({1, 5}, {1})) == third);
     CHECK(run_request(Row::third, in_map<SwitchInMap>({1, 5}, {1})) == third);
@@ -334,7 +333,6 @@ TEST_CASE("a removed client's requests are cancelled and its responses dropped (
                      "5: requests {}", "7: requests {3}", "9: got 3 -> 6", "10: requests {}"},
                     9};
     CHECK(run_request(Row::third, in_switch({1, 2, 3}, on)) == third);
-    CHECK(run_request(Row::third, in_switch({1, 2, 3}, on, true)) == third);
     CHECK(run_request(Row::third, in_map({1, 2, 3}, on)) == third);
     CHECK(run_request(Row::third, in_switch<MapInSwitch>({1, 2, 3}, on)) == third);
     CHECK(run_request(Row::third, in_map<SwitchInMap>({1, 2, 3}, on)) == third);

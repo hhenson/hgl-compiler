@@ -225,7 +225,6 @@ lowering: done
 hgraph: partial
 
 - Item 2: fails the graph's construction on a second call that only building it shows, of one instance or two (RUN-4). Where an ordinary value chooses one of several calls, the form, the bound and the members are those of the one composed.
-- Left: two sites of one instance, or two whose members are read, in a child composed while the run is under way (#2733). Such a run fails its construction and says so.
 - Item 4: an instance that nothing calls is served all the same, and drops what is offered (CSVC-39).
 
 ## SVC-14
@@ -494,7 +493,6 @@ lowering: partial
 hgraph: partial
 
 - A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
-- Left: a child composed while the run is under way is ranked by each client written in it, so one left out may close a cycle there (#2733). Such a run fails its construction and says so.
 
 ## SVC-40
 

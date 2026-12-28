@@ -136,12 +136,6 @@ pub(super) struct Context {
     pub(super) selected_empty: bool,
     /// Core's private recorder can write the key reserved for the run's result.
     pub(super) run_recorder: bool,
-    /// True where a deferred temporal child's result must terminate at a
-    /// child-owned output rather than pass a boundary port through (FN-9).
-    pub(super) owns_result: bool,
-    /// Set once a deferred branch gives what a selection in it gives, whose
-    /// terminal may forward to another output (CTRL-13, FN-9).
-    pub(super) forwards_result: bool,
     /// True in a branch of a `switch_`, whose result hgraph checks against
     /// the switch's output schema at the branch's own terminal.
     pub(super) selection_branch: bool,
@@ -181,8 +175,6 @@ impl Context {
             local_names,
             selected_empty: false,
             run_recorder: false,
-            owns_result: false,
-            forwards_result: false,
             selection_branch: false,
             routes_return: false,
             observed: Vec::new(),

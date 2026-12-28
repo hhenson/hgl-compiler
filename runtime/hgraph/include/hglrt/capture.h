@@ -99,7 +99,7 @@ struct CaptureTick {
 
 /// RUN-4, SVC-4: collect the feeds the part reads while
 /// composing the restart branch. Each enclosing capture also watches those
-/// feeds, including ones named by deferred members.
+/// feeds, including ones a member of a map reads.
 struct CaptureWiring {
     using Pulse = hgraph::Port<CaptureKey>;
     using Watch = std::function<Pulse(hgraph::Wiring&, Pulse)>;

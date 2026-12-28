@@ -609,7 +609,7 @@ hgraph: partial
 - Generic value arguments written as payload literals, null, or named payload
   constants have the concrete nullable representation inside the instance (GEN-8).
 - A live map child can widen an input or a local node field from `T` to
-  `T?` on entry. Its output has the declared nullable schema (FN-9, MAP-10).
+  `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against

@@ -13,9 +13,10 @@
 //! graph around it (the connections whole and the ordinary values as its
 //! configuration, CTRL-7), what each child composes, whole, statement by
 //! statement as any other run of the graph (`statement`), what the graph does
-//! with what the selection gives, and where a child composes an ordinary
-//! value that may fail (ERR-5, FN-9). What a target cannot write of it,
-//! a capability a child reads, say, is the target's to report.
+//! with what the selection gives. Every child is wired with the graph around
+//! it, before the run, whether or not it is ever selected (FN-3, FN-9). What
+//! a target cannot write of it, a capability a child reads, say, is the
+//! target's to report.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -36,8 +37,8 @@ use hgl_diagnostics::Location;
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, composes_store, computed_while_built, configured, continued, may_return, named_in,
-    nested_return, parts, returning_temporal_if, taken, temporal_return,
+    block_arm, configured, continued, may_return, named_in, nested_return, parts,
+    returning_temporal_if, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -132,23 +133,6 @@ impl Output {
     }
 }
 
-/// What happens when a branch's graph is built (FN-9, ERR-5). The operations
-/// themselves stay in source order among its steps.
-#[derive(Debug, Clone)]
-pub struct Built {
-    /// Building the graph reads a captured store or reaches a store injection.
-    pub live_store: bool,
-    /// Where ordinary work can fail during composition, including called graphs.
-    pub fallible: Option<Location>,
-}
-
-impl Built {
-    /// FN-9, ERR-5: whether composition must wait until this child is selected.
-    pub fn on_activation(&self) -> bool {
-        self.live_store || self.fallible.is_some()
-    }
-}
-
 /// The common boundary of the children of a selection (CTRL-7).
 #[derive(Debug, Clone)]
 pub struct Captures {
@@ -156,7 +140,8 @@ pub struct Captures {
     pub inputs: Vec<usize>,
     /// Ordinary configuration in local order, excluding the live store.
     pub configured: Vec<usize>,
-    /// All outer names of the run store to bind when this child activates (CAP-6).
+    /// All outer names of the run's store, which each child binds as it is
+    /// wired (FN-9, CRUN-7).
     pub stores: Vec<usize>,
 }
 
@@ -284,8 +269,6 @@ pub struct Branch {
     pub key: Key,
     /// The complete child graph.
     pub body: Graph,
-    /// Work whose timing matters when building it.
-    pub built: Built,
     /// Outer variables needing storage inside the child: first bindings, and
     /// ordinary variables carried by value into a returning continuation (CTRL-5).
     pub declares: Vec<usize>,
@@ -1231,8 +1214,8 @@ fn selection(
     }
     let inputs = taken(locals, &bound, read.clone(), &declared);
     let mut configured = configured(locals, site.is_connection, &read, &declared, &bound);
-    // The run's store is no configuration: the statements that operate on
-    // it run as the child starts (FN-9).
+    // The run's store is no configuration: each child names the one store
+    // itself, and its calls on it are evaluated in wiring (FN-9).
     let store_type = program.capability_type("global_state");
     let stores: Vec<_> = configured
         .iter()
@@ -1250,22 +1233,6 @@ fn selection(
         .into_iter()
         .zip(branch_writes)
         .map(|(branch, writes)| {
-            let tails: Vec<_> = branch.value.iter().collect();
-            let mut read = Vec::new();
-            let mut declared = Vec::new();
-            if !captures.stores.is_empty() {
-                let mut visit = |node| named_in(node, &mut read, &mut declared);
-                walk_statement_nodes(&branch.statements, &mut visit);
-                for tail in &tails {
-                    tail.walk_nodes(&mut visit);
-                }
-            }
-            let live_store = captures.stores.iter().any(|local| read.contains(local))
-                || composes_store(program, site.instances, locals, &branch.statements, &tails);
-            let built = Built {
-                live_store,
-                fallible: computed_while_built(program, site.instances, &branch.statements, &tails),
-            };
             // Even a first binding confined to this arm needs local storage.
             let mut declares: Vec<_> = writes
                 .into_iter()
@@ -1282,12 +1249,11 @@ fn selection(
                         .filter(|&var| locals[var].kind == hgl_analyser::LocalKind::Var),
                 );
             }
-            let (body, sources) = child(site, (&captures, &built), &branch, &gives, at);
+            let (body, sources) = child(site, &captures, &branch, &gives, at);
             Branch {
                 key: branch.key,
                 declares,
                 sources,
-                built,
                 body: Graph {
                     captures: Rc::clone(&captures),
                     body,
@@ -1316,7 +1282,7 @@ fn selection(
 /// a last statement (CTRL-3, CTRL-4).
 fn child(
     site: &Site,
-    (captures, built): (&Captures, &Built),
+    captures: &Captures,
     branch: &Pending,
     gives: &[Output],
     at: Location,
@@ -1324,11 +1290,12 @@ fn child(
     if matches!(branch.key, Key::Unmatched) {
         return (Vec::new(), Vec::new());
     }
-    let mut bound = [captures.inputs.as_slice(), &captures.configured].concat();
-    // CAP-6: a store is bound anew as the child starts.
-    if built.on_activation() {
-        bound.extend(&captures.stores);
-    }
+    let bound = [
+        captures.inputs.as_slice(),
+        &captures.configured,
+        &captures.stores,
+    ]
+    .concat();
     let site = Site {
         bound: &bound,
         hoisted: &[],

@@ -51,20 +51,6 @@ namespace detail {
 /// The names of the graphs being wired on this thread, the outermost first.
 [[nodiscard]] std::vector<std::string_view> graphs_being_wired();
 
-/// Stands `within` in place of the thread's graphs being wired, while a child
-/// built later than the graph around it is composed (FN-9): the child is
-/// wired as deep as that graph is.
-class WiredWithin {
-  public:
-    explicit WiredWithin(std::vector<std::string_view> within);
-    ~WiredWithin();
-    WiredWithin(const WiredWithin&) = delete;
-    WiredWithin& operator=(const WiredWithin&) = delete;
-
-  private:
-    std::vector<std::string_view> before_;
-};
-
 /// The addresses a thread's stack lies between. It grows down, from `high`.
 struct Stack {
     std::uintptr_t low = 0;

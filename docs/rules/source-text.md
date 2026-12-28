@@ -99,7 +99,7 @@ analyser: partial
 
 lowering: partial
 
-- Says where building a graph can check a literal that can fail, so that its child graph is composed where it is selected (`hgl_lower::graphs`). An `if` or `switch` arm composing one is deferred (`fallible_ordinary_work_in_an_arm_defers_it`, #2070).
+- A literal in a temporal arm is checked in wiring, whether or not the arm is selected (FN-3, #2429).
 - Left: a returning argument's continuing arm that composes one is still refused (`builds_fallible_literal` in `argument_arms`, #1863).
 
 hgraph: partial

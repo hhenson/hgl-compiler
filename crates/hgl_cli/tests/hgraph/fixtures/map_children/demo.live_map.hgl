@@ -1,7 +1,7 @@
 module demo.live_map
 
-# eval-run: compiler, 10 tests: constructing map children with the active store
-# FN-9, MAP-7
+# eval-run: compiler, 10 tests: wiring a mapped function once, on the run's store
+# FN-3, FN-9, MAP-7
 
 fn at_start(item: i64) -> i64 {
     inject global_state
@@ -15,7 +15,7 @@ fn visit(item: i64, const step: i64) -> i64 {
     inject global_state
     let previous: i64 = get(global_state, "visits")
     put(global_state, "visits", previous + step)
-    # MAP-7: only the first child's stop lets the next key pass through.
+    # FN-3: wiring takes no second pass, so no child is made of this.
     if previous == 15 && has(global_state, "stopped") { return item }
     return at_start(item)
 }
@@ -26,15 +26,15 @@ fn mapped(items: dict<str, i64>, const step: i64) -> dict<str, i64> {
     return map(visit, items, step)
 }
 
-# FN-9, MAP-7: composition precedes start, update keeps the child,
-# removal stops it and re-entry sees the previous composition's write.
+# FN-3, FN-9, MAP-7: wiring precedes each start, update keeps the child,
+# removal stops it, and a later key has the same nodes and the same store.
 test visits_at_entry {
     assert eval mapped(items: [
         {:}, ["a": 1], ["a": 2], delta<dict<str, i64>>(removed: ["a"]),
         ["b": 7], ["b": 7, "a": 3],
     ], step: 5) == [
         {:}, ["a": 16], ["a": 17], delta<dict<str, i64>>(removed: ["a"]),
-        ["b": 7], ["b": 7, "a": 28],
+        ["b": 22], ["b": 22, "a": 18],
     ]
 }
 
@@ -44,9 +44,11 @@ fn fail(item: i64) -> i64 {
 }
 fn fallible(items: list<i64>) -> list<i64> => map(fail, items)
 
-# FN-9, ERR-5: no child is built for the empty collection.
-test failure_waits_for_membership {
-    assert eval fallible(items: [[], _]) == [[], _]
+# FN-3, RUN-4: the function is wired though the collection stays empty.
+test failure_does_not_wait_for_membership {
+    assert raises("numeric.division_by_zero") {
+        eval fallible(items: [[], _])
+    }
     assert raises("numeric.division_by_zero") {
         eval fallible(items: [[], [1]])
     }

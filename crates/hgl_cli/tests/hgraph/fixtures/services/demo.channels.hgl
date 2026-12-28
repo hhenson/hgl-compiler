@@ -542,6 +542,23 @@ test what_the_second_site_in_a_child_sends {
     bind echo
     assert eval hears() == [_, _, _, _, _, 10, 10]
 }
+# FN-3, SVC-13: a choice that may fail is made in wiring as well (#2733).
+adaptor sends_by{by: i64} serves heard {
+    let open = opens()
+    let number = numbers()
+    let other = tens()
+    heard = if open { if 6 / by > 2 { wire(number) } else { wire(other) } }
+}
+test what_a_computed_choice_of_the_first_site_sends {
+    bind sends_by{by: 1}
+    bind echo
+    assert eval hears() == [_, _, _, _, _, 1, 3, 4]
+}
+test what_a_computed_choice_of_the_second_site_sends {
+    bind sends_by{by: 6}
+    bind echo
+    assert eval hears() == [_, _, _, _, _, 10, 10]
+}
 # SVC-17: the members are those of the call composed, read before it or after.
 adaptor follows{first: bool} serves link_state {
     link_state = seen(sink.status)
@@ -582,14 +599,14 @@ test a_call_in_one_pass_of_a_loop {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
-# The same one child deeper, and in a child composed as it is selected, which the
-# division has it be (ERR-5).
+# The same one child deeper, and in a child where an ordinary value chooses it
+# (FN-3, CTRL-15).
 adaptor in_one_pass_within serves link_state {
     let open = opens()
     if open { for calls in [true, false] { if open { if open { if calls { sink(3) } } } } }
     link_state = seen(sink.status)
 }
-adaptor in_one_pass_later{by: i64} serves link_state {
+adaptor in_one_pass_chosen{by: i64} serves link_state {
     let open = opens()
     if open {
         if 6 / by > 2 { for calls in [true, false] { if open { if open { if calls { sink(3) } } } } }
@@ -601,9 +618,9 @@ test a_call_in_one_pass_of_a_loop_in_a_child {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
-test a_call_in_one_pass_of_a_loop_in_a_child_composed_later {
-    bind in_one_pass_later{by: 2}
+test a_call_in_one_pass_of_a_loop_that_an_ordinary_value_chooses {
+    bind in_one_pass_chosen{by: 2}
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
-# eval-run: compiler, 48 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)
+# eval-run: compiler, 50 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)

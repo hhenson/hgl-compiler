@@ -32,15 +32,14 @@ fn wiring_time_block_returns_run_on_the_sdk() {
     );
 }
 
-/// CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): an unselected temporal arm whose
-/// construction leaves out a field with a fallible default (a zone not in
-/// the catalogue, a `set<any>` holding an `f64`, an enum from no member's
-/// number) does not fail the parent's construction. Selected, the arm
-/// raises `enum.no_member` and `key.unstable`, and the zone fails with the
-/// run provider's message (LEX-12).
+/// FN-3, RUN-4, UNIT-7 (#2125, #2429): a temporal arm whose construction
+/// leaves out a field with a fallible default (a zone not in the catalogue, a
+/// `set<any>` holding an `f64`, an enum from no member's number) fails the
+/// run's construction, selected or not. It raises `enum.no_member` and
+/// `key.unstable`, and the zone fails with the run provider's message (LEX-12).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn omitted_fallible_field_defaults_run_on_selection() {
+fn omitted_fallible_field_defaults_run_in_wiring() {
     let Some(root) = run_two_sdk_cases(
         "omitted-fallible-field-default",
         "audit.omitted_fallible_field_default.hgl",
@@ -51,24 +50,24 @@ fn omitted_fallible_field_defaults_run_on_selection() {
 
     let zoned = write(
         &root,
-        "audit.selected_zone_default.hgl",
+        "audit.unselected_zone_default.hgl",
         concat!(
-            "module audit.selected_zone_default\n",
+            "module audit.unselected_zone_default\n",
             "struct BadZone { zone: timezone = @[Nowhere/Atlantis] }\n",
             "fn zoned(value: i64, const at: BadZone) -> i64 { when { return value } }\n",
             "fn bad_zone(open: bool, n: i64) -> i64 {\n",
             "    if open { return zoned(n, BadZone()) }\n",
             "    return 0\n",
             "}\n",
-            "test selected_bad_zone {\n",
-            "    assert eval bad_zone(open: [false, true], n: [1]) == [0, 1]\n",
+            "test unselected_bad_zone {\n",
+            "    assert eval bad_zone(open: [false], n: [1]) == [0]\n",
             "}\n",
         ),
     );
     let output = hgl_in(&["test", &zoned, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
     let row = format!(
-        "FAILED   executable  audit.selected_zone_default::selected_bad_zone\n    {zoned}:"
+        "FAILED   executable  audit.unselected_zone_default::unselected_bad_zone\n    {zoned}:"
     );
     let at = stdout
         .find(&row)

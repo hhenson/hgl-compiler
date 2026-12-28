@@ -98,20 +98,6 @@ TEST_CASE("graph calls nest up to the bound and no further (FN-3)") {
     CHECK_FALSE(nested(hglrt::graph_depth_limit).has_value());
 }
 
-TEST_CASE("a child built later is wired as deep as the graph around it (FN-9)") {
-    const hglrt::ComposedGraph outer{"m::outer"};
-    const auto within = hglrt::detail::graphs_being_wired();
-    {
-        const hglrt::detail::WiredWithin resumed{
-            std::vector<std::string_view>(hglrt::graph_depth_limit - 1, "m::ping")};
-        const auto failed = nested(2, "m::pong");
-        REQUIRE(failed.has_value());
-        CHECK(failed->message.ends_with(
-            "at the call of `m::pong` in `m::pong`; the graphs that repeat: `m::ping`, `m::pong`"));
-    }
-    CHECK(hglrt::detail::graphs_being_wired() == within);
-}
-
 TEST_CASE("calls that need much stack fail while there is stack left") {
     // Calls that would pass the end of a small stack long before the count.
     static std::optional<hglrt::error> failed;

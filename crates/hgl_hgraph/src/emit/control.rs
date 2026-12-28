@@ -9,7 +9,7 @@
 //! | --- | --- |
 //! | `if open { price }` over a connection | a `switch_00_` struct whose `wire_` selects between child graphs with `::hglrt::if_<S>` |
 //! | `switch route { case "left": ... }` over a connection | the same child graph layout, with `wire_` selecting on the key through `::hglrt::switch_<S>` |
-//! | A branch's child graph | compiled by `compile_subgraph` before the run, or by its `compose` callback on selection when it needs store access or fallible ordinary composition |
+//! | A branch's child graph | compiled by `compile_subgraph` in wiring, before the run, whether or not it is ever selected (FN-3) |
 //! | A connection a branch reads of the graph around it (CTRL-7: "Captured temporal connections are bound whole") | an input of every branch, in the order of the locals, given to `switch_` |
 //! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
@@ -28,22 +28,15 @@
 //! gives loss its own key to stop the branch in that cycle. The switch binds the
 //! started branch's inputs in that cycle, and an input bound to a valid
 //! output is then modified: the branch's nodes run once with the values
-//! held. A deferred branch's configuration is captured by value, its
-//! boundary describes its ports before it is selected, and its checkpoint
-//! signature identifies that branch across activations. A deferred child
-//! gives multiple ports through a structural reference. Its single return goes through `hglrt::selected_child_result`, whose node
-//! owns the terminal even where the result passes a boundary input through
-//! or has forwarding topology. So does any branch whose result is a `T?`
-//! connection (TYPE-14): hgraph checks a branch's physical terminal, not a
-//! widened view, and a called graph may give such a view (hgraph#2189).
-//! A deferred child that gives what a selection in it gives may forward to
-//! another output, so its boundary is `hglrt::forwarding_boundary_of`, which
-//! says so before the child is composed (CTRL-13).
+//! held. A branch whose result is a `T?` connection (TYPE-14) gives it
+//! through `hglrt::selected_child_result`, whose node owns the terminal:
+//! hgraph checks a branch's physical terminal, not a widened view, and a
+//! called graph may give such a view (hgraph#2189).
 //! What the result gives while a branch is
 //! selected is hgraph's, but for the sample as it is selected.
 //!
-//! Lowering decides the child graphs, their boundaries, continuations and
-//! composition timing (`hgl_lower::selection`), and what the arms of an `if`
+//! Lowering decides the child graphs, their boundaries and continuations
+//! (`hgl_lower::selection`), and what the arms of an `if`
 //! or a `switch` over an ordinary value and a block hold
 //! (`hgl_lower::choice`). This module prints them, and the statements of a
 //! graph's own body with them (`hgl_lower::body`, #1657).
@@ -69,48 +62,9 @@ use super::Emitter;
 use super::graphs::{HeldInputs, Ports, Printer, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Role};
-use super::services::Holds;
 use super::statements::{Alternatives, Otherwise, Scope};
 use super::values::INDENT;
 use crate::runtime;
-
-/// FN-9, CRUN-7: bind an outer store name anew when the child starts.
-fn store_binding(indent: &str, name: &str) -> String {
-    format!(
-        "{indent}[[maybe_unused]] const ::hglrt::GlobalState {name}{{{WIRING}.global_state()}};\n"
-    )
-}
-
-/// FN-9, RUN-4, CRUN-6: a deferred child outlives its parent wiring call.
-/// Capture only the configurations by value, compile on the activation's live
-/// wiring, and preserve the child's identity, construction phase and selection
-/// time if composition fails.
-/// One that `holds` a client finds the run's instances as it is composed.
-pub(super) fn composer(
-    graph: &str,
-    identity: &str,
-    scalars: impl Iterator<Item = String>,
-    holds: &Holds,
-) -> String {
-    let mut captures = Vec::new();
-    let mut given = vec![identity.to_string(), "live_".to_string()];
-    for (index, value) in scalars.enumerate() {
-        let name = names::temporary("configuration", index);
-        captures.push(format!("{name} = {value}"));
-        given.push(name);
-    }
-    let ns = runtime::NAMESPACE;
-    let library = match holds.any() {
-        true => super::services::LIBRARY.to_string(),
-        false => format!("::{ns}"),
-    };
-    let captures = captures.join(", ");
-    let given = given.join(", ");
-    format!(
-        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }}{})",
-        holds.later()
-    )
-}
 
 /// What the family keeps while it writes a graph.
 #[derive(Default)]
@@ -583,10 +537,8 @@ impl Emitter<'_> {
     ///
     /// Each connection the branches take is an input of every branch,
     /// given to `switch_` whole (CTRL-7); each ordinary value is its
-    /// configuration, an `hgraph::Scalar`, given where it is compiled. A
-    /// branch that needs the live store or can fail during composition
-    /// is compiled by its callback on activation (FN-9, ERR-5). `printer` has
-    /// the producers of the key.
+    /// configuration, an `hgraph::Scalar`, given where it is compiled, with
+    /// the graph around it (FN-3). `printer` has the producers of the key.
     pub(super) fn selection(
         &mut self,
         scope: &mut Scope,
@@ -725,16 +677,7 @@ impl Emitter<'_> {
                     scope.scalar_label(*local)
                 ));
             }
-            let deferred = branch.built.on_activation();
-            // A deferred child's declared boundary must match the terminal
-            // it builds. A multi-output arm publishes a reference to the
-            // separately bound fields (FN-9, CTRL-4).
-            let branch_returns = if deferred && schemas.len() > 1 {
-                "::hgraph::Port<::hgraph::REF<outputs_>>"
-            } else {
-                &returns
-            };
-            let (body, forwards_result) = self.branch_body(
+            let body = self.branch_body(
                 scope,
                 branch,
                 &key_type,
@@ -765,7 +708,7 @@ impl Emitter<'_> {
             structs.push_str(&format!(
                 "{INDENT}// {comment}\n{INDENT}struct {graph}\n{INDENT}{{\n\
                  {INDENT}{INDENT}static constexpr auto name = {label};\n\
-                 {INDENT}{INDENT}static {branch_returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
+                 {INDENT}{INDENT}static {returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
                 parameters.join(", ")
             ));
             let given = scalars.iter().map(|(local, scalar, written)| {
@@ -775,29 +718,12 @@ impl Emitter<'_> {
                 Some(_) => graph,
                 None => holds.sink_graph(&graph),
             };
-            let graph_call = if deferred {
-                let signature = names::string(&format!(
-                    "{}:{what} on line {line}:branch {position}",
-                    program.modules[self.module].path
-                ));
-                let compose = composer(&graph, &signature, given, &holds);
-                // CTRL-13, FN-9: hgraph composes this branch once it is
-                // selected, so its boundary says before that its terminal may
-                // forward. A result the `switch_` owns could not follow it.
-                let boundary = if forwards_result {
-                    format!("::{}::forwarding_boundary_of", runtime::NAMESPACE)
-                } else {
-                    "::hgraph::boundary_of".to_string()
-                };
-                format!("{{}}, {takes_key}, {boundary}<{graph}>(), {compose}, {signature}")
-            } else {
-                let mut arguments = vec![WIRING.to_string()];
-                arguments.extend(given);
-                format!(
-                    "::hgraph::compile_subgraph<{graph}>({})",
-                    arguments.join(", ")
-                )
-            };
+            let mut arguments = vec![WIRING.to_string()];
+            arguments.extend(given);
+            let graph_call = format!(
+                "::hgraph::compile_subgraph<{graph}>({})",
+                arguments.join(", ")
+            );
             match (&branch.key, case) {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects
@@ -805,7 +731,7 @@ impl Emitter<'_> {
                 (Key::Condition(_) | Key::Label(_), Some(case)) => compiled.push(format!(
                     "::hgraph::SwitchBranchGraph{{::hgraph::Value{{static_cast<{key_type}>({case})}}, {graph_call}}}"
                 )),
-                (Key::Unmatched, _) if !deferred => {
+                (Key::Unmatched, _) => {
                     fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}, true}}"))
                 }
                 _ => fallback = Some(format!("::hgraph::SwitchBranchGraph{{{{}}, {graph_call}}}")),
@@ -989,17 +915,6 @@ impl Emitter<'_> {
                 // FN-16: a selection gives one route; return it as both.
                 format!("return {}", super::graphs::same_routes(&call))
             }
-            [Output::Returned(_)]
-                if self
-                    .temporal
-                    .as_ref()
-                    .is_some_and(|context| context.selection_branch && context.owns_result) =>
-            {
-                if let Some(context) = self.temporal.as_mut() {
-                    context.forwards_result = true;
-                }
-                format!("return ::hglrt::deferred_branch_result({WIRING}, {call})")
-            }
             [Output::Returned(_)] => format!("return {}", self.branch_result(call)),
             [Output::Var(var)] => {
                 let name = scope.local(*var);
@@ -1038,9 +953,8 @@ impl Emitter<'_> {
     /// The statements of the child graph `branch`'s `compose`, which takes
     /// the connections and the configurations of `selection`, and gives a
     /// connection of its result or nothing. `key` is the selector's C++
-    /// type and the result's schema. With them, whether the terminal of a
-    /// deferred branch may forward to another output. `None` where something is
-    /// not written yet, which is reported.
+    /// type and the result's schema. `None` where something is not written
+    /// yet, which is reported.
     #[allow(clippy::too_many_arguments)]
     fn branch_body(
         &mut self,
@@ -1053,7 +967,7 @@ impl Emitter<'_> {
         branch_ref_ports: &std::collections::BTreeMap<usize, String>,
         demand: &RouteDemands,
         inputs: &[usize],
-    ) -> Option<(String, bool)> {
+    ) -> Option<String> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
         if let Key::Unmatched = branch.key {
@@ -1067,7 +981,7 @@ impl Emitter<'_> {
                     runtime::NAMESPACE
                 ),
             };
-            return Some((text, false));
+            return Some(text);
         }
         let mut text = String::new();
         for &(local, ref port, ref ref_port, ref schema) in ref_bindings {
@@ -1083,10 +997,9 @@ impl Emitter<'_> {
                 "{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {port} = {ref_port};\n"
             ));
         }
-        if branch.built.on_activation() {
-            for &store in &branch.body.captures.stores {
-                text.push_str(&store_binding(&indent, &scope.local(store)));
-            }
+        // FN-9: the outer names of the run's store.
+        for &store in &branch.body.captures.stores {
+            text.push_str(&super::store::binding(&indent, &scope.local(store)));
         }
         for &var in &branch.declares {
             let local = &locals[var];
@@ -1120,7 +1033,6 @@ impl Emitter<'_> {
         if let [output] = branch.body.gives.as_slice() {
             context.result = Some(output.ty(locals).clone());
         }
-        context.owns_result = branch.built.on_activation();
         context.selection_branch = true;
         let mut branch_scope = Scope::child(self.program, scope);
         for (&local, ref_port) in branch_ref_ports {
@@ -1177,7 +1089,7 @@ impl Emitter<'_> {
                     "{indent}return ::hglrt::never<{schema}>({WIRING});\n"
                 )),
                 // A lone result uses the usual graph return, including its
-                // source line and the owned terminal of a deferred branch.
+                // source line.
                 [source] => {
                     emitter.returned_last(&mut branch_scope, (last, source), 3, &mut text);
                 }
@@ -1197,7 +1109,7 @@ impl Emitter<'_> {
         if let Some(outer) = self.temporal.as_mut() {
             outer.lifted.append(&mut context.lifted);
         }
-        Some((text, context.forwards_result))
+        Some(text)
     }
 
     /// CTRL-3, CTRL-4: assemble a multi-output boundary of what the `last`
@@ -1232,16 +1144,7 @@ impl Emitter<'_> {
             "::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), {{{}}})",
             children.join(", ")
         );
-        let port = if branch.built.on_activation() {
-            // Materialize hgraph's structural REF terminal even if the fields
-            // reconstruct an input. A deferred arm must own its terminal.
-            let refs = format!("::hgraph::REF<{schema}>");
-            format!(
-                "::hgraph::Port<{refs}>{{{WIRING}, ::hgraph::graph_wiring_detail::adapt_source_for_input({WIRING}, ::hgraph::schema_descriptor<{refs}>::ts_meta(), {source})}}"
-            )
-        } else {
-            format!("::hgraph::Port<{schema}>{{{WIRING}, {source}}}")
-        };
+        let port = format!("::hgraph::Port<{schema}>{{{WIRING}, {source}}}");
         text.push_str(&format!("{indent}return {port};\n"));
     }
 }

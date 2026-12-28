@@ -11,16 +11,12 @@
 #include <chrono>
 #include <exception>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
-/// Fails during deferred child composition as generated code on an HGL line does.
+/// Fails as generated code that wires a child on an HGL source line does.
 void fails_while_building_child();
-
-/// Raises a retained error that already carries an original context.
-void raises_retained_in_child(const hglrt::error& retained);
 
 namespace {
 
@@ -114,19 +110,15 @@ std::optional<hgraph::SwitchBranchGraph> failing_default(hgraph::Wiring& wiring)
     return hgraph::SwitchBranchGraph{{}, hgraph::compile_subgraph<Failing>(wiring), true};
 }
 
-/// A deferred branch that returns its boundary input through an owned node.
+/// A branch that returns its boundary input through a node of its own.
 struct Forwarding {
     static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> value) {
         return hglrt::selected_child_result(wiring, value);
     }
 };
 
-std::optional<hgraph::SwitchBranchGraph> deferred_forwarding(hgraph::Wiring&) {
-    hgraph::SwitchBranchGraph branch;
-    branch.boundary = hgraph::boundary_of<Forwarding>();
-    branch.compose = [](hgraph::Wiring& live) { return hgraph::compile_subgraph<Forwarding>(live); };
-    branch.checkpoint_signature = "hgl.control_tests.forwarding";
-    return branch;
+std::optional<hgraph::SwitchBranchGraph> forwarding_default(hgraph::Wiring& wiring) {
+    return hgraph::SwitchBranchGraph{{}, hgraph::compile_subgraph<Forwarding>(wiring)};
 }
 
 struct StopTracker {
@@ -158,21 +150,6 @@ struct FailingBuildChild {
     }
 };
 
-struct RetainedBuildChild {
-    static Port<TS<i64>> compose(hgraph::Wiring& wiring, [[maybe_unused]] Port<TS<i64>> value,
-                                 hgraph::Scalar<"retained", hglrt::error> retained) {
-        raises_retained_in_child(retained.value());
-        return hglrt::never<TS<i64>>(wiring);
-    }
-};
-
-struct StdExceptionBuildChild {
-    static Port<TS<i64>> compose(hgraph::Wiring& wiring, [[maybe_unused]] Port<TS<i64>> value) {
-        throw std::length_error("too much text");
-        return hglrt::never<TS<i64>>(wiring);
-    }
-};
-
 struct FailingEvalChild {
     static constexpr auto name = "test::failing_eval_child";
     static void eval(hgraph::In<"value", TS<i64>> value, [[maybe_unused]] hgraph::Out<TS<i64>> out) {
@@ -185,16 +162,6 @@ struct EvalFailBranch {
         return hgraph::wire<FailingEvalChild>(wiring, value);
     }
 };
-
-std::optional<hgraph::SwitchBranchGraph> deferred_build_branch(std::string_view identity,
-                                                               auto make_graph) {
-    hgraph::SwitchBranchGraph branch;
-    branch.boundary = hgraph::boundary_of<FailingBuildChild>();
-    branch.compose = hglrt::deferred_composer(
-        [identity, make_graph](hgraph::Wiring& live) { return make_graph(identity, live); });
-    branch.checkpoint_signature = std::string{identity};
-    return branch;
-}
 
 using SavedBook = hgraph::TSD<i64, TS<i64>>;
 using SavedBooks = hgraph::TSL<SavedBook>;
@@ -280,9 +247,9 @@ TEST_CASE("a result that holds no value gives no sample (CTRL-3, CTRL-13)") {
     CHECK(recording.entries == Recorded<i64>{{start + 2us, 7}});
 }
 
-TEST_CASE("a deferred child's boundary pass-through gets an owned terminal (FN-9)") {
+TEST_CASE("a branch may pass a connection through a node of its own (CTRL-2)") {
     const auto recording = hglrt::testing::evaluate<i64>(switched<Silent>(
-        Dense<i64>{3, 1, 3}, Dense<i64>{10, 20, 30}, &deferred_forwarding));
+        Dense<i64>{3, 1, 3}, Dense<i64>{10, 20, 30}, &forwarding_default));
     CHECK(recording.entries ==
           Recorded<i64>{{start, 10}, {start + 1us, 1}, {start + 2us, 30}});
 }
@@ -307,208 +274,67 @@ TEST_CASE(
     CHECK(recording.entries == Recorded<i64>{{start, 1}, {start + 1us, 1}, {start + 2us, 1}});
 }
 
-struct CapturedBuild {
+/// `if key == 1 { counted(value) } else { Other }`, in a graph of its own. No
+/// test selects `Other`'s branch unless it says so.
+template <class Other>
+struct WithOther {
     static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> key, Port<TS<i64>> value) {
-        auto fallback = deferred_build_branch("captured branch", [](std::string_view id, hgraph::Wiring& live) {
-            return hglrt::compile_deferred_subgraph<FailingBuildChild>(id, live);
-        });
         std::vector<hgraph::SwitchBranchGraph> branches;
         branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Counting>(wiring)});
         const std::array inputs{value.erased()};
         return Port<TS<i64>>{wiring, hgraph::compiled::switch_(
-            wiring, key.erased(), inputs, std::move(branches), std::move(fallback))};
+            wiring, key.erased(), inputs, std::move(branches),
+            hgraph::SwitchBranchGraph{{}, hgraph::compile_subgraph<Other>(wiring)})};
     }
 };
 
-TEST_CASE("a deferred construction failure escapes capture with its site (ERR-8, ERR-17)") {
-    try {
-        (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
-            auto boundary = hglrt::capture<CapturedBuild>(
-                wiring, hglrt_test::replayed(wiring, {1, 3}), hglrt_test::replayed(wiring, {7, 8}));
-            hglrt::keep(wiring, boundary);
-        });
-        FAIL("construction failure was captured");
-    } catch (const std::exception& failure) {
-        const auto context = hglrt::construction_context(failure);
-        REQUIRE(context.has_value());
-        CHECK(context->node == "captured branch");
-        CHECK(context->evaluation_time == start + 1us);
-        CHECK(hglrt::describe(failure).find("raised at audit/child_construction.hgl:4") != std::string::npos);
-    }
-}
-
-TEST_CASE("a deferred child construction failure preserves identity, phase, time and teardown (RUN-4, CRUN-6)") {
-    constexpr std::string_view identity = "audit.construction:if on line 6:branch 0";
+/// Checks that `entry`, whose child fails as it is wired, fails before its first
+/// cycle, with no node started, in the run's construction.
+void check_fails_in_wiring(const hglrt::testing::Entry& entry) {
     StopTracker tracker;
     active_tracker = &tracker;
-    const auto entry = [identity](hgraph::Wiring& wiring, hglrt::datetime from) {
-        hgraph::wire<TrackedLifecycle>(wiring);
-        auto key = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{1, 3}, from));
-        auto value = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{7, 8}, from));
-        std::vector<hgraph::SwitchBranchGraph> branches;
-        branches.push_back(
-            hgraph::SwitchBranchGraph{hgraph::Value{i64{1}}, hgraph::compile_subgraph<Counting>(wiring)});
-        const std::array<hgraph::WiringPortRef, 1> inputs{value.erased()};
-        auto fallback = deferred_build_branch(identity, [](std::string_view id, hgraph::Wiring& live) {
-            return hglrt::compile_deferred_subgraph<FailingBuildChild>(id, live);
-        });
-        auto result = Port<TS<i64>>{
-            wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches),
-                                              std::move(fallback))};
-        hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
-    };
     try {
-        (void)hglrt::testing::evaluate<i64>(entry);
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime from) {
+            hgraph::wire<TrackedLifecycle>(wiring);
+            entry(wiring, from);
+        });
         active_tracker = nullptr;
         FAIL("the run did not fail");
     } catch (const std::exception& failure) {
         active_tracker = nullptr;
-        CHECK(tracker.started);
-        CHECK(tracker.stopped);
-        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
-        REQUIRE(carried.has_value());
-        CHECK(carried->code == "numeric.division_by_zero");
-        REQUIRE(carried->context.has_value());
-        CHECK(carried->context->node == identity);
-        CHECK(carried->context->phase == "construction");
-        CHECK(carried->context->evaluation_time == start + 1us);
-        const std::optional<hgraph::ErrorContext> construction =
-            hglrt::construction_context(failure);
-        REQUIRE(construction.has_value());
-        CHECK(*construction == *carried->context);
+        CHECK_FALSE(tracker.started);
+        CHECK_FALSE(tracker.stopped);
+        const auto context = hglrt::construction_context(failure);
+        REQUIRE(context.has_value());
+        CHECK(context->node == "graph");
+        CHECK(context->phase == "construction");
+        CHECK(context->evaluation_time == start);
         CHECK(hglrt::describe(failure) ==
-              "numeric.division_by_zero: division by zero (in audit.construction:if on line 6:branch 0, "
-              "construction, at 1970-01-01T00:00:00.000002), raised at audit/child_construction.hgl:4");
+              "numeric.division_by_zero: division by zero (in graph, construction, at "
+              "1970-01-01T00:00:00.000001), raised at audit/child_construction.hgl:4");
     }
 }
 
-TEST_CASE("a deferred child raising a retained error keeps both original and construction contexts (RUN-4, CRUN-6, ERR-8)") {
-    constexpr std::string_view identity = "audit.retained:if on line 8:branch 0";
-    hglrt::error retained = hglrt::make_error("division by zero", "numeric.division_by_zero");
-    retained.context = hgraph::ErrorContext{"audit.retained::origin@1", "evaluate", start};
-    const auto entry = [identity, retained](hgraph::Wiring& wiring, hglrt::datetime from) {
-        auto key = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{1, 3}, from));
-        auto value = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{7, 8}, from));
-        std::vector<hgraph::SwitchBranchGraph> branches;
-        branches.push_back(
-            hgraph::SwitchBranchGraph{hgraph::Value{i64{1}}, hgraph::compile_subgraph<Counting>(wiring)});
-        const std::array<hgraph::WiringPortRef, 1> inputs{value.erased()};
-        auto fallback = deferred_build_branch(
-            identity, [retained](std::string_view id, hgraph::Wiring& live) {
-                return hglrt::compile_deferred_subgraph<RetainedBuildChild>(id, live, retained);
-            });
-        auto result = Port<TS<i64>>{
-            wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches),
-                                              std::move(fallback))};
-        hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
-    };
+TEST_CASE("a failure in a branch that is never selected fails the run before its first cycle (FN-3, RUN-4)") {
+    check_fails_in_wiring([](hgraph::Wiring& wiring, hglrt::datetime) {
+        hglrt::keep(wiring, WithOther<FailingBuildChild>::compose(wiring, hglrt_test::replayed(wiring, {1, 1}),
+                                                                  hglrt_test::replayed(wiring, {7, 8})));
+    });
+}
+
+TEST_CASE("no capture sees a failure in wiring (RUN-4, ERR-8)") {
+    check_fails_in_wiring([](hgraph::Wiring& wiring, hglrt::datetime) {
+        hglrt::keep(wiring, hglrt::capture<WithOther<FailingBuildChild>>(
+                                wiring, hglrt_test::replayed(wiring, {1, 1}), hglrt_test::replayed(wiring, {7, 8})));
+    });
+}
+
+TEST_CASE("a failure during a child's evaluation reports evaluate (RUN-4, CRUN-6)") {
     try {
-        (void)hglrt::testing::evaluate<i64>(entry);
-        FAIL("the run did not fail");
-    } catch (const std::exception& failure) {
-        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
-        REQUIRE(carried.has_value());
-        CHECK(carried->code == "numeric.division_by_zero");
-        REQUIRE(carried->context.has_value());
-        CHECK(carried->context->node == "audit.retained::origin@1");
-        CHECK(carried->context->phase == "evaluate");
-        CHECK(carried->context->evaluation_time == start);
-        const std::optional<hgraph::ErrorContext> construction =
-            hglrt::construction_context(failure);
-        REQUIRE(construction.has_value());
-        CHECK(construction->node == identity);
-        CHECK(construction->phase == "construction");
-        CHECK(construction->evaluation_time == start + 1us);
-        CHECK(hglrt::describe(failure) ==
-              "numeric.division_by_zero: division by zero "
-              "(in audit.retained::origin@1, evaluate, at 1970-01-01T00:00:00.000001) "
-              "(while building audit.retained:if on line 8:branch 0, construction, at "
-              "1970-01-01T00:00:00.000002), raised at audit/child_construction.hgl:9");
-    }
-}
-
-TEST_CASE("a deferred child ordinary exception keeps its message and construction context (RUN-4, CRUN-6)") {
-    constexpr std::string_view identity = "audit.ordinary:if on line 5:branch 0";
-    const auto entry = [identity](hgraph::Wiring& wiring, hglrt::datetime from) {
-        auto key = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{1, 3}, from));
-        auto value = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{7, 8}, from));
-        std::vector<hgraph::SwitchBranchGraph> branches;
-        branches.push_back(
-            hgraph::SwitchBranchGraph{hgraph::Value{i64{1}}, hgraph::compile_subgraph<Counting>(wiring)});
-        const std::array<hgraph::WiringPortRef, 1> inputs{value.erased()};
-        auto fallback = deferred_build_branch(identity, [](std::string_view id, hgraph::Wiring& live) {
-            return hglrt::compile_deferred_subgraph<StdExceptionBuildChild>(id, live);
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+            hglrt::keep(wiring, WithOther<EvalFailBranch>::compose(wiring, hglrt_test::replayed(wiring, {1, 3}),
+                                                                   hglrt_test::replayed(wiring, {7, 8})));
         });
-        auto result = Port<TS<i64>>{
-            wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches),
-                                              std::move(fallback))};
-        hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
-    };
-    try {
-        (void)hglrt::testing::evaluate<i64>(entry);
-        FAIL("the run did not fail");
-    } catch (const std::exception& failure) {
-        CHECK(std::string{failure.what()} == "too much text");
-        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
-        REQUIRE(carried.has_value());
-        CHECK_FALSE(carried->code.has_value());
-        CHECK(carried->message == "too much text");
-        REQUIRE(carried->context.has_value());
-        CHECK(carried->context->node == identity);
-        CHECK(carried->context->phase == "construction");
-        CHECK(carried->context->evaluation_time == start + 1us);
-        CHECK(hglrt::describe(failure) ==
-              "too much text (in audit.ordinary:if on line 5:branch 0, construction, at "
-              "1970-01-01T00:00:00.000002)");
-        auto has_length_error = [](this auto&& self, const std::exception& ex) -> bool {
-            if (const auto* cause = dynamic_cast<const std::length_error*>(&ex);
-                cause != nullptr && std::string{cause->what()} == "too much text") {
-                return true;
-            }
-            const auto* nested = dynamic_cast<const std::nested_exception*>(&ex);
-            if (nested == nullptr || nested->nested_ptr() == nullptr) {
-                return false;
-            }
-            try {
-                nested->rethrow_nested();
-            } catch (const std::exception& inner) {
-                return self(inner);
-            } catch (...) {
-                return false;
-            }
-            return false;
-        };
-        CHECK(has_length_error(failure));
-    }
-}
-
-TEST_CASE("a failure during a deferred child's evaluation still reports evaluate (RUN-4, CRUN-6)") {
-    constexpr std::string_view identity = "audit.eval_in_child:if on line 6:branch 0";
-    const auto entry = [identity](hgraph::Wiring& wiring, hglrt::datetime from) {
-        auto key = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{1, 3}, from));
-        auto value = hgraph::wire<hglrt_test::Replay>(
-            wiring, hglrt::testing::replay_items(Dense<i64>{7, 8}, from));
-        std::vector<hgraph::SwitchBranchGraph> branches;
-        branches.push_back(
-            hgraph::SwitchBranchGraph{hgraph::Value{i64{1}}, hgraph::compile_subgraph<Counting>(wiring)});
-        const std::array<hgraph::WiringPortRef, 1> inputs{value.erased()};
-        auto fallback = deferred_build_branch(identity, [](std::string_view id, hgraph::Wiring& live) {
-            return hglrt::compile_deferred_subgraph<EvalFailBranch>(id, live);
-        });
-        auto result = Port<TS<i64>>{
-            wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches),
-                                              std::move(fallback))};
-        hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
-    };
-    try {
-        (void)hglrt::testing::evaluate<i64>(entry);
         FAIL("the run did not fail");
     } catch (const std::exception& failure) {
         const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
@@ -521,14 +347,31 @@ TEST_CASE("a failure during a deferred child's evaluation still reports evaluate
     }
 }
 
+/// A branch that reads the run's store and writes it as it is wired (FN-9).
+struct StoreBranch {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, [[maybe_unused]] Port<TS<i64>> value) {
+        const hglrt::GlobalState store = hglrt::run_store(wiring);
+        const i64 seen = hglrt::get_GlobalState_str<i64>(store, "visits");
+        hglrt::put_GlobalState_str_V<i64>(store, "visits", seen + 1);
+        return hglrt::never<TS<i64>>(wiring);
+    }
+};
+
+TEST_CASE("a child's wiring reads and writes the run's store, once and at any depth (FN-3, FN-9)") {
+    const auto ran = hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        hglrt::put_GlobalState_str_V<i64>(hglrt::run_store(wiring), "visits", 4);
+        // A capture wires its call in children of its own.
+        hglrt::keep(wiring, hglrt::capture<WithOther<StoreBranch>>(
+                                wiring, hglrt_test::replayed(wiring, {1, 3, 1, 3}),
+                                hglrt_test::replayed(wiring, {7, 8, 9, 10})));
+        CHECK(hglrt::get_GlobalState_str<i64>(hglrt::run_store(wiring), "visits") == 5);
+    });
+    CHECK(ran.get<i64>("visits") == 5);
+}
+
 void fails_while_building_child() {
 #line 4 "audit/child_construction.hgl"
     hglrt::fail("numeric.division_by_zero", "division by zero");
-}
-
-void raises_retained_in_child(const hglrt::error& retained) {
-#line 9 "audit/child_construction.hgl"
-    hglrt::raise(retained);
 }
 
 namespace {

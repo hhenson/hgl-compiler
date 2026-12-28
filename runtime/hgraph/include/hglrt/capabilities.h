@@ -16,7 +16,7 @@
 //   | Scheduler   | `hgraph::NodeScheduler` and the hook (`Hook`)   |
 //   | Alarm       | `hgraph::NodeScheduler` and the hook (`Hook`)   |
 //   | GlobalState | `hgraph::GlobalStateView`, of a node's hook or  |
-//   |             | of a graph's `Wiring::global_state()` (FN-9)    |
+//   |             | of a graph's wiring, by `run_store` (FN-9)      |
 //   | RunConfig   | its fields, where an application or an          |
 //   |             | integration test injects it (RUN-6)             |
 //
@@ -33,6 +33,7 @@
 
 #include <hgraph/runtime/global_state.h>
 #include <hgraph/types/generated.h>
+#include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value.h>
 
@@ -369,6 +370,27 @@ class GlobalState {
   private:
     hgraph::GlobalStateView view_;
 };
+
+/// The run's store, for the graph that `wiring` wires (FN-9). hgraph gives the
+/// wiring of a child graph a store of its own and refuses a child that writes
+/// there, so a child's is that of the root graph around it.
+[[nodiscard]] GlobalState run_store(hgraph::Wiring& wiring);
+
+namespace detail {
+/// Has the store of `root`, the wiring of a run's root graph, be what
+/// [`run_store`] gives on this thread while it lives: the children are wired
+/// inside it, before the run (FN-3).
+class RootWiring {
+  public:
+    explicit RootWiring(hgraph::Wiring& root) noexcept;
+    ~RootWiring();
+    RootWiring(const RootWiring&) = delete;
+    RootWiring& operator=(const RootWiring&) = delete;
+
+  private:
+    hgraph::Wiring* before_;
+};
+} // namespace detail
 
 /// Forward declaration of the list-field value schema (`structs.h`) so the
 /// store traits below can recognize bundled structs with list fields.

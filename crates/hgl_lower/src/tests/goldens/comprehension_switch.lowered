@@ -1003,10 +1003,10 @@ run @0:764..827 sequenced simulation
                         }
           steps
             %0: i64 = selection if flag#1: bool @0:318..322 inputs [item#3, saved#4] configured [] stores [] @0:315..346
-              branch true declares [] sources [saved#4] built
+              branch true declares [] sources [saved#4]
                 body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
-              branch false declares [] sources [item#3] built
+              branch false declares [] sources [item#3]
                 body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
       return: list<i64, 2> = alias %0 @0:233..353
@@ -1112,10 +1112,10 @@ run @0:764..827 sequenced simulation
                               }
           steps
             %0: i64 = selection if flag#1: bool @0:576..580 inputs [item#3, saved#4] configured [] stores [] @0:573..604
-              branch true declares [] sources [saved#4] built
+              branch true declares [] sources [saved#4]
                 body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
-              branch false declares [] sources [item#3] built
+              branch false declares [] sources [item#3]
                 body inputs [item#3, saved#4] configured [] stores [] gives [%0: i64]
                   steps
       return: list<i64, 2> = alias %0 @0:445..611

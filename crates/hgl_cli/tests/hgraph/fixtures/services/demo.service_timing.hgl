@@ -134,7 +134,7 @@ const fn told_both(left: i64, right: i64) -> str => format("{} {}", left, right)
 
 fn both() -> str => told_both(level(), above())
 
-# ERR-8.3, SVC-4: only the deferred callback reads the feed. Its first
+# ERR-8.3, SVC-4: only the callback reads the feed. Its first
 # tick fails the whole map, and its next tick must restart it on held xs.
 fn quoted(x: i64, rate: i64) -> i64 { when { return x // (rate - 1) } }
 fn by_level(x: i64) -> i64 => quoted(x, level())

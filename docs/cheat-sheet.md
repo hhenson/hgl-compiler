@@ -156,6 +156,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Write | Get, and from a branch not taken | Rule |
 | --- | --- | --- |
 | `if c { a } else { b }` | In a graph, one branch runs, the other stops.<br>A change ticks with the value held | [CTRL-2][ctrl], [CTRL-13][ctrl] |
+| `if c { scaled(a, by: 6 // d) } else { a }` | In a graph, `6 // d` is worked out once, before the run, though the branch may never run; so is a `get` or `put` there. A failure ends the run at startup | [FN-3][fn], [FN-9][fn] |
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
 | `let rate = if a { 1.5 } else if b { 2 } else { 3 }` | In value code, infers `f64` for the whole conditional and widens the integers in the nested arms | [CTRL-10][ctrl], [EXPR-5][expr] |

@@ -840,18 +840,17 @@ fn map_switches_wire_each_split_and_the_explicit_key_reader() {
     }
 }
 
-/// RUN-4, CRUN-6, FN-9, CTRL-2: uncaught failures while building a deferred
-/// child preserve graph identity, `construction` phase, selection time, code,
-/// raise site, and no successful output across both `composer` callers
-/// (`selection` and `keyed_map`), while moving the failure into `when` still
-/// reports `evaluate` and unselected/valid controls succeed.
+/// FN-3, RUN-4, CRUN-6: a failure in the wiring of a branch or of a mapped
+/// function ends the run before its first cycle, whether or not a child is made.
+/// It keeps its code and raise site, is reported as `construction` at the run's
+/// start, and leaves no output. One in a node's `when` still reports `evaluate`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn deferred_child_construction_reports_phase_on_the_sdk() {
+fn child_wiring_failures_report_construction_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("deferred-construction");
+    let root = scratch("child-wiring");
 
     // 1. Successful controls and raising tests matching #2046.
     let controls = write(
@@ -865,7 +864,7 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn late(b: bool, n: i64, const d: i64) -> i64 {\n",
             "    if b { scale(n, factor(d)) } else { n }\n",
             "}\n",
-            "test unselected { assert eval late(b: [false], n: [7], d: 0) == [7] }\n",
+            "test unselected { assert raises(\"numeric.division_by_zero\") { eval late(b: [false], n: [7], d: 0) } }\n",
             "test valid { assert eval late(b: [false, true], n: [7, 8], d: 3) == [7, 16] }\n",
             "test selected { assert raises(\"numeric.division_by_zero\") { eval late(b: [false, true], n: [7, 8], d: 0) } }\n",
         ),
@@ -878,7 +877,7 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
         "{stdout}"
     );
 
-    // 2. Both composer callers plus the evaluate control as applications:
+    // 2. A branch, a map and the evaluate control as applications:
     // verify exit 1, empty stdout (no published output), phase, identity, time,
     // code, and HGL raise site.
     let run_case = |dir: &str, name: &str, body: &str, expect_site: Option<usize>| -> String {
@@ -909,11 +908,11 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
         last
     };
 
-    let selected = run_case(
-        "app_selected",
-        "audit.selected.hgl",
+    let unselected = run_case(
+        "app_unselected",
+        "audit.unselected.hgl",
         concat!(
-            "application audit.selected\n",
+            "application audit.unselected\n",
             "\n",
             "fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }\n",
             "const fn factor(d: i64) -> i64 => 6 // d\n",
@@ -922,7 +921,6 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "}\n",
             "fn flags() -> bool {\n",
             "    yield 1us: false\n",
-            "    yield 1us: true\n",
             "}\n",
             "fn nums() -> i64 {\n",
             "    yield 1us: 7\n",
@@ -933,12 +931,8 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
         ),
         Some(4),
     );
-    assert!(
-        selected.contains(
-            "audit.selected:if on line 6:branch 0, construction, at 1970-01-01T00:00:00.000003)"
-        ),
-        "{selected}"
-    );
+    let at_start = "(in graph, construction, at 1970-01-01T00:00:00.000001)";
+    assert!(unselected.contains(at_start), "{unselected}");
 
     let mapped = run_case(
         "app_map",
@@ -951,21 +945,13 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn item(n: i64) -> i64 => scale(n, factor(0))\n",
             "fn items() -> list<i64> {\n",
             "    yield 1us: []\n",
-            "    yield 1us: [1]\n",
             "}\n",
             "fn entry() -> list<i64> => map(item, items())\n",
             "eval entry()\n",
         ),
         Some(4),
     );
-    assert!(
-        mapped.contains("audit.mapped:map on line 10:keyed_map_"),
-        "{mapped}"
-    );
-    assert!(
-        mapped.contains(", construction, at 1970-01-01T00:00:00.000003)"),
-        "{mapped}"
-    );
+    assert!(mapped.contains(at_start), "{mapped}");
 
     let evaluated = run_case(
         "app_eval_phase",

@@ -1459,11 +1459,10 @@ fn guarded_pass_copies_are_budgeted() {
     assert_eq!(emitted.blocked("few"), None);
 }
 
-/// ERR-5, CTRL-2, FN-9: an ordinary fallible read is evaluated when its
-/// temporal child is selected. A failure escapes that phase, and a child
-/// that is never selected does not evaluate it (#896).
+/// ERR-5, FN-3: an ordinary fallible read in a temporal arm is evaluated in
+/// wiring, whether or not the arm is selected (#896, #2429).
 #[test]
-fn a_fallible_read_in_a_selected_temporal_child_is_written() {
+fn a_fallible_read_in_a_temporal_arm_is_written() {
     let emitted = emit_with(
         &[(
             "audit.raise_temporal_branch.hgl",
@@ -1480,8 +1479,8 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     }
 }
 
-/// CTRL-2, CTRL-6, FN-9, ERR-5: a call in a mapping child can install a
-/// temporal arm without evaluating that arm's wiring-time switch.
+/// CTRL-6, CTRL-7, FN-3: an ordinary `switch` in a temporal arm of a mapped
+/// function is wired with the map.
 #[test]
 fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     let emitted = emit_with(
@@ -1500,9 +1499,9 @@ fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     }
 }
 
-/// CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): a temporal arm whose construction
-/// leaves out a field with a fallible default is written as a child built
-/// when selected, and no test is blocked.
+/// CTRL-2, FN-3, RUN-4, UNIT-7 (#2125): a temporal arm whose construction
+/// leaves out a field with a fallible default is written, and no test is
+/// blocked.
 #[test]
 fn an_omitted_fallible_field_default_in_a_temporal_arm_is_written() {
     let emitted = emit_with(
@@ -1539,180 +1538,63 @@ fn a_covering_switch_is_written_as_a_loop_return_continuation() {
     }
 }
 
-/// FN-9: a child of a `switch` "is built then, and its calls are
-/// evaluated then". A branch with an ordinary value that may fail is
-/// composed when selected; one that is only a connection's work, a lifted
-/// call, is composed ahead of the run as before.
+/// FN-3, CTRL-2, CTRL-7: every child is compiled as the graph around it is
+/// wired: a branch that may fail in its own body, in a graph it calls or in a
+/// default it leaves to a call, one that uses the store, one that gives what a
+/// selection in it gives, and a mapped function, by name and anonymous.
 #[test]
-fn a_value_that_may_fail_in_a_branch_is_deferred() {
+fn every_child_is_compiled_in_wiring() {
     let emitted = emit_with(
         &[(
             "m.hgl",
             concat!(
                 "module m\n",
-                "\n",
-                "fn scaled(open: bool, value: i64, const factor: i64) -> i64 {\n",
-                "    if open {\n",
-                "        let n = factor * 4611686018427387904\n",
-                "        return value + n\n",
-                "    }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn lifted(open: bool, value: i64, const factor: i64) -> i64 {\n",
-                "    if open { return value * factor }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "test scaled_once { assert eval scaled(open: [false], value: [1], factor: 2) == [1] }\n",
-                "\n",
-                "test lifted_once { assert eval lifted(open: [true], value: [1], factor: 2) == [2] }\n",
+                "const fn inverse(n: i64) -> i64 => 1 // n\n",
+                "fn shifted(value: i64, const by: i64 = inverse(0)) -> i64 { when { return value + by } }\n",
+                "fn divided(value: i64, const d: i64) -> i64 {\n    let q = 1 // d\n    return value + q\n}\n",
+                "fn own(open: bool, value: i64, const d: i64) -> i64 {\n",
+                "    if open {\n        let n = 1 // d\n        return value + n\n    }\n    return value\n}\n",
+                "fn called(open: bool, value: i64) -> i64 {\n    if open { return divided(value, d: 0) }\n    return value\n}\n",
+                "fn omitted(open: bool, value: i64) -> i64 {\n    if open { return shifted(value) }\n    return value\n}\n",
+                "fn nested(open: bool, side: bool, bid: i64, const d: i64) -> i64 {\n",
+                "    if open {\n        let n = 1 // d\n        if side { return bid }\n        return bid + n\n    }\n",
+                "    return bid\n}\n",
+                "fn visited(item: i64) -> i64 {\n    inject global_state\n    put(global_state, \"visit\", 1)\n    return item\n}\n",
+                "fn stored(open: bool, value: i64) -> i64 {\n    if open { return visited(value) }\n    return value\n}\n",
+                "fn mapped(items: list<i64>) -> list<i64> => map(visited, items)\n",
+                "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(visited, items)\n",
+                "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
+                "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(visited, x) }, items)\n",
+                "test a { assert eval own([true], [1], 1) == [2] }\n",
+                "test b { assert raises(\"numeric.division_by_zero\") { eval called([false], [1]) } }\n",
+                "test c { assert raises(\"numeric.division_by_zero\") { eval omitted([false], [1]) } }\n",
+                "test d { assert eval nested([true], [true], [1], 1) == [1] }\n",
+                "test e { assert eval stored([false], [1]) == [1] }\n",
+                "test f { assert eval mapped([[]]) == [[]] }\n",
+                "test g { assert eval mapped_dict([{:}]) == [{:}] }\n",
+                "test h { assert eval mapped_anonymous([[]]) == [[]] }\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("scaled_once"), None);
-    assert_eq!(emitted.blocked("lifted_once"), None);
-}
-
-/// CTRL-13, FN-9: hgraph composes a deferred branch once it is selected. Its
-/// boundary says before that its terminal may forward where the branch gives
-/// what a selection in it gives, and only there.
-#[test]
-fn a_deferred_branch_that_gives_a_selection_says_that_it_forwards() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn chosen(open: bool, side: bool, bid: i64, const factor: i64) -> i64 {\n",
-                "    if open {\n",
-                "        let n = factor * 4611686018427387904\n",
-                "        if side { return bid }\n",
-                "        return bid + n\n",
-                "    } else {\n",
-                "        let n = factor * 4611686018427387904\n",
-                "        return bid + n\n",
-                "    }\n",
-                "}\n",
-                "\n",
-                "test once { assert eval chosen([true], [true], [1], 1) == [1] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.output.tests.len(), 8);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
     let written: String = emitted
         .output
         .files
         .iter()
         .map(|file| file.text.as_str())
         .collect();
-    assert_eq!(written.matches("::forwarding_boundary_of<").count(), 1);
-    assert_eq!(written.matches("::hgraph::boundary_of<").count(), 1);
-}
-
-/// FN-9: a graph a branch calls is composed with the selected branch, so
-/// an ordinary value that may fail there defers the branch through any
-/// depth of graphs. One in a node's body runs only when the node is
-/// evaluated and leaves the branch precompiled.
-#[test]
-fn a_value_that_may_fail_in_a_graph_a_branch_calls_is_deferred() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn divided(value: i64, const d: i64) -> i64 {\n",
-                "    let q = 1 // d\n",
-                "    return value + q\n",
-                "}\n",
-                "\n",
-                "fn relayed(value: i64, const d: i64) -> i64 {\n",
-                "    return divided(value, d: d)\n",
-                "}\n",
-                "\n",
-                "fn guarded(open: bool, value: i64) -> i64 {\n",
-                "    if open { return relayed(value, d: 0) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn counted(value: i64, const d: i64) -> i64 {\n",
-                "    when { return value + 1 // d }\n",
-                "}\n",
-                "\n",
-                "fn evaluated(open: bool, value: i64) -> i64 {\n",
-                "    if open { return counted(value, d: 0) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "test guarded_once { assert eval guarded(open: [false], value: [1]) == [1] }\n",
-                "\n",
-                "test evaluated_once { assert eval evaluated(open: [false], value: [1]) == [1] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("guarded_once"), None);
-    assert_eq!(emitted.blocked("evaluated_once"), None);
-}
-
-/// FN-9, UNIT-7: a parameter a call in a branch leaves out is given its
-/// default as the call is composed. A default that may fail, of a node's
-/// `const` parameter or of a lifted call's, defers the branch to selection;
-/// a literal one leaves it precompiled.
-#[test]
-fn a_default_that_may_fail_in_a_branch_is_deferred() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "const fn inverse(n: i64) -> i64 => 1 // n\n",
-                "\n",
-                "const fn plus(value: i64, by: i64 = inverse(0)) -> i64 => value + by\n",
-                "\n",
-                "fn shifted(value: i64, const by: i64 = inverse(0)) -> i64 {\n",
-                "    when { return value + by }\n",
-                "}\n",
-                "\n",
-                "fn kept(value: i64, const by: i64 = 2) -> i64 {\n",
-                "    when { return value + by }\n",
-                "}\n",
-                "\n",
-                "fn noded(open: bool, value: i64) -> i64 {\n",
-                "    if open { return shifted(value) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn lifted(open: bool, value: i64) -> i64 {\n",
-                "    if open { return plus(value) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn literal(open: bool, value: i64) -> i64 {\n",
-                "    if open { return kept(value) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "test noded_once { assert eval noded(open: [false], value: [1]) == [1] }\n",
-                "\n",
-                "test lifted_once { assert eval lifted(open: [false], value: [1]) == [1] }\n",
-                "\n",
-                "test literal_once { assert eval literal(open: [false], value: [1]) == [1] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("noded_once"), None);
-    assert_eq!(emitted.blocked("lifted_once"), None);
-    assert_eq!(emitted.blocked("literal_once"), None);
+    // Two branches of each of the six selections, and three maps.
+    assert_eq!(written.matches("branches_.push_back(").count(), 12);
+    assert_eq!(written.matches("::hgraph::compile_subgraph<").count(), 15);
+    assert!(!written.to_lowercase().contains("deferred"), "{written}");
+    // A child's own wiring has no part of the run's store (FN-9).
+    assert_eq!(written.matches("::hglrt::run_store(wiring_)").count(), 1);
+    assert!(!written.contains(".global_state()"), "{written}");
 }
 
 const STORE_CHILD_START: (&str, &str) = (
@@ -1801,52 +1683,6 @@ test sliced_once {
     let baseline = module(source);
     assert!(baseline.contains("synthetic"), "{baseline}");
     assert_eq!(baseline, module(&source.replace("=> x[2:]", "=>    x[2:]")));
-}
-
-/// FN-9, MAP-7: direct, specialized and anonymous children compose on
-/// activation.
-#[test]
-fn mapping_children_defer_store_and_fallible_composition() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "fn child_map(item: i64) -> i64 { inject global_state\n put(global_state, \"visit\", 1)\n return item }\n",
-                "fn mapped(items: list<i64>) -> list<i64> => map(child_map, items)\n",
-                "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(child_map, items)\n",
-                "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
-                "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(child_map, x) }, items)\n",
-                "fn fallible_map(item: i64) -> i64 { let n = 1 // 0\n return item }\n",
-                "fn mapped_failure(items: list<i64>) -> list<i64> => map(fallible_map, items)\n",
-                "test empty_map { assert eval mapped(items: [[]]) == [[]] }\n",
-                "test empty_map_failure { assert eval mapped_failure(items: [[]]) == [[]] }\n",
-                "test empty_map_dict { assert eval mapped_dict(items: [{:}]) == [{:}] }\n",
-                "test empty_map_anonymous { assert eval mapped_anonymous(items: [[]]) == [[]] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    for test in &emitted.output.tests {
-        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
-    }
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    let children: Vec<_> = unit
-        .lines()
-        .filter(|line| line.contains("compiled::map_("))
-        .collect();
-    assert_eq!(children.len(), 4, "{children:?}");
-    for child in children {
-        assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
-        assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
-    }
 }
 
 /// The activity of a node's inputs (TIME-9, END-5) and the temporal form

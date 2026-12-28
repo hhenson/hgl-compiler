@@ -379,14 +379,6 @@ fn choose_anonymous(enabled: bool, pulse: i64) -> i64 {
     }, pulse) }
     return pulse
 }
-fn bad(pulse: i64) -> i64 {
-    let n = 1 // 0
-    return pulse + n
-}
-fn choose_bad(enabled: bool, pulse: i64) -> i64 {
-    if enabled { return apply_graph(bad, pulse) }
-    return pulse
-}
 fn choose_aliases(enabled: bool, pulse: i64) -> i64 {
     inject global_state
     let first = global_state
@@ -432,7 +424,6 @@ fn a_switch_that_assigns_a_var_gives_it() {
             matches!(branch.sources.as_slice(), [Operand::Local { local }] if *local == at.local("selected"))
         );
         assert!(branch.declares.is_empty());
-        assert!(!branch.built.on_activation());
     }
 }
 
@@ -705,285 +696,6 @@ fn branches_that_assign_nothing_give_nothing() {
     let (selection, ends) = selection(at.lower(0));
     assert!(!ends);
     assert!(selection.gives.is_empty());
-}
-
-/// ERR-5, FN-9: a branch that computes an ordinary value that may fail
-/// as it is composed says so; the other does not.
-#[test]
-fn a_branch_that_composes_a_fallible_value_says_so() {
-    let program = program(&[("m.hgl", SOURCE)]);
-    let at = At::new(&program, "observed", 0);
-    let (selection, _) = selection(at.lower(0));
-    let fallible: Vec<bool> = selection
-        .branches
-        .iter()
-        .map(|branch| branch.built.fallible.is_some())
-        .collect();
-    assert_eq!(fallible, [true, false]);
-}
-
-/// CTRL-2, CTRL-6, FN-9, ERR-5: a wiring-time switch with a possible miss
-/// defers its temporal arm. A default, covering labels, or a temporal
-/// selector leaves the arm precompiled when its other work is infallible.
-#[test]
-fn a_wiring_switch_that_can_miss_defers_its_temporal_arm() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-enum Mode { on, off }
-fn partial(open: bool, const choice: bool) -> i64 {
-    if open { switch choice { case true: return 1 } }
-    return 0
-}
-fn with_default(open: bool, const choice: i64) -> i64 {
-    if open { switch choice { case 1: return 1
-        default: return 2 } }
-    return 0
-}
-fn both_bools(open: bool, const choice: bool) -> i64 {
-    if open { switch choice { case true: return 1
-        case false: return 2 } }
-    return 0
-}
-fn all_members(open: bool, const choice: Mode) -> i64 {
-    if open { switch choice { case .on: return 1
-        case .off: return 2 } }
-    return 0
-}
-fn temporal(open: bool, choice: i64) -> i64 {
-    if open { switch choice { case 1: return 1 } }
-    return 0
-}
-"#,
-    )]);
-    for (name, deferred) in [
-        ("partial", true),
-        ("with_default", false),
-        ("both_bools", false),
-        ("all_members", false),
-        ("temporal", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let (selection, _) = selection(at.lower(0));
-        assert_eq!(
-            selection.branches[0].built.on_activation(),
-            deferred,
-            "{name}"
-        );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
-    }
-}
-
-/// FN-9, CTRL-2: wiring-time work an arm composes defers the arm until it
-/// is selected where it may fail: a null read (ERR-12), a raised result
-/// (ERR-15), an enum made from a number (TYPE-7), a literal naming a zone,
-/// whose catalog membership the provider checks (LEX-12), a property that a
-/// provider's function gives (NATIVE-6), and a non-empty set or dictionary
-/// with `any` keys (TYPE-1, `key.unstable`). The infallible forms leave the arm precompiled.
-#[test]
-fn fallible_ordinary_work_in_an_arm_defers_it() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-enum Mode { on, off }
-fn scaled(value: i64, const by: i64) -> i64 { when { return value + by } }
-fn moded(value: i64, const mode: Mode) -> i64 { when { return value } }
-fn zoned(value: i64, const zone: timezone) -> i64 { when { return value } }
-fn dated(value: i64, const day: date) -> i64 { when { return value } }
-fn held(value: i64, const keys: set<any>) -> i64 { when { return value } }
-fn keyed(value: i64, const keys: dict<any, i64>) -> i64 { when { return value } }
-fn plain_set(value: i64, const keys: set<i64>) -> i64 { when { return value } }
-native type Wire { number: i64 }
-fn property(open: bool, n: i64, const one: Wire) -> i64 {
-    if open { return scaled(n, one.number) }
-    return n
-}
-fn null_read(open: bool, n: i64, const opt: i64? = null) -> i64 {
-    if open { return scaled(n, opt) }
-    return n
-}
-fn raised(open: bool, n: i64, const r: result<i64, error>) -> i64 {
-    if open { return scaled(n, r) }
-    return n
-}
-fn enum_from(open: bool, n: i64, const m: i64) -> i64 {
-    if open { return moded(n, Mode(m)) }
-    return n
-}
-fn zoned_literal(open: bool, n: i64) -> i64 {
-    if open { return zoned(n, @[Nowhere/Atlantis]) }
-    return n
-}
-fn any_set(open: bool, n: i64, const k: any = 1.5) -> i64 {
-    if open { return held(n, {k,}) }
-    return n
-}
-fn any_dict(open: bool, n: i64, const k: any = 1.5) -> i64 {
-    if open { return keyed(n, {k: 1}) }
-    return n
-}
-fn member(open: bool, n: i64) -> i64 {
-    if open { return moded(n, Mode.on) }
-    return n
-}
-fn local(open: bool, n: i64, const by: i64) -> i64 {
-    if open { return scaled(n, by) }
-    return n
-}
-fn unzoned(open: bool, n: i64) -> i64 {
-    if open { return dated(n, @2026-01-01) }
-    return n
-}
-fn typed_set(open: bool, n: i64, const k: i64) -> i64 {
-    if open { return plain_set(n, {k,}) }
-    return n
-}
-"#,
-    )]);
-    for (name, deferred) in [
-        ("property", true),
-        ("null_read", true),
-        ("raised", true),
-        ("enum_from", true),
-        ("zoned_literal", true),
-        ("any_set", true),
-        ("any_dict", true),
-        ("member", false),
-        ("local", false),
-        ("unzoned", false),
-        ("typed_set", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let (selection, _) = selection(at.lower(0));
-        assert_eq!(
-            selection.branches[0].built.on_activation(),
-            deferred,
-            "{name}"
-        );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
-    }
-}
-
-/// CTRL-2, FN-9, RUN-4, UNIT-7, TYPE-5 (#2125): a construction in an arm
-/// that leaves out a field whose default may fail (a literal naming a zone,
-/// LEX-12; a non-empty `set<any>`, TYPE-1; an enum made from a number,
-/// TYPE-7) defers the arm, including where the field is inherited or its
-/// struct is generic. A field given, or a default that cannot fail, leaves
-/// the arm precompiled.
-#[test]
-fn fallible_omitted_field_default_in_an_arm_defers_it() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-enum Mode { on, off }
-struct BadZone { zone: timezone = @[Nowhere/Atlantis] }
-abstract struct Zoned { zone: timezone = @[Nowhere/Atlantis] }
-const fn nine() -> i64 => 9
-struct BadSet { keys: set<any> = {1.5,} }
-struct BadEnum { mode: Mode = Mode(nine()) }
-struct Inherited: Zoned { n: i64 = 0 }
-struct Generic<T> {
-    value: T? = null
-    zone: timezone = @[Nowhere/Atlantis]
-}
-struct Plain {
-    n: i64 = 1
-    mode: Mode = Mode.on
-}
-fn zoned(value: i64, const at: BadZone) -> i64 { when { return value } }
-fn held(value: i64, const at: BadSet) -> i64 { when { return value } }
-fn moded(value: i64, const at: BadEnum) -> i64 { when { return value } }
-fn inherited(value: i64, const at: Inherited) -> i64 { when { return value } }
-fn generic(value: i64, const at: Generic<i64>) -> i64 { when { return value } }
-fn plain(value: i64, const at: Plain) -> i64 { when { return value } }
-fn bad_zone(open: bool, n: i64) -> i64 {
-    if open { return zoned(n, BadZone()) }
-    return n
-}
-fn bad_set(open: bool, n: i64) -> i64 {
-    if open { return held(n, BadSet()) }
-    return n
-}
-fn bad_enum(open: bool, n: i64) -> i64 {
-    if open { return moded(n, BadEnum()) }
-    return n
-}
-fn bad_inherited(open: bool, n: i64) -> i64 {
-    if open { return inherited(n, Inherited(n: 2)) }
-    return n
-}
-fn bad_generic(open: bool, n: i64) -> i64 {
-    if open { return generic(n, Generic<i64>(value: 1)) }
-    return n
-}
-fn given_zone(open: bool, n: i64, const z: timezone) -> i64 {
-    if open { return zoned(n, BadZone(zone: z)) }
-    return n
-}
-fn plain_defaults(open: bool, n: i64) -> i64 {
-    if open { return plain(n, Plain()) }
-    return n
-}
-"#,
-    )]);
-    for (name, deferred) in [
-        ("bad_zone", true),
-        ("bad_set", true),
-        ("bad_enum", true),
-        ("bad_inherited", true),
-        ("bad_generic", true),
-        ("given_zone", false),
-        ("plain_defaults", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let (selection, _) = selection(at.lower(0));
-        assert_eq!(
-            selection.branches[0].built.on_activation(),
-            deferred,
-            "{name}"
-        );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
-    }
-}
-
-/// CTRL-2, CTRL-6, FN-9, ERR-5: a nested temporal selection composes its
-/// condition or selector now and defers fallible work within its arms.
-#[test]
-fn a_temporal_selection_checks_its_key_during_enclosing_composition() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-fn key(open: bool, const choice: i64) -> bool {
-    switch choice { case 1: return open }
-    return open
-}
-fn if_key(open: bool, const choice: i64) -> i64 {
-    return if key(open, choice) { 1 } else { 0 }
-}
-fn switch_key(open: bool, const choice: i64) -> i64 {
-    switch key(open, choice) {
-        case true: return 1
-        default: return 0
-    }
-}
-fn switch_arm(open: bool, const choice: i64) {
-    switch open {
-        case true:
-            switch choice { case 1: let accepted = 1 }
-    }
-}
-"#,
-    )]);
-    for (name, eager_failure) in [
-        ("if_key", true),
-        ("switch_key", true),
-        ("switch_arm", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let fallible =
-            crate::graphs::computed_while_built(&program, &at.instances, &at.body.statements, &[]);
-        assert_eq!(fallible.is_some(), eager_failure, "{name}");
-    }
 }
 
 /// CTRL-10, CTRL-14: a `let` of an `if` a branch of which returns is a
@@ -1503,43 +1215,45 @@ fn incomplete_branches_report_the_reason_and_location() {
     assert!(ends);
 }
 
-/// FN-9, FN-17: follow the lowered graph callback to its injection. Its
-/// sibling stays eager. Neither arm captures the store from the parent.
+/// FN-9, CRUN-7: a store that a branch names of the graph around it, under each of its
+/// names, is no configuration: the branch binds it. One that a graph called in
+/// the branch injects is not of the graph around it.
 #[test]
-fn store_reached_through_a_specialization_waits_for_activation() {
+fn a_branch_binds_the_store_under_each_name() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let at = At::new(&program, "store_and_node", 0);
-    let (selection, _) = selection(at.lower(0));
-    assert!(selection.captures.stores.is_empty());
-    let built = &selection.branches[0].built;
-    assert!(built.live_store && built.on_activation());
-    assert!(!selection.branches[1].built.on_activation());
-}
-
-/// FN-9, FN-17, ERR-5: the anonymous graph body, the fallible named
-/// specialization and the captured store aliases all require activation.
-#[test]
-fn activation_follows_callbacks_and_preserves_store_aliases() {
-    let program = program(&[("m.hgl", SOURCE)]);
-    for (name, index, store) in [
-        ("choose_anonymous", 0, true),
-        ("choose_bad", 0, false),
-        ("choose_aliases", 3, true),
+    for (name, index, stores) in [
+        ("store_and_node", 0, &[][..]),
+        ("choose_anonymous", 0, &[]),
+        ("choose_aliases", 3, &["first", "second"]),
     ] {
         let at = At::new(&program, name, index);
         let (selection, _) = selection(at.lower(index));
-        let built = &selection.branches[0].built;
-        assert!(built.on_activation(), "{name}");
-        assert_eq!(built.live_store, store, "{name}");
-        if name == "choose_bad" {
-            assert!(built.fallible.is_some());
-        }
-        if name == "choose_aliases" {
-            assert_eq!(selection.captures.stores, at.locals(&["first", "second"]));
-            assert!(selection.captures.configured.is_empty());
-        }
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
+        assert_eq!(selection.captures.stores, at.locals(stores), "{name}");
+        assert!(selection.captures.configured.is_empty(), "{name}");
     }
+}
+
+/// FN-3, CTRL-2: each ordinary operation of an arm, one that may fail too, is a
+/// step of the arm's own graph, which is wired with the graph around it.
+#[test]
+fn ordinary_work_in_an_arm_stands_in_its_graph() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "observed", 0);
+    let (selection, _) = selection(at.lower(0));
+    let steps: Vec<_> = selection
+        .branches
+        .iter()
+        .map(|branch| {
+            branch
+                .body
+                .body
+                .iter()
+                .flat_map(|statement| &statement.steps)
+                .filter(|step| matches!(step, Step::Evaluate(_)))
+                .count()
+        })
+        .collect();
+    assert_eq!(steps, [1, 0]);
 }
 
 /// CTRL-7, CTRL-15: one pass uses the enclosing locals. Its temporal

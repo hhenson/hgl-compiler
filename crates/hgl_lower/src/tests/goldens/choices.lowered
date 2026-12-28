@@ -736,11 +736,11 @@
         arm true
           steps ends
             return: f64 = selection if inner#1: bool @0:964..969 inputs [p#2, q#3] configured [] stores [] @0:961..982
-              branch true declares [] sources [] built
+              branch true declares [] sources []
                 body inputs [p#2, q#3] configured [] stores [] gives [return: f64]
                   steps
                     return: f64 = alias p#2 @0:972..980
-              branch false declares [] sources [] built
+              branch false declares [] sources []
                 body inputs [p#2, q#3] configured [] stores [] gives [return: f64]
                   steps
                     return: f64 = alias q#3 @0:989..997

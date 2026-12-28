@@ -134,11 +134,7 @@ hglrt::testing::Entry keys_leave(i64 keys) {
         const hgraph::Port<Entries> mapped{
             wiring, hgraph::compiled::map_(
                         wiring, inputs, split,
-                        hgraph::DeferredSubGraph{
-                            hgraph::boundary_of<Child>(), hglrt::deferred_composer([](hgraph::Wiring& live) {
-                                return hglrt::compile_deferred_subgraph<Child>("test::child", live);
-                            }),
-                            "test::child"},
+                        hgraph::compile_subgraph<Child>(wiring),
                         hgraph::MapKeyArg::None, std::nullopt)};
         hgraph::wire<Reader>(wiring, mapped);
     };

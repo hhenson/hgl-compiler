@@ -61,7 +61,7 @@ use crate::choice::{Arm, Block, Choice};
 use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
-use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::selection::{Branch, Captures, Graph, Key, Output, Selection, Step};
 use crate::services::BodyId;
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
@@ -986,10 +986,9 @@ impl<'a> Printer<'a> {
             .map(|source| self.operand(&mut line, source))
             .collect();
         line.text = format!(
-            "branch {key} declares [{}] sources [{}] {}",
+            "branch {key} declares [{}] sources [{}]",
             declares.join(", "),
-            sources.join(", "),
-            built(&branch.built)
+            sources.join(", ")
         );
         self.flush(out, indent, line);
         self.graph_at(out, indent + INDENT, "body", &branch.body, Names::Locals);
@@ -1182,17 +1181,6 @@ impl Line {
             .push(hgl_analyser::dump_payload(&format!("{k} {label}"), value));
         k
     }
-}
-
-fn built(built: &Built) -> String {
-    let mut text = String::from("built");
-    if built.live_store {
-        text.push_str(" live_store");
-    }
-    if let Some(location) = built.fallible {
-        let _ = write!(text, " fallible {}", at(location));
-    }
-    text
 }
 
 fn unwritten(error: &Unwritten) -> String {

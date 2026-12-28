@@ -101,7 +101,6 @@ analyser: partial
 
 lowering: partial
 
-- Says where building a graph can fail before its nodes start, through the graphs it calls, and so which child is composed when it is selected (`hgl_lower::graphs`, `selection`).
 - Says of each value function which contextual reads in its `expect` lines and its body end it with its own error (`hgl_lower::code::Function::propagates`), and whether a false line does (`raises`, FN-20, #3782). Tested in the golden `functions` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
 
@@ -112,12 +111,10 @@ hgraph: partial
   raises the error at the HGL read.
 - Writes propagation in a `while` condition, an omitted callable default and a value
   expression block, as well as in an ordinary graph-building branch.
-- Composes a temporal child with fallible ordinary work when it is selected, so its
-  failure is raised in that phase and an unselected child never evaluates it (CTRL-2,
-  FN-9, #896). This includes `switch.unmatched` from a wiring-time switch (CTRL-6,
-  #1501). A pass-through or forwarding result is given a child-owned terminal.
-- A live map evaluates fallible ordinary work at member entry. An empty
-  collection with no members evaluates none (FN-9, MAP-7).
+- Evaluates the ordinary work of every temporal branch and mapped function in wiring,
+  so a failure there ends the run before its first cycle, also where no child is ever
+  made (FN-3, RUN-4, #2429). This includes `switch.unmatched` from an ordinary switch
+  (CTRL-6, #1501).
 - Left: not itemised; the target reports each form it does not write.
 
 hgl-rust: partial
@@ -215,7 +212,7 @@ hgraph: partial
   active reference input. An ordinary argument restarts it on value ticks
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
-  too, including one named by a deferred map callback (SVC-4).
+  too, including one that a map callback reads (SVC-4).
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
@@ -234,8 +231,8 @@ hgraph: partial
   The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
   run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
-  with no cycles. Deferred construction and HGL start and stop failures escape
-  enclosing boundaries with their raise sites (ERR-17). Host exceptions
+  with no cycles. No capture sees a failure in wiring (RUN-4). HGL start and stop failures
+  escape enclosing boundaries with their raise sites (ERR-17). Host exceptions
   remain #2079.
 - An input reader that missed an evaluation can still observe the loss of
   a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).

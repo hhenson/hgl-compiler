@@ -391,7 +391,7 @@ test never_after_silent {
     assert eval alone(first: [true, false, true], a: [{1: 0, 2: 0}, _, delta<dict<i64, i64>>(removed: {1,})]) == [{1, 2}, delta<set<i64>>(removed: {1, 2}), {2,}]
 }
 
-# A branch with store access is composed when selected (FN-9).
+# Both branches map, and an outer map reads the one selected.
 fn maybe(first: bool, a: dict<i64, i64>) -> i64 {
     let held = if first { map(later, a) } else { map(later, a) }
     return map(echo, held)[1]

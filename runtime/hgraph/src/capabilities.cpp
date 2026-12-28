@@ -8,10 +8,14 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace hglrt {
 
 namespace {
+
+/// The wiring of the root graph being wired on this thread; none outside one.
+thread_local hgraph::Wiring* root_wiring = nullptr;
 
 /// hgraph's levels, on spdlog's scale, of core's `LogLevel` members, in
 /// core's order.
@@ -60,6 +64,17 @@ hgraph::LoggerView logger_of(const hgraph::NodeView& node) {
 }
 
 } // namespace
+
+GlobalState run_store(hgraph::Wiring& wiring) {
+    return GlobalState{(root_wiring != nullptr ? *root_wiring : wiring).global_state()};
+}
+
+detail::RootWiring::RootWiring(hgraph::Wiring& root) noexcept
+    : before_(std::exchange(root_wiring, &root)) {}
+
+detail::RootWiring::~RootWiring() {
+    root_wiring = before_;
+}
 
 // ---- The logger ----------------------------------------------------------------
 

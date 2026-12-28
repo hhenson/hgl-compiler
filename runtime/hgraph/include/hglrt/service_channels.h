@@ -93,12 +93,10 @@ class LinkBook {
     /// A call of the instance receives as `form` (SVC-16), which is said as the
     /// run is composed, wherever the call stands.
     void receives(Form form);
-    /// The run composes a call of the instance, or may compose one in a child
-    /// under way. Until this is said, no arrival is held (CSVC-39): an ordinary
-    /// value may leave out a call that is written (CTRL-15).
+    /// The run composes a call of the instance. Until this is said, no arrival is
+    /// held (CSVC-39): an ordinary value may leave out a call that is written
+    /// (CTRL-15).
     void called() noexcept { called_ = true; }
-    /// None is after all, and what was said of its form is of no call.
-    void uncalled() noexcept;
 
     /// The call is live from `now` (CSVC-19), and `take` takes for it, where the
     /// channel has a result. Gives what `stopped` takes.

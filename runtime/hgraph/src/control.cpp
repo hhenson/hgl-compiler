@@ -8,6 +8,7 @@
 #include <hgraph/types/metadata/type_registry.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -266,6 +267,13 @@ std::optional<hgraph::WiringPortRef> selected_child(hgraph::Wiring& wiring, cons
     result.schema = whole.schema;
     return selected_result(wiring, node.inputs[selector_input].source, node.inputs[selection_input].source,
                            child(std::move(result)), node.builder.scalars().view().checked_as<hgraph::Int>());
+}
+
+bool has_own_part(const hgraph::WiringPortRef& result) {
+    if (!result.is_structural_source()) {
+        return result.is_peered_source();
+    }
+    return std::ranges::any_of(result.structural_children(), &has_own_part);
 }
 
 bool is_within_reference(const hgraph::WiringPortRef& result) {

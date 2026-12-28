@@ -332,8 +332,8 @@ hgraph: partial
   for an equal-time request in `start`. The first drop warns once per node
   with its display name and the requested time. At stop, the node logs the
   number of further drops.
-- Selected branches and live mapping children compose on the run store
-  when activated (FN-9, MAP-7, CRUN-7).
+- Branches and mapping children are wired before the run, on the run's store
+  (FN-3, FN-9, CRUN-7).
 
 ## TIME-9
 

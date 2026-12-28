@@ -1242,8 +1242,8 @@ hgraph: partial
   is built, and a node's keys its configuration fixes, its own and those it
   hands helpers, when the SDK attaches it, before any start hook. A key
   that can differ between the calls of a cycle is left to the operation.
-- Selected branches and mapping children use the live run store at
-  composition, including reads that determine their wiring (FN-9, CRUN-7).
+- Branches and mapping children use the run's store in wiring, including reads
+  that determine their wiring (FN-9, CRUN-7).
 - Left: not itemised; the target reports each form it does not write.
 
 ## CAP-7
@@ -1474,14 +1474,14 @@ runner: planned
 
 lowering: done
 
-- Says whether building a graph, or a graph it calls through lowered specializations, uses the live run store (`hgl_lower::graphs::composes_store`).
+- Has each branch name the run's one store under every name the graph around it gives it, apart from its configuration (`hgl_lower::selection::Captures::stores`); `a_branch_binds_the_store_under_each_name`.
 
 hgraph: done
 
 - Creates one store for a run, populated by the application before graph construction,
   and executes its wiring-time store calls in order.
-- Composes each selected branch and live mapping child on the same run
-  store before its nodes start, including on re-entry (FN-9, CAP-6, MAP-7).
+- The store calls of every branch and mapping child act on the same run store,
+  once, before the run (FN-3, FN-9, CAP-6, #2429).
 
 ## CRUN-8
 
@@ -1607,7 +1607,7 @@ hgraph: partial
 
 hgraph: partial
 
-- A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
+- A fixed-size map composes a child for each position at build time. A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
 - A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
@@ -2585,7 +2585,6 @@ hgraph: partial
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - What an HGL adaptor assigns to such an instance makes no arrival.
 - An instance whose call an ordinary value leaves out, of the root graph or of a child, drops them too, whatever serves it.
-- Left: each call written in a child composed while the run is under way counts as composed (#2733).
 
 ## CSVC-40
 

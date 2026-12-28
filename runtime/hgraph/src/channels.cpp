@@ -537,9 +537,8 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
                                         std::type_index types, std::size_t place) {
     services::detail::ChannelSite& site = found(name, types);
     const bool several = services::detail::composed_site(name, place) != nullptr;
-    const std::size_t composition = services::detail::composing()->compositions;
     const bool root = wiring.kind() == hgraph::WiringKind::TopLevel;
-    if (std::exchange(site.composed_in, composition) == composition || (root && site.child != nullptr)) {
+    if (std::exchange(site.composed, true) || (root && site.child != nullptr)) {
         fail_uncoded(std::format("a graph has a second call of the channel {}", name));
     }
     if (!root) {

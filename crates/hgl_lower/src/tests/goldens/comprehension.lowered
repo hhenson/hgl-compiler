@@ -458,10 +458,10 @@
                   }
           steps
             %0: i64 = selection if flag#1: bool @0:383..387 inputs [item#2, saved#3] configured [] stores [] @0:380..411
-              branch true declares [] sources [saved#3] built
+              branch true declares [] sources [saved#3]
                 body inputs [item#2, saved#3] configured [] stores [] gives [%0: i64]
                   steps
-              branch false declares [] sources [item#2] built
+              branch false declares [] sources [item#2]
                 body inputs [item#2, saved#3] configured [] stores [] gives [%0: i64]
                   steps
       return: i64 = call m.first [0] (p0@0 %1) sequenced @0:311..419

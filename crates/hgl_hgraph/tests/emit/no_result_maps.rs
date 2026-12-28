@@ -76,7 +76,7 @@ fn a_map_with_no_result_that_holds_a_client_is_named() {
         assert_eq!(text.matches(&named).count(), 1, "{named}\n{text}");
     }
     assert!(
-        text.contains("::hgraph::boundary_of<::hglrt::services::Sink<keyed_map_"),
+        text.contains("::hgraph::compile_subgraph<::hglrt::services::Sink<keyed_map_"),
         "{text}"
     );
     assert!(!text.contains("published_map_"), "{text}");

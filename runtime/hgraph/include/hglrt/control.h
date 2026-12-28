@@ -9,8 +9,8 @@
 // them with hgraph's `compiled::switch_` (`<hgraph/types/generated.h>`): it
 // starts the branch a key selects, stops the one before, and keeps the
 // branch while the key is published again as it was. The helpers below give
-// branches their never-ticking and unmatched forms, and a deferred child's
-// result a child-owned terminal where hgraph requires one (FN-9).
+// branches their never-ticking and unmatched forms, and a child's result a
+// terminal of its own where hgraph requires one.
 #pragma once
 
 #include <hglrt/composing.h>
@@ -181,13 +181,12 @@ auto switch_(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector
     }
 }
 
-// ---- A deferred child's owned result (FN-9) ------------------------------
+// ---- A child's owned result ----------------------------------------------
 
 namespace detail {
-/// Publishes a deferred child's result from a node of its own. hgraph cannot
-/// defer a child whose terminal passes a boundary input through, or one whose
-/// forwarding terminal is not preserved. This node gives either result shape
-/// a child-owned terminal and propagates withdrawal of its source.
+/// Publishes a child's result from a node of its own, for a result that passes
+/// a boundary input through, or a view of one, where hgraph needs a terminal of
+/// the child's. It propagates withdrawal of its source.
 template <class S>
 struct SelectedChildForward {
     static constexpr auto name = "hgl.selected_child_result";
@@ -211,46 +210,6 @@ struct SelectedChildForward {
 };
 } // namespace detail
 
-namespace detail {
-/// Marks the running `testing::run` call so it tracks the active evaluation
-/// time for deferred child construction failures (RUN-4, CRUN-6).
-void mark_deferred_composition() noexcept;
-
-/// Wraps a failure raised while constructing the deferred child graph `graph`
-/// so its identity, `construction` phase and selection time survive without
-/// overwriting any original `ErrorContext` carried by `failure` (RUN-4,
-/// CRUN-6, ERR-4, ERR-8).
-[[noreturn]] void rethrow_construction_failure(std::exception_ptr failure, std::string_view graph);
-} // namespace detail
-
-/// Registers a deferred child composer callback with the running host so
-/// failures while building the child keep their selection time (RUN-4, CRUN-6).
-template <class Compose>
-std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)> deferred_composer(Compose&& compose) {
-    detail::mark_deferred_composition();
-    return [within = detail::graphs_being_wired(),
-            compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
-        const detail::WiredWithin resumed(within);
-        return compose(live);
-    };
-}
-
-/// Compiles a deferred child graph `G` identified by `graph` on `wiring`,
-/// preserving its graph identity, `construction` phase and selection time on
-/// failure without overwriting any original error context (RUN-4, CRUN-6).
-/// Callers register the callback via [`deferred_composer`] so the host tracks
-/// the active selection time.
-template <class G, class... ScalarArgs>
-[[nodiscard]] hgraph::CompiledSubGraph compile_deferred_subgraph(std::string_view graph,
-                                                                 hgraph::Wiring& wiring,
-                                                                 ScalarArgs&&... scalar_args) {
-    try {
-        return hgraph::compile_subgraph<G>(wiring, std::forward<ScalarArgs>(scalar_args)...);
-    } catch (...) {
-        detail::rethrow_construction_failure(std::current_exception(), graph);
-    }
-}
-
 /// The graph construction context attached to `failure` (its graph identity,
 /// `construction` phase and construction time), where `failure` or a nested
 /// failure escaped graph construction (RUN-4, CRUN-6). Separate from
@@ -261,9 +220,13 @@ namespace detail {
 /// Whether `result` is a part of what an output designates: its path goes on
 /// from a reference, as a field of what a selection gives does.
 bool is_within_reference(const hgraph::WiringPortRef& result);
+
+/// Whether `result`, a struct, a tuple or a fixed list made of separate
+/// connections, has a part at any depth that a node of its own graph gives.
+bool has_own_part(const hgraph::WiringPortRef& result);
 } // namespace detail
 
-/// Give a selected child's `source` result a child-owned terminal (FN-9).
+/// Give a selected child's `source` result a child-owned terminal.
 template <class S>
 hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
     if constexpr (keyed_detail::is_dictionary_form<S>::value) {
@@ -279,10 +242,15 @@ hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> so
 /// in it, that a branch composed before the run gives. The branch before it may
 /// have been a map whose children had no value yet, and hgraph leaves the keys of
 /// such a result. The nodes of this library that give a dictionary drop them as
-/// they start. Another node gets a result of the branch's own, which does.
+/// they start. Another node gets a result of the branch's own, which does. So
+/// does a struct, a tuple or a list that the branch makes of its nodes' results:
+/// a reader outside is told of a key without a value by such a node alone.
 template <class S>
     requires(key_ticks::KeyTicks<S>::any)
 hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> source) {
+    if (source.erased().is_structural_source() && detail::has_own_part(source.erased())) {
+        return selected_child_result(wiring, source);
+    }
     const auto* node = source.node();
     if (!node || detail::is_within_reference(source.erased())) {
         // A designation of a connection made outside the branch or in it.
@@ -365,29 +333,6 @@ hgraph::Port<S> branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result, i6
         return selection_reference(result).template as<S>();
     }
     return result;
-}
-
-/// [`branch_result`] for a deferred branch whose result `result` is that of a
-/// selection in it. A designation is a terminal of the child's own. hgraph
-/// takes another forwarding result only from a node of the child (FN-9).
-template <class S>
-hgraph::Port<S> deferred_branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result) {
-    if (detail::branch_result(wiring, result.erased(), 0)) {
-        return result;
-    }
-    return selected_child_result(wiring, result);
-}
-
-/// The boundary of the deferred branch `G` whose result is that of a selection
-/// in it. [`deferred_branch_result`] may give a terminal that forwards to
-/// another output, which hgraph has to know before it composes the branch: the
-/// `switch_` around then forwards too, also where its other branches compute
-/// their results (CTRL-13, FN-9).
-template <class G>
-[[nodiscard]] hgraph::SubGraphBoundary forwarding_boundary_of() {
-    auto boundary = hgraph::boundary_of<G>();
-    boundary.preserve_terminal = true;
-    return boundary;
 }
 
 // ---- A selector no case has (CTRL-6) --------------------------------------

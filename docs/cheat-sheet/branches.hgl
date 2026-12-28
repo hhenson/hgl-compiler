@@ -68,6 +68,16 @@ fn routed(side: Side, a: i64, b: i64) -> i64 {
     }
 }
 
+# FN-3: the ordinary value of a branch is evaluated before the run.
+fn scaled(a: i64, const by: i64) -> i64 { when { return a * by } }
+fn shared(c: bool, a: i64, const d: i64) -> i64 =>
+    if c { scaled(a, by: 6 // d) } else { a }
+
+test an_ordinary_value_in_a_branch {
+    assert eval shared(c: [false, true], a: [5], d: 2) == [5, 15]
+    assert raises("numeric.division_by_zero") { eval shared(c: [false], a: [5], d: 0) }
+}
+
 # CTRL-2: the switch loses its selector while the market is closed.
 fn market(open: bool, side: Side, a: i64, b: i64) -> i64 => routed(if open { side }, a, b)
 
