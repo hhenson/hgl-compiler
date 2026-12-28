@@ -3,6 +3,7 @@
 //! operator's value candidates (GEN-5, GEN-6, EXPR-2). Part of the typing
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
+use super::braces::{bracket_evidence, contains_braced_literal, contains_field_literal};
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
     Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, contains_sequence,
@@ -34,7 +35,7 @@ use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
 use super::slice_constants::Part;
 use super::slots::{Takes, null_is_omission};
-use super::{Candidate, Typer};
+use super::{Candidate, Typer, Written};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{DeclarationKind, DependentPack, OperatorRef, Program};
@@ -769,6 +770,139 @@ impl<'a> Typer<'a> {
             }
         }
         matched
+    }
+
+    /// TYPE-5: a braced operand can receive a public schema from a written
+    /// generic, its result or its siblings. Its own provisional reading is
+    /// never evidence for that schema, including inside an explicit collection.
+    fn operator_brace_schemas(
+        &mut self,
+        (operator, public): (OperatorRef, &Signature),
+        expected: Option<&Type>,
+        known: &[Option<Argument>],
+        written: &[(&Key, Written<'_>, Option<&Expr>)],
+    ) -> Vec<Option<Type>> {
+        let targets: Vec<_> = written
+            .iter()
+            .filter_map(|(key, node, ready)| {
+                let slot = key.public_parameter(public)?;
+                (ready.is_none()
+                    && public.parameters[slot].pack.is_none()
+                    && contains_braced_literal(*node))
+                .then_some(slot)
+            })
+            .collect();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let mut sources = vec![None; public.parameters.len()];
+        if known.iter().any(Option::is_none) {
+            let mark = self.mark();
+            for (key, node, ready) in written {
+                let Some(slot) = key.public_parameter(public) else {
+                    continue;
+                };
+                if public.parameters[slot].pack.is_some() || targets.as_slice() == [slot] {
+                    continue;
+                }
+                let before = self.results.diagnostics.len();
+                let actual = ready
+                    .as_ref()
+                    .map(|value| value.ty.clone())
+                    .unwrap_or_else(|| self.expression_use(*node, Some(&Type::Unknown)).ty);
+                if self.results.diagnostics.len() == before && whole(&actual) && !open(&actual) {
+                    sources[slot] = if ready.is_some() {
+                        Some(actual)
+                    } else {
+                        bracket_evidence(*node, &public.parameters[slot].ty, &actual)
+                    };
+                }
+            }
+            self.take_back(mark, false);
+        }
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        let mut schemas = vec![None; public.parameters.len()];
+        let mut supplied: Vec<_> = sources.iter().map(Option::as_ref).collect();
+        for slot in targets {
+            let mut found = known.to_vec();
+            if found.iter().any(Option::is_none) {
+                let own_read = supplied[slot].take();
+                self.infer_operator_inputs(public, &mut found, &supplied);
+                supplied[slot] = own_read;
+            }
+            let bindings: Vec<_> = own
+                .iter()
+                .copied()
+                .zip(&found)
+                .filter_map(|(at, arg)| Some((at, arg.as_ref()?)))
+                .collect();
+            let ty = substitute_within(&public.parameters[slot].ty, &bindings);
+            if whole(&ty) && !open(&ty) && !mentions(&ty, &own) {
+                schemas[slot] = Some(ty);
+            } else {
+                schemas[slot] =
+                    self.argument_brace_schema((operator, public), slot, written, expected);
+            }
+        }
+        schemas
+    }
+
+    /// GEN-5d: try the other arguments without using the target's field
+    /// names, or those of another untyped brace, as evidence.
+    fn argument_brace_schema(
+        &mut self,
+        (operator, public): (OperatorRef, &Signature),
+        slot: usize,
+        written: &[(&Key, Written<'_>, Option<&Expr>)],
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        let target = written
+            .iter()
+            .position(|(key, ..)| key.public_parameter(public) == Some(slot))?;
+        if written.len() < 2
+            || !contains_field_literal(written[target].1)
+            || written.iter().enumerate().any(|(at, (_, node, ready))| {
+                at != target && ready.is_none() && contains_braced_literal(*node)
+            })
+            || !self.may_reread()
+        {
+            return None;
+        }
+        let mark = self.mark();
+        let mut given: Vec<_> = written
+            .iter()
+            .enumerate()
+            .map(|(at, (key, node, ready))| {
+                let key = (*key).clone();
+                let value = match ready {
+                    _ if at == target => {
+                        Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at())
+                    }
+                    Some(value) => (*value).clone(),
+                    None => return self.give(key, node.retain()),
+                };
+                Given {
+                    node: Some(node.retain()),
+                    ..Given::witness(key, value)
+                }
+            })
+            .collect();
+        if !self.take_back(mark, false) {
+            return None;
+        }
+        let schema = self.candidate_brace_schema(operator, &mut given, target, expected)?;
+        // TYPE-5: only a struct can turn a key into a field. In particular,
+        // remove({key: 1}, key) must not acquire a set type from its key.
+        let structure = |ty: &Type| {
+            matches!(
+                ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            )
+        };
+        schema.any_part(&structure, &|_| false).then_some(schema)
     }
 
     /// Reads the arguments of a named call in source order, against what
