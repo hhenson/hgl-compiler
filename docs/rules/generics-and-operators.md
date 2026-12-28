@@ -703,8 +703,8 @@ parser: done
 analyser: done
 
 - A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
-- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
-- Calls on a round must select a part of the enclosing selector. The choice table records calls that require a switch even with a concrete selector. Plain struct connections get advice on the atomic type, including at collection reads (GEN-39g.1–5,7, FN-3, tests in `dispatch.rs`). Field typing and recursive collection declarations have separate limits under EXPR-7 and TYPE-6 (#3865).
+- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding. A direct `eval` or test `run` reports at the dispatch's name (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
+- Calls on a round must select a part of the enclosing selector. The choice table records calls by caller instance that require a switch even with a concrete selector. Callbacks count where supplied, including children of fixed-size and keyed maps. Plain struct connections get advice on the atomic type, including at collection reads (GEN-39g.1–5,7, FN-3, tests in `dispatch.rs`). Field typing and recursive collection declarations have separate limits under EXPR-7 and TYPE-6 (#3865).
 
 lowering: planned
 

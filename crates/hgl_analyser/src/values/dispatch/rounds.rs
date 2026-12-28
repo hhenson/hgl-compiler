@@ -1,23 +1,24 @@
 //! GEN-39g: keep the edges of the coverage walk, including revisits.
 //! Only a dispatch edge inside a strongly connected component needs a part.
 
-use super::{Call, Cover, Id, name_at, selector, signature_of};
-use crate::call_inputs::{KeyedMapInput, keyed_map_call};
+use super::{Call, Cover, name_at, selector, signature_of};
+use crate::call_inputs::{KeyedMapInput, fixed_map_splits, keyed_map_call};
 use crate::hir::{Body, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
-use crate::instance_set::called_or_referenced;
-use crate::{DeclarationKind, LocalKind, Program, Role};
+use crate::instance_set::{called_or_referenced, walk_nested_calls};
+use crate::{DeclarationKind, InstanceKey, LocalKind, Program, Role};
 use hgl_diagnostics::Location;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A written call or function argument in a reachable body.
-#[derive(Clone, Copy)]
-pub(super) struct Site {
-    name: Location,
-    expression: Location,
-    part: bool,
+#[derive(Clone)]
+pub(super) enum Site {
+    /// GEN-39g.4: the caller specialization and expression to switch.
+    Part(Box<InstanceKey>, Location),
+    /// GEN-42: report at the supplied name if this edge is on a round.
+    Other(Location),
 }
 
 /// One program entry's specialized calls and choices.
@@ -31,12 +32,12 @@ impl Graph {
     }
 
     /// Keep every incoming edge even when the target was already expanded.
-    pub(super) fn connect(&mut self, call: &Call, node: NodeIndex, fresh: bool) {
+    pub(super) fn connect(&mut self, call: &mut Call, node: NodeIndex, fresh: bool) {
         if fresh {
             self.0.add_node(None);
         }
         if let Some(caller) = call.caller {
-            self.0.add_edge(caller, node, call.site);
+            self.0.add_edge(caller, node, call.site.take());
         }
     }
 
@@ -62,13 +63,18 @@ impl Graph {
                 continue;
             };
             // GEN-39g.3–4: several entries can reach the same written call.
-            let (sites, at) = if site.part {
-                (&mut cover.tables[table].table.rounds, site.expression)
-            } else {
-                (&mut cover.recursive, site.name)
-            };
-            if !sites.contains(&at) {
-                sites.push(at);
+            match site {
+                Site::Part(caller, at) => {
+                    let sites = &mut cover.tables[table].table.rounds;
+                    let key = ((**caller).clone(), *at);
+                    if !sites.contains(&key) {
+                        sites.push(key);
+                    }
+                }
+                Site::Other(name) if !cover.recursive.contains(name) => {
+                    cover.recursive.push(*name);
+                }
+                Site::Other(_) => {}
             }
         }
     }
@@ -118,7 +124,14 @@ fn origin(program: &Program, locals: &[Origin], expr: &Expr) -> Origin {
 }
 
 /// Start with only the enclosing candidate's or block's selector in scope.
-pub(super) fn calls(program: &Program, id: Id, body: &Body, pending: &mut Vec<Call>) {
+pub(super) fn calls(
+    program: &Program,
+    caller: &InstanceKey,
+    functions: &[(usize, Callee)],
+    body: &Body,
+    pending: &mut Vec<Call>,
+) {
+    let id = caller.declaration;
     let mut locals = vec![Origin::Other; body.locals.len()];
     let kind = program.modules[id.0].declarations[id.1].kind;
     let candidate = match kind {
@@ -135,12 +148,32 @@ pub(super) fn calls(program: &Program, id: Id, body: &Body, pending: &mut Vec<Ca
     {
         *local = Origin::Selector;
     }
-    scan(program, id.0, body, locals, pending);
+    // GEN-39g.2–3: the argument already contributed its edge at the call
+    // giving it. Placement turns f(x) and forwarded f into copies of the
+    // target. Keep the arguments of f(x), but do not revisit the target.
+    let mut placed = HashSet::new();
+    let written = &program.modules[id.0].bodies[id.1];
+    if let Some(original) = written.as_ref().filter(|_| !functions.is_empty()) {
+        walk_nested_calls(&original.statements, &mut |expr| {
+            if matches!(called_or_referenced(expr), Some(Callee::Parameter { .. })) {
+                placed.insert(expr.at);
+            }
+        });
+    }
+    // Pack expansion can introduce calls absent from the unplaced tree.
+    // An anonymous argument retains its source site even after capture remapping.
+    for (_, target) in functions {
+        if let Callee::Anonymous(function) = target {
+            placed.insert(function.at);
+        }
+    }
+    scan(program, caller, &placed, body, locals, pending);
 }
 
 fn scan(
     program: &Program,
-    module: usize,
+    caller: &InstanceKey,
+    placed: &HashSet<Location>,
     body: &Body,
     mut locals: Vec<Origin>,
     pending: &mut Vec<Call>,
@@ -174,6 +207,9 @@ fn scan(
                 {
                     locals[*value] = origin(program, &locals, sequence).child();
                 }
+                if placed.contains(&expr.at) {
+                    return true;
+                }
                 if let Some(mut next) = Call::read(program, expr) {
                     if !next.body {
                         let id = next.instance.declaration;
@@ -187,10 +223,11 @@ fn scan(
                         } else {
                             false
                         };
-                        next.site = Some(Site {
-                            expression: expr.at,
-                            name: name_at(&program.modules[module], expr.at, id),
-                            part,
+                        next.site = Some(if part {
+                            Site::Part(Box::new(caller.clone()), expr.at)
+                        } else {
+                            let module = &program.modules[caller.declaration.0];
+                            Site::Other(name_at(module, expr.at, id))
                         });
                     }
                     pending.push(next);
@@ -213,7 +250,17 @@ fn scan(
                     }
                     children.insert(function.at, inner);
                 }
-                if let Some(Callee::Anonymous(function)) = called_or_referenced(expr) {
+                if let Some(splits) = fixed_map_splits(program, expr) {
+                    let function = splits.function;
+                    let mut inner = vec![Origin::Other; function.body.locals.len()];
+                    for (slot, value) in splits.inputs {
+                        inner[slot] = origin(program, &locals, value).child();
+                    }
+                    children.insert(function.at, inner);
+                }
+                if let Some(Callee::Anonymous(function)) = called_or_referenced(expr)
+                    && !placed.contains(&function.at)
+                {
                     let mut inner = children
                         .remove(&function.at)
                         .unwrap_or_else(|| vec![Origin::Other; function.body.locals.len()]);
@@ -221,7 +268,7 @@ fn scan(
                     for (offset, outer) in function.captures.iter().enumerate() {
                         inner[start + offset] = locals[*outer];
                     }
-                    scan(program, module, &function.body, inner, pending);
+                    scan(program, caller, placed, &function.body, inner, pending);
                 }
             }
             _ => {}

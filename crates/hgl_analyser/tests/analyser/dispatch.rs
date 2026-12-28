@@ -914,3 +914,102 @@ fn position(xs: atomic<list<A>>, i: i64) -> str =>
         assert!(finding.message.contains("atomic<A>"), "{}", finding.message);
     }
 }
+
+/// GEN-39g.2–3, GEN-42: the invoked closure keeps its lexical selector.
+/// A bare dispatch has just the one offending site, where it is supplied.
+#[test]
+fn invoking_a_callback_does_not_add_another_dispatch_site() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Link : Item { next: atomic<Item?> = null }
+struct Leaf : Item {}
+dispatch worth(x: atomic<Item>, n: i64) -> i64 => n
+fn invoke(f: fn(i64) -> i64, n: i64) -> i64 => f(n)
+impl fn worth(x: atomic<Link>, n: i64) -> i64 =>
+    invoke(fn(i: i64) => worth(not_null(x.next), i), n)
+fn value(x: atomic<Item>, n: i64) -> i64 => worth(x, n)
+dispatch label(x: atomic<Item>) -> str => "item"
+fn apply(f: fn(atomic<Item>) -> str, x: atomic<Item>) -> str => f(x)
+impl fn label(x: atomic<Link>) -> str =>
+    apply(label, not_null(x.next)) #! operator/dispatch.recursive GEN-39g
+fn show(x: atomic<Item>) -> str => label(x)
+test calls {
+    let link = Link(next: Leaf())
+    assert eval value(x: [link], n: [1]) == [1]
+    assert eval show(x: [link]) == ["item"]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "label");
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.iter().map(|t| t.rounds.len()).sum::<usize>(), 1);
+}
+
+/// GEN-39g.1, MAP-2, MAP-7: the list is a dictionary entry. Its child
+/// contributes a part, while the second argument reaches the callback whole.
+#[test]
+fn a_fixed_map_splits_only_the_list_input() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+struct Leg { on: atomic<Item?> = null }
+struct Basket : Item { groups: atomic<dict<str, list<Leg, 2>>> }
+dispatch worth(x: atomic<Item>) -> i64 => 1
+impl fn worth(x: atomic<Basket>) -> i64 {
+    let legs = x.groups["pair"]
+    let values = map(fn(leg: Leg) => worth(not_null(leg.on)), legs)
+    let bad = map(fn(leg: Leg, root: atomic<Basket>) => worth(root), legs, x) #! operator/dispatch.recursive GEN-39g
+    return values[0] + bad[1]
+}
+fn value(x: atomic<Item>) -> i64 => worth(x)
+test groups {
+    assert eval value(x: [Leaf()]) == [1]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "worth");
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 1);
+}
+
+/// GEN-39e.5, GEN-39g.4: the same written call enters A from B but is
+/// on a round only in A. Only A needs the switch.
+#[test]
+fn a_round_belongs_to_one_caller_instance() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item { next: atomic<A?> = null }
+struct B : Item { next: atomic<A?> = null }
+dispatch depth(x: atomic<Item>) -> i64
+impl fn depth<T>(x: atomic<T>) -> i64 requires T in {A, B} {
+    let tail = x.next
+    return if tail != null { depth(tail) + 1 } else { 1 }
+}
+fn measure(x: atomic<Item>) -> i64 => depth(x)
+test both {
+    assert eval measure(x: [B(next: A()), A()]) == [2, 1]
+}
+"#,
+    )]);
+    let table = &checked.program.dispatch_tables[0];
+    assert_eq!(table.choices.len(), 2);
+    let [(caller, _)] = table.rounds.as_slice() else {
+        panic!("{:?}", table.rounds)
+    };
+    let (a, target) = table
+        .choices
+        .iter()
+        .find(|(ty, _)| ty.to_string() == "A")
+        .unwrap();
+    assert_eq!(caller.declaration, target.declaration);
+    let expected = hgl_analyser::instance_set::TypeKey::of(&checked.program, a);
+    assert_eq!(
+        caller.generics,
+        [hgl_analyser::instance_set::GenericArg::Type(expected)]
+    );
+}

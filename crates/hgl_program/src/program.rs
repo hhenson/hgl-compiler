@@ -268,7 +268,8 @@ pub struct DispatchTable {
     /// The block for an unknown struct, if the dispatch declares one.
     pub default: Option<DispatchTarget>,
     /// GEN-39g.4: calls on rounds need a switch even for a concrete selector.
-    pub rounds: Vec<Location>,
+    /// A single expression can be on a round in just one caller specialization.
+    pub rounds: Vec<(crate::InstanceKey, Location)>,
 }
 
 /// Every module found in the files analysed, in order of module path.

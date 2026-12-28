@@ -680,18 +680,20 @@ impl<'a> Cover<'a> {
             return Ok(());
         };
         let instance;
-        let body = if call.instance.generics.is_empty()
+        let plain;
+        let inputs = call.instance.inputs();
+        let (body, caller) = if call.instance.generics.is_empty()
             && call.instance.type_packs.is_empty()
             && self.scope.is_none()
             && call.instance.functions.is_empty()
             && call.instance.constants.values.is_empty()
             && !super::has_forwarded_calls(body)
         {
-            body
+            plain = program.instance_key(id, &[], &call.instance.requirements, inputs);
+            (body, &plain)
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
-            let inputs = call.instance.inputs();
             // A dispatch edge has no ordinary call node to supply the
             // candidate's GEN-16 answers. Read them with its own bindings.
             let declared = &module.declarations[id.1];
@@ -721,9 +723,9 @@ impl<'a> Cover<'a> {
                 self.record(result);
             }
             self.applications(instance.body());
-            instance.body()
+            (instance.body(), instance.key())
         };
-        rounds::calls(program, id, body, pending);
+        rounds::calls(program, caller, &call.instance.functions, body, pending);
         Ok(())
     }
 
@@ -772,7 +774,7 @@ impl<'a> Cover<'a> {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
             };
-            graph.connect(&call, node, fresh);
+            graph.connect(&mut call, node, fresh);
             if !fresh {
                 continue;
             }
