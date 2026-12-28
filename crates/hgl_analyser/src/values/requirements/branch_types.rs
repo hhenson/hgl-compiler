@@ -1070,12 +1070,14 @@ impl BranchReader<'_> {
                 },
                 Edge::Input(index) => {
                     // EXPR-6, ERR-12: the right operand is reached on
-                    // the true side of && and the false side of ||.
+                    // the true side of && and the false side of ||. A
+                    // configured link always evaluates it (EXPR-20).
                     if let Term::Apply {
                         head: Head::Identity(CoreName::Binary(op)),
                         inputs,
                     } = parent.term()
                         && matches!(op, BinaryOperator::And | BinaryOperator::Or)
+                        && !parent.configured()
                         && matches!(inputs[index].role, Role::Operand(Operand::Right))
                         && let Some(left) = parent.operand(Operand::Left)
                     {
