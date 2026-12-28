@@ -42,7 +42,8 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    ParameterTypes, guarantees_success, parameter_types, payload_fits, result_in_candidate,
+    ParameterTypes, guarantees_success, homogeneous_candidate_pack, parameter_types, payload_fits,
+    result_in_candidate,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
@@ -2515,80 +2516,6 @@ impl<'a> Typer<'a> {
         (selected, untold)
     }
 
-    /// GEN-5: "Among candidates that tie and differ only in which
-    /// integer literals they take as an `f64`, the one that takes every
-    /// one of them as an `f64` is selected." So `1 + 2` where an `f64`
-    /// is expected is the candidate for two `f64`, and not a tie with
-    /// those that widen one literal.
-    ///
-    /// `selected` is the tied candidates, and is left as it is where
-    /// they differ in anything else, or no one of them widens every
-    /// literal.
-    fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
-        if selected
-            .iter()
-            .any(|chosen| chosen.taken.result != selected[0].taken.result)
-        {
-            return;
-        }
-        // GEN-5h.4: ignore places on which all candidates agree. A
-        // generic option has a fitted value in each chosen instance,
-        // both for a written call and for a requirement without HIR.
-        let mut widest: Vec<usize> = (0..selected.len()).collect();
-        for (position, argument) in given.iter().enumerate() {
-            let types: Vec<_> = selected
-                .iter()
-                .map(|chosen| {
-                    argument_place_type(&chosen.taken, &chosen.type_packs, chosen.bound[position])
-                })
-                .collect();
-            if types.iter().all(|ty| *ty == types[0]) {
-                continue;
-            }
-            if matches!(selected[0].bound[position], Place::Generic(_)) {
-                // GEN-5h.2,4: a winning reading must take every differing
-                // entry as float. Comparing the fitted trees also handles
-                // crossed tuples, where no candidate widens every entry.
-                let values: Option<Vec<_>> = selected
-                    .iter()
-                    .map(|chosen| {
-                        let Place::Generic(slot) = chosen.bound[position] else {
-                            return None;
-                        };
-                        let Argument::Constant(value) = &chosen.generics[slot] else {
-                            return None;
-                        };
-                        Some(&value.value)
-                    })
-                    .collect();
-                let Some(values) = values else { return };
-                widest.retain(|&index| {
-                    values
-                        .iter()
-                        .all(|value| widens_default_literals(value, values[index]))
-                });
-            } else if !argument.by_place
-                && argument.explicit.is_none()
-                && is_integer_literal(&argument.value)
-            {
-                widest.retain(|&index| types[index].is_some_and(accepts_float));
-            } else {
-                return;
-            }
-        }
-        // GEN-5e.3: a literal preference cannot reverse opposite
-        // exact matches. Compare just the proposed winner with its peers.
-        if let [only] = widest[..]
-            && selected.iter().all(|other| {
-                self.exact_match(&selected[only], other, given, true) == Specific::Same
-            })
-        {
-            let chosen = selected.swap_remove(only);
-            selected.clear();
-            selected.push(chosen);
-        }
-    }
-
     /// GEN-5 A3 to A5, GEN-6, UNIT-8: whether `signature`, the candidate
     /// as the call takes it, fits the call before its `requires` is told:
     /// its result fits the place and the operator's own requirement of
@@ -2623,8 +2550,21 @@ impl<'a> Typer<'a> {
         if !result_fits || !among {
             return false;
         }
-        // Match each supplied argument, including every entry a pack captures.
         let value_candidate = candidate.kind.role() == Some(Role::Value);
+        if requirement_probe
+            && value_candidate
+            && super::held::candidate_holds_connection(
+                self.env.program,
+                signature,
+                bound.iter().filter_map(|&place| match place {
+                    Place::Pack(..) => parameter_type(signature, type_packs, place),
+                    _ => None,
+                }),
+            )
+        {
+            return false;
+        }
+        // Match each supplied argument, including every entry a pack captures.
         for (given, &place) in given.iter().zip(bound) {
             if place == Place::OperatorGeneric {
                 continue;
@@ -5139,8 +5079,7 @@ fn candidate_bindings(
             let input = if given.by_place {
                 // EXPR-9, GEN-2: a candidate supplies the collection
                 // reading before its element parameters are known.
-                let collection =
-                    super::inference::collected(&parameter.ty, &given.value, actual.clone());
+                let collection = super::fit::collected(&parameter.ty, &given.value, actual.clone());
                 fixed = super::inference::counted(&parameter.ty, &given.value, collection);
                 &fixed
             } else if value_candidate
@@ -5458,187 +5397,4 @@ fn condition_option_names(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::values::read_results::{Results, ResultsMark};
-    use hgl_diagnostics::Diagnostics;
-    use hgl_source::{SourceMap, Span};
-
-    /// EXPR-5, EXPR-10: the option is not the operand, and a
-    /// configured operator does not introduce a signed literal.
-    #[test]
-    fn configured_unary_is_not_a_written_integer() {
-        for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
-            let tree =
-                crate::tests::store(&format!("module m\nconst fn f(x: i64) -> i64 => {expr}\n"));
-            let owner = crate::body::OwnerId(0);
-            let body = tree.owner(owner);
-            let root = SourceUse {
-                owner,
-                used: body.root(crate::body::Slot::Body).unwrap(),
-                store: tree,
-            };
-            assert_eq!(
-                is_integer_written(&root.tail().unwrap()),
-                expected,
-                "{expr}"
-            );
-        }
-    }
-
-    fn pending_call(at: Location) -> Selecting {
-        Selecting {
-            at,
-            name: at,
-            operator: OperatorRef {
-                module: 0,
-                declaration: 0,
-            },
-            operator_generics: Vec::new(),
-            form: crate::hir::Form::Named,
-            arguments: Vec::new(),
-            place: None,
-            among: None,
-            explicit_result: false,
-            graph: false,
-            scope: None,
-            result: Some(Type::Scalar(Scalar::I64)),
-            result_read: None,
-            tag_test: None,
-        }
-    }
-
-    /// GEN-7: doubling the prefix doubles the work of replaying one
-    /// nested call and a plain operand per selection (#2230).
-    #[test]
-    fn membership_lookup_visits_only_the_requested_records() {
-        for count in [64, 128] {
-            let mut sources = SourceMap::new();
-            let file = sources.add("m.hgl", "x".repeat(256)).unwrap();
-            let selecting = RefCell::new(Vec::new());
-            let mut diagnostics = Diagnostics::new();
-            let mut results = Results::new(&selecting, &mut diagnostics);
-            for i in 0..count {
-                let at = Location::new(file, Span::new(i, i + 1));
-                results.record_selection(pending_call(at));
-                assert!(results.trial_selection(at).is_some());
-                assert!(
-                    results
-                        .trial_selection(Location::new(file, Span::new(200, 201)))
-                        .is_none()
-                );
-            }
-            assert_eq!(results.trial_visits, count as usize + 1);
-        }
-    }
-
-    // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
-    #[test]
-    fn selection_result_read_overwrites_are_rolled_back_in_order() {
-        let mut sources = SourceMap::new();
-        let file = sources.add("m.hgl", "check(v)").unwrap();
-        let at = Location::new(file, Span::new(0, 8));
-        let selection = pending_call(at);
-        let read = |scalar| InstanceResultRead {
-            expected: Some((
-                Type::Nullable(Box::new(Type::Scalar(scalar))),
-                "argument".into(),
-            )),
-            scope: hir::ConfigurationRead {
-                raise: hir::Raise::Execution,
-                result: None,
-                anonymous: false,
-            },
-        };
-        let selecting = RefCell::new(vec![selection.clone()]);
-        let mut diagnostics = Diagnostics::new();
-        let mut results = Results::new(&selecting, &mut diagnostics);
-        let outer = results.mark();
-        assert_eq!(results.trial_selection(at).as_ref(), Some(&selection));
-        let other = Location::new(file, Span::new(6, 7));
-        let original = read(Scalar::I64);
-        results.record_result_read(0, original.clone());
-
-        type Rollback = fn(&mut Results<'_>, &ResultsMark);
-        let rollbacks: [(&str, Rollback); 3] = [
-            ("full", |results, probe| assert!(results.take_back(probe))),
-            ("cold", |results, probe| results.discard_selections(probe)),
-            ("size", |results, probe| results.discard_size_read(probe)),
-        ];
-        for (kind, rollback) in rollbacks {
-            let probe = results.mark();
-            results.record_result_read(0, read(Scalar::Str));
-            results.record_result_read(0, read(Scalar::Bool));
-            results.record_selection(selection.clone());
-            results.record_result_read(1, read(Scalar::Str));
-            results.record_selection(Selecting {
-                at: other,
-                ..selection.clone()
-            });
-            assert!(results.trial_selection(other).is_some());
-            assert_eq!(
-                results.trial_selection(at).unwrap().result_read,
-                Some(read(Scalar::Bool))
-            );
-            results.record_selection_scope(0, &[]);
-
-            rollback(&mut results, &probe);
-
-            assert!(results.trial_selection(other).is_none());
-            assert_eq!(
-                results.trial_selection(at).unwrap().result_read.as_ref(),
-                Some(&original)
-            );
-            let selections = results.selections();
-            assert_eq!(selections.len(), 1, "{kind}");
-            assert_eq!(
-                selections[0].result_read.as_ref(),
-                Some(&original),
-                "{kind}"
-            );
-            assert!(selections[0].scope.is_none(), "{kind}");
-        }
-
-        assert!(results.take_back(&outer));
-        assert_eq!(&*results.selections(), &[selection]);
-    }
-
-    /// Rule 3 (#1647): quantified option collection follows resolved
-    /// parameter bindings, so an enum member `.flag` never collects an
-    /// unreferenced `flag` parameter when another parameter is referenced.
-    #[test]
-    fn condition_option_names_ignores_member_tokens_spelled_like_parameters() {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let file = sources
-            .add(
-                "m.hgl",
-                concat!(
-                    "module m\n",
-                    "enum Mode { flag, fast }\n",
-                    "operator pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
-                    "impl const fn pick<...Ts>(const chosen: Mode = .fast, const flag: Mode = .fast, xs: ...Ts) -> i64\n",
-                    "    requires /* c */ chosen /* c */ == .flag && each E in /* c */ types(/* c */ Ts /* c */) { E == i64 }\n",
-                    "    => 1\n",
-                ),
-            )
-            .unwrap();
-        let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
-        // GEN-3: the ordinary parameter rejects where the `requires`
-        // names it. It still tells which candidate a call is for.
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        let module = program.module("m").unwrap();
-        let index = module
-            .declarations
-            .iter()
-            .position(|declaration| declaration.requirement(&program).is_some())
-            .unwrap();
-        let candidate = &module.declarations[index];
-        let crate::types::Detail::Callable(signature) = &module.details[index] else {
-            panic!("candidate has a callable signature");
-        };
-        let condition = candidate.requirement(&program).unwrap();
-        let collected = super::condition_option_names(&program, &condition, &signature.parameters);
-        assert_eq!(collected, ["chosen"]);
-    }
-}
+mod tests;
