@@ -689,7 +689,13 @@ fn deny_debug_print_reports_each_call() {
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stdout).contains(": 2 errors\n"));
-    assert_eq!(stderr.matches("denied.debug_print").count(), 2, "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("error[constraint/denied.debug_print]")
+            .count(),
+        2,
+        "{stderr}"
+    );
 }
 
 /// #435, UNIT-10: a call is found by what its name is bound to: through an
@@ -756,32 +762,44 @@ const fn given() { apply(debug_print) }
     assert_eq!(denied_at(&report), [(4, 4), (6, 25)], "{report}");
 }
 
-/// #435, UNIT-12: a function of the program's own with the same name is
-/// another function, called bare, by import and through an alias.
+/// #435, UNIT-12: a function of the program's own that a parameter named
+/// `debug_print` holds is another function. A module (UNIT-12) or a named
+/// test (TST-2) may not declare the name, with the option or without it.
 #[test]
 fn deny_debug_print_leaves_a_function_of_the_same_name() {
     let root = scratch("deny-own");
-    for (name, head) in [
-        (
-            "own.hgl",
-            "module demo.own\nexport const fn debug_print(x: i64) -> i64 => x\n",
-        ),
-        (
-            "import.hgl",
-            "module demo.selective\nuse demo.own::{debug_print}\n",
-        ),
-    ] {
-        let call = "const fn used(x: i64) -> i64 => debug_print(x)\n";
-        write(&root, name, &format!("{head}{call}"));
-    }
-    write(
+    let own = write(
         &root,
-        "alias.hgl",
-        "module demo.alias\nuse demo.own as o\nconst fn used(x: i64) -> i64 => o::debug_print(x)\n",
+        "own.hgl",
+        r#"module demo.own
+const fn twice(x: i64) -> i64 => x + x
+const fn apply(debug_print: const fn(i64) -> i64) -> i64 => debug_print(1)
+const fn used() -> i64 => apply(twice)
+"#,
     );
-    let (status, report) = json_check(&[&argument(&root), "--deny", "debug-print"]);
+    let (status, report) = json_check(&[&own, "--deny", "debug-print"]);
     assert_eq!(status, Some(0), "{report}");
     assert!(denied_at(&report).is_empty(), "{report}");
+
+    for (name, source) in [
+        (
+            "module.hgl",
+            "module demo.taken\nconst fn debug_print(x: i64) -> i64 => x\n",
+        ),
+        (
+            "helper.hgl",
+            "module demo.helper\ntest t {\n    const fn debug_print(x: i64) -> i64 => x\n    assert true\n}\n",
+        ),
+    ] {
+        let taken = write(&root, name, source);
+        for deny in [&[][..], &["--deny", "debug-print"]] {
+            let (status, report) = json_check(&[&[taken.as_str()], deny].concat());
+            assert_eq!(status, Some(1), "{report}");
+            let entries = report["diagnostics"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{report}");
+            assert_eq!(entries[0]["code"], "name.duplicate", "{report}");
+        }
+    }
 }
 
 /// #435: every command that judges a program takes the option. It rejects
@@ -825,7 +843,9 @@ fn deny_debug_print_rejects_in_every_command() {
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
         assert_eq!(text(&output.stdout), said, "{command:?}");
-        let reported = stderr.matches("denied.debug_print").count();
+        let reported = stderr
+            .matches("error[constraint/denied.debug_print]")
+            .count();
         assert_eq!(reported, 2, "{command:?}: {stderr}");
         assert!(!out.join("modules").exists(), "{command:?}");
     }

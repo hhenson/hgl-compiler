@@ -377,7 +377,9 @@ and lists the names there are:
   status 1, with nothing written, built or run. `check --json` lists each.
 - A call is found by what its name is bound to (UNIT-10): through an alias of
   core, a selective import or a `let`, and in a generic function whether or not
-  it is used. A function of the program's own named `debug_print` is another one.
+  it is used. A parameter named `debug_print` that holds a function of the
+  program's own is another one. No module or test may declare the name
+  (UNIT-12, TST-2).
 - All sources of the program are asked, those of its libraries too, but not
   the core the compiler supplies. A rejection case is no part of the program
   (TST-13), and is not asked.
