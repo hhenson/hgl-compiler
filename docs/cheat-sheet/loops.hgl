@@ -67,9 +67,17 @@ const fn selected_field<T>(row: Quote, value: T) -> i64 {
     return 0
 }
 
+# CTRL-16, GEN-7j: the instance supplies the name to look for.
+const fn named_field<const Key: str>(row: Quote) -> i64 {
+    for name in row { if name == Key { return row.bid } }
+    return 0
+}
+
 test field_pass_selection {
     assert selected_field(Quote(bid: 5), 1) == 5
     assert selected_field(Quote(bid: 5), "ignored") == 0
+    assert named_field<"bid">(Quote(bid: 5)) == 5
+    assert named_field<"ask">(Quote(bid: 5)) == 0
 }
 
 test in_a_graph {

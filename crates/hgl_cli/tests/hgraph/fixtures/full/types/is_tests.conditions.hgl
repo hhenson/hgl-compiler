@@ -167,6 +167,67 @@ const fn sized_inside<const N: i64>() -> i64 {
     return 2
 }
 
+# GEN-7e, CTRL-16: each instance selects the candidate with the pass name.
+struct FieldQuote { bid: i64 }
+
+operator field_tag<B>(b: B, const key: str) -> i64
+impl const fn field_tag(b: i64, const key: str) -> i64 requires key == "bid" => 1
+impl const fn field_tag(b: f64, const key: str) -> i64 requires key == "bid" => 3
+
+const fn walk_fields<T>(q: FieldQuote, t: T) -> i64 requires T in {i64, f64} {
+    var n: i64 = 0
+    for name, value in q { n = n * 10 + field_tag(t, key: name) }
+    return n
+}
+
+# CTRL-16, GEN-7j: each instance skips an arm that would fail to type.
+const fn matching_field<const Key: str>(q: FieldQuote) -> i64 {
+    for name in q {
+        if name == Key { return 7 } else { return "wrong" }
+    }
+    return 0
+}
+
+const fn other_field<const Key: str>(q: FieldQuote) -> i64 {
+    for name in q {
+        if name == Key { return "wrong" } else { return 8 }
+    }
+    return 0
+}
+
+# GEN-8, GEN-17: the positional key supplies a generic value argument.
+const fn pass_number<const Key: i64>() -> i64 => Key
+
+const fn pack_keys<...Ps>() -> i64 {
+    var n: i64 = 0
+    for k in arg_keys(Ps) { n = n * 10 + pass_number<k>() + 1 }
+    return n
+}
+
+# TYPE-18, CTRL-16: the same query reads two entries of different types.
+const fn pack_passes<...Ps>(items: ...Ps) -> i64 {
+    var n: i64 = 0
+    for k in arg_keys(Ps) {
+        if type(items[k]) == type("") {
+            n = n * 10 + 2
+        } else {
+            n = n * 10 + 1
+        }
+    }
+    return n
+}
+
+test loop_passes {
+    let quote = FieldQuote(bid: 1)
+    assert walk_fields(quote, 1) == 1
+    assert walk_fields(quote, 1.0) == 3
+    assert matching_field<"bid">(quote) == 7
+    assert other_field<"ask">(quote) == 8
+    assert pack_keys<i64, str>() == 12
+    assert pack_passes(1, "text") == 12
+    assert pack_passes("text", 1) == 21
+}
+
 test conditions {
     let round = Round(name: "round", radius: 2.0)
     assert [free<Round>(), free<i64>()] == [1, 0]

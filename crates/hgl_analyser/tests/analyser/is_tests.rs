@@ -330,7 +330,9 @@ fn anonymous_inputs_follow_call_inference() {
 fn configured_logic_restores_scalar_proofs() {
     as_annotated(
         "is_tests.configured_proofs.hgl",
-        include_str!("fixtures/is_tests.configured_proofs.hgl"),
+        include_str!(
+            "../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl"
+        ),
     );
 }
 

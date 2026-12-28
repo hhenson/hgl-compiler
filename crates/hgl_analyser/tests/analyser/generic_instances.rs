@@ -150,6 +150,76 @@ fn instance_called_by(checked: &Checked, caller: &Body) -> Body {
     .1
 }
 
+/// GEN-7e, CTRL-12/16: select with each pass's own name and field type.
+#[test]
+fn a_field_pass_selects_with_its_own_name_and_type_in_each_instance() {
+    let checked = module(
+        r#"struct Quote {
+    bid: i64
+    venue: str
+}
+operator tag<B>(b: B, const key: str) -> i64
+impl const fn tag(b: i64, const key: str) -> i64 requires key == "bid" => 1
+impl const fn tag(b: i64?, const key: str) -> i64 requires key == "venue" => 2
+impl const fn tag(b: f64, const key: str) -> i64 requires key == "bid" => 3
+impl const fn tag(b: f64?, const key: str) -> i64 requires key == "venue" => 4
+operator pick<A, B, R>(a: A, b: B) -> R
+impl const fn pick(a: i64, b: i64) -> i64 => a
+impl const fn pick(a: i64, b: f64) -> i64 => a
+impl const fn pick(a: str, b: i64) -> str => a
+impl const fn pick(a: str, b: f64) -> str => a
+const fn same<X>(x: X, y: X) -> X => y
+const fn names<T>(q: Quote, t: T) requires T in {i64, f64} {
+    for name, value in q { let n = tag(t, key: name) }
+}
+const fn types<T>(q: Quote, t: T) requires T in {i64, f64} {
+    for name, value in q { let r = same(value, pick(value, t)) }
+}
+const fn names_i64(q: Quote) { names(q, 1) }
+const fn names_f64(q: Quote) { names(q, 1.0) }
+const fn types_i64(q: Quote) { types(q, 1) }
+const fn types_f64(q: Quote) { types(q, 1.0) }
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let calls = |caller: &str| {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        called(&checked, &instance)
+            .into_iter()
+            .filter(|call| !call.starts_with("same"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(calls("names_i64"), ["tag(i64, str)", "tag(i64?, str)"]);
+    assert_eq!(calls("names_f64"), ["tag(f64, str)", "tag(f64?, str)"]);
+    assert_eq!(calls("types_i64"), ["pick(i64, i64)", "pick(str, i64)"]);
+    assert_eq!(calls("types_f64"), ["pick(i64, f64)", "pick(str, f64)"]);
+}
+
+/// GEN-5, ERR-9: a field name no candidate admits rejects once.
+#[test]
+fn a_field_pass_with_no_candidate_rejects_at_the_declaration_alone() {
+    let checked = module(
+        r#"struct Quote {
+    bid: i64
+    ask: i64
+}
+operator tag<B>(b: B, const key: str) -> i64
+impl const fn tag(b: i64, const key: str) -> i64 requires key == "bid" => 1
+impl const fn tag(b: f64, const key: str) -> i64 requires key == "bid" => 3
+const fn walk<T>(q: Quote, t: T) requires T in {i64, f64} {
+    for name in q { let n = tag(t, key: name) }
+}
+const fn use1(q: Quote) { walk(q, 1) }
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:29 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7, ERR-12 and ERR-15: the selected output is read by the
 /// destination, including a null comparison, in its actual form.
 #[test]

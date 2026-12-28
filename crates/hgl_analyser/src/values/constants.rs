@@ -158,12 +158,13 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         // GEN-7: an instance read gives each generic value parameter its
-        // argument, as a field pass gives the field it is given; a
-        // lexical read has neither.
+        // argument. CTRL-16 and GEN-17: an active pass supplies its
+        // field name or pack key.
         let arguments: Vec<_> = self
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .chain(self.env.instance())
             .map(|(at, value)| (*at, value))
             .collect();
@@ -182,6 +183,7 @@ impl<'a> Typer<'a> {
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .map(|(at, value)| (*at, value))
             .collect();
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
@@ -259,6 +261,17 @@ impl<'a> Typer<'a> {
                 self.pending_field_names()
                     .any(|declared| declared == at)
                     .then_some(Type::Scalar(Scalar::Str))
+            })
+            .or_else(|| {
+                self.flow.bound().iter().find_map(|(binding, argument)| {
+                    if *binding == at
+                        && let Argument::Constant(constant) = argument
+                    {
+                        crate::constant::given_type(self.env.program, &constant.value)
+                    } else {
+                        None
+                    }
+                })
             })
     }
 
