@@ -825,7 +825,9 @@ impl<'a> Typer<'a> {
             }
         }
         if !asks_valid && !alone {
-            add(&mut required, &None);
+            // Only `out` can already be required here. The temporal
+            // input IDs are unique and exclude it (TIME-3).
+            required.extend_from_slice(&inputs);
         }
         (
             hir::Header {
@@ -861,11 +863,8 @@ impl<'a> Typer<'a> {
     /// header stands over it, so each payload read is dominated by a
     /// guard".
     pub(super) fn payload_read(&mut self, local: LocalId, at: Location) {
-        self.input_read(
-            local,
-            at,
-            children::read_whole_all_valid(&self.flow.locals()[local].ty),
-        );
+        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty);
+        self.input_read(local, at, whole);
     }
 
     /// END-3: a delta read needs the input's validity, but reads no

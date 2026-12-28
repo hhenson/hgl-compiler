@@ -293,10 +293,20 @@ impl<'a> Typer<'a> {
         let at = node.at();
         // EXPR-34, condition 4: "The proof follows paths": what the block
         // proves of a value holds after it.
-        let frame = self.flow.present().len();
+        let frame = self.flow.proof_frame();
         let (expression, outcome) = self.block_read(node, expected, value_use, at, fit);
-        self.flow.end_block(frame);
+        let proved = self.flow.take_proofs(frame);
+        self.flow.prove(proved);
         (expression, outcome)
+    }
+
+    /// FN-12: the call reads this connection after the block selects it.
+    fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
+        use super::slots::Takes;
+        self.composes(value)
+            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
+                || self.lifted_window(expected, true, value, Takes::Parameters)
+                || self.lifted_fixed_list(expected, value))
     }
 
     /// The block `node`, read: see [`Typer::block`].
@@ -324,7 +334,14 @@ impl<'a> Typer<'a> {
                         // A branch of a graph's `if` or `switch` gives
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
-                        let pattern_type = fit.input_type(&value, expected);
+                        // FN-12: keep the physical type for admission at the call.
+                        let pattern_type = if fit == ExpressionFit::LiftedParameter
+                            && self.lifted_tail(&value, expected)
+                        {
+                            Some(value.ty.clone())
+                        } else {
+                            fit.input_type(&value, expected)
+                        };
                         let value = self.fit_input(
                             value,
                             pattern_type.as_ref().unwrap_or(expected),
@@ -417,9 +434,8 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Branch {
         self.flow.resume(before, before_returned, true);
-        // ERR-12: what the condition proves holds in the branch, and no
-        // further.
-        let frame = self.flow.present().len();
+        // ERR-3: the arm starts with its side of the condition.
+        let frame = self.flow.proof_frame();
         self.flow.prove(proved.iter().cloned());
         let (value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
         // CTRL-10, GEN-7 I3: a returning switch contributes no branch
@@ -434,14 +450,33 @@ impl<'a> Typer<'a> {
         } else {
             outcome
         };
-        let proved = self.flow.proved_since(frame);
-        self.flow.cut_facts(frame);
+        let proved = self.flow.take_proofs(frame);
         Branch {
             value,
             outcome,
             assigned: self.flow.assigned().to_vec(),
             returned: self.flow.returned(),
             proved,
+        }
+    }
+
+    /// CTRL-10, TYPE-10, FN-12: an input can supply the element type
+    /// while the branches decide the actual size or connection form.
+    fn keep_branch_input(
+        &self,
+        fit: ExpressionFit,
+        expected: Option<&Type>,
+        then: &Branch,
+        other: Option<&Branch>,
+    ) -> bool {
+        match fit {
+            ExpressionFit::ListParameter => true,
+            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
+                super::slots::takes_any_size(ty)
+                    || self.lifted_tail(&then.value, ty)
+                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+            }),
+            _ => false,
         }
     }
 
@@ -708,27 +743,21 @@ impl<'a> Typer<'a> {
             }
         };
         self.flow.leave_runtime_branch(outer);
-        // ERR-12: "including after a terminating null branch". Where
-        // one branch returns, what follows the `if` is reached only
-        // through the other, and what that one's side of the condition
-        // proves holds to the end of the block the `if` stands in.
-        let else_returned = other
+        // ERR-3, ERR-12, TIME-4, EXPR-34: each arm carries its condition
+        // and its body's proofs. An omitted else carries just the false side.
+        let (of_else, else_returned) = other
             .as_ref()
-            .map_or(before_returned, |other| other.returned);
-        // EXPR-34, ERR-12: what is proved of a value is followed to the end
-        // of a branch, and "where paths meet" is what each has proved.
-        let of_else = other.as_ref().map(|other| other.proved.as_slice());
-        if then.returned && !else_returned {
-            self.flow.prove(when_false.iter().cloned());
-            self.flow
-                .prove(of_else.into_iter().flatten().cloned().collect::<Vec<_>>());
-        } else if else_returned && !then.returned && other.is_some() {
-            self.flow.prove(when_true.iter().cloned());
-            self.flow.prove(then.proved.iter().cloned());
-        } else if !then.returned && !else_returned {
-            let of_else = of_else.unwrap_or(&when_false);
-            let met = self.facts_met(&[&then.proved, of_else]);
-            self.flow.prove(met);
+            .map_or((when_false.as_slice(), before_returned), |other| {
+                (other.proved.as_slice(), other.returned)
+            });
+        match (then.returned, else_returned) {
+            (true, false) => self.flow.prove(of_else.iter().cloned()),
+            (false, true) => self.flow.prove(then.proved.iter().cloned()),
+            (false, false) => {
+                let met = self.facts_met(&[&then.proved, of_else]);
+                self.flow.prove(met);
+            }
+            (true, true) => {}
         }
 
         // What is assigned after: by every branch that does not return.
@@ -759,10 +788,7 @@ impl<'a> Typer<'a> {
             }
         }
 
-        // CTRL-10, TYPE-10: an unsized input gives each branch its
-        // element type. The branches still decide the actual list size,
-        // including when their types settle in the graph instance.
-        let fixed_place = told && fit != ExpressionFit::ListParameter;
+        let fixed_place = told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -926,10 +952,9 @@ impl<'a> Typer<'a> {
         self.flow.prove(when_true);
         let body = self.loop_body(node.iteration_body().as_ref());
         self.flow.cut_facts(frame);
-        // EXPR-34, ERR-12: the loop is left only where its condition does
-        // not hold, however often the body has run.
+        // ERR-3, ERR-12, EXPR-34, TIME-4: the condition is false on exit,
+        // even when the body never ran.
         self.flow.prove(when_false);
-        self.flow.end_block(frame);
         Stmt::While {
             condition,
             body,
@@ -1967,13 +1992,12 @@ impl<'a> Typer<'a> {
         let (when_true, when_false) = self.null_tests(&selector);
         let before = self.flow.assigned().to_vec();
         let before_returned = self.flow.returned();
-        // What is assigned at the end of each case, whether it has
-        // returned, and what the selector proves in it (ERR-3).
+        // What is assigned at the end of each case and whether it returned.
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
         // The switches each case's return waits for, `None` where one does
         // not return whatever they cover (CTRL-14).
         let mut tails: Vec<Option<Vec<Location>>> = Vec::new();
-        // The case's body adds what it proves of values (EXPR-34, ERR-12).
+        // ERR-3: each case's proofs and whether it is the default.
         let mut end_facts: Vec<(Vec<Fact>, bool)> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         // The labels that reject for repeating one of `seen`.
@@ -2110,11 +2134,10 @@ impl<'a> Typer<'a> {
                     // What a case proves holds in no other case, and
                     // after the `switch` where each surviving path has
                     // proved it (ERR-3, EXPR-34).
-                    let frame = self.flow.present().len();
+                    let frame = self.flow.proof_frame();
                     self.flow.prove(case_facts.iter().cloned());
                     let body = self.read_statements(inside);
-                    let proved = [case_facts, &self.flow.proved_since(frame)].concat();
-                    self.flow.cut_facts(frame);
+                    let proved = self.flow.take_proofs(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
                     end_facts.push((proved, false));
@@ -2135,14 +2158,13 @@ impl<'a> Typer<'a> {
                         (true, false) => &when_false,
                         _ => &[],
                     };
-                    let frame = self.flow.present().len();
+                    let frame = self.flow.proof_frame();
                     self.flow.prove(default_facts.iter().cloned());
                     let body = self.read_statements(part.statements());
-                    let proved = [default_facts, &self.flow.proved_since(frame)].concat();
-                    self.flow.cut_facts(frame);
+                    let proved = self.flow.take_proofs(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
-                    end_facts.push((proved, true_taken && false_taken));
+                    end_facts.push((proved, true));
                     default = Some(body);
                 }
                 _ => {}
@@ -2207,15 +2229,8 @@ impl<'a> Typer<'a> {
             .flatten()
             .map(|inner| (inner.into_iter().flatten().chain(waits.then_some(at))).collect());
         self.flow.record_returning_tail(at, pending);
-        // ERR-3: "Track ... terminating branches, and merges": what the
-        // selector proves holds after the `switch` where every path
-        // that survives it has the fact: through a case or a `default`
-        // that does not return, and with no `default` through the side
-        // no case names, which fails the run when selected (CTRL-6)
-        // and so is reached only with that side's value. A returning
-        // case and an unreachable `default` are no surviving paths,
-        // nor is an unmatched selector once the cases name both sides
-        // of a `bool`.
+        // ERR-3, CTRL-11: merge the proofs of each surviving case, including
+        // its body. A missing Boolean side carries only its selector facts.
         let (true_taken, false_taken) = bool_sides(&seen);
         let unmatched: Option<&[Fact]> = match (default.is_some(), true_taken, false_taken) {
             (false, false, true) => Some(&when_true),
@@ -2224,14 +2239,23 @@ impl<'a> Typer<'a> {
         };
         // EXPR-34, condition 4: "Where paths meet". A selector that no case
         // names is a path that proves no more than its side does.
-        let left_out = match (exhaustive, true_taken && false_taken) {
+        // An enum or Boolean covered by the named cases never takes the
+        // default, even though its body is checked (CTRL-6, ERR-3).
+        // GEN-7 I8: pending labels must also be distinct in every valid
+        // instance. A default already made the switch exhaustive above.
+        let covered = left_out == Some(0)
+            || true_taken && false_taken
+            || default.is_some()
+                && declared
+                && covers_every_value(self.env.program, &selector, &cases, declared);
+        let omitted = match (exhaustive, covered) {
             (true, _) | (_, true) => None,
             _ => Some(unmatched.unwrap_or_default()),
         };
         let survivors: Vec<&[Fact]> = (end_facts.iter().zip(&ends))
-            .filter(|((_, unreachable), (_, returned))| !unreachable && !returned)
+            .filter(|((_, default), (_, returned))| !(*returned || *default && covered))
             .map(|((proved, _), _)| proved.as_slice())
-            .chain(left_out)
+            .chain(omitted)
             .collect();
         let met = self.facts_met(&survivors);
         self.flow.prove(met);

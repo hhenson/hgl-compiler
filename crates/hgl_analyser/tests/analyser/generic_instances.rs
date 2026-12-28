@@ -5378,8 +5378,7 @@ fn settled_pack_fits_a_sized_constant_after_an_ordinary_input() {
     );
 }
 
-/// GEN-2, TYPE-5, ERR-2 and EXPR-9: a contextual aggregate can
-/// supply a generic through its fields, keys, or selected payload.
+/// GEN-2, TYPE-5, ERR-2, EXPR-9: infer a generic from a field, key or selected payload.
 #[test]
 fn settled_pack_infers_from_contextual_children() {
     for (ty, value) in [
@@ -5389,6 +5388,7 @@ fn settled_pack_infers_from_contextual_children() {
         ),
         ("dict<U, tuple<...Ps>?>", "{chosen: null}"),
         ("result<U, tuple<...Ps>>", "ok(chosen)"),
+        ("result<tuple<...Ps>, U>", "err(chosen)"),
         ("set<tuple<U, tuple<...Ps>?>>", "{(chosen, null),}"),
     ] {
         let declaration = format!(
