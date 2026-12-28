@@ -449,7 +449,7 @@ fn function_argument_diagnostics_point_to_the_supplied_argument() {
             ),
             "type/function.argument",
             "cfg{n: 2}",
-            "only a service",
+            "neither a service nor a mesh",
         ),
         (
             "const fn ap(f: const fn(i64) -> i64) -> i64 => f(\"a\")",
