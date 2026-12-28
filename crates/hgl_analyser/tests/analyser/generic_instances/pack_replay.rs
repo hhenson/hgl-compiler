@@ -2216,7 +2216,8 @@ fn a_requires_compares_a_pack_key_with_any_constant() {
     }
 }
 
-/// GEN-32: graph settlement keeps the primary span of a written pack key.
+/// GEN-7 and GEN-32: the instance call keeps the written pack key as
+/// the related location of the fault inside its body.
 #[test]
 fn a_late_tuple_pack_reports_the_excess_key() {
     let checked = late_pack_call(
@@ -2228,5 +2229,21 @@ fn a_late_tuple_pack_reports_the_excess_key() {
         panic!("{}", checked.report);
     };
     assert_eq!(finding.code, "type/pack.cardinality");
-    assert_eq!(finding.primary, "excess");
+    assert_eq!(finding.primary, "wrapper(1)");
+    let lines: Vec<_> = checked.report.lines().collect();
+    let label = lines
+        .iter()
+        .position(|line| {
+            line.contains("this destination in the generic graph is checked for this instance")
+        })
+        .expect(&checked.report);
+    let (_, source) = lines[label - 1].split_once("│ ").expect(&checked.report);
+    let (_, underline) = lines[label].split_once("│ ").expect(&checked.report);
+    let column = source.find("excess:").expect(&checked.report);
+    assert_eq!(underline.find('-'), Some(column), "{}", checked.report);
+    assert!(
+        underline[column..].starts_with("------ "),
+        "{}",
+        checked.report
+    );
 }
