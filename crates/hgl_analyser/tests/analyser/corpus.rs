@@ -143,6 +143,11 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TYPE-6: dispatch through cross-module recursive fields (#3865)",
     ),
     (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "examples.invoice",
+        "FN-3: `invoice_kept` needs `null_sink` (hgl_core#840)",
+    ),
+    (
         "hgl_spec/spec/language/types-and-values.md",
         "examples.key_parts",
         "TYPE-25: `with key` (#3884)",
@@ -300,7 +305,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/temporal-model.md",
         "examples.shape_held",
-        "EXPR-34, TIME-9a: the `as` cast and leaf rule (#3868, hgl_spec#617)",
+        "EXPR-34, TIME-9a: the `as` cast and leaf rule, including `moved_end` and `fixed_end` (#3868, hgl_spec#617)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -308,6 +313,27 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     ),
 ];
+
+/// Removes the part from the first named line to just before the next.
+fn without_section(text: &str, start: &str, end: &str) -> String {
+    let (before, rest) = text.split_once(start).unwrap();
+    let (_, after) = rest.split_once(end).unwrap();
+    format!("{before}{end}{after}")
+}
+
+/// FN-3: check the invoice example apart from the pending Core sink.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
+#[test]
+fn supported_parts_of_pending_examples_are_accepted() {
+    let samples = example_modules();
+    let invoice = samples
+        .iter()
+        .find(|sample| header(&sample.text).0 == "examples.invoice")
+        .unwrap();
+    let invoice_without_sink = without_section(&invoice.text, "\nfn invoice_kept(", "\nfn direct(");
+    let checked = check_broken(&[(&invoice.origin, &invoice_without_sink)]);
+    assert!(checked.report.is_empty(), "{}", checked.report);
+}
 
 /// The rejection cases of core the compiler does not yet reject, each as
 /// `(file, declaration)`, the file under `tests/conformance/language/rejected/`: the

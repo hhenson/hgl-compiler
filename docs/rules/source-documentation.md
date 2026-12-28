@@ -11,6 +11,7 @@ parser: partial
 - A code in a module's `errors` block (ERR-16) takes the comment before it
 - A mesh takes a comment on its declaration (MESH-1).
 - An interface, an adaptor and a native adaptor (SVC-2, SVC-10, SVC-30) take the comment before them
+- A dispatch takes the comment before it (`examples.documented_choice`, GEN-39a).
 - Left: a comment before an `application` line is `doc.unattached` (#2373).
 
 docs: done

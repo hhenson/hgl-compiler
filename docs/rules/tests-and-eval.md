@@ -90,7 +90,7 @@ parser: done
 
 analyser: partial
 
-- An eval calls a module function, a helper of its test, a dispatch, a mesh or a service. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
+- An eval can target a module function, a helper of its test, a service, a dispatch or a mesh in scope. It selects the temporal definition where both roles exist. An operator or struct gives `eval.target`.
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
@@ -110,11 +110,13 @@ lowering: partial
 
 - A direct service target uses temporal call wiring, which resolves its instance (SVC-3, SVC-3a, #3919).
 - An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
+- The choice of implementation for a direct dispatch is pending (#3846).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - Runs a direct `feed`, `subscribe`, `publish`, or `request` against the bound service instance. A `publish` runs the sink without recording a result (TST-8). A direct `request` records the complete response and uses its declared timeout when omitted (SVC-7, #3919).
+- Running a direct dispatch is pending (#3848). HGraph declines mesh asks with `target.unsupported` (MESH-1, #3898).
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
@@ -315,17 +317,19 @@ parser: done
 - `integration_test name { ... }` is a `TestDecl`; `run`, a reserved word, begins a `RunExpr` wherever an operand is due
 - `@timeout(5s)` on the line before an integration test is a `TimeoutAnnotation`: its argument is a duration, and it stands before nothing else
 
-analyser: done
+analyser: partial
 
 - An integration test is a test, marked as one, with the limit `@timeout(...)` gives it
 - Its `run call` admits the same targets as an eval, including a mesh. It runs in real time; in a test that is none it is `run.position`
 - It may inject `run_config` before its other statements, and read it in its value code (RUN-6)
+- See TST-5 for the pending target forms.
 
-hgraph: done
+hgraph: partial
 
 - Emits integration test runs in both modes and passes inherited run configuration and
   timeouts to the host.
 - Maps integration test statements to their HGL lines in debugger builds.
+- See TST-5 for the pending target forms.
 
 runner: done
 

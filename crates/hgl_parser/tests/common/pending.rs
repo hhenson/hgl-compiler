@@ -51,7 +51,7 @@ pub const PENDING: &[Pending] = &[
     Pending {
         file: TEMPORAL,
         opening: "module examples.shape_held",
-        reason: "EXPR-34, TIME-9a: the `as` cast and leaf rule (#3868)",
+        reason: "EXPR-34, TIME-9a: the `as` cast and leaf rule, including `moved_end` and `fixed_end` (#3868)",
     },
     Pending {
         file: TYPES,
