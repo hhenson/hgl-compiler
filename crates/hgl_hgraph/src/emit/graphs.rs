@@ -1061,16 +1061,6 @@ impl<'a> Printer<'a> {
         (body, result)
     }
 
-    pub(super) fn wire(
-        &mut self,
-        emitter: &mut Emitter,
-        scope: &mut Scope,
-        wire: &Wire,
-    ) -> Option<String> {
-        self.wire_with_demand(emitter, scope, wire, Demand::Ordinary)
-            .map(|ports| ports.value)
-    }
-
     fn wire_with_demand(
         &mut self,
         emitter: &mut Emitter,
