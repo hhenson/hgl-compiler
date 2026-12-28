@@ -195,6 +195,35 @@ const fn keyed(rows: dict<i64, i64>) -> dict<i64, i64> => rows % {:}
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// EXPR-19, EXPR-9: the module of #3666 as it was reported, beside the set
+/// candidates of core, and with its second overload declared first.
+#[test]
+fn the_reported_overloads_take_a_brace_operand_in_either_order() {
+    let general =
+        "impl const fn add_<C, T>(lhs: C, rhs: set<T>) -> set<T> requires C == set<T> => rhs\n";
+    let element = "impl const fn add_<T>(lhs: set<T>, rhs: T) -> set<T> => lhs\n";
+    for operator in ["add_", "mul_"] {
+        let symbol = if operator == "add_" { "+" } else { "*" };
+        for overloads in [
+            general.to_string(),
+            format!("{general}{element}"),
+            format!("{element}{general}"),
+        ] {
+            let checked = module(&format!(
+                "{}const fn named(marks: set<i64>) -> set<i64> => {operator}(marks, {{,}})\n\
+                 const fn brackets(marks: set<i64>) -> set<i64> => marks {symbol} []\n\
+                 const fn braces(marks: set<i64>) -> set<i64> => marks {symbol} {{,}}\n\
+                 const fn nested(groups: set<set<i64>>) -> set<set<i64>> => \
+                 groups {symbol} {{{{1,}},}}\n\
+                 const fn nested_named(groups: set<set<i64>>) -> set<set<i64>> => \
+                 {operator}(groups, {{{{1,}},}})\n",
+                overloads.replace("add_", operator)
+            ));
+            assert_eq!(checked.summary(), NONE, "{overloads}: {}", checked.report);
+        }
+    }
+}
+
 /// TYPE-5, EXPR-10: a generic place that does not take the literal leaves
 /// the struct its schema, from the candidate that does.
 #[test]
@@ -206,6 +235,76 @@ impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> C requires C == Pair => lhs
 impl const fn mul_(lhs: Pair, rhs: Pair) -> Pair => rhs
 const fn fields(a: Pair) -> Pair => a * ({p: 1})
 const fn entries(a: Pair) -> Pair => a * {1,}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-19, GEN-5d, TYPE-5: the other operand determines the same
+/// struct for a named operator call and a symbol (#2265).
+#[test]
+fn a_named_call_gives_a_struct_literal_its_candidates_type() {
+    const DECLARATIONS: &str = r#"struct Pair { p: i64 }
+struct Other { p: i64 }
+impl const fn add_(lhs: Pair, rhs: Pair) -> Pair => lhs
+operator joined<L, R>(lhs: L, rhs: R) -> bool
+impl const fn joined(lhs: Pair, rhs: Pair) -> bool => true
+operator split<L, R>(lhs: L, rhs: R) -> bool
+impl const fn split(lhs: Pair, rhs: Pair) -> bool => true
+impl const fn split(lhs: Pair, rhs: Other) -> bool => false
+const fn free<L, R>(lhs: L, rhs: R) -> bool => true
+operator alone<T>(row: T) -> bool
+impl const fn alone(row: Pair) -> bool => true
+"#;
+    for call in [
+        "a == ({p: 1})",
+        "eq_(a, {p: 1})",
+        "ne_(a, {p: 1})",
+        "eq_({p: 1}, a)",
+        "eq_(rows, [{p: 1}])",
+        "eq_((a, 2), ({p: 1}, 2))",
+        "add_(a, {p: 1}) == a",
+        "joined(a, {p: 1})",
+        "joined({p: 1}, a)",
+        "joined(rhs: {p: 1}, lhs: a)",
+    ] {
+        let checked = module(&format!(
+            "{DECLARATIONS}const fn uses(a: Pair, rows: list<Pair>) -> bool => {call}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{call}: {}", checked.report);
+    }
+    // TYPE-5: field names alone never select a struct.
+    for call in [
+        "split(a, {p: 1})",
+        "free(a, {p: 1})",
+        "alone({p: 1})",
+        "joined({p: 1}, {p: 1})",
+    ] {
+        let checked = module(&format!(
+            "{DECLARATIONS}const fn uses(a: Pair) -> bool => {call}\n"
+        ));
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == "name/name.unknown"),
+            "{call}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5d, TYPE-5, EXPR-9: a dictionary or set with its own type can
+/// identify the candidate that supplies a sibling's struct schema.
+#[test]
+fn a_braced_collection_can_type_a_sibling_field_literal() {
+    let checked = module(
+        r#"struct Pair { p: i64 }
+operator joined<L, R>(lhs: L, rhs: R) -> bool
+impl const fn joined(lhs: dict<str, i64>, rhs: Pair) -> bool => true
+impl const fn joined(lhs: set<i64>, rhs: Pair) -> bool => true
+const fn dictionary() -> bool => joined({"x": 1}, {p: 1})
+const fn members() -> bool => joined(rhs: {p: 1}, lhs: {1, 2})
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
