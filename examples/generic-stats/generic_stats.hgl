@@ -3,9 +3,13 @@ module examples.generic_stats
 
 # GEN-39a, GEN-39b. A whole reading carries its unit and its kind.
 abstract struct Reading { unit: str }
+abstract struct Measurement : Reading { value: f64 }
+struct Temperature : Measurement {}
 struct Count : Reading { value: i64 }
 
 dispatch magnitude(sample: atomic<Reading>) -> f64
+# GEN-39c. A candidate for a parent covers Temperature too.
+impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
 
 /** An amount of money in one currency, in minor units. */
@@ -407,4 +411,15 @@ test a_ratio_check_runs_alongside_raw_fills {
     assert raises("numeric.division_by_zero") {
         eval checked_fills([2, 0])
     }
+}
+
+/** Publish a named field as soon as it becomes valid. */
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+
+test publishes_the_named_field {
+    assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }

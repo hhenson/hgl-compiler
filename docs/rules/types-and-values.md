@@ -295,6 +295,7 @@ lowering: partial
 
 hgraph: partial
 
+- A nullable struct field projected from an atomic struct publishes an atomic optional. A null guard projects the present payload as one whole struct endpoint (ERR-12, #3826).
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
   atomic struct connections, and maps supported children to endpoints. An atomic
   struct's whole value carries a list field, fixed or growing, across hgraph's value
@@ -580,6 +581,7 @@ parser: done
 
 analyser: partial
 
+- A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)

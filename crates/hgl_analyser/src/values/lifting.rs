@@ -1097,6 +1097,7 @@ pub(super) fn record_with(
                         name,
                         at,
                         variant_proven,
+                        instance_name: None,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {
@@ -1271,7 +1272,18 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
                 element: inferred,
                 size: inferred_size,
             },
-        ) if *size == inferred_size => fill_type(current, *inferred),
+        ) => {
+            // EXPR-9, GEN-7: a provisional list can learn its length
+            // together with its element type when an entry settles as
+            // a connection. Keep a size already fixed by the place.
+            if size.is_none() && inferred_size.is_some() && !whole(current) {
+                *size = inferred_size;
+                fill_type(current, *inferred);
+                true
+            } else {
+                *size == inferred_size && fill_type(current, *inferred)
+            }
+        }
         (Type::Tuple(current), Type::Tuple(inferred)) if current.len() == inferred.len() => {
             let mut changed = false;
             for (current, inferred) in current.iter_mut().zip(inferred) {
@@ -1540,7 +1552,18 @@ fn settled_type(
         ),
         ExprKind::Sequence(_) | ExprKind::Pairs(_) => {
             let mut typer = typer;
-            let inferred = contextual_type(value, typer.as_deref())?;
+            let mut inferred = contextual_type(value, typer.as_deref())?;
+            // EXPR-9: a list read before selection can acquire a
+            // connected entry only now. Count every position as at source.
+            if let (Type::List { size, .. }, ExprKind::Sequence(entries)) =
+                (&mut inferred, &value.kind)
+                && size.is_none()
+                && entries
+                    .iter()
+                    .any(|entry| category(program, locals, entry) == ValueCategory::Connection)
+            {
+                *size = super::inference::entry_count(entries.len());
+            }
             match (&inferred, &mut value.kind) {
                 (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
                     resolve_entries(&mut entries.iter_mut(), element, typer);

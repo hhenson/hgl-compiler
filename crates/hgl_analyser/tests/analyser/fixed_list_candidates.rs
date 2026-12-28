@@ -922,7 +922,7 @@ const fn ordinary(a: i64) -> i64 {{
         ));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:5:11 type/type.mismatch TYPE-10"],
+            ["m.hgl:5:11 type/type.mismatch EXPR-5"],
             "{}",
             checked.report
         );

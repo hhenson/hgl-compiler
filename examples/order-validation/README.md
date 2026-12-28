@@ -175,6 +175,21 @@ assert eval refused_only(order: [good, odd, other]) == [_, "order.lot", _]
 assert eval lots_without_null(order: [good, odd, other]) == [3, _, 2]
 ```
 
+An update can carry an entire order or null. The guard lets `sized`
+receive the whole order on the present path and publishes zero on the
+null path ([ERR-12][errors], [TYPE-9][types]).
+
+```hgl
+struct OrderUpdate { order: Order? = null }
+
+/** The lots in an order update, or zero when the update carries no order. */
+fn updated_lots(update: atomic<OrderUpdate>) -> i64 {
+    let order = update.order
+    if order != null { return sized(order) }
+    return 0
+}
+```
+
 Reading a result's payload requires proving which side it holds.
 `is_ok(outcome)` proves `outcome` is a success inside the `if`, admitting
 `outcome.value`; because that branch returns, `outcome` is proved a failure

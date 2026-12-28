@@ -118,7 +118,9 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
     check(
         "const fn f<...Ps>(a: tuple<...Ps>, b: Box<tuple<...Ps>>) -> bool => true",
         &[
-            ("1", "f((1, [chosen]), mk((1, [])))", &[]),
+            // EXPR-9: select the whole ordinary list so its type is
+            // unsized and the later empty list can take its element type.
+            ("[1]", "f((1, chosen), mk((1, [])))", &[]),
             (
                 "1",
                 "f((1, [chosen]), mk((1, if true { if true { [1] } else { [2] } })))",
@@ -130,7 +132,7 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
                 "f((1, [chosen]), (mk((1, if true { if true { [1] } else { [2] } }))))",
                 &[],
             ),
-            ("1", "f((1, [chosen]), mk((1, id([]))))", &[]),
+            ("[1]", "f((1, chosen), mk((1, id([]))))", &[]),
             ("1", "f((1, [chosen]), mk((1, [\"a\"])))", MISMATCH),
         ],
     );

@@ -20,9 +20,9 @@ function compares two values of any struct field by field.
 
 ## Features
 
-- `magnitude` declares a dispatch on a whole `Reading` and a candidate
-  that converts a `Count` to `f64` ([GEN-39][generics]). The compiler
-  checks these declarations. Executing a dispatch is still pending.
+- `magnitude` dispatches on a whole `Reading`. A `Count` has its own
+  candidate. A `Temperature` takes the candidate for its parent
+  `Measurement` ([GEN-39][generics]). Executing a dispatch is still pending.
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
@@ -243,6 +243,18 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 }
 ```
 
+The same constant-name read can select an endpoint in a temporal hook.
+`observed_minor` fits the name to `"minor"` on `Money`. The hook publishes
+that amount once the selected field is valid ([GEN-19][generics]).
+
+```hgl
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+```
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -306,6 +318,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -715,7 +729,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:250 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:254 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -734,8 +748,9 @@ passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_d
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
+passed   executable  examples.generic_stats::publishes_the_named_field
 rejection cases: 1 passed, 0 failed
-executable cases: 18 passed, 0 failed, 0 not run
+executable cases: 19 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

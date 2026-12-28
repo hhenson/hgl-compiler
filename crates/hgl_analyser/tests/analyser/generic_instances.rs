@@ -1758,13 +1758,13 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
     );
     let instance = instance_called_by(&checked, body(&checked, "accepted"));
     for (name, expected) in [
-        ("forward", "list<f64>"),
-        ("reverse", "list<f64>"),
-        ("copied", "list<f64>"),
+        ("forward", "list<f64, 2>"),
+        ("reverse", "list<f64, 2>"),
+        ("copied", "list<f64, 2>"),
         ("explicit", "list<f64, 2>"),
-        ("nullable", "list<f64?>"),
-        ("wrapped_null", "list<f64?>"),
-        ("known_float", "list<f64>"),
+        ("nullable", "list<f64?, 3>"),
+        ("wrapped_null", "list<f64?, 3>"),
+        ("known_float", "list<f64, 3>"),
     ] {
         let local = instance
             .locals
@@ -1843,16 +1843,15 @@ fn invalid() -> i64 => bad(3)"#,
         "{}",
         checked.report
     );
-    for (name, element, category) in [
-        ("temporal", "Side", ValueCategory::Connection),
-        ("ordinary", "Side?", ValueCategory::Value),
+    for (name, expected, category) in [
+        ("temporal", "list<Side, 2>", ValueCategory::Connection),
+        ("ordinary", "list<Side?>", ValueCategory::Value),
     ] {
         let instance = instance_called_by(&checked, body(&checked, name));
         let mut members = Vec::new();
         let mut block = false;
         walk_statements(&instance.statements, &mut |value| {
             if let ExprKind::Sequence(entries) = &value.kind {
-                let expected = format!("list<{element}>");
                 assert_eq!(value.ty.to_string(), expected, "{name}");
                 assert_eq!(value.category, category, "{name}");
                 members.push(entries.iter().position(|entry| {
