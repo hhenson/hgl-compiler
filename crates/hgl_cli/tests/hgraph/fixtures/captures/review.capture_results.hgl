@@ -255,6 +255,75 @@ test a_selection_inside {
     assert eval switched_same([true, false, false], [7]) == [7, 7, _]
 }
 
+# CTRL-13: the same of a selection given as an argument that is returned, whole,
+# through another capture, or in part.
+fn passed_same(side: bool, bid: i64) -> i64 {
+    let seen = capture(same, switched(side, bid, bid))
+    return seen.value
+}
+
+fn passed_nested(side: bool, bid: i64) -> i64 {
+    let seen = capture(inner_same, switched(side, bid, bid))
+    return seen.value
+}
+
+fn passed_part(side: bool, p: Pair) -> i64 {
+    let seen = capture(left, if side { p } else { p })
+    return seen.value
+}
+
+fn passed_prices(side: bool, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(same, switched(side, bid, ask))
+    return report(remember(take, seen.value), seen.value)
+}
+
+test a_selection_as_an_argument {
+    assert eval passed_same([true, false, false], [7]) == [7, 7, _]
+    assert eval passed_nested([true, false, false], [7]) == [7, 7, _]
+    assert eval passed_part([true, false, false], [Pair(left: 7, right: 0)]) == [7, 7, _]
+    assert eval passed_prices([true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+}
+
+# EXPR-7: an element at a live index. A saved reader keeps the position.
+fn element(xs: list<i64, 2>, at: i64) -> i64 => xs[at]
+
+fn element_prices(xs: list<i64, 2>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(element, xs, at)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn element_uncaptured(xs: list<i64, 2>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = element(xs, at)
+    return report(remember(take, seen), seen)
+}
+
+test an_element_at_a_live_index {
+    assert eval element_uncaptured(
+        [[7, 11], _, _, delta<list<i64, 2>>(updated: {0: 9})], [0, _, 1, _], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval element_prices(
+        [[7, 11], _, _, delta<list<i64, 2>>(updated: {0: 9})], [0, _, 1, _], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
+# ERR-8, END-4: a withdrawal in the pass that fails stands as well.
+fn withdraw_then_fail(side: i64, bid: i64) -> ref i64 {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid([]) {
+        if side == 1 { out = bid }
+        if side == 2 { invalidate(out) }
+        share = 10 // (side - 2)
+    }
+}
+
+fn failed_presence(probe: i64, side: i64, bid: i64) -> bool {
+    let seen = capture(withdraw_then_fail, side, bid)
+    return present(probe, seen.value)
+}
+
+test a_withdrawal_before_a_failure { assert eval failed_presence([1, 2], [1, 2], [7]) == [true, false] }
+
 # The second attempt fails too, and is removed. What it designated outside
 # itself is still there.
 fn price_at(probe: i64, price: i64) -> i64 {
@@ -360,4 +429,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 25 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
+# eval-run: compiler, 28 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)

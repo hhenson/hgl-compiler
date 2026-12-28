@@ -174,6 +174,10 @@ pub struct CaptureReferences {
     /// ERR-7, FN-16: the result of a `capture`'s call may carry a designation,
     /// which it gives to the boundary beside its value.
     pub returned: bool,
+    /// Subset of the inputs on both routes of which the call returns only a
+    /// part, or one through a selection. No form of it takes the routes apart,
+    /// so the boundary gives it one, chosen where the program is wired.
+    pub chosen: BTreeSet<usize>,
 }
 
 impl CaptureReferences {
@@ -204,12 +208,18 @@ pub fn capture_references(
         .capture_designates(capture);
     let mut routes = child_references(program, instances, body, &capture.child, inputs);
     routes.returned = returned.is_some();
-    // EXPR-7, FN-16: a part of an argument is designated through the reference
-    // to the whole. The captured part restores that reference in a node
-    // of its own, which also supplies the value, so one route serves both.
-    for index in returned.into_iter().flatten() {
-        routes.preserved.insert(index);
-        routes.projected.remove(&index);
+    // CTRL-13, EXPR-7, FN-16: an argument the call may return crosses on both
+    // routes: its value has ticks that its designation does not, such as the
+    // sample of a selection.
+    for (index, whole) in returned.into_iter().flatten() {
+        // A reference reader inside the call has settled its routes already.
+        let fresh = routes.preserved.insert(index);
+        if whole {
+            routes.projected.insert(index);
+        } else if fresh {
+            routes.projected.insert(index);
+            routes.chosen.insert(index);
+        }
     }
     routes
 }
@@ -1363,8 +1373,8 @@ impl<'a> RefUseAnalysis<'a> {
     /// ERR-7, FN-16: whether the call that `capture` covers may give a
     /// designation, so that `.value` passes it on
     /// ([`CaptureReferences::returned`]). Gives the inputs it may be that of,
-    /// or of a part of.
-    fn capture_designates(&mut self, capture: &'a wire::Capture) -> Option<BTreeSet<usize>> {
+    /// or of a part of, each with whether the call forwards it whole.
+    fn capture_designates(&mut self, capture: &'a wire::Capture) -> Option<Vec<(usize, bool)>> {
         let [Output::Returned(ty)] = capture.child.gives.as_slice() else {
             return None;
         };
@@ -1376,14 +1386,16 @@ impl<'a> RefUseAnalysis<'a> {
         if !call.publishes.is_empty() || !can_wrap_ref(ty) || !summary.returns_designation() {
             return None;
         }
-        let arguments = call.inputs.iter().filter_map(|input| match &input.from {
-            Ok(Operand::Input { index, .. }) => summary
-                .designated_params
-                .contains(&input.parameter)
-                .then_some(*index),
-            _ => None,
-        });
-        Some(arguments.collect())
+        let mut arguments = Vec::new();
+        for input in &call.inputs {
+            if summary.designated_params.contains(&input.parameter)
+                && let Ok(Operand::Input { index, .. }) = &input.from
+            {
+                let whole = summary.forwarded_params.contains(&input.parameter);
+                arguments.push((*index, whole));
+            }
+        }
+        Some(arguments)
     }
 
     /// [`Self::capture_designates`] of the call of a capture as it is written.
@@ -2774,8 +2786,7 @@ impl<'a> RefUseAnalysis<'a> {
             // returns. A projection of it is made outside the boundary, and
             // `.error` is an endpoint of the boundary's own.
             ExprKind::Capture { call, .. } => {
-                // A `*_refs_` form has no separate port of it to forward.
-                let passes = !demand.forwarding && self.call_designates(call);
+                let passes = self.call_designates(call);
                 let returned = ref_target.filter(|_| passes);
                 self.collect_hir_expr(call, returned, None, locals, result_type, false, demand);
             }

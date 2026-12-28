@@ -1938,7 +1938,8 @@ fn a_capture_returns_the_designation_of_its_call() {
     let whole =
         "::hgraph::REF<::hgraph::NativeTSB<::hgl::review_hgl::capture_results_hgl::m_::Pair_hgl>>";
     assert!(
-        body.contains(&format!("::hgraph::Port<{whole}> input_")),
+        body.contains(&format!("::hgraph::Port<{whole}> ref_"))
+            && body.contains("::hglrt::has_own_ticks("),
         "{body}"
     );
     for name in ["copied_prices", "priced", "fault"] {

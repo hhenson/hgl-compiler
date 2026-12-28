@@ -475,7 +475,7 @@ passed   executable  examples.order_validation::a_capture_reports_each_refusal
 passed   executable  examples.order_validation::a_capture_reads_both_sides_together
 passed   executable  examples.order_validation::a_branch_reads_a_refusal_from_before
 rejection cases: 0 passed, 0 failed
-executable cases: 12 passed, 0 failed, 0 not run
+executable cases: 13 passed, 0 failed, 0 not run
 ```
 
 Run the intake application. Each publication is printed with its time

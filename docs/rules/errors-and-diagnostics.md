@@ -178,8 +178,9 @@ hgraph: partial
   direct reads of the capture's fields.
 - The callable receives the arguments of its own call: an input it may give to a
   reference input crosses as `::hgraph::REF<S>`, with its designation, and also as
-  `S` where the call projects it. One the call may return, whole or a part of it,
-  crosses as the reference alone (#2111). A `ref` result passed in is absent before its
+  `S` where the call projects it. One the call may return crosses on both too, so
+  that `.value` has the ticks of the argument's own, a selection's sample among them
+  (CTRL-13, #2111). A `ref` result passed in is absent before its
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
 - `.value` is an output of the boundary's own. It takes the sample of a change of
@@ -188,6 +189,9 @@ hgraph: partial
   one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
   gives on one, an argument, a part of one or a temporal selection, also through
   nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
+- An argument of which the call returns only a part, or one through a selection,
+  serves the call by one route. That is its value where it may have ticks of its own
+  (`hglrt::has_own_ticks`), and then a saved reader may lose the designation.
 - Left: a branch that gives `.value` on gives the ordinary connection, so a reader
   that saves the branch's result follows the capture. A designation of an endpoint
   made inside the part ends with the part.

@@ -125,8 +125,20 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
         // its reader is after the node that failed and did not run.
         if (attempt.reader && attempt.holder) {
             const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
-            if (returned.valid() && returned.modified()) {
-                hgraph::forward_delta(hgraph::NodeView{*attempt.holder}.output(now), returned);
+            const auto held = hgraph::NodeView{*attempt.holder}.output(now);
+            if (returned.valid()) {
+                if (returned.modified()) {
+                    hgraph::forward_delta(held, returned);
+                    attempt.designated = true;
+                }
+            } else if (attempt.designated) {
+                // A withdrawal in that pass stands too (END-4). The holder may
+                // be due from an earlier write, and then publishes none.
+                attempt.designated = false;
+                attempt.designation.reset();
+                if (held.valid()) {
+                    static_cast<void>(held.begin_mutation(now).invalidate());
+                }
             }
         }
         attempt.reader.reset();
@@ -149,7 +161,7 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
     }
 }
 
-constexpr const char* result_name = "hgl.capture_result";
+constexpr const char* result_name = capture_result_name;
 
 /// A switch withdraws its old result when the next branch is empty
 /// (CTRL-13). ERR-8 instead keeps each field until it has a replacement.

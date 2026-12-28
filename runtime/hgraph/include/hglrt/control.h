@@ -390,6 +390,23 @@ template <class G>
     return boundary;
 }
 
+namespace detail {
+/// The name of the node that holds what a capture gives (ERR-7, ERR-8).
+inline constexpr const char* capture_result_name = "hgl.capture_result";
+
+/// [`has_own_ticks`] without the type of its port.
+bool has_own_ticks(const hgraph::WiringPortRef& port);
+} // namespace detail
+
+/// CTRL-13, ERR-8: whether `port` may tick, or keep its value, where what it
+/// designates does not: the result of a selection has its samples, and the
+/// `.value` of a capture outlives the part. True where that is not known, as
+/// for a child graph's own input.
+template <class S>
+bool has_own_ticks(const hgraph::Port<S>& port) {
+    return detail::has_own_ticks(port.erased());
+}
+
 // ---- A selector no case has (CTRL-6) --------------------------------------
 
 namespace detail {

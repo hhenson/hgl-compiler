@@ -610,7 +610,10 @@ impl Emitter<'_> {
                 )?;
                 (port.argument, port.written, port.designation)
             };
-            let snapshot = sequenced && !printer.holds(&input.from);
+            // EXPR-2: an argument asked about its route is evaluated once.
+            let asked = routes.chosen.contains(&index)
+                && !matches!(input.from, Ok(Operand::Local { .. }));
+            let snapshot = (sequenced || asked) && !printer.holds(&input.from);
             let argument = if snapshot {
                 Printer::hold(self, scope, "argument", "auto", argument)
             } else {
@@ -626,6 +629,20 @@ impl Emitter<'_> {
                 };
                 designations.push((parameter, reference));
             }
+            let written = if routes.chosen.contains(&index) {
+                // CTRL-13, FN-16: which route serves the call is known where
+                // the argument is wired.
+                let own = names::temporary("own", self.temporary());
+                let label = names::string(&format!("own_{index}_"));
+                let library = runtime::NAMESPACE;
+                designations.push((
+                    format!("[[maybe_unused]] ::hgraph::Scalar<{label}, bool> {own}"),
+                    format!("::{library}::has_own_ticks({argument})"),
+                ));
+                format!("({own}.value() ? {name} : {written})")
+            } else {
+                written
+            };
             outer.push(argument);
             given.push((index, written));
         }
@@ -645,7 +662,7 @@ impl Emitter<'_> {
         // ERR-7, FN-16: a call that may return a designation gives it to the
         // boundary beside its value.
         let demand = if routes.returned {
-            Demand::Reference
+            Demand::Projected
         } else {
             Demand::Ordinary
         };
@@ -747,11 +764,17 @@ impl Emitter<'_> {
             }
             let reference = names::temporary("ref", self.temporary());
             parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
-            references.push((index, format!("{reference}.as<{schema}>()")));
+            let read = format!("{reference}.as<{schema}>()");
+            let written = if routes.chosen.contains(&index) {
+                read
+            } else {
+                references.push((index, read));
+                name.to_string()
+            };
             let parameter = format!("[[maybe_unused]] ::hgraph::Port<{refs}> {reference}");
             return Some(CapturePort {
                 argument: ports.value,
-                written: name.to_string(),
+                written,
                 designation: Some((parameter, ports.reference)),
             });
         }

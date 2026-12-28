@@ -268,6 +268,14 @@ std::optional<hgraph::WiringPortRef> selected_child(hgraph::Wiring& wiring, cons
                            child(std::move(result)), node.builder.scalars().view().checked_as<hgraph::Int>());
 }
 
+bool has_own_ticks(const hgraph::WiringPortRef& port) {
+    if (!port.is_peered_source() || port.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
+        return true;
+    }
+    const auto* type = port.peered_node()->builder.type().schema();
+    return is_named(type, selected_result_name) || is_named(type, capture_result_name);
+}
+
 bool is_within_reference(const hgraph::WiringPortRef& result) {
     if (!result.is_peered_source() || result.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
         return false;
