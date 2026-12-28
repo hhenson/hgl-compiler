@@ -188,6 +188,13 @@ abstract struct Mark { price: f64 }
 struct Trade : Mark { size: i64 }
 struct Indication : Mark { venue: str }
 
+# EXPR-34: an indication has no trade size.
+const fn trade_size(mark: Mark) -> i64? {
+    let trade = mark as Trade
+    if trade == null { return null }
+    return trade.size
+}
+
 fn marked_price(mark: atomic<Mark>) -> f64 {
     when { return mark.price }
 }

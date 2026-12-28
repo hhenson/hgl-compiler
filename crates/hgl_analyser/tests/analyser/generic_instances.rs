@@ -5373,6 +5373,7 @@ fn settled_pack_infers_from_contextual_children() {
         ),
         ("dict<U, tuple<...Ps>?>", "[chosen: null]"),
         ("result<U, tuple<...Ps>>", "ok(chosen)"),
+        ("result<tuple<...Ps>, U>", "err(chosen)"),
         ("set<tuple<U, tuple<...Ps>?>>", "{(chosen, null),}"),
     ] {
         let declaration = format!(

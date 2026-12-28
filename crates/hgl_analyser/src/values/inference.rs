@@ -179,8 +179,11 @@ impl<'a> Typer<'a> {
                 Fact::Failure(local) => {
                     Some(hir::ArgumentFact::Failure(self.flow.locals()[*local].at))
                 }
-                // EXPR-34: a connection in composition is proved no struct.
-                Fact::Struct(..) => None,
+                // EXPR-34.8: preserve a plain connection's proof on replay.
+                Fact::Struct(local, ty) => Some(hir::ArgumentFact::Struct(
+                    self.flow.locals()[*local].at,
+                    ty.clone(),
+                )),
                 // Child reads consume these only in hooks
                 // (TIME-1); replay is graph composition.
                 Fact::AllValid(_)
@@ -2465,13 +2468,17 @@ impl<'a> Typer<'a> {
         let packs = self.read_packs(places, given, (&probed, settled_packs), found);
         let mut late = late.clone();
         // GEN-2d, GEN-7: reserve a binding for a pending argument only
-        // when the argument can supply a type. A tag needs both types
-        // from its place (ERR-2), which a requires equality can complete.
+        // when the argument can supply a type.
         if self.modes.graph() && !self.env.signature.generics.is_empty() {
             for (entry, value) in given.assigned.iter().zip(&given.values) {
                 if let Some(slot) = entry.slot
                     && !value.as_ref().is_some_and(|value| whole(&value.ty))
-                    && !takes_its_type(&entry.value)
+                    // ERR-2: a requires equality can supply a tag's context.
+                    // With a tuple pack, the instance first infers from the
+                    // selected payload alongside the pack (GEN-2b, GEN-10).
+                    && (!takes_its_type(&entry.value)
+                        || entry.value.ungrouped().result_tag().is_some()
+                            && has_tuple_equation(places.patterns[slot], places.generics))
                 {
                     let named = places.generics.iter().map(|generic| generic.at);
                     late.extend(named.filter(|at| mentions(places.patterns[slot], &[*at])));

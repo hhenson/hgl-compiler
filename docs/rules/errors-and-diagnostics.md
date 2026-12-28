@@ -21,10 +21,11 @@ analyser: partial
 - The payload is read as its side's type. This includes a named function argument whose result parameter type is completed by another argument in the graph instance (GEN-2, GEN-7). An inferred constructor field also keeps its scoped payload
   until an earlier field completes the result type.
 - Another argument or a solvable equality can complete the expected result type
-  while a generic call is being inferred (GEN-2). In a generic graph,
-  `ok` and `err` leave the type available for a `requires` equality to bind
-  even when the payload awaits the instance (GEN-2d, GEN-7). A direct constructor reports
-  `result.context_type` if an ordinary type parameter remains unconstrained.
+  while a generic call is being inferred (GEN-2). When the result contains
+  a tuple pack, the graph instance uses the selected payload as evidence
+  alongside the pack before checking the constraint (GEN-2b, GEN-7, GEN-10).
+  A direct constructor reports `result.context_type` if an ordinary type
+  parameter remains unconstrained.
   An inferred type pack that needs the constructor to supply its entry type
   remains unresolved at the call (`generic.unresolved`, GEN-8).
 - Left: when inference leaves a generic call unresolved, the call can still
@@ -437,7 +438,7 @@ analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
 - GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
-- `struct.unknown` is reserved the same way. Its TIME-9a failure is pending (#3868).
+- `struct.unknown` is reserved the same way. Lowering identifies the TIME-9a failure. Emitting it at graph construction remains open (#3967, #3968).
 - `mesh.circle` is reserved the same way. Its member error is pending (MESH-6, #3903, #3905).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
