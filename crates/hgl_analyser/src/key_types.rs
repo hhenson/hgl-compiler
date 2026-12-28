@@ -388,6 +388,36 @@ fn widened_float_field<'p>(
 /// TYPE-1 and GEN-39f: a written key can name an abstract type before the
 /// concrete applications used by the program have been inferred.
 pub(crate) fn warn_unstable_keys(program: &Program, diagnostics: &mut Diagnostics) {
+    // Without a struct in any written key, there is no warning site.
+    let could_warn = |key: &Type| {
+        key.any_part(
+            &|part| {
+                matches!(
+                    part,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                )
+            },
+            &|_| false,
+        )
+    };
+    let has_site = program.modules.iter().enumerate().any(|(module, unit)| {
+        unit.key_type_inputs
+            .iter()
+            .any(|input| could_warn(&input.ty))
+            || unit.declarations.iter().enumerate().any(|(index, _)| {
+                let id = (module, index);
+                crate::services::kind_of(program, id) == Some(crate::InterfaceKind::Subscribe)
+                    && crate::services::signature_of(program, id)
+                        .and_then(crate::services::sent)
+                        .is_some_and(|parameter| could_warn(&parameter.ty))
+            })
+    });
+    if !has_site {
+        return;
+    }
     let descendants = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || {
         unstable_descendants(program)
     });
@@ -478,7 +508,14 @@ fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
                     known.push(ty.clone());
                 }
             },
-            &mut |ty| ty,
+            &mut |field, map| {
+                let weight = map
+                    .iter()
+                    .map(|(_, argument)| crate::declared::argument_weight(argument))
+                    .max()
+                    .unwrap_or(1);
+                crate::declared::substitute_storage(field, map, &|_, _, _| None, &|_| None, weight)
+            },
         );
     };
     let mut ordered: Vec<_> = candidates.iter().copied().collect();

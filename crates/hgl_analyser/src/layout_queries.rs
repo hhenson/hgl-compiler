@@ -261,6 +261,9 @@ pub(crate) struct AppliedStructs {
     open: HashMap<(usize, usize), Vec<Vec<Argument>>>,
 }
 
+/// Maps a field or parent into the current application, if it can be projected.
+type ProjectType<'a> = dyn FnMut(&Type, &[(Location, &Argument)]) -> Option<Type> + 'a;
+
 impl AppliedStructs {
     fn first_application(&mut self, id: (usize, usize), ty: &Type, arguments: &[Argument]) -> bool {
         if let Some(key) = ty.identity() {
@@ -280,7 +283,7 @@ impl AppliedStructs {
         program: &Program,
         root: &Type,
         application_found: &mut dyn FnMut(&Type),
-        project: &mut dyn FnMut(Type) -> Type,
+        project: &mut ProjectType<'_>,
     ) {
         let mut pending = vec![(root.clone(), Vec::new())];
         while let Some((ty, ancestors)) = pending.pop() {
@@ -328,11 +331,11 @@ impl AppliedStructs {
                     .map(|member| &member.ty)
                     .chain(&read.parents)
                 {
-                    let applied = substitute_within(field, &map);
-                    let applied = project(applied);
                     // A recursive layout may name itself with growing arguments.
                     // Resolve its immediate fields but bound further expansion.
-                    if !recursive {
+                    if let Some(applied) = project(field, &map)
+                        && !recursive
+                    {
                         pending.push((applied, path.clone()));
                     }
                 }

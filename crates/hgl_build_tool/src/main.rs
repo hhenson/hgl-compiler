@@ -69,9 +69,6 @@ enum Mode {
         #[command(subcommand)]
         command: test_pack::PackCommand,
     },
-    /// Run the packed workspace and account for Linux's static list checks.
-    #[cfg(unix)]
-    PackedWorkspace,
     /// Run the plain SDK and Core checks in one relocated pack.
     PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
@@ -82,6 +79,9 @@ enum Mode {
         target: CoreTarget,
         #[arg(long)]
         write_list: bool,
+        /// Check a single packed suite without regenerating the shared list.
+        #[arg(long, hide = true, conflicts_with = "write_list")]
+        only_suite: Option<String>,
         /// Keep what each run of a test published, a file for each suite.
         #[arg(long, value_name = "DIR")]
         record: Option<PathBuf>,
@@ -214,18 +214,24 @@ fn run(mode: Mode) -> Result<u8> {
         } => test_pack::create(&archive, &cargo_options)?,
         #[cfg(unix)]
         Mode::Packed { command } => return test_pack::run(command),
-        #[cfg(unix)]
-        Mode::PackedWorkspace => return test_pack::workspace(),
-        Mode::PackedSdk { suite } => return packed::sdk(suite).map(check_status),
+        Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
         Mode::CheckCore {
             hgl,
             core,
             target,
             write_list,
+            only_suite,
             record,
         } => {
-            return core_gate::check(&hgl, &core, target, write_list, record.as_deref())
-                .map(check_status);
+            return core_gate::check(
+                &hgl,
+                &core,
+                target,
+                write_list,
+                record.as_deref(),
+                only_suite.as_deref(),
+            )
+            .map(check_status);
         }
         Mode::CompareRecords {
             left,

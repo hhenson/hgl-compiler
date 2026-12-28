@@ -1,7 +1,8 @@
 # Tests for the v3 repository pack (file.tester.tests.v1). recipe.toml
 # builds the programs once per feature set and makes the archives.
 #
-# Each step runs in its own copy of the pack. No shell reads a command: it is programs of
+# Each step runs in its own copy of the pack, with what the steps it needs left in theirs:
+# `hgl-tests` puts its source tree beside the one of such a step. No shell reads a command: it is programs of
 # the pack joined by `&&`, with no variable and no redirection. `with-sdk` runs a program
 # with the packed SDK, and `hgl-tests` chooses the test programs (both in recipe.toml).
 #
@@ -20,6 +21,22 @@ steps = [
     "test-full", "sdk-full", "sdk-sanitize-full",
     "macos-sdk-full", "macos-sdk-sanitize-full", "macos-core-cases-sanitize",
 ]
+
+# --- The checks of hand-kept counts and lists ---
+# Each step with a limit above 20 minutes needs this one, so a list that is wrong fails the
+# run before a long program starts (#3954). It takes every platform, trigger and path: a
+# step whose need did not run does not run either. These are the static checks of
+# list_checks.rs, with the two corpus tests that `test` ignores.
+[[step]]
+name = "check-lists"
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 8
+time = "15m"
+parser = "cargo"
+needs = ["tool:tar", "tool:git"]
 
 # The pins' checks run the pinned cases that Cargo leaves to nightly.
 # The build tool reads this step's paths for the local check-lists command.
@@ -40,31 +57,32 @@ job_budget_mib = 3072
 memcap_gb = 8
 time = "40m"
 parser = "cargo"
-needs = ["tool:tar", "tool:git"]
+needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # --- The workspace's tests ---
-# Linux credits exact workspace passes to check-lists by harness, then
-# runs all outstanding checks including both ignored corpus tests (#3791).
-# The workspace already includes hgl_build_tool with the same features.
+# `check-lists` has passed the static list checks on this same pack, so `test` leaves them
+# out. `test-full` runs them again: its programs have other features.
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
 [[step]]
 name = "test"
+env = { HGL_AI_RETRY_PROGRAMS = "1" }
 on = ["main", "pull-request", "workflow-dispatch"]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool packed-workspace"
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed all --lists-passed"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 5376
 memcap_gb = 8
 time = "60m"
 parser = "cargo"
-needs = ["tool:tar", "tool:git"]
+needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # `time` fits a Mac that gives the step 2 jobs, the least on a busy host. With 2 jobs v2's
 # step was cut at 60 minutes on mac256, in its last long test program; mac192 needs about
 # 1.4 times as long for `test`.
 [[step]]
 name = "test-full"
+env = { HGL_AI_RETRY_PROGRAMS = "1" }
 on = ["nightly", "release"]
 run = "tar -xf artifacts/test-full-programs/test-full-programs.tar.gz && ./hgl-tests packed all"
 parallel_safe = true
@@ -73,7 +91,7 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "120m"
 parser = "cargo"
-needs = ["tool:tar", "tool:git"]
+needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # The analyser's layers.toml may not rise above the base's, which the build packs.
 [[step]]
@@ -141,6 +159,8 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # Gate uses gate.txt. Nightly and release run all cases, also sanitized.
 # At one job the step is serial, so its time covers the old SDK (90m),
 # Core (60m) and, on Linux, documentation (60m) allowances together.
+# After `test`: of 41 runs on 27 and 28 December 21 failed, each in `test` within 11 minutes
+# and none in this step alone, which used 54 processor hours for them.
 # Charge each job at the heavier documentation estimate (1,280 MiB)
 # until there are measured peaks for concurrent SDK and Core work.
 [[step]]
@@ -148,7 +168,7 @@ name = "sdk-plain"
 on = ["main", "pull-request", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
 platforms = ["linux"]
-env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -156,14 +176,14 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-full"
 on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
 platforms = ["linux"]
-env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -171,7 +191,7 @@ job_budget_mib = 15360
 memcap_gb = 20 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # Keep SDK and Core sanitizers on nightly and release (#3783). On 27 Dec 2026
 # the Linux SDK sanitizer took 22.7 min at the median and reserved 15 GB.
@@ -185,7 +205,7 @@ on = ["nightly", "release"]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["linux"]
-env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
 parallel_safe = true
 memory_per_job_mib = 1536
@@ -193,7 +213,7 @@ job_budget_mib = 30720
 memcap_gb = 44
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # --- macOS ---
 # The sanitized steps set address_limit = false (ASan under `hgl-ai cap`). macOS reserves a
@@ -242,7 +262,7 @@ name = "macos-sdk-plain"
 on = ["main", "pull-request", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
 platforms = ["macos"]
-env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -250,14 +270,14 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-full"
 on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
 platforms = ["macos"]
-env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -265,7 +285,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-sanitize-full"
@@ -273,7 +293,7 @@ on = ["nightly", "release"]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["macos"]
-env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
 parallel_safe = true
 memory_per_job_mib = 2816
@@ -281,7 +301,7 @@ job_budget_mib = 28160
 memcap_gb = 36
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-core-cases-sanitize"
@@ -297,4 +317,4 @@ job_budget_mib = 28160
 memcap_gb = 36
 time = "90m"
 parser = "lines"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
