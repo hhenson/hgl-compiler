@@ -229,6 +229,8 @@ hgraph: partial
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
   the part, including in a branch selected during that cycle (ERR-8.6).
+  A first attempt samples the same way where its branch is selected while an
+  input holds a value, and inner captures with it (#3962).
   The capture samples fixture covers direct, graph and
   nested calls, held and simultaneous publications, and window arrivals.
 - The caller supplies its designation as data across both boundaries. The

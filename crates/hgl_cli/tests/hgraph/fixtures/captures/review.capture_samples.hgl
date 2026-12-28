@@ -208,8 +208,28 @@ fn selected_capture(items: set<i64>, selected: bool) -> bool =>
 fn selected_plain(items: set<i64>, selected: bool) -> bool =>
     if selected { sampled(items, selected) } else { false }
 
+# The same through a capture in the captured graph, and of a held price.
+fn selected_nested(items: set<i64>, selected: bool) -> bool {
+    return if selected {
+        let seen = capture(sampled_in_capture, items, selected)
+        seen.value
+    } else { false }
+}
+
+fn selected_price(held: i64, step: i64) -> i64 {
+    return if step > 0 {
+        let seen = capture(observe_inner, held, step)
+        seen.value
+    } else { -1 }
+}
+
+test a_first_attempt_samples_a_nested_capture_and_a_price {
+    assert eval selected_nested([{1, 2}], [false, _, true]) == [false, _, true]
+    assert eval selected_price([5], [0, _, 7, 8]) == [-1, _, 17, 8]
+}
+
 test a_first_attempt_samples_the_whole_held_set {
     assert eval selected_plain([{1, 2}], [false, _, true]) == [false, _, true]
     assert eval selected_capture([{1, 2}], [false, _, true]) == [false, _, true]
 }
-# eval-run: compiler, 6 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)
+# eval-run: compiler, 7 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)

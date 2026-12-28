@@ -66,6 +66,7 @@ analyser: done
 
 analyser: partial
 
+- A default with an incompatible outer type, such as a struct or scalar for a list, rejects at the declaration even when the element type or length is generic. For bracketed defaults, a nonempty dictionary needs pairs and a set needs values. Empty brackets can supply either (UNIT-8, EXPR-9).
 - Any parameter but a pack may have a default; a pack's is rejected under FN-8
 - A parameter that may be omitted follows every one that may not within the parentheses. Configuration parameters in braces can stand in any order. A value function's call may omit a parameter written `T?`.
 - Operator candidate admission uses the declared type for implicit null defaults. A bare `T` bound to a nullable type still requires an argument when no applicable default exists (GEN-6f, GEN-6g, #3365).

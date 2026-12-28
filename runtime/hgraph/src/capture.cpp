@@ -28,7 +28,9 @@ constexpr const char* selector_name = "hgl.capture_key";
 
 struct Attempt {
     hgraph::DateTime ended_at{};
-    hgraph::DateTime restarted_at = hgraph::MIN_DT;
+    // When the part last started with a sample of its inputs: a restart, or a
+    // first attempt in a branch selected then (CTRL-2).
+    hgraph::DateTime sampled_at = hgraph::MIN_DT;
     hgraph::GraphValue* part = nullptr;
     i64 key = 0;
     bool initial = true;
@@ -235,16 +237,32 @@ hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now
     return selector;
 }
 
-/// Carry the sample through inner captures started during the outer part's
-/// restart cycle, including branches first selected during evaluation.
-const void* enclosing_restart(hgraph::GraphView graph, hgraph::DateTime now) {
+/// CTRL-2: whether a branch selected in this cycle holds `host`, the fixed host
+/// of a first attempt: the switch has sampled a held input of it. An input made
+/// in the branch itself has no value yet as the branch starts.
+bool host_sampled(const hgraph::NodeView& host, hgraph::DateTime now) {
+    const auto inputs = host.input(now);
+    // The first input is the selector of the attempt.
+    for (std::size_t i = 1; i < inputs.schema()->field_count(); ++i) {
+        const auto input = inputs.indexed_child_at(i);
+        if (input.valid() && (input.delta_is_sampled_rebind() ||
+                              (input.modified() && !input.data_view().modified(now)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Carry the sample through inner captures started in the cycle in which the
+/// outer part sampled, including branches first selected during evaluation.
+const void* enclosing_sample(hgraph::GraphView graph, hgraph::DateTime now) {
     while (graph.parent_kind() == hgraph::GraphParentKind::Nested) {
         auto parent = graph.as_nested().parent_node().graph();
         if (graph.node_count() != 0) {
             const auto selector = find_selector(parent, now);
             if (selector.valid()) {
                 const auto& attempt = Attempt::of(selector);
-                if (!attempt.initial && attempt.restarted_at == now &&
+                if (attempt.sampled_at == now &&
                     attempt.part == graph.node_at(0).graph_value()) {
                     return graph.data();
                 }
@@ -275,13 +293,11 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
     auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
     attempt.part = node.graph_value();
-    if (!attempt.initial) {
-        attempt.restarted_at = now;
-    }
-    const auto* inherited = attempt.initial ? enclosing_restart(boundary.graph(), now) : nullptr;
-    if (attempt.initial && !inherited) {
+    const auto* inherited = attempt.initial ? enclosing_sample(boundary.graph(), now) : nullptr;
+    if (attempt.initial && !inherited && !host_sampled(boundary.graph().as_nested().parent_node(), now)) {
         return;
     }
+    attempt.sampled_at = now;
 
     // CTRL-2: the switch samples the host inputs. try_except_ binds the
     // actual consumers silently before starting the part, so sample their
