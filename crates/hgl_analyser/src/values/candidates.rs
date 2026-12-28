@@ -41,7 +41,7 @@ mod success;
 mod tag_tests;
 pub(super) use success::{
     ParameterTypes, callback_result, guarantees_success, homogeneous_candidate_pack,
-    parameter_types, payload_fits,
+    parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
@@ -83,8 +83,8 @@ use super::dependent_packs::{
     InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflects,
 };
 use super::fit::{
-    accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, negated, not_null,
+    accepts_float, checked_child_result, field_value_type, fixed_list_for_parameter,
+    fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, not_null,
     operator_callback_type, placed, whole, window_value,
 };
 use super::forms::Taken;
@@ -683,10 +683,12 @@ impl<'a> Typer<'a> {
         let has_results = given
             .iter()
             .any(|argument| !argument.by_place && matches!(argument.value.ty, Type::Result { .. }));
+        // CTRL-10, ERR-12: a conditional read by place can still supply
+        // a nullable operand whose payload decides a generic parameter.
         let has_forms = has_results
-            || given.iter().any(|argument| {
-                !argument.by_place && matches!(argument.value.ty, Type::Nullable(_))
-            });
+            || given
+                .iter()
+                .any(|argument| matches!(argument.ty(), Type::Nullable(_)));
         let function_trials = given.iter().any(|argument| argument.by_function).then(|| {
             self.function_trials(
                 operator,
@@ -3117,7 +3119,7 @@ impl<'a> Typer<'a> {
             self.fit(value, ty, "its place")
         };
         let fits = self.take_back(mark, false) && clean;
-        fits && (widening || !widens_an_entry(&value)) && preserves(&value)
+        fits && (widening || !literals::widens_an_entry(&value)) && preserves(&value)
     }
 
     /// GEN-6 and FN-17: resolve the candidate's function templates from
@@ -5018,7 +5020,8 @@ fn candidate_bindings(
             let actual = given.inference_type();
             let actual = match converting {
                 Some((typer, forms, (payload_parameters, kept_whole), rejects_form))
-                    if !given.by_place && given.explicit.is_none() =>
+                    if given.explicit.is_none()
+                        && (!given.by_place || matches!(actual, Type::Nullable(_))) =>
                 {
                     // GEN-2: the first argument decides a bare parameter.
                     // A payload may meet that place when the whole form fails.
@@ -5290,38 +5293,6 @@ fn infer_payload<'t>(
             value
         }
         _ => actual,
-    }
-}
-
-/// True when an integer literal was widened among the entries of a
-/// sequence or a tuple written out, at any depth. A literal widened
-/// inside a call by name among the entries is that call's, and is not
-/// counted; one widened under a symbol that is core's own arithmetic
-/// is.
-fn widens_an_entry(value: &Expr) -> bool {
-    match &value.kind {
-        ExprKind::Widen(_) => true,
-        ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
-            entries.iter().any(widens_an_entry)
-        }
-        // Either side of a pair: `["a": 1]` where an `f64` is asked for.
-        ExprKind::Pairs(entries) => entries
-            .iter()
-            .any(|(key, value)| widens_an_entry(key) || widens_an_entry(value)),
-        // The value of a block, and of each branch of an `if`.
-        ExprKind::Block { .. } | ExprKind::If { .. } => value
-            .kind
-            .branch_values()
-            .is_some_and(|values| values.into_iter().any(widens_an_entry)),
-        // A symbol among the entries is read with the entry's type as
-        // its place, so that core's own arithmetic over literals may
-        // widen them: the `1` of `[-1]`, the `1` and `2` of `[1 + 2]`,
-        // where an `f64` is asked for. That is the entry's widening.
-        _ => {
-            negated(value).is_some_and(widens_an_entry)
-                || arithmetic(value)
-                    .is_some_and(|(_, left, right)| widens_an_entry(left) || widens_an_entry(right))
-        }
     }
 }
 

@@ -228,6 +228,24 @@ pub(in crate::values) fn parameter_types<'a>(
     })
 }
 
+/// GEN-6d: infer from the promised payload when an implementation
+/// guarantees success or a non-null value.
+pub(in crate::values) fn success_pattern<'a>(pattern: &'a Type, result: &Type) -> &'a Type {
+    let pattern = match (pattern, result) {
+        (Type::Nullable(_), Type::Nullable(_)) => pattern,
+        (Type::Nullable(inner), _) => inner.as_ref(),
+        _ => pattern,
+    };
+    match (pattern, result) {
+        (Type::Result { value, error }, actual)
+            if **error == Type::Error && !matches!(actual, Type::Result { .. }) =>
+        {
+            value.as_ref()
+        }
+        _ => pattern,
+    }
+}
+
 /// GEN-6d, TYPE-9, TYPE-16: matching the payload of an idempotent
 /// wrapper can strip one layer from the binding. Accept the candidate's
 /// reading only if it reproduces every input mentioning that parameter.
@@ -246,7 +264,12 @@ fn normalized_binding(
         return;
     }
     let mut proposed = vec![None; public.generics.len()];
-    infer(pattern, result, &public.generics, &mut proposed);
+    infer(
+        success_pattern(pattern, result),
+        result,
+        &public.generics,
+        &mut proposed,
+    );
     for (index, alternative) in proposed.into_iter().enumerate() {
         let Some(proposed @ Argument::Type(Type::Atomic(_) | Type::Delta(_))) = alternative else {
             continue;

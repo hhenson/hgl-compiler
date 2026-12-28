@@ -226,20 +226,7 @@ fn violates_requirement(
     // Never use its result to overwrite a binding established by an input.
     if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
         let mut found = vec![None; public.generics.len()];
-        // GEN-6d: a plain success also determines the payload parameter.
-        let pattern = match (pattern, result) {
-            (Type::Nullable(_), Type::Nullable(_)) => pattern,
-            (Type::Nullable(inner), _) => inner.as_ref(),
-            _ => pattern,
-        };
-        let pattern = match (pattern, result) {
-            (Type::Result { value, error }, actual)
-                if **error == Type::Error && !matches!(actual, Type::Result { .. }) =>
-            {
-                value.as_ref()
-            }
-            _ => pattern,
-        };
+        let pattern = super::candidates::success_pattern(pattern, result);
         super::unification::infer(pattern, result, &public.generics, &mut found);
         for ((generic, argument), inferred) in public.generics.iter().zip(&mut arguments).zip(found)
         {
@@ -480,6 +467,57 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
         })
 }
 
+/// GEN-3c: a bare type or value parameter can be linked to another slot.
+fn argument_parameter(argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Type(Type::Parameter { at, .. }) => Some(*at),
+        Argument::Constant(Constant {
+            value: ConstantValue::Parameter { at, .. },
+            ..
+        }) => Some(*at),
+        _ => None,
+    }
+}
+
+/// GEN-6d: compare both sides in the candidate's scope. A public B in
+/// A == B can already be concrete even when A names a candidate slot.
+fn projected_equality(
+    program: &Program,
+    (left, right): (&super::SourceUse, &super::SourceUse),
+    declaration: &Signature,
+    candidate: &Signature,
+    bindings: &[(Location, &Argument)],
+) -> Option<(usize, Argument)> {
+    let read = |node: &super::SourceUse| {
+        if let Some(written) = program.written_of(node.owner, node.used) {
+            return Some(Argument::Type(substitute_within(&written.ty, bindings)));
+        }
+        let crate::program::Binding::Local { at, .. } =
+            program.binding_of(node.owner, node.used)?
+        else {
+            return None;
+        };
+        let generic = declaration.generics.iter().find(|g| g.at == *at)?;
+        Some(crate::substitution::placed(
+            &symbolic_argument(generic),
+            bindings,
+        ))
+    };
+    let (left, right) = (read(left)?, read(right)?);
+    let slot = |argument: &Argument| {
+        let at = argument_parameter(argument)?;
+        candidate.generics.iter().position(|g| g.at == at)
+    };
+    let (index, other) = if let Some(index) = slot(&left) {
+        (index, right)
+    } else {
+        (slot(&right)?, left)
+    };
+    // GEN-3c: a nested extent such as N in list<i64, N> can still be open.
+    let known = super::requirements::all_known(std::slice::from_ref(&other));
+    (known || slot(&other).is_some()).then_some((index, other))
+}
+
 /// GEN-3c, GEN-6d: apply singleton choices and equalities before comparing
 /// results. Two equated parameters retain a common symbolic identity.
 fn result_constraints(
@@ -512,14 +550,7 @@ fn result_constraints(
                 if !public {
                     return Some(at);
                 }
-                match bindings.iter().find(|(key, _)| *key == at)?.1 {
-                    Argument::Type(Type::Parameter { at, .. }) => Some(*at),
-                    Argument::Constant(c) => match c.value {
-                        ConstantValue::Parameter { at, .. } => Some(at),
-                        _ => None,
-                    },
-                    _ => None,
-                }
+                argument_parameter(bindings.iter().find(|(key, _)| *key == at)?.1)
             };
             let known = {
                 let mut diagnostics = Diagnostics::default();
@@ -553,26 +584,21 @@ fn result_constraints(
                 {
                     continue;
                 }
-                let parameter = |node: &super::SourceUse| {
-                    let at = match program.written_of(node.owner, node.used).map(|r| &r.ty) {
-                        Some(Type::Parameter { at, .. }) => *at,
-                        _ if node.is_name() => {
-                            let crate::program::Binding::Local { at, .. } =
-                                program.binding_of(node.owner, node.used)?
-                            else {
-                                return None;
-                            };
-                            *at
-                        }
-                        _ => return None,
-                    };
-                    slot(project(at)?)
-                };
                 if term.predicate() == Some(Predicate::Equal)
                     && let Some((left, right)) = term.predicate_pair()
-                    && let (Some(a), Some(b)) = (parameter(&left), parameter(&right))
+                    && let Some((index, other)) = projected_equality(
+                        program,
+                        (&left, &right),
+                        sig,
+                        signature,
+                        if public { bindings } else { &[] },
+                    )
                 {
-                    links.union(a, b);
+                    if let Some(peer) = argument_parameter(&other).and_then(slot) {
+                        links.union(index, peer);
+                    } else {
+                        assigned.push((index, other));
+                    }
                     continue;
                 }
                 open.extend(reads);

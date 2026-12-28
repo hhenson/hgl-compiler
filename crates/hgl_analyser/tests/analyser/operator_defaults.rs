@@ -730,3 +730,33 @@ const fn use_it() -> str {
     );
     assert!(!checked.rejected, "{}", checked.report);
 }
+
+/// GEN-6g, TYPE-14: a named null fits the public any? but cannot be boxed as any.
+#[test]
+fn a_named_null_default_requires_a_nullable_candidate() {
+    let text = "const NONE: i64? = null
+operator pick<T>{cfg: any? = NONE}(x: T) -> T
+impl const fn pick{cfg: any}(x: i64) -> i64 => x
+const fn omitted() -> i64 => pick(1)";
+    let checked = module(text);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:30 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&text.replace("cfg: any}", "cfg: any?}"));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// UNIT-8, TYPE-11, GEN-6g: a window default can publish a null arrival.
+#[test]
+fn a_window_inherits_a_call_returning_an_arrival_delta() {
+    let checked = module(
+        "const fn empty() -> delta<i64?> => delta<i64?>()
+operator seen(x: rolling_window<i64?, 5> = empty()) -> bool
+impl fn seen(x: rolling_window<i64?, 5>) -> bool { when { return valid(x) } }
+fn omitted() -> bool => seen()",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}

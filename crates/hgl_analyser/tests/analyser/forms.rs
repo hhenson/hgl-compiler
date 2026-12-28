@@ -1687,6 +1687,17 @@ fn a_generic_candidate_gives_the_result_its_operator_does() {
             "<A, B>(a: A, b: B) -> f64 requires A == B",
             "2.5",
         ),
+        // GEN-6d: B is concrete, so the public equality constrains U.
+        (
+            "<A, B>(a: A, b: B) -> A requires A == B",
+            "<U>(a: U, b: i64) -> f64",
+            "1.5",
+        ),
+        (
+            "<A, B>(a: A, b: B) -> B requires A == B",
+            "<U>(a: i64, b: U) -> f64",
+            "1.5",
+        ),
         // A set of two types makes `T` neither of them.
         (
             "<T>(v: T) -> T",
@@ -1835,12 +1846,16 @@ const fn named() -> {result} => apply(checked, 1)"
 fn atomic_candidate_shape_depends_on_its_payload() {
     let checked = module("operator f<T>(v: T) requires T in {i64}\nimpl fn f<U>(v: atomic<U>) {}");
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let checked =
-        module("operator f<T>(v: T) -> atomic<list<T>>\nimpl fn f<T>(v: T) -> str => \"bad\"");
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:23 operator/impl.result GEN-6"],
-        "{}",
-        checked.report
-    );
+    // TYPE-9, TYPE-14: unwrapping atomic<T?> still leaves the nullable.
+    for payload in ["list<T>", "T?"] {
+        let checked = module(&format!(
+            "operator f<T>(v: T) -> atomic<{payload}>\nimpl fn f<T>(v: T) -> str => \"bad\""
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:23 operator/impl.result GEN-6"],
+            "{}",
+            checked.report
+        );
+    }
 }

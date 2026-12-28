@@ -7583,6 +7583,8 @@ const fn change<T>(b: Box<delta<T>>) -> delta<set<i64>>
     requires unpack(Box<delta<T>>) => unpack(b)
 operator changes<V>(b: Box<delta<V>>) -> list<V>
 impl const fn changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator checked_changes<V>(b: Box<delta<V>>) -> result<list<V>, error>
+impl const fn checked_changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
 operator unwrap_item<V>(xs: list<atomic<V>>) -> V
 impl fn unwrap_item(xs: list<atomic<Quote>>) -> Quote => Quote(price: 1)
 fn item<T>(xs: list<atomic<T>>) -> Quote

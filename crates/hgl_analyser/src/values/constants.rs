@@ -121,17 +121,26 @@ impl<'a> Typer<'a> {
         expected: &Type,
         place: &str,
     ) -> Expr {
-        let ty = declared.omission_removed();
-        if let Type::RollingWindow { value: arrival, .. } = ty {
-            let delta = Type::delta(ty.clone());
-            if delta != **arrival
-                && !self.admits(expected, &value.ty)
-                && self.admits(&delta, &value.ty)
-            {
-                return value;
-            }
+        if self.window_delta_default(declared, expected, &value.ty) {
+            return value;
         }
         self.fit(value, expected, place)
+    }
+
+    /// UNIT-8, TYPE-11: use the same arrival alternative during candidate
+    /// admission and when fitting the selected default.
+    pub(super) fn window_delta_default(
+        &self,
+        declared: &Type,
+        expected: &Type,
+        actual: &Type,
+    ) -> bool {
+        let ty = declared.omission_removed();
+        let Type::RollingWindow { value: arrival, .. } = ty else {
+            return false;
+        };
+        let delta = Type::delta(ty.clone());
+        delta != **arrival && !self.admits(expected, actual) && self.admits(&delta, actual)
     }
 
     /// A default reads no formal argument (UNIT-7): none is in scope.

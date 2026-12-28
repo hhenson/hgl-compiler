@@ -1106,14 +1106,7 @@ impl<'a> Typer<'a> {
             &bindings.explicit.sources,
         );
         let reported = self.results.diagnostics.len();
-        self.generic_values(
-            name,
-            declared,
-            &signature.generics,
-            (&public_options, &[]),
-            &type_packs,
-            &mut found,
-        );
+        self.generic_values(name, signature, &public_options, &type_packs, &mut found);
         if self.results.diagnostics.len() != reported {
             return None;
         }

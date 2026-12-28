@@ -185,7 +185,7 @@ impl<'a> Typer<'a> {
                     .zip(arguments.iter())
                     .collect();
                 let context = substitute_within(&inherited.ty, &bindings);
-                let expected = if matches!(expected, Type::Scalar(Scalar::Any))
+                let context = if matches!(expected, Type::Scalar(Scalar::Any))
                     && whole(&context)
                     && !names_parameter(&context)
                 {
@@ -195,9 +195,11 @@ impl<'a> Typer<'a> {
                 };
                 match self.instance_default_value(
                     default.view(),
-                    expected,
+                    context,
                     (&public.generics, arguments),
                 ) {
+                    // TYPE-14: a named null can fit the public context but cannot be boxed into any.
+                    Ok(ConstantValue::Null) => matches!(expected, Type::Nullable(_) | Type::Signal),
                     Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
                     // GEN-6g: a call need not be constant for its result to be known.
                     Err(Fault::NotConstant) => self
@@ -214,6 +216,7 @@ impl<'a> Typer<'a> {
                             !whole(&actual)
                                 || names_parameter(&actual)
                                 || self.admits(expected, &actual)
+                                || self.window_delta_default(&parameter.ty, expected, &actual)
                                 || fixed_list_for_parameter(expected, &actual)
                         }),
                     _ => true,
