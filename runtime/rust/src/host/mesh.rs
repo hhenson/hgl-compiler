@@ -455,3 +455,5 @@ mod tests;
 
 #[cfg(test)]
 mod graph_tests;
+#[cfg(test)]
+pub(crate) use graph_tests::moving_reader;

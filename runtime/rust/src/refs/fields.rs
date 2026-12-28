@@ -265,7 +265,7 @@ impl<T: Stored + Default, const N: usize> Out<'_, Fields<T, N>> {
 mod tests {
     use super::*;
     use crate::Dict;
-    use crate::mesh::{Graphs, InstanceKey, Moving};
+    use crate::mesh::{InstanceKey, moving_reader};
     use crate::views::Evaluation;
 
     type Quote = Fields<i64, 2>;
@@ -337,21 +337,6 @@ mod tests {
         )
     }
 
-    fn reader<V: Moving>(project: fn(&V, Option<&V>) -> i64) -> Graphs<i64> {
-        let id = InstanceKey::default();
-        let mut host = Graphs::new(|_, key: &i64| *key as usize);
-        host.wire(
-            |w, _| {
-                let target = w.replay(vec![(0, 1_i64), (1, 2)]);
-                w.ask_moving(id, target, project)
-            },
-            |_| -1_i64,
-        );
-        host.request(id, 0);
-        host.request(id, 1);
-        host
-    }
-
     fn previous_ask(q: &Quote) -> i64 {
         assert_eq!(q.parts[1].stamp(), 1);
         *q.parts[1].inside()
@@ -363,7 +348,7 @@ mod tests {
     fn moving_between_quotes_preserves_the_previous_fields() {
         let id = InstanceKey::default();
         for selected in [false, true] {
-            let mut host = reader(|_: &Quote, old| old.map_or(0, previous_ask));
+            let mut host = moving_reader(|_: &Quote, old| old.map_or(0, previous_ask));
             host.wire(
                 |w, key| {
                     let updates = vec![(0, true), (1, false)];
@@ -396,7 +381,7 @@ mod tests {
         }
 
         let id = InstanceKey::default();
-        let mut host = reader(|_: &Book, old| old.map_or(0, |b| previous_ask(entry(b))));
+        let mut host = moving_reader(|_: &Book, old| old.map_or(0, |b| previous_ask(entry(b))));
         host.wire(
             |w, _| book(w, vec![(0, true), (1, false)]),
             |_| Book::default(),
