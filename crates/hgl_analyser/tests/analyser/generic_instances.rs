@@ -2720,8 +2720,8 @@ fn admitted() -> Side => through(1)"#;
 }
 
 /// GEN-7 and CTRL-15: settled sequence types reach the iteration
-/// binding and its local reads. A written list or a tuple that settles to
-/// a connection rejects.
+/// binding and its local reads. A connected literal has a fixed count
+/// (EXPR-9). A connection of an unsized list or a tuple rejects.
 #[test]
 fn graph_instances_settle_iteration_binding_types() {
     let checked = module(concat!(
@@ -2745,7 +2745,7 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn ordinary() -> i64 => list_loop(\"s\")\n",
-        "fn growing() -> i64 => list_loop(1)\n",
+        "fn inferred() -> i64 => list_loop(1)\n",
         "fn keyed() -> i64 => dict_loop(\"s\")\n",
         "fn rejected() -> i64 => wrong(1)\n",
         "fn fixed_loop<T>(const input: T) -> i64 {\n",
@@ -2754,18 +2754,25 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn connected() -> i64 => fixed_loop(1)\n",
+        "fn unsized_loop<T>(const input: T) -> i64 {\n",
+        "    let entries: list<i64> = [1]\n",
+        "    for item in (if predicate(input) { entries }) { let copied = item }\n",
+        "    return 0\n",
+        "}\n",
+        "fn growing() -> i64 => unsized_loop(1)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:22:24 type/for.sequence CTRL-15",
             "m.hgl:24:25 type/for.sequence CTRL-15",
+            "m.hgl:36:24 type/for.sequence CTRL-15",
         ],
         "{}",
         checked.report
     );
     for (name, ty, category) in [
         ("ordinary", "i64?", ValueCategory::Value),
+        ("inferred", "i64", ValueCategory::Connection),
         ("connected", "i64", ValueCategory::Connection),
     ] {
         let instance = instance_called_by(&checked, body(&checked, name));

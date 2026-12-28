@@ -375,6 +375,17 @@ fn a_null_beside_a_late_value_is_kept_in_an_open_place() {
             assert_eq!(checked.summary(), NONE, "{kept}: {}", checked.report);
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, &kept);
+            // EXPR-9, TYPE-10: the field supplies the literal's list
+            // shape even when the connected entry settled first.
+            if payload == "L<i64?>" {
+                let mut lists = Vec::new();
+                walk_statements(&instance.statements, &mut |value| {
+                    if matches!(value.kind, hgl_analyser::hir::ExprKind::Sequence(_)) {
+                        lists.push(value.ty.to_string());
+                    }
+                });
+                assert_eq!(lists, ["list<i64?>"]);
+            }
         } else {
             let codes = checked.findings.iter().map(|finding| finding.code.as_str());
             assert!(codes.clone().next().is_some(), "{kept} as {payload}");
