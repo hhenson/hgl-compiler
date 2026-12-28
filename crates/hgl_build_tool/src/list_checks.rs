@@ -333,14 +333,7 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         Selection::Pins => run_group(PINS),
         Selection::Auto => {
             let (commit, table) = checkout::base_file(&root, base, LAYER_TABLE)?;
-            if cfg!(unix)
-                && !Command::new("bash")
-                    .arg("scripts/check-release-notes.sh")
-                    .arg(&commit)
-                    .current_dir(&root)
-                    .status()?
-                    .success()
-            {
+            if !hgl_release_notes::check(&root, base)? {
                 return Ok(false);
             }
             let pins = checkout::pins_differ(&root, &commit)?;

@@ -64,21 +64,14 @@ sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 [[step]]
 name = "check-lists"
 on = ["pull-request"]
-paths = ["Cargo.toml", "docs/releases/**", "docs/release-note-corrections.txt", "scripts/check-release-notes.sh"]
-env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
-run = '''
-set -eu
-ref=${HGL_AI_BASE_SHA:-none}
-if [ "$ref" = none ]; then
-    echo 'No build base is available for the release notes check.'
-else
-    bash scripts/check-release-notes.sh "$ref"
-fi
-'''
+paths = ["Cargo.toml", "Cargo.lock", "docs/releases/**", "docs/release-note-corrections.txt", "crates/hgl_release_notes/**"]
+env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
+run = 'cargo run --locked --quiet -p hgl_release_notes -- "$HGL_AI_BASE_SHA"'
+cargo_group = "check-lists"
 parallel_safe = true
-time = "2m"
+time = "5m"
 parser = "lines"
-needs = ["tool:git"]
+needs = ["tool:cargo", "tool:git"]
 
 [[step]]
 name = "fmt"

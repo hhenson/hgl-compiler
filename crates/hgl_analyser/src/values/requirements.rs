@@ -260,16 +260,14 @@ impl<'a> Typer<'a> {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
-        let selected = sized && !super::tables::in_loop_named_branch(program, site);
-        if selected && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within)
-        {
+        if sized && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within) {
             return;
         }
         for (key, written) in written.types {
             if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
-                if selected {
+                if sized {
                     self.follow_branch_type(written.at, &ty);
                 }
             }
@@ -289,7 +287,7 @@ impl<'a> Typer<'a> {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
                     self.check_struct_applications(*at, &ty);
-                    if selected {
+                    if sized {
                         self.follow_branch_type(*at, &ty);
                     }
                 }
@@ -1306,6 +1304,7 @@ impl<'a> Typer<'a> {
                 defaulted: self.defaulted_of(callee),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates: self.env.test_candidates,
                 required: None,
                 at,
@@ -2089,20 +2088,8 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         arguments: &[hir::Argument],
     ) -> Vec<LawAnswer> {
-        let module = &self.env.program.modules[callee.0];
-        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
-            return Vec::new();
-        };
-        let Detail::Callable(signature) = &module.details[callee.1] else {
-            return Vec::new();
-        };
-        super::law_calls::verdicts(&condition, &|node| {
-            self.law_call(callee, signature, node, &|parameter| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .map(|argument| &argument.value)
-            })
+        super::law_calls::function_laws(self.env.program, callee, arguments, |law, callback| {
+            self.law_value(law, callback)
         })
     }
 

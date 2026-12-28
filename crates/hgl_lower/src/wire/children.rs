@@ -2,12 +2,12 @@
 //! A designation stays inside the producer. Its reader takes a connection
 //! of the selected type (FN-16, TIME-10).
 
-use hgl_analyser::hir::{Expr, ExprKind, UnaryOperator, Value};
-use hgl_analyser::{ConstantValue, Program, Type};
+use hgl_analyser::hir::{Expr, ExprKind, Raise, UnaryOperator, Value};
+use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::calls::{Order, default_operand};
-use super::reads::property;
+use super::reads::{Read, ReadKind, property};
 use super::{Builder, Operand, Unwritten, Wired};
 use crate::calls::{applied_field_default, field_default, fields_of};
 use crate::reasons;
@@ -282,7 +282,7 @@ impl Builder<'_, '_> {
     pub(super) fn child(&mut self, value: &Expr) -> Option<Operand> {
         let mut order = Order::default();
         let (base, of, by) = if let Some((base, index)) = member(value) {
-            let of = self.port(base);
+            let of = self.member_parent(base);
             // The binary call lowers the place first. Only its own reads
             // save parents, even if the RHS mentions the same variable.
             let save_parent = self.save_parents.pop_if(|at| *at == value.at).is_some();
@@ -348,6 +348,30 @@ impl Builder<'_, '_> {
             &value.ty,
             order.sequenced(),
         ))
+    }
+
+    /// TIME-9: forwarding a child of a nullable connection projects the
+    /// present payload. A null clears the children instead of raising.
+    fn member_parent(&mut self, base: &Expr) -> Result<Operand, Unwritten> {
+        if let ExprKind::NullRead {
+            value,
+            raise: Raise::Reader,
+            ..
+        } = &base.kind
+            && value.is_connection()
+            && matches!(
+                base.ty,
+                Type::Tuple(_)
+                    | Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+            )
+        {
+            let read = Read::new(base, value, ReadKind::Present);
+            return Ok(self.read_step(base, value, vec![read], None));
+        }
+        self.port(base)
     }
 
     /// TYPE-5, EXPR-8, EXPR-9: a struct, a tuple, a list or a dictionary

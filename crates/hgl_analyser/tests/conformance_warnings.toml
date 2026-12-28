@@ -63,7 +63,6 @@ warnings = [
     "language/rejected/expression_forms.hgl | a_scalar_assigned_to_a_connection_var | name.hides_declaration | 1",
     "language/rejected/function_roles.hgl | cache_makes_a_node | name.hides_declaration | 1",
     "language/rejected/mapping.hgl | mapping_rejection_noted | name.hides_declaration | 1",
-    "language/rejected/pack_bindings.hgl | stamp_manifest_routes | name.hides_declaration | 1",
     "language/rejected/references.hgl | counted_ticks | name.hides_declaration | 1",
     "language/rejected/struct_iteration.hgl | generic_fields | name.hides_declaration | 1",
     "language/rejected/struct_iteration.hgl | parent_fields | name.hides_declaration | 1",
