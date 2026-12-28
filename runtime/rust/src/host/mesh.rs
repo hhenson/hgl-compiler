@@ -6,7 +6,7 @@
 
 mod order;
 mod plans;
-pub(crate) use plans::{Access, Lease, Retention, wake};
+pub(crate) use plans::{Access, Lease, Retention, SnapshotField, wake};
 pub use plans::{Alias, Graphs, InstanceKey, Instances, Limit, Moving, Work};
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
@@ -455,3 +455,5 @@ mod tests;
 
 #[cfg(test)]
 mod graph_tests;
+#[cfg(test)]
+pub(crate) use graph_tests::moving_reader;
