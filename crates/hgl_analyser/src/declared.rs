@@ -584,6 +584,78 @@ impl<'a> MemberBinding<'a> {
     }
 }
 
+/// Gives `visit` each struct that `ty` inherits from until it answers
+/// `false`, and `None` for parents that are not known.
+pub(crate) fn parents_above(
+    program: &Program,
+    ty: &Type,
+    visit: &mut dyn FnMut(Option<&Type>) -> bool,
+) {
+    /// A step of the walk, which is kept in a list: a chain of parents is as
+    /// long as the source makes it, and the call stack is not.
+    enum Step {
+        Enter(Type),
+        Leave((usize, usize)),
+    }
+    // The applications whose parents have been looked at. One reached by two
+    // lines is looked at once, so a ladder of diamonds is walked in step with
+    // its length.
+    let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
+    // The structs between `ty` and the one looked at. One met again inherits
+    // from itself, which has been reported (TYPE-6), and its arguments may
+    // grow at each turn.
+    let mut below: HashSet<(usize, usize)> = HashSet::new();
+    let mut to_do = vec![Step::Enter(ty.clone())];
+    while let Some(step) = to_do.pop() {
+        let current = match step {
+            Step::Enter(current) => current,
+            Step::Leave(id) => {
+                below.remove(&id);
+                continue;
+            }
+        };
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: crate::NamedKind::Struct,
+            ..
+        } = &current
+        else {
+            continue;
+        };
+        let id = (*module, *declaration);
+        if below.contains(&id) {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        }
+        let applications = followed.entry(id).or_default();
+        if applications.contains(&current) {
+            continue;
+        }
+        applications.push(current.clone());
+        let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+            continue;
+        };
+        let Some(parents) = program.specialized_parents(read, arguments) else {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        };
+        below.insert(id);
+        to_do.push(Step::Leave(id));
+        for above in parents {
+            if !visit(Some(&above)) {
+                return;
+            }
+            to_do.push(Step::Enter(above));
+        }
+    }
+}
+
 /// The members and parents of a struct for its arguments.
 #[ext(MemberTypes)]
 impl Program {

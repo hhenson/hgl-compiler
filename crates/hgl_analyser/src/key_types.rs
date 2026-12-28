@@ -6,7 +6,7 @@
 //! call, construction, expression, and bounded GEN-7 instance passes in
 //! `values`.
 
-use crate::declared::MemberTypes;
+use crate::declared::{MemberTypes, parents_above};
 use easy_ext::ext;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -288,15 +288,28 @@ pub(crate) fn check_key_value(
 
 /// Find the first field that makes the concrete structure unstable.
 fn float_field<'p>(program: &'p Program, ty: &Type) -> Option<&'p str> {
-    crate::call_inputs::fields_of(program, ty)?
-        .into_iter()
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
+        return None;
+    };
+    read.members
+        .iter()
+        .zip(program.field_types(ty)?)
         .find(|(_, ty)| matches!(program.holds_unstable_float(ty), Ok(true)))
         .map(|(member, _)| member.name.as_str())
 }
 
 fn has_key_parent(program: &Program, ty: &Type, keys: &[Type]) -> bool {
     let mut found = false;
-    crate::values::parents_above(program, ty, &mut |parent| {
+    parents_above(program, ty, &mut |parent| {
         found = parent.is_some_and(|parent| keys.contains(parent));
         !found
     });
@@ -326,7 +339,9 @@ fn widened_float_field<'p>(
 /// TYPE-1 and GEN-39f: a written key can name an abstract type before the
 /// concrete applications used by the program have been inferred.
 pub(crate) fn warn_unstable_keys(program: &Program, diagnostics: &mut Diagnostics) {
-    let descendants = unstable_descendants(program);
+    let descendants = stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || {
+        unstable_descendants(program)
+    });
     if descendants.is_empty() {
         return;
     }
@@ -368,14 +383,45 @@ pub(crate) fn warn_unstable_keys(program: &Program, diagnostics: &mut Diagnostic
 fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
     use std::cell::RefCell;
 
+    let candidates: HashSet<_> = program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(module, unit)| {
+            unit.details
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, detail)| {
+                    let Detail::Struct(read) = detail else {
+                        return None;
+                    };
+                    let declared = &unit.declarations[index];
+                    (!read.parents.is_empty()
+                        && !declared.test_only
+                        && !program
+                            .body_tree
+                            .owner(declared.typing_owner())
+                            .declaration
+                            .abstract_struct)
+                        .then_some((module, index))
+                })
+        })
+        .collect();
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+
     let known = RefCell::new((HashSet::new(), Vec::new()));
     let collect = |root: &Type| {
         root.any_part(
             &|ty| {
                 if let Type::Named {
+                    module,
+                    declaration,
                     kind: NamedKind::Struct,
                     ..
                 } = ty
+                    && candidates.contains(&(*module, *declaration))
                     && let Some(identity) = ty.identity()
                 {
                     let mut known = known.borrow_mut();
@@ -465,33 +511,13 @@ fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
 
     let mut descendants = HashMap::new();
     for concrete in known.into_inner().1 {
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = &concrete
-        else {
-            continue;
-        };
-        let declared = &program.modules[*module].declarations[*declaration];
-        let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
-            continue;
-        };
-        if read.parents.is_empty()
-            || declared.test_only
-            || program
-                .body_tree
-                .owner(declared.typing_owner())
-                .declaration
-                .abstract_struct
-            || !matches!(program.holds_unstable_float(&concrete), Ok(true))
-        {
+        if !matches!(program.holds_unstable_float(&concrete), Ok(true)) {
             continue;
         }
         let Some(field) = float_field(program, &concrete) else {
             continue;
         };
-        crate::values::parents_above(program, &concrete, &mut |parent| {
+        parents_above(program, &concrete, &mut |parent| {
             if let Some(identity) = parent.and_then(Type::identity) {
                 descendants
                     .entry(identity)

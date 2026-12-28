@@ -2,12 +2,12 @@
 //! GEN-6 pass checks the shared candidate contract before bodies are read.
 
 use crate::body::{Slot, terms::Predicate};
-use crate::declared::{same_type, substitute_within};
+use crate::declared::{parents_above, same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{Argument, Detail, GenericKind, Parameter, Scalar, Signature, Type};
 use crate::values::candidates::ParameterTypes;
 use crate::values::dependent_packs::covers_widths;
-use crate::values::fit::{known_same, parents_above};
+use crate::values::fit::known_same;
 use crate::values::inference::pack_bounds;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::requirements::{abstract_struct, conjoined_terms, matching_condition};
