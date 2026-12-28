@@ -270,8 +270,9 @@ impl Parser<'_> {
             // follows the word; `adaptor` after `native` as well.
             // Elsewhere each is a name: `fn feed()` declares a function,
             // and `feed(1)` is a call (a store statement, above).
-            // The word, and the name after it, stand on one line; no
-            // blank line parts the word from an `export` (LEX-5).
+            // LEX-5: at file scope one line break can follow `export`,
+            // `native`, or the declaration word. In a test the service
+            // word and the name after it share a line.
             Ident if self.at_interface_word(n, !in_test) => Item::Interface,
             Ident if self.at_adaptor_word(n, !in_test) => Item::Adaptor,
             Ident if self.at_native_adaptor_words(n, !in_test) => Item::NativeAdaptor,

@@ -27,7 +27,8 @@ export adaptor office{prices: dict<str, i64>, limit: i64 = 100} serves fee, pric
 }
 
 # The whole form at its smallest.
-adaptor desk{rate: i64} serves fee { fee = rate }
+adaptor
+desk{rate: i64} serves fee { fee = rate }
 
 const fn left(outcome: result<i64, error>) -> i64 {
     if is_ok(outcome) { return outcome.value }

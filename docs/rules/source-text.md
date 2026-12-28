@@ -157,7 +157,7 @@ parser: done
 
 lexer: done
 
-- A malformed numeric, duration or temporal run is one rejected token. Two digits after a sign attached to a date-time begin an offset. Separate duration arithmetic with whitespace.
+- A malformed numeric, duration or temporal run is one rejected token. A sign immediately after an offsetless date-time starts an offset if at least two digits follow it. Use whitespace before that sign to write arithmetic instead.
 
 ## LEX-19
 

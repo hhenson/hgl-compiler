@@ -782,8 +782,16 @@ impl<'a> Lexer<'a> {
             {
                 self.pos += 1 + time;
                 // LEX-11: "A zoned datetime may leave out its offset".
-                self.pos += self.utc_offset_length();
-                well_formed = self.zone_after_time();
+                let offset = self.utc_offset_length();
+                let signed_offset = offset != 0 && matches!(self.peek(), Some(b'+' | b'-'));
+                self.pos += offset;
+                // LEX-18: consume the malformed offset tail before looking
+                // for an attached zone, so both stay in the rejected token.
+                let malformed_offset = signed_offset && self.peek().is_some_and(is_ident_continue);
+                if malformed_offset {
+                    self.eat_while(|byte| is_ident_continue(byte) || byte == b':');
+                }
+                well_formed = self.zone_after_time() && !malformed_offset;
             }
         } else if let Some(time) = self.clock_time_length(0) {
             self.pos += time;
@@ -856,7 +864,7 @@ impl<'a> Lexer<'a> {
 
     /// The length of the offset prefix, or zero if there is none.
     /// LEX-18: two digits after a sign begin an offset. Extra digits
-    /// are left at the cursor for the malformed-literal check.
+    /// are left for the caller to collect with any attached zone.
     fn utc_offset_length(&self) -> usize {
         match self.peek() {
             Some(b'Z') => 1,
@@ -1977,6 +1985,8 @@ mod tests {
             "@2026-09-03T09:30-100s",
             "@2026-09-03T09:30-123",
             "@2026-09-03T09:30+01:123",
+            "@2026-09-03T09:30+100[UTC]",
+            "@2026-09-03T09:30+01:123[Europe/London]",
         ] {
             let text = format!("{literal},");
             let (_, tokens) = rejected(&text);
