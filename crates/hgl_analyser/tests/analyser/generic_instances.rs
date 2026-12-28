@@ -1701,11 +1701,8 @@ fn graph_instances_propagate_inferred_list_types() {
 /// type of an inferred list, but does not change a contextual type.
 #[test]
 fn graph_instances_join_pending_list_elements() {
-    let checked = module(
-        r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => true
-impl fn predicate(input: i64) -> bool { when { return input > 0 } }
-
+    let checked = late(
+        r#"
 fn recovered<T>(const input: T) -> f64 {
     let chosen = if predicate(input) { 2.5 }
     let forward = [1, chosen]
@@ -1812,11 +1809,8 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
 /// type from a sibling that settles in the instance.
 #[test]
 fn graph_instances_resolve_implied_members_of_inferred_lists() {
-    let checked = module(
-        r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => true
-impl fn predicate(input: i64) -> bool { when { return input > 0 } }
-enum Side { buy, sell }
+    let checked = late(
+        r#"enum Side { buy, sell }
 
 fn values<T>(const input: T) -> i64 {
     let chosen = if predicate(input) { Side.buy }
@@ -2724,10 +2718,7 @@ fn admitted() -> Side => through(1)"#;
 /// (EXPR-9). A connection of an unsized list or a tuple rejects.
 #[test]
 fn graph_instances_settle_iteration_binding_types() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+    let checked = late(concat!(
         "fn list_loop<T>(const input: T) -> i64 {\n",
         "    for item in [if predicate(input) { 1 }] { let copied = item }\n",
         "    return 0\n",
