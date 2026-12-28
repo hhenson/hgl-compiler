@@ -15,7 +15,7 @@ analyser: partial
 
 - Check the key and result types even in an unused declaration. Check generic keys again at instantiation (SVC-42).
 - Export and import a mesh, attach an `impl fn`, and check asks and function arguments in composition. FN-3 allows asks within the same mesh. Both targets decline asks at the call.
-- Candidate selection awaits GEN-40 (#3900).
+- GEN-40 says which implementation a key takes.
 
 ## MESH-2
 

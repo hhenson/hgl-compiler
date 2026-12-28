@@ -1,16 +1,20 @@
-//! GEN-39 (GEN-39a, GEN-39b): the signature checks specific to dispatch. The surrounding
-//! GEN-6 pass checks the shared candidate contract before bodies are read.
+//! GEN-39 (GEN-39a, GEN-39b), GEN-40: the signature checks specific to a dispatch
+//! and to a mesh, whose key takes the selector's place. The surrounding GEN-6 pass
+//! checks the shared candidate contract before bodies are read.
 
 use crate::body::{Slot, terms::Predicate};
 use crate::declared::{same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
-use crate::types::{Argument, Detail, GenericKind, Parameter, Scalar, Signature, Type};
+use crate::types::{
+    Argument, ConstantValue, Detail, GenericKind, Parameter, Scalar, Signature, Type,
+};
 use crate::values::candidates::ParameterTypes;
 use crate::values::dependent_packs::covers_widths;
 use crate::values::fit::{known_same, parents_above};
 use crate::values::inference::pack_bounds;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::requirements::{abstract_struct, conjoined_terms, matching_condition};
+use crate::values::unification::infer;
 use crate::values::written::same_operand;
 use crate::values::{SourceUse, law_calls};
 use crate::{codes, error, laws};
@@ -19,6 +23,76 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 /// FN-18: configuration slots precede the parameters in parentheses.
 fn selector(signature: &Signature) -> Option<&Parameter> {
     signature.parameters.iter().find(|p| !p.configuration)
+}
+
+/// What a candidate of this pass implements, in the words of its reports.
+#[derive(Clone, Copy)]
+pub(super) struct Choice {
+    mesh: bool,
+    /// `dispatch` or `mesh`.
+    noun: &'static str,
+    /// The parameter that chooses: a dispatch's selector or a mesh's key.
+    by: &'static str,
+    /// The rule of the candidates: GEN-40 takes GEN-39b over for a mesh.
+    rule: &'static str,
+}
+
+impl Choice {
+    /// `None` for an operator, whose candidates only GEN-6 judges.
+    pub(super) fn of(kind: DeclarationKind) -> Option<Self> {
+        match kind {
+            DeclarationKind::Dispatch => Some(Self {
+                mesh: false,
+                noun: "dispatch",
+                by: "selector",
+                rule: "GEN-39b",
+            }),
+            DeclarationKind::Mesh => Some(Self {
+                mesh: true,
+                noun: "mesh",
+                by: "key",
+                rule: "GEN-40",
+            }),
+            _ => None,
+        }
+    }
+
+    /// MESH-1: a mesh with another number of keys, or a key with a mode, a
+    /// pack or a function, rejects by itself. Its candidates have nothing
+    /// to be compared with. GEN-39a has judged a dispatch before.
+    pub(super) fn is_formed(self, public: &Signature) -> bool {
+        let mut keys = public.parameters.iter().filter(|p| !p.configuration);
+        !self.mesh
+            || matches!((keys.next(), keys.next()), (Some(key), None)
+                if !key.constant
+                    && !key.var
+                    && !key.reference
+                    && key.pack.is_none()
+                    && !matches!(key.ty, Type::Function(_)))
+    }
+
+    /// The abstract struct whose descendants choose. A mesh has none where
+    /// its key is of another type: that type chooses nothing (GEN-40).
+    fn root(self, program: &Program, public: &Signature) -> Option<Type> {
+        match selector(public).map(|p| &p.ty) {
+            Some(Type::Atomic(root))
+                if !self.mesh || abstract_struct(program, root) == Some(true) =>
+            {
+                Some((**root).clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn parameter_error(self, at: Location, message: &str) -> Diagnostic {
+        error(
+            Category::Operator,
+            codes::IMPL_PARAMETER,
+            at,
+            message.to_string(),
+            self.rule,
+        )
+    }
 }
 
 /// GEN-39a, GEN-42: diagnose the declaration even without a call or candidate.
@@ -54,16 +128,6 @@ pub(super) fn selectors(program: &Program, diagnostics: &mut Diagnostics) {
             ));
         }
     }
-}
-
-pub(super) fn parameter_error(at: Location, message: &str) -> Diagnostic {
-    error(
-        Category::Operator,
-        codes::IMPL_PARAMETER,
-        at,
-        message.to_string(),
-        "GEN-39b",
-    )
 }
 
 /// GEN-39b: a strict descendant, through any number of generic parents.
@@ -126,15 +190,19 @@ fn bounded(
 
 /// GEN-39b.1–5: the selector can narrow the root, but never replace the default.
 fn selector_parents(
+    choice: Choice,
     program: &Program,
     candidate: &Declaration,
     given: &Parameter,
     root: &Type,
 ) -> Result<Vec<Type>, Box<Diagnostic>> {
     let invalid = || {
-        Box::new(parameter_error(
+        Box::new(choice.parameter_error(
             given.at,
-            &format!("the selector must be the atomic of a struct inheriting from `{root}`"),
+            &format!(
+                "the {} must be the atomic of a struct inheriting from `{root}`",
+                choice.by
+            ),
         ))
     };
     let Type::Atomic(inner) = &given.ty else {
@@ -163,45 +231,51 @@ fn selector_parents(
         codes::IMPL_DEFAULT,
         given.at,
         format!(
-            "only the dispatch block can take all of `{root}`; use a descendant or bound the selector type with `is` or `in`"
+            "only the {} block can take all of `{root}`; use a descendant or bound the {} type with `is` or `in`",
+            choice.noun, choice.by
         ),
-        "GEN-39b",
+        choice.rule,
     )))
 }
 
 /// GEN-39b.6–7: a call only knows the public signature. Compare parameters
-/// by slot, since a candidate may rename them (GEN-4c).
+/// by slot, since a candidate may rename them (GEN-4c). The result has the
+/// selector's applied parents, or nothing where no struct chooses (GEN-40).
 pub(super) fn candidate(
+    choice: Choice,
     program: &Program,
     declared: &Declaration,
     signature: &Signature,
     public: &Signature,
-) -> Result<(Location, Vec<Type>), Box<Diagnostic>> {
+) -> Result<Option<(Location, Vec<Type>)>, Box<Diagnostic>> {
+    let Choice { noun, by, .. } = choice;
     if declared.kind.role() == Some(Role::Value) {
         return Err(Box::new(error(
             Category::Operator,
             codes::IMPL_ROLE,
             declared.at,
-            "a dispatch candidate must be an `impl fn`".into(),
-            "GEN-39b",
+            format!("a {noun} candidate must be an `impl fn`"),
+            choice.rule,
         )));
     }
-    // The caller skips dispatches with a selector diagnostic.
-    let Some(Type::Atomic(root)) = selector(public).map(|p| &p.ty) else {
-        unreachable!("GEN-39a checked before candidate contracts")
+    let first = selector(signature).ok_or_else(|| {
+        choice.parameter_error(declared.at, &format!("a {noun} candidate needs a {by}"))
+    })?;
+    // The caller skips dispatches with a selector diagnostic, so only a
+    // mesh is left without a root here.
+    let parents = match choice.root(program, public) {
+        Some(root) => Some(selector_parents(choice, program, declared, first, &root)?),
+        None => None,
     };
-    let first = selector(signature)
-        .ok_or_else(|| parameter_error(declared.at, "a dispatch candidate needs a selector"))?;
-    let parents = selector_parents(program, declared, first, root)?;
     for (index, option) in signature.generics.iter().enumerate() {
         if matches!(option.kind, GenericKind::Value(_))
             && declared
                 .source_root(program, Slot::GenericDefault(index as u32))
                 .is_some()
         {
-            return Err(Box::new(parameter_error(
+            return Err(Box::new(choice.parameter_error(
                 option.at,
-                "only the dispatch can give a generic option its default",
+                &format!("only the {noun} can give a generic option its default"),
             )));
         }
     }
@@ -212,42 +286,206 @@ pub(super) fn candidate(
         .enumerate()
         .find(|(i, _)| !slots.contains(&Some(*i)))
     {
-        return Err(Box::new(parameter_error(
+        return Err(Box::new(choice.parameter_error(
             extra.at,
-            "a candidate cannot declare an extra dispatch option",
+            &format!("a candidate cannot declare an extra {noun} option"),
         )));
     }
     if slots.contains(&None) {
-        return Err(Box::new(parameter_error(
+        return Err(Box::new(choice.parameter_error(
             declared.at,
-            "a candidate must take every dispatch parameter",
+            &format!("a candidate must take every {noun} parameter"),
         )));
     }
-    let parents = parents
-        .into_iter()
-        .map(|ty| Type::Atomic(Box::new(ty)))
-        .collect();
-    Ok((first.at, parents))
+    Ok(parents.map(|parents| {
+        let parents = parents
+            .into_iter()
+            .map(|ty| Type::Atomic(Box::new(ty)))
+            .collect();
+        (first.at, parents)
+    }))
+}
+
+/// The law that `call` asks of a function parameter, with its slot.
+fn law_at(
+    program: &Program,
+    call: &SourceUse,
+    module: usize,
+    signature: &Signature,
+) -> Option<(laws::Law, usize)> {
+    let (law, name) = laws::requirement(
+        &program.modules[module],
+        (call.owner, call.body()),
+        call.used,
+    )?;
+    Some((law, laws::parameter(signature, &name)?))
 }
 
 /// GEN-39b.6–7: once the selector and inputs have fixed the bindings,
 /// check the types and the callback laws in the same scope.
 pub(super) fn bound_inputs(
+    choice: Choice,
+    program: &Program,
+    candidate: (usize, &Declaration, &Signature),
+    dispatch: OperatorRef,
+    public: &Signature,
+    bindings: &[(Location, &Argument)],
+    parameters: &ParameterTypes<'_>,
+) -> Option<Diagnostic> {
+    let (module, _, signature) = candidate;
+    let by_struct = choice.root(program, public).is_some();
+    if let Some(problem) =
+        parameter_types(choice, by_struct, public, signature, bindings, parameters)
+    {
+        return Some(problem);
+    }
+    let slots: Vec<_> = public.candidate_parameters(signature).collect();
+    let owner = &program.modules[dispatch.module];
+    let id = owner.declarations[dispatch.declaration].typing_owner();
+    for part in added_conditions(program, candidate, dispatch, public, bindings, parameters) {
+        for (call, wanted) in law_calls::wanted(&part) {
+            let Some((law, slot)) = law_at(program, &call, module, signature) else {
+                continue;
+            };
+            let position = slots
+                .iter()
+                .position(|s| *s == Some(slot))
+                .expect("all slots matched");
+            if laws::stated(
+                owner,
+                (id, program.body_tree.owner(id)),
+                public,
+                position,
+                law,
+            ) != Some(wanted)
+            {
+                return Some(choice.parameter_error(
+                    signature.parameters[slot].at,
+                    &format!(
+                        "a candidate may only require a function law stated by the {}",
+                        choice.noun
+                    ),
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// GEN-40.3: where the key's type chooses nothing, a candidate that is for
+/// every set of generic arguments takes what is the block's.
+pub(super) fn replaces_block(
+    choice: Choice,
+    program: &Program,
+    candidate: (usize, &Declaration, &Signature),
+    mesh: OperatorRef,
+    public: &Signature,
+    parameters: &ParameterTypes<'_>,
+) -> Option<Diagnostic> {
+    let (_, declared, signature) = candidate;
+    let target = &program.modules[mesh.module].declarations[mesh.declaration];
+    if !choice.mesh
+        || choice.root(program, public).is_some()
+        || target.source_root(program, Slot::Body).is_none()
+    {
+        return None;
+    }
+    let mut given: Vec<Option<Argument>> = vec![None; public.generics.len()];
+    let mut readings = Vec::new();
+    for (parameter, slot) in public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(signature))
+    {
+        let mut reading = vec![None; public.generics.len()];
+        let own = &signature.parameters[slot?].ty;
+        infer(&parameter.ty, own, &public.generics, &mut reading);
+        readings.push(reading);
+    }
+    if let (Some(pattern), Some(own)) = (&public.result, &signature.result) {
+        let mut reading = vec![None; public.generics.len()];
+        infer_result(pattern, own, public, &mut reading);
+        readings.push(reading);
+    }
+    for (slot, next) in readings
+        .into_iter()
+        .flat_map(|reading| reading.into_iter().enumerate())
+        .filter_map(|(slot, next)| Some((slot, next?)))
+    {
+        // A key and a result that differ here agree for some sets alone.
+        if given[slot].as_ref().is_some_and(|known| *known != next) {
+            return None;
+        }
+        given[slot] = Some(next);
+    }
+    // One parameter of the candidate for each of the mesh restricts
+    // nothing. A written type, or one parameter for two, does.
+    let mut taken = Vec::new();
+    for argument in given.iter().flatten() {
+        let at = match argument {
+            Argument::Type(Type::Parameter { at, .. }) => *at,
+            Argument::Constant(constant) => match &constant.value {
+                ConstantValue::Parameter { at, .. } => *at,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if taken.contains(&at) {
+            return None;
+        }
+        taken.push(at);
+    }
+    let bindings: Vec<_> = public
+        .generics
+        .iter()
+        .zip(&given)
+        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+        .collect();
+    // To state what the mesh itself requires restricts nothing either.
+    if !added_conditions(program, candidate, mesh, public, &bindings, parameters).is_empty() {
+        return None;
+    }
+    Some(error(
+        Category::Operator,
+        codes::IMPL_DEFAULT,
+        declared.at,
+        format!(
+            "this candidate is for every key and every generic argument that `{}` takes, as its block is; write a generic argument or restrict one with `requires`",
+            target.name
+        ),
+        choice.rule,
+    ))
+}
+
+/// GEN-6: a candidate can give the plain value of a fallible or nullable
+/// result. Read what it binds of the public result through those.
+fn infer_result(pattern: &Type, own: &Type, public: &Signature, given: &mut [Option<Argument>]) {
+    match (pattern, own) {
+        (Type::Result { .. }, Type::Result { .. }) | (Type::Nullable(_), Type::Nullable(_)) => {
+            infer(pattern, own, &public.generics, given);
+        }
+        (Type::Result { value: inner, .. } | Type::Nullable(inner), _) => {
+            infer_result(inner, own, public, given);
+        }
+        _ => infer(pattern, own, &public.generics, given),
+    }
+}
+
+/// The parts of the candidate's `requires` that the public declaration does
+/// not state itself, read with one set of generic bindings.
+fn added_conditions(
     program: &Program,
     (module, declared, signature): (usize, &Declaration, &Signature),
     dispatch: OperatorRef,
     public: &Signature,
     bindings: &[(Location, &Argument)],
     parameters: &ParameterTypes<'_>,
-) -> Option<Diagnostic> {
-    if let Some(problem) = parameter_types(public, signature, bindings, parameters) {
-        return Some(problem);
-    }
-    let condition = declared.written_condition(program)?;
+) -> Vec<SourceUse> {
+    let Some(condition) = declared.written_condition(program) else {
+        return Vec::new();
+    };
     let slots: Vec<_> = public.candidate_parameters(signature).collect();
-    let owner = &program.modules[dispatch.module];
-    let target = &owner.declarations[dispatch.declaration];
-    let id = target.typing_owner();
+    let target = &program.modules[dispatch.module].declarations[dispatch.declaration];
     let mut stated = Vec::new();
     let conjunct = |node: &SourceUse| node.predicate() != Some(Predicate::And);
     if let Some(public_condition) = target.written_condition(program) {
@@ -255,14 +493,6 @@ pub(super) fn bound_inputs(
     }
     let mut asked = Vec::new();
     conjoined_terms(&condition, &conjunct, &mut asked);
-    let law_at = |call: &SourceUse, module: usize, signature: &Signature| {
-        let (law, name) = laws::requirement(
-            &program.modules[module],
-            (call.owner, call.body()),
-            call.used,
-        )?;
-        Some((law, laws::parameter(signature, &name)?))
-    };
     let same_term = |a: &SourceUse, b: &SourceUse| {
         let a = a.ungrouped();
         let b = b.ungrouped();
@@ -299,8 +529,8 @@ pub(super) fn bound_inputs(
             return same_term(a, b);
         }
         let (Some((law, slot)), Some((other, position))) = (
-            law_at(a, module, signature),
-            law_at(b, dispatch.module, public),
+            law_at(program, a, module, signature),
+            law_at(program, b, dispatch.module, public),
         ) else {
             return false;
         };
@@ -308,37 +538,12 @@ pub(super) fn bound_inputs(
     };
     // A disjunction may be repeated as a whole. Neither disjunct is
     // a guarantee on its own (GEN-18).
-    for part in asked {
-        if stated
+    asked.retain(|part| {
+        !stated
             .iter()
-            .any(|other| matching_condition(&part, other, &corresponding, &same_term))
-        {
-            continue;
-        }
-        for (call, wanted) in law_calls::wanted(&part) {
-            let Some((law, slot)) = law_at(&call, module, signature) else {
-                continue;
-            };
-            let position = slots
-                .iter()
-                .position(|s| *s == Some(slot))
-                .expect("all slots matched");
-            if laws::stated(
-                owner,
-                (id, program.body_tree.owner(id)),
-                public,
-                position,
-                law,
-            ) != Some(wanted)
-            {
-                return Some(parameter_error(
-                    signature.parameters[slot].at,
-                    "a candidate may only require a function law stated by the dispatch",
-                ));
-            }
-        }
-    }
-    None
+            .any(|other| matching_condition(part, other, &corresponding, &same_term))
+    });
+    asked
 }
 
 /// GEN-39b.6–7: even an open type cannot lose its nullable wrapper.
@@ -349,6 +554,8 @@ fn accepts(expected: &Type, given: &Type) -> bool {
 
 /// GEN-6b, GEN-39b.7: use the same generic bindings as the result check.
 fn parameter_types(
+    choice: Choice,
+    by_struct: bool,
     public: &Signature,
     signature: &Signature,
     bindings: &[(Location, &Argument)],
@@ -365,9 +572,12 @@ fn parameter_types(
             parameter.name == option.name && accepts(&substitute_within(expected, bindings), ty)
         });
         if !matches {
-            return Some(parameter_error(
+            return Some(choice.parameter_error(
                 option.at,
-                "the dispatch must declare this generic option with the same type",
+                &format!(
+                    "the {} must declare this generic option with the same type",
+                    choice.noun
+                ),
             ));
         }
     }
@@ -377,10 +587,13 @@ fn parameter_types(
         .iter()
         .zip(public.candidate_parameters(signature))
     {
-        if parameter.at == first.at {
+        let chooses = parameter.at == first.at;
+        if chooses && by_struct {
             continue;
         }
         let given = &signature.parameters[slot?];
+        // GEN-40: a candidate takes the key as the mesh declares it.
+        let widens = !chooses && matches!(given.ty, Type::Scalar(Scalar::Any));
         let expected =
             parameters.dispatch_input(public, signature, bindings, &parameter.ty, &given.ty);
         let Some(expected) = expected.filter(|_| {
@@ -390,20 +603,20 @@ fn parameter_types(
                     pack_bounds(parameter, &public.generics, None),
                 )
         }) else {
-            return Some(parameter_error(
+            return Some(choice.parameter_error(
                 given.at,
-                "a candidate must accept every dispatch pack length",
+                &format!("a candidate must accept every {} pack length", choice.noun),
             ));
         };
         if given.constant && !parameter.constant
             || matches!((&expected, &given.ty), (Type::Function(a), Type::Function(b)) if !a.value && b.value)
-            || (!matches!(given.ty, Type::Scalar(Scalar::Any)) && !accepts(&expected, &given.ty))
+            || (!widens && !accepts(&expected, &given.ty))
         {
-            return Some(parameter_error(
+            return Some(choice.parameter_error(
                 given.at,
                 &format!(
-                    "this candidate must accept the dispatch parameter `{}: {expected}`",
-                    parameter.name
+                    "this candidate must accept the {} parameter `{}: {expected}`",
+                    choice.noun, parameter.name
                 ),
             ));
         }

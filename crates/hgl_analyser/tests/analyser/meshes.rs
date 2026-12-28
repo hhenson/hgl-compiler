@@ -1,4 +1,5 @@
-//! MESH-1, MESH-9 and MESH-10 at the declaration and at an ask.
+//! MESH-1, MESH-9 and MESH-10 at the declaration and at an ask, and the
+//! candidates of a mesh with the one that a key takes (GEN-40).
 
 use crate::common::marked;
 use hgl_analyser::DeclarationKind;
@@ -146,4 +147,323 @@ integration_test outside {
 }
 "#,
     )]);
+}
+
+/// GEN-40.1–2: the generic arguments alone choose. A set that nothing is
+/// for is named, and a candidate goes before no other.
+#[test]
+fn a_candidate_for_each_set_of_generic_arguments() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+mesh quote<T>(id: str) -> result<T, error>
+impl fn quote(id: str) -> result<f64, error> => ok(1.0)
+impl fn quote(id: str) -> result<i64, error> => ok(1)
+fn number(id: str) -> result<f64, error> => quote<f64>(id)
+fn count(id: str) -> result<i64, error> => quote<i64>(id)
+fn text(id: str) -> result<str, error> => quote<str>(id)
+mesh tied<T>(id: str) -> result<T, error>
+impl fn tied(id: str) -> result<f64, error> => ok(1.0)
+impl fn tied<T>(id: str) -> result<T, error> requires T in {f64, i64} => tied<T>(id)
+fn tied_number(id: str) -> result<f64, error> => tied<f64>(id)
+fn tied_count(id: str) -> result<i64, error> => tied<i64>(id)
+mesh blocked<T>(id: str) -> result<T, error> { return blocked<T>(id) }
+impl fn blocked(id: str) -> result<f64, error> => ok(1.0)
+impl fn blocked<T>(id: str) -> result<T, error> requires T in {f64, i64} => blocked<T>(id)
+fn blocked_number(id: str) -> result<f64, error> => blocked<f64>(id)
+fn blocked_text(id: str) -> result<str, error> => blocked<str>(id)
+test choices {
+    assert eval number(id: ["a"]) == [_, ok(1.0)]
+    assert eval count(id: ["a"]) == [_, ok(1)]
+    assert eval text(id: ["a"]) == [_, ok("1")] #! operator/impl.missing GEN-40
+    assert eval tied_number(id: ["a"]) == [_, ok(1.0)] #! operator/operator.ambiguous GEN-40
+    assert eval tied_count(id: ["a"]) == [_, ok(1)]
+    assert eval blocked_number(id: ["a"]) == [_, ok(1.0)] #! operator/operator.ambiguous GEN-40
+    assert eval blocked_text(id: ["a"]) == [_, ok("1")]
+}
+"#,
+    )]);
+    let missing = checked
+        .findings
+        .iter()
+        .find(|finding| finding.code == "operator/impl.missing")
+        .unwrap();
+    assert_eq!(missing.primary, "text");
+    assert!(
+        missing.message.contains("mesh `quote<str>`"),
+        "{}",
+        missing.message
+    );
+}
+
+/// GEN-40.3: the block takes each set that has no candidate, so the table
+/// of `f64` has the candidate and that of `str` the block itself.
+#[test]
+fn a_block_takes_the_sets_that_are_left() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+mesh quote<T>(id: str) -> result<T, error> { return quote<T>(id) }
+impl fn quote(id: str) -> result<f64, error> => ok(1.0)
+fn number(id: str) -> result<f64, error> => quote<f64>(id)
+fn text(id: str) -> result<str, error> => quote<str>(id)
+test both {
+    assert eval number(id: ["a"]) == [_, ok(1.0)]
+    assert eval text(id: ["a"]) == [_, ok("1")]
+}
+"#,
+    )]);
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.len(), 2);
+    for table in tables {
+        assert!(table.choices.is_empty());
+        let chosen = table.default.as_ref().unwrap();
+        let block = chosen.declaration == table.dispatch.declaration;
+        assert_eq!(block, table.dispatch.generics[0].to_string() == "str");
+    }
+}
+
+/// GEN-40.3: what restricts nothing is the block's, also where it states
+/// what the mesh requires. Without a block it is an implementation.
+#[test]
+fn only_the_block_is_for_every_set() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+mesh plain{rate: f64 = 0.0}(id: str) -> result<f64, error> => ok(rate)
+impl fn plain{const rate: f64}(id: str) -> result<f64, error> => ok(1.0) #! operator/impl.default GEN-40
+impl fn plain{const rate: f64}(id: str) -> f64 => 1.0 #! operator/impl.default GEN-40
+impl fn plain{const rate: f64}(id: str) -> result<i64, error> => ok(1) #! operator/impl.result GEN-6
+mesh open{rate: f64 = 0.0}(id: str) -> result<f64, error>
+impl fn open{const rate: f64}(id: str) -> result<f64, error> => ok(rate)
+mesh keyed<T>(k: T) -> result<T, error> requires T in {i64, str} => ok(k)
+impl fn keyed<U>(k: U) -> result<U, error> requires U in {i64, str} => ok(k) #! operator/impl.default GEN-40
+impl fn keyed<U>(k: U) -> result<U, error> requires U == i64 => ok(k)
+impl fn keyed(k: str) -> result<str, error> => ok(k)
+mesh pair<A, B>(k: A) -> result<B, error> { return pair<A, B>(k) }
+impl fn pair<T>(k: T) -> result<T, error> => ok(k)
+mesh live<const on: bool = true>(id: str) -> result<f64, error> => ok(0.0)
+impl fn live(id: str) -> result<f64, error> => ok(1.0) #! operator/impl.default GEN-40
+impl fn live<const on: bool>(id: str) -> result<f64, error> => ok(1.0) #! operator/impl.default GEN-40
+impl fn live<const on: bool>(id: str) -> result<f64, error> requires on => ok(1.0)
+"#,
+    )]);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .filter(|finding| finding.code == "operator/impl.default")
+            .all(|finding| ["plain", "keyed", "live"].contains(&finding.primary.as_str())),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-40, GEN-39b.5–7: the key as it is declared, no option of the
+/// candidate's own, `path` among them (MESH-9), and no value candidate.
+#[test]
+fn a_candidate_takes_the_key_as_declared() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair {
+    a: i64
+    b: i64
+}
+mesh price<const live: bool = true>(id: str) -> result<f64, error>
+impl fn price(id: i64) -> result<f64, error> => ok(1.0) #! operator/impl.parameter GEN-40
+impl fn price(id: any) -> result<f64, error> => ok(1.0) #! operator/impl.parameter GEN-40
+impl fn price(id: str?) -> result<f64, error> => ok(1.0) #! operator/impl.parameter GEN-40
+impl fn price(const id: str) -> result<f64, error> => ok(1.0) #! operator/impl.parameter GEN-40
+impl fn price{const path: str}(id: str) -> result<f64, error> => ok(1.0) #! operator/impl.parameter GEN-40
+impl fn price(id: str, more: str) -> result<f64, error> => ok(1.0) #! operator/impl.parameter GEN-40
+impl fn price<const live: bool = false>(id: str) -> result<f64, error> => ok(1.0) #! operator/impl.parameter GEN-40
+impl const fn price(id: str) -> result<f64, error> => ok(1.0) #! operator/impl.role GEN-40
+mesh rated{rate: f64 = 0.0}(id: str) -> result<f64, error>
+impl fn rated{const rate: f64}(held: str) -> result<f64, error> => ok(rate)
+fn configured(id: str) -> result<f64, error> => rated{path: "b", rate: 2.0}(id)
+mesh whole(k: atomic<Pair>) -> result<i64, error>
+impl fn whole(k: Pair) -> result<i64, error> => ok(1) #! operator/impl.parameter GEN-40
+impl fn whole(held: atomic<Pair>) -> result<i64, error> => ok(held.a)
+test asked {
+    assert eval configured(id: ["a"]) == [_, ok(2.0)]
+    assert eval whole(k: [Pair(a: 1, b: 2)]) == [_, ok(1)]
+}
+"#,
+    )]);
+}
+
+const KEYS: &str = "abstract struct Instrument { id: str }
+struct Share : Instrument {}
+abstract struct Derivative : Instrument { strike: i64 }
+struct Option : Derivative {}
+struct Future : Derivative {}
+";
+
+/// GEN-40, GEN-39b.1–4: the key in the selector's place.
+#[test]
+fn a_candidate_narrows_the_struct_of_the_key() {
+    let checked = marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\n{KEYS}{}",
+            r#"
+struct Unrelated { id: str }
+mesh price(what: atomic<Instrument>) -> result<i64, error>
+impl fn price(what: atomic<Derivative>) -> result<i64, error> => ok(what.strike)
+impl fn price<T>(what: atomic<T>) -> result<i64, error> requires T in {Share, Future} => ok(1)
+impl fn price(what: atomic<Instrument>) -> result<i64, error> => ok(1) #! operator/impl.default GEN-40
+impl fn price<T>(what: atomic<T>) -> result<i64, error> => ok(1) #! operator/impl.default GEN-40
+impl fn price(what: Option) -> result<i64, error> => ok(1) #! operator/impl.parameter GEN-40
+impl fn price(what: atomic<Unrelated>) -> result<i64, error> => ok(1) #! operator/impl.parameter GEN-40
+"#
+        ),
+    )]);
+    for finding in &checked.findings {
+        assert_eq!(finding.primary, "what");
+    }
+}
+
+/// GEN-40, GEN-39c, GEN-39d: the table of a dispatch, by the key's struct.
+/// A struct that the program does not know takes the block (GEN-39f).
+#[test]
+fn the_struct_of_the_key_chooses() {
+    let checked = marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\n{KEYS}{}",
+            r#"
+mesh price(what: atomic<Instrument>) -> result<i64, error> => ok(0)
+impl fn price(what: atomic<Derivative>) -> result<i64, error> => ok(what.strike)
+impl fn price(what: atomic<Future>) -> result<i64, error> => ok(1)
+fn quoted(what: atomic<Instrument>) -> result<i64, error> => price(what)
+test asked {
+    assert eval quoted(what: [Share(id: "a")]) == [_, ok(0)]
+}
+"#
+        ),
+    )]);
+    let [table] = checked.program.dispatch_tables.as_slice() else {
+        panic!("{}", checked.report)
+    };
+    let mut chosen: Vec<_> = table
+        .choices
+        .iter()
+        .map(|(ty, target)| {
+            let (module, declaration) = target.declaration;
+            let hgl_analyser::Detail::Callable(signature) =
+                &checked.program.modules[module].details[declaration]
+            else {
+                unreachable!()
+            };
+            (ty.to_string(), signature.parameters[0].ty.to_string())
+        })
+        .collect();
+    chosen.sort();
+    let expected = [
+        ("Future", "atomic<Future>"),
+        ("Option", "atomic<Derivative>"),
+        ("Share", "atomic<Instrument>"),
+    ];
+    assert_eq!(
+        chosen,
+        expected.map(|(ty, taken)| (ty.to_string(), taken.to_string()))
+    );
+    assert_eq!(table.default.as_ref(), Some(&table.dispatch));
+}
+
+/// GEN-39d.2, GEN-39d.7, GEN-40: one report names each struct that is left,
+/// and a struct of one test is none of another's.
+#[test]
+fn a_struct_that_no_candidate_takes_is_missing() {
+    let checked = marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\n{KEYS}{}",
+            r#"
+mesh price(what: atomic<Instrument>) -> result<i64, error>
+impl fn price(what: atomic<Derivative>) -> result<i64, error> => ok(what.strike)
+impl fn price(what: atomic<Share>) -> result<i64, error> => ok(1)
+mesh uncalled(what: atomic<Instrument>) -> result<i64, error>
+fn quoted(what: atomic<Instrument>) -> result<i64, error> => price(what)
+test covered {
+    assert eval quoted(what: [Share(id: "a")]) == [_, ok(1)]
+}
+test one_more {
+    struct Bond : Instrument {}
+    struct Note : Instrument {}
+    assert eval quoted(what: [Share(id: "a")]) == [_, ok(1)] #! operator/impl.missing GEN-40
+}
+"#
+        ),
+    )]);
+    let report = &checked.findings[0];
+    assert_eq!(report.primary, "quoted");
+    for part in ["mesh `price`", "Bond", "Note"] {
+        assert!(report.message.contains(part), "{}", report.message);
+    }
+}
+
+/// GEN-39d.5, GEN-40, MESH-1.5: an ask counts where it stands in an
+/// implementation of a mesh that is called, and where a mesh is given as a
+/// function or taken by the `eval` itself.
+#[test]
+fn every_ask_that_is_reached_is_a_call() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+mesh absent(id: str) -> result<f64, error>
+mesh outer(id: str) -> result<f64, error>
+impl fn outer(id: str) -> result<f64, error> => absent(id)
+fn asked(id: str) -> result<f64, error> => outer(id)
+fn quotes(ids: list<str>) -> list<result<f64, error>> => map(absent, ids)
+test calls {
+    assert eval asked(id: ["a"]) == [_, ok(1.0)] #! operator/impl.missing GEN-40
+    assert eval quotes(ids: [["a"]]) == [_, [ok(1.0)]] #! operator/impl.missing GEN-40
+    assert eval absent(id: ["a"]) == [_, ok(1.0)] #! operator/impl.missing GEN-40
+}
+"#,
+    )]);
+    let mut names: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|f| f.primary.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["absent", "asked", "quotes"]);
+    for finding in &checked.findings {
+        assert!(
+            finding
+                .message
+                .contains("mesh `absent` has no implementation"),
+            "{}",
+            finding.message
+        );
+    }
+}
+
+/// GEN-40, GEN-39g.2: a call of a mesh ends the search for rounds, so a
+/// dispatch may be called again with its whole selector by way of a member.
+/// A round inside one member is still one.
+#[test]
+fn an_ask_ends_the_search_for_rounds() {
+    let checked = marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\n{KEYS}{}",
+            r#"
+dispatch label(what: atomic<Instrument>) -> result<i64, error> => price(what)
+mesh price(what: atomic<Instrument>) -> result<i64, error> => label(what)
+fn shown(what: atomic<Instrument>) -> result<i64, error> => label(what)
+dispatch again(what: atomic<Instrument>) -> i64 => again(what) #! operator/dispatch.recursive GEN-39g
+mesh around(what: atomic<Instrument>) -> result<i64, error> => ok(again(what))
+fn turned(what: atomic<Instrument>) -> result<i64, error> => around(what)
+test calls {
+    assert eval shown(what: [Share(id: "a")]) == [_, ok(1)]
+    assert eval turned(what: [Share(id: "a")]) == [_, ok(1)]
+}
+"#
+        ),
+    )]);
+    assert_eq!(checked.findings[0].primary, "again");
 }

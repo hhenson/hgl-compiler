@@ -12,7 +12,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Severity};
 use crate::body::Slot;
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
+use crate::program::{Declaration, OperatorRef, Program};
 use crate::types::{Argument, Detail, GenericKind, NamedKind, Scalar, Signature, Type};
 use crate::{codes, error};
 
@@ -50,22 +50,23 @@ pub(crate) fn check_candidate_contracts(
             {
                 continue;
             }
-            // GEN-40: a mesh candidate does not implement an operator contract.
-            if declared.kind == DeclarationKind::Mesh {
+            // GEN-39b, GEN-40: a dispatch and a mesh judge their candidates here.
+            // The path of a mesh is no option of a candidate (MESH-9).
+            let choice = dispatch::Choice::of(declared.kind);
+            let written = public.as_written();
+            let public = &*written;
+            if choice.is_some_and(|choice| !choice.is_formed(public)) {
                 continue;
             }
-            let dispatch = declared.kind == DeclarationKind::Dispatch;
-            let parents = if dispatch {
-                match dispatch::candidate(program, candidate, signature, public) {
-                    Ok(parents) => Some(parents),
-                    Err(problem) => {
-                        diagnostics
-                            .emit(problem.with_related(declared.at, "the dispatch declaration"));
-                        continue;
-                    }
+            let judged = choice.map_or(Ok(None), |choice| {
+                dispatch::candidate(choice, program, candidate, signature, public)
+            });
+            let parents = match judged {
+                Ok(parents) => parents,
+                Err(problem) => {
+                    diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
+                    continue;
                 }
-            } else {
-                None
             };
             if let Some(problem) = missing_modifier(public, signature) {
                 diagnostics.emit(problem);
@@ -94,11 +95,10 @@ pub(crate) fn check_candidate_contracts(
             let mut parameters = match parameter_types(public, signature, role, parents.as_ref()) {
                 Ok(parameters) => parameters,
                 Err(at) => {
-                    if dispatch {
-                        diagnostics.emit(dispatch::parameter_error(
-                            at,
-                            "inconsistent bindings for the dispatch parameters",
-                        ));
+                    if let Some(choice) = choice {
+                        diagnostics.emit(
+                            choice.parameter_error(at, "inconsistent bindings for the parameters"),
+                        );
                     }
                     continue;
                 }
@@ -124,8 +124,9 @@ pub(crate) fn check_candidate_contracts(
                 .zip(&parameters.arguments)
                 .map(|(parameter, argument)| (parameter.at, argument))
                 .collect();
-            if dispatch
+            if let Some(choice) = choice
                 && let Some(problem) = dispatch::bound_inputs(
+                    choice,
                     program,
                     (index, candidate, signature),
                     operator,
@@ -134,7 +135,7 @@ pub(crate) fn check_candidate_contracts(
                     &parameters,
                 )
             {
-                diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
+                diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
                 continue;
             }
             let expected = bind_result(public.result.as_ref(), &bindings).map(|result| {
@@ -149,6 +150,17 @@ pub(crate) fn check_candidate_contracts(
                     error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
                         .with_related(declared.at, "the operator's declaration"),
                 );
+            } else if let Some(choice) = choice
+                && let Some(problem) = dispatch::replaces_block(
+                    choice,
+                    program,
+                    (index, candidate, signature),
+                    operator,
+                    public,
+                    &parameters,
+                )
+            {
+                diagnostics.emit(problem.with_related(declared.at, "the mesh with its block"));
             }
             if violates_requirement(
                 program,

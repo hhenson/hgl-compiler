@@ -733,9 +733,19 @@ hgraph: planned
 
 ## GEN-40
 
-analyser: planned
+analyser: partial
 
-- Choice and coverage for a `mesh` by key (#3900). The `mesh.key_struct` warning also needs key parts (#3884).
+- A mesh's candidates are checked where they are declared, with the key in the selector's place. A key that is the `atomic` of an abstract struct is narrowed as a selector is. Any other key is taken as the mesh declares it, and beside a block a candidate that restricts no generic argument is `impl.default` at its name. No candidate declares `path` (MESH-9, tests in `meshes.rs`).
+- Each program has a table for each set of generic arguments that it asks with, the one that a `dispatch` has. By struct it holds a choice for each concrete descendant, and the block for a struct that the program does not know. For any other key it holds one implementation. `impl.missing` and `operator.ambiguous` name that set at the program's entry. An ask in an implementation counts as a call and ends the search for rounds (GEN-39d, GEN-39g, tests in `meshes.rs`).
+- Left: a key with parts and the `mesh.key_struct` warning (#3884).
+
+lowering: planned
+
+- Read the table for each instance (#3901).
+
+hgl-rust: planned
+
+- Fail the member with `impl.unmatched` for an unknown struct without a block, and bound the instances (#3905).
 
 ## GEN-41
 
@@ -748,4 +758,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. Lowering remains (#3846). Mesh candidates and diagnostics are tracked under GEN-40 (#3900).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering remains (#3846).

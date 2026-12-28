@@ -1,5 +1,6 @@
-//! GEN-39c/d: choose at the program boundary, after typing. Calls keep
-//! the public signature. The program carries the choices for later passes.
+//! GEN-39c/d, GEN-40: choose at the program boundary, after typing. Calls
+//! keep the public signature. The program carries the choices for later
+//! passes. A mesh's key takes the selector's place.
 
 mod rounds;
 
@@ -31,6 +32,19 @@ fn selector(signature: &Signature) -> Option<(usize, &Type)> {
         Type::Atomic(inner) => Some((slot, inner)),
         _ => None,
     }
+}
+
+/// The parameter whose struct chooses. A mesh has none where its key is not
+/// the `atomic` of an abstract struct: only its generic arguments choose
+/// then (GEN-40).
+fn chooser<'a>(
+    program: &Program,
+    kind: DeclarationKind,
+    public: &'a Signature,
+) -> Option<(usize, &'a Type)> {
+    selector(public).filter(|(_, root)| {
+        kind != DeclarationKind::Mesh || abstract_struct(program, root) == Some(true)
+    })
 }
 
 /// The applied parent determines inheritance order. Its written form
@@ -71,8 +85,11 @@ impl Match<'_> {
 
 struct Judged {
     table: DispatchTable,
-    missing: Vec<Type>,
-    ambiguous: Vec<Type>,
+    /// The structs that nothing takes. The list is empty where no type
+    /// chooses and the generic arguments alone have no implementation.
+    missing: Option<Vec<Type>>,
+    /// The same for what several candidates take equally.
+    ambiguous: Option<Vec<Type>>,
 }
 
 impl Judged {
@@ -83,21 +100,24 @@ impl Judged {
             &dispatch.generics,
             &dispatch.type_packs,
         );
+        let (module, index) = dispatch.declaration;
+        let kind = program.modules[module].declarations[index].kind;
+        let mesh = kind == DeclarationKind::Mesh;
         for (types, code, message, rule) in [
             (
                 &self.missing,
                 codes::IMPL_MISSING,
                 "has no implementation",
-                "GEN-39d",
+                if mesh { "GEN-40" } else { "GEN-39d" },
             ),
             (
                 &self.ambiguous,
                 codes::OPERATOR_AMBIGUOUS,
                 "has ambiguous implementations",
-                "GEN-39c",
+                if mesh { "GEN-40" } else { "GEN-39c" },
             ),
         ] {
-            if !types.is_empty() {
+            if let Some(types) = types {
                 let mut names = types.iter().map(ToString::to_string).collect::<Vec<_>>();
                 let mut seen = HashSet::new();
                 let duplicates = names
@@ -112,13 +132,11 @@ impl Judged {
                         *short = full;
                     }
                 }
-                diagnostics.emit(error(
-                    Category::Operator,
-                    code,
-                    at,
-                    format!("dispatch `{name}` {message} for {}", names.join(", ")),
-                    rule,
-                ));
+                let mut message = format!("{} `{name}` {message}", kind.describe());
+                if !names.is_empty() {
+                    message = format!("{message} for {}", names.join(", "));
+                }
+                diagnostics.emit(error(Category::Operator, code, at, message, rule));
             }
         }
     }
@@ -147,8 +165,14 @@ impl Cover<'_> {
         let (module, index) = dispatch.declaration;
         let owner = &program.modules[module];
         let declared = &owner.declarations[index];
-        let public = signature_of(program, dispatch.declaration)?;
-        let (slot, root) = selector(public)?;
+        let written = signature_of(program, dispatch.declaration)?.as_written();
+        let public = &*written;
+        let (slot, root) = match chooser(program, declared.kind, public) {
+            None if declared.kind == DeclarationKind::Mesh => {
+                return Some(self.judge_arguments(dispatch, public));
+            }
+            found => found?,
+        };
         let map = public
             .generics
             .iter()
@@ -221,7 +245,8 @@ impl Cover<'_> {
                     };
                     let implementation = ((candidate, sig), (declared, public));
                     let Some(target) = typer.with_requirement_root(declared.at, |typer| {
-                        dispatch_arguments(typer, implementation, id, &dispatch, slot, applied)
+                        let selector = Some((slot, applied));
+                        dispatch_arguments(typer, implementation, id, &dispatch, selector)
                     }) else {
                         continue;
                     };
@@ -261,9 +286,54 @@ impl Cover<'_> {
                 default,
                 rounds: Vec::new(),
             },
-            missing,
-            ambiguous,
+            missing: (!missing.is_empty()).then_some(missing),
+            ambiguous: (!ambiguous.is_empty()).then_some(ambiguous),
         })
+    }
+
+    /// GEN-40.1–3: the key's type chooses nothing, so one candidate at most
+    /// is for these generic arguments, and no candidate goes before another.
+    fn judge_arguments(&self, mesh: DispatchTarget, public: &Signature) -> Judged {
+        let program = self.program;
+        let id = mesh.declaration;
+        let owner = &program.modules[id.0];
+        let declared = &owner.declarations[id.1];
+        let readers = BareReaders::new(program, owner);
+        let mut silent = Diagnostics::new();
+        let mut typer = readers.reader(declared, &mut silent);
+        std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
+        let mut admitted = Vec::new();
+        for &(target, candidate) in &self.candidates {
+            if target != id {
+                continue;
+            }
+            let Some(signature) = signature_of(program, candidate) else {
+                continue;
+            };
+            let written = &program.modules[candidate.0].declarations[candidate.1];
+            let implementation = ((written, signature), (declared, public));
+            admitted.extend(typer.with_requirement_root(declared.at, |typer| {
+                dispatch_arguments(typer, implementation, candidate, &mesh, None)
+            }));
+        }
+        let ambiguous = admitted.len() > 1;
+        let block = owner.bodies[id.1].as_ref().map(|_| mesh.clone());
+        let default = if ambiguous {
+            None
+        } else {
+            admitted.pop().or(block)
+        };
+        Judged {
+            missing: (!ambiguous && default.is_none()).then(Vec::new),
+            ambiguous: ambiguous.then(Vec::new),
+            table: DispatchTable {
+                program: self.view,
+                dispatch: mesh,
+                choices: Vec::new(),
+                default,
+                rounds: Vec::new(),
+            },
+        }
     }
 }
 
@@ -292,8 +362,8 @@ impl Visits {
     }
 }
 
-/// A call of a dispatch and a visit to its own default body are distinct
-/// edges, even though they name the same declaration.
+/// A call of a dispatch or a mesh and a visit to its own default body are
+/// distinct edges, even though they name the same declaration.
 #[derive(Clone)]
 struct Call {
     instance: ForwardingInstance,
@@ -326,26 +396,28 @@ impl Call {
     fn read(program: &Program, expr: &Expr) -> Option<Self> {
         let instance = ForwardingInstance::resolved(program, expr)?;
         let id = instance.declaration;
-        let body = program.modules[id.0].declarations[id.1].kind != DeclarationKind::Dispatch;
+        let kind = program.modules[id.0].declarations[id.1].kind;
+        let body = !kind.chooses_per_program();
         let mut given = None;
-        if !body && let ExprKind::Call { arguments, .. } = &expr.kind {
-            let (slot, _) = selector(signature_of(program, id)?)?;
-            if let Some(arg) = arguments.iter().find(|a| a.parameter == Some(slot)) {
-                // GEN-39a.4: a constructor wired as an atomic connection
-                // keeps its concrete value type in the checked expression.
-                let ty = match &arg.value.ty {
-                    Type::Trace { cell, .. } => cell.as_ref(),
-                    ty => ty,
-                };
-                given = match ty {
-                    Type::Atomic(inner) => Some((**inner).clone()),
-                    Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    } => Some(ty.clone()),
-                    _ => None,
-                };
-            }
+        if !body
+            && let ExprKind::Call { arguments, .. } = &expr.kind
+            && let Some((slot, _)) = chooser(program, kind, signature_of(program, id)?)
+            && let Some(arg) = arguments.iter().find(|a| a.parameter == Some(slot))
+        {
+            // GEN-39a.4: a constructor wired as an atomic connection
+            // keeps its concrete value type in the checked expression.
+            let ty = match &arg.value.ty {
+                Type::Trace { cell, .. } => cell.as_ref(),
+                ty => ty,
+            };
+            given = match ty {
+                Type::Atomic(inner) => Some((**inner).clone()),
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                } => Some(ty.clone()),
+                _ => None,
+            };
         }
         Some(Self {
             instance,
@@ -369,20 +441,20 @@ impl Call {
                 && let Some(candidate) = signature_of(program, target.declaration)
             {
                 let slots = public.candidate_parameters(candidate).collect::<Vec<_>>();
+                // MESH-9: a mesh's unwritten path has no slot in a candidate.
                 let remap = |slot: &mut usize| {
-                    if let Some(Some(position)) = slots.get(*slot) {
-                        *slot = *position;
-                    }
+                    let position = slots.get(*slot).copied().flatten();
+                    *slot = position.unwrap_or(*slot);
+                    position.is_some()
                 };
-                for entry in &mut instance.pack_inputs {
-                    remap(&mut entry.parameter);
-                }
-                for (slot, _) in &mut instance.functions {
-                    remap(slot);
-                }
-                for input in &mut instance.constants.values {
-                    remap(&mut input.slot);
-                }
+                instance
+                    .pack_inputs
+                    .retain_mut(|entry| remap(&mut entry.parameter));
+                instance.functions.retain_mut(|(slot, _)| remap(slot));
+                instance
+                    .constants
+                    .values
+                    .retain_mut(|input| remap(&mut input.slot));
             }
             instance.declaration = target.declaration;
             instance.generics.clone_from(&target.generics);
@@ -445,8 +517,9 @@ impl<'a> Cover<'a> {
             );
             for (i, decl) in module.declarations.iter().enumerate() {
                 if let DeclarationKind::Implementation(Role::Temporal, Some(op)) = decl.kind
-                    && program.modules[op.module].declarations[op.declaration].kind
-                        == DeclarationKind::Dispatch
+                    && program.modules[op.module].declarations[op.declaration]
+                        .kind
+                        .chooses_per_program()
                     && TestCandidateScope::sees(program, scope, m, decl)
                 {
                     cover.candidates.push(((op.module, op.declaration), (m, i)));
@@ -789,8 +862,12 @@ impl<'a> Cover<'a> {
                 reached.insert(index);
                 graph.table(node, index);
             }
+            // GEN-40: an ask of a mesh ends the search for rounds. What its
+            // members call is still called by the program (GEN-39d.5).
+            let ask = !call.body
+                && self.program.modules[id.0].declarations[id.1].kind == DeclarationKind::Mesh;
             for child in &mut pending[start..] {
-                child.caller = Some(node);
+                child.caller = (!ask).then_some(node);
             }
         }
         graph.finish(self);
@@ -918,13 +995,13 @@ fn check_view(
     }
 }
 
-/// GEN-39c/d: check every program and return its choices for publication.
+/// GEN-39c/d, GEN-40: check every program and return its choices for publication.
 pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<DispatchTable> {
     if !program
         .modules
         .iter()
         .flat_map(|module| &module.declarations)
-        .any(|decl| decl.kind == DeclarationKind::Dispatch)
+        .any(|decl| decl.kind.chooses_per_program())
     {
         return Vec::new();
     }
