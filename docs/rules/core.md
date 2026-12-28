@@ -626,8 +626,9 @@ hgraph: partial
   recovery, including a key selected from another dictionary (TIME-10, #2170).
   A forwarding entry is watched by key through slot reuse and released on
   deselection (TIME-10, #3225).
-- Left: invalid index handling for growing lists and the remaining candidate
-  and projection cases.
+- A growing list read follows its index connection in the same way. An index
+  that is not valid or is outside the list selects no child (TIME-10, #2171).
+- Left: the remaining candidate and projection cases.
 
 hgl-rust: partial
 

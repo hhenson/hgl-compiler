@@ -229,8 +229,10 @@ hgraph: partial
 - A hook can read a guarded field or tuple position of a fixed-list child, and
   a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
-- Left: Reports a child of a growing list at a connection-valued index in a
-  graph and other unsupported endpoint operations and projection forms.
+- A growing list's child at a connection-valued index is the same selection. An
+  index that is not valid, or is outside the list, designates no child
+  (GEN-21, TIME-10, #2171). Tests: `demo.live_list_index`.
+- Left: Reports unsupported endpoint operations and projection forms.
 
 ## EXPR-8
 

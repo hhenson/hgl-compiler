@@ -1,0 +1,24 @@
+module demo.selected_map_lists
+
+# eval-run: compiler, 5 tests: the hgraph selection of a list that a keyed map's child returns #2163
+# EXPR-7, MAP-7, TIME-10: a keyed map's result is a dictionary of its
+# children's results, and the entry of a key is a connection of its list.
+
+fn price(x: i64) -> list<i64, 1> {
+    when { return delta<list<i64, 1>>(updated: [0: x]) }
+}
+fn first(row: list<i64, 1>) -> i64 {
+    when valid(row[0]) { return row[0] }
+}
+fn scalar(x: i64) -> i64 => x
+fn same(x: dict<i64, i64>) -> i64 => map(scalar, x)[1]
+fn direct(x: dict<i64, i64>) -> i64 => map(price, x)[1][0]
+fn by_node(x: dict<i64, i64>) -> i64 => first(map(price, x)[1])
+fn by_pos(x: list<i64>) -> i64 => map(price, x)[0][0]
+fn entry(x: dict<i64, i64>) -> list<i64, 1> => map(price, x)[1]
+
+test plain { assert eval same([[1: 10], [1: 20]]) == [10, 20] }
+test after_map { assert eval direct([[1: 10], [1: 20]]) == [10, 20] }
+test through_node { assert eval by_node([[1: 10], [1: 20]]) == [10, 20] }
+test positional { assert eval by_pos([[10], [20]]) == [10, 20] }
+test whole_entry { assert eval entry([[1: 10], [1: 20]]) == [[10], [20]] }
