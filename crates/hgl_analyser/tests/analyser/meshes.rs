@@ -282,6 +282,50 @@ impl fn level<const n: i64>(id: str) -> result<f64, error> requires n != n || n 
     )]);
 }
 
+/// GEN-40.3: a condition that lists every value of a `bool` or an enum, or
+/// all that the mesh itself admits, restricts nothing. One short of it does.
+#[test]
+fn a_candidate_that_lists_every_set_is_the_block() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+mesh live<const on: bool = true>(id: str) -> result<f64, error> => ok(0.0)
+impl fn live<const on: bool>(id: str) -> result<f64, error> requires on == true || on == false => ok(1.0) #! operator/impl.default GEN-40
+impl fn live<const on: bool>(id: str) -> result<f64, error> requires on in {true, false} => ok(1.0) #! operator/impl.default GEN-40
+impl fn live<const on: bool>(id: str) -> result<f64, error> requires on in {true} => ok(1.0)
+impl fn live<const on: bool>(id: str) -> result<f64, error> requires on == false => ok(1.0)
+mesh taken<const side: Side = .buy>(id: str) -> result<f64, error> => ok(0.0)
+impl fn taken<const side: Side>(id: str) -> result<f64, error> requires side in {.buy, .sell} => ok(1.0) #! operator/impl.default GEN-40
+impl fn taken<const side: Side>(id: str) -> result<f64, error> requires side == .sell => ok(1.0)
+mesh keyed<T>(k: T) -> result<T, error> requires T in {i64, str} => ok(k)
+impl fn keyed<U>(k: U) -> result<U, error> requires U == str || U == i64 => ok(k) #! operator/impl.default GEN-40
+impl fn keyed<U>(k: U) -> result<U, error> requires U == str || U == bool => ok(k)
+"#,
+    )]);
+}
+
+/// GEN-16b.1–3, GEN-40.3: a graph's requirement may have a temporal
+/// candidate, which that of a node may not. So the node is for fewer sets.
+#[test]
+fn a_requirement_repeated_in_a_node_restricts() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+operator tick<V>(value: V) -> V
+impl fn tick(value: i64) -> i64 {
+    when { return value }
+}
+impl const fn tick(value: str) -> str => value
+mesh passed<T>(k: T) -> result<T, error> requires tick(T) -> T => ok(tick(k))
+impl fn passed<U>(k: U) -> result<U, error> requires tick(U) -> U => ok(tick(k)) #! operator/impl.default GEN-40
+impl fn passed<U>(k: U) -> result<U, error> requires tick(U) -> U {
+    when { return ok(tick(k)) }
+}
+"#,
+    )]);
+}
+
 /// GEN-40, GEN-39b.5–7: the key as it is declared, no option of the
 /// candidate's own, `path` among them (MESH-9), and no value candidate.
 #[test]

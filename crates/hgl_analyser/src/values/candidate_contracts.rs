@@ -18,7 +18,7 @@ use crate::{codes, error};
 
 use super::forms::index_collection;
 use super::forms::is_row;
-use super::requirements::declared_requirement;
+use super::requirements::declared_condition;
 
 mod dispatch;
 mod ties;
@@ -130,18 +130,12 @@ pub(crate) fn check_candidate_contracts(
                     operator,
                     public,
                     &parameters,
+                    &constants,
                 )
             {
                 diagnostics.emit(problem.with_related(declared.at, "the mesh with its block"));
             }
-            if violates_requirement(
-                program,
-                operator,
-                public,
-                &parameters.arguments,
-                &bindings,
-                &constants,
-            ) {
+            if violates_requirement(program, operator, public, &parameters.arguments, &constants) {
                 diagnostics.emit(
                     error(
                         Category::Operator,
@@ -231,27 +225,50 @@ fn violates_requirement(
     operator: OperatorRef,
     public: &Signature,
     arguments: &[Argument],
-    bindings: &[(hgl_diagnostics::Location, &Argument)],
     constants: &Constants,
 ) -> bool {
+    let owner = (operator.module, operator.declaration);
+    let declared = &program.modules[owner.0].declarations[owner.1];
+    declared
+        .written_condition(program)
+        .is_some_and(|condition| {
+            in_scope(program, owner, public, arguments, constants, |scope| {
+                declared_condition(scope, owner, arguments, &condition)
+            }) == Some(false)
+        })
+}
+
+/// Read in the scope of the declaration `owner`, `arguments` given to its
+/// generic parameters.
+fn in_scope<T>(
+    program: &Program,
+    owner: (usize, usize),
+    signature: &Signature,
+    arguments: &[Argument],
+    constants: &Constants,
+    read: impl FnOnce(&Scope<'_>) -> T,
+) -> T {
+    let bindings: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
     let parameter = |at| {
-        let generic = public.generics.iter().find(|generic| generic.at == at)?;
+        let generic = signature.generics.iter().find(|generic| generic.at == at)?;
         match &generic.kind {
-            GenericKind::Value(ty) => Some(substitute_within(ty, bindings)),
+            GenericKind::Value(ty) => Some(substitute_within(ty, &bindings)),
             _ => None,
         }
     };
-    let scope = Scope {
+    read(&Scope {
         program,
-        file: program.modules[operator.module].declarations[operator.declaration]
-            .at
-            .file,
+        file: program.modules[owner.0].declarations[owner.1].at.file,
         parameter: &parameter,
-        arguments: bindings,
+        arguments: &bindings,
         type_packs: &[],
         constants,
-    };
-    declared_requirement(&scope, (operator.module, operator.declaration), arguments) == Some(false)
+    })
 }
 
 /// GEN-37, GEN-38: why no read selects a candidate of the core operator

@@ -48,8 +48,8 @@ pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
-pub(super) use options::requirement_inputs;
-use options::{asks_as_graph, check_options, options_of_operator};
+pub(super) use options::{asks_as_graph, requirement_inputs};
+use options::{check_options, options_of_operator};
 use pack_keys::StatedPack;
 pub(super) use solving::{
     strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
@@ -4197,11 +4197,22 @@ pub(super) fn declared_requirement(
     arguments: &[Argument],
 ) -> Option<bool> {
     let (_, condition) = required(scope.program, operator)?;
+    declared_condition(scope, operator, arguments, &condition)
+}
+
+/// [`declared_requirement`] of `condition` alone, a part of the `requires` of
+/// the declaration `owner`.
+pub(super) fn declared_condition(
+    scope: &Scope,
+    owner: (usize, usize),
+    arguments: &[Argument],
+    condition: &SourceUse,
+) -> Option<bool> {
     requires_holds(
         scope.program,
-        operator,
+        owner,
         arguments,
-        &condition,
+        condition,
         &Told {
             stated: &[],
             value_types: &[],

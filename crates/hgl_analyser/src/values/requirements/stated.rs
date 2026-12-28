@@ -9,7 +9,7 @@
 use super::options::written_options;
 use super::{
     Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
-    forwarded_parameter, guaranteed_member, identity, pack_view, required,
+    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
     strip_null_where_resolved,
 };
 use crate::body::Site;
@@ -19,7 +19,7 @@ use crate::constant::Scope;
 use crate::declared::MemberTypes;
 use crate::declared::{names_parameter, same_type, substitute_with_members, substitute_within};
 use crate::hir::{PackKey, TypePackArgument};
-use crate::program::{Binding, DeclarationKind, LocalKind, Program};
+use crate::program::{Binding, LocalKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
@@ -93,29 +93,17 @@ pub(in crate::values) fn matching_requirement(
     right: &SourceUse,
     term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
 ) -> bool {
-    let operator = |call: &SourceUse| match program.binding_of(call.owner, call.used)? {
-        Binding::Declarations {
-            module,
-            declarations,
-        } => declarations
-            .iter()
-            .map(|&at| (*module, at))
-            .find(|&(module, at)| {
-                program.modules[module].declarations[at].kind == DeclarationKind::Operator
-            }),
-        Binding::Local { .. } => None,
-    };
     let inputs = |call: &SourceUse| call.requirement_operands().collect::<Vec<_>>();
     let options = |call: &SourceUse| {
         let mut options = written_options(call);
         options.sort_by(|(a, _), (b, _)| a.text.cmp(&b.text));
         options
     };
-    let named = operator(left);
+    let named = named_operator(program, left);
     let (left_inputs, right_inputs) = (inputs(left), inputs(right));
     let (left_options, right_options) = (options(left), options(right));
     named.is_some()
-        && named == operator(right)
+        && named == named_operator(program, right)
         && left_inputs.len() == right_inputs.len()
         && left_inputs
             .iter()

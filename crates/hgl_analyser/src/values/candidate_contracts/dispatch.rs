@@ -2,20 +2,24 @@
 //! and to a mesh, whose key takes the selector's place. The surrounding GEN-6 pass
 //! checks the shared candidate contract before bodies are read.
 
+use super::in_scope;
 use crate::body::Slot;
 use crate::body::terms::{Literal, Operand, Predicate, Term};
-use crate::declared::{same_type, substitute_within};
+use crate::constant::{self, Constants};
+use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, ConstantValue, Detail, GenericKind, NamedKind, Parameter, Scalar, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
+    Scalar, Signature, Type,
 };
 use crate::values::candidates::ParameterTypes;
 use crate::values::dependent_packs::covers_widths;
-use crate::values::fit::{known_same, parents_above};
-use crate::values::inference::pack_bounds;
+use crate::values::fit::{known_same, parents_above, whole};
+use crate::values::inference::{pack_bounds, unsaid};
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::requirements::{
-    abstract_struct, conjoined_terms, matching_condition, matching_requirement,
+    abstract_struct, asks_as_graph, conjoined_terms, declared_condition, matching_condition,
+    matching_requirement,
 };
 use crate::values::unification::infer;
 use crate::values::written::same_operand;
@@ -384,8 +388,9 @@ pub(super) fn replaces_block(
     mesh: OperatorRef,
     public: &Signature,
     parameters: &ParameterTypes<'_>,
+    constants: &Constants,
 ) -> Option<Diagnostic> {
-    let (_, declared, signature) = candidate;
+    let (module, declared, signature) = candidate;
     let target = &program.modules[mesh.module].declarations[mesh.declaration];
     if !choice.mesh
         || choice.root(program, public).is_some()
@@ -467,11 +472,20 @@ pub(super) fn replaces_block(
     }
     // To state what the mesh itself requires restricts nothing either, nor
     // does a condition that no argument fails.
-    if added_conditions(program, candidate, mesh, public, &bindings, parameters)
-        .iter()
-        .any(|part| fixed_answer(program, signature, part) != Some(true))
-    {
-        return None;
+    let added = added_conditions(program, candidate, mesh, public, &bindings, parameters);
+    if !added.is_empty() {
+        let owner = (module, position(program, module, declared)?);
+        let trials = trials(program, (mesh, public), signature, &given, constants)?;
+        let held = trials.iter().all(|arguments| {
+            in_scope(program, owner, signature, arguments, constants, |scope| {
+                let told = |node: &SourceUse| declared_condition(scope, owner, arguments, node);
+                (added.iter())
+                    .all(|part| fixed_answer(program, signature, &told, part) == Some(true))
+            })
+        });
+        if !held {
+            return None;
+        }
     }
     Some(error(
         Category::Operator,
@@ -528,11 +542,186 @@ fn takes_whole(expected: &Type, own: &Type) -> bool {
     }
 }
 
-/// GEN-40.3: the answer of a condition that is one for all arguments, as
-/// that of `N == N` is. `None` where the arguments can decide it.
-fn fixed_answer(program: &Program, signature: &Signature, node: &SourceUse) -> Option<bool> {
+/// The position of `declared` among the declarations of its module.
+fn position(program: &Program, module: usize, declared: &Declaration) -> Option<usize> {
+    let mut own = program.modules[module].declarations.iter();
+    own.position(|other| std::ptr::eq(other, declared))
+}
+
+/// GEN-40.3: the candidate's generic arguments for each set that the mesh can
+/// be asked with, as far as those are finite: a `bool`, an enum, and what the
+/// mesh's `requires` lists. Any other argument is left open. `None` where
+/// there are too many to try, or none.
+fn trials(
+    program: &Program,
+    (mesh, public): (OperatorRef, &Signature),
+    signature: &Signature,
+    given: &[Option<Argument>],
+    constants: &Constants,
+) -> Option<Vec<Vec<Argument>>> {
+    let owner = (mesh.module, mesh.declaration);
+    let condition = program.modules[owner.0].declarations[owner.1].written_condition(program);
+    let open = |signature: &Signature| -> Vec<_> {
+        let unknown = |generic: &GenericParameter| match generic.kind {
+            GenericKind::Value(_) => Argument::Constant(unsaid()),
+            _ => Argument::Type(Type::Unknown),
+        };
+        signature.generics.iter().map(unknown).collect()
+    };
+    // The arguments of the mesh, and the candidate's that they are.
+    let mut sets = vec![(open(public), open(signature))];
+    for (slot, generic) in public.generics.iter().enumerate() {
+        let own = signature
+            .generics
+            .iter()
+            .position(|own| match &given[slot] {
+                Some(Argument::Type(Type::Parameter { at, .. })) => own.at == *at,
+                _ => {
+                    own.name == generic.name
+                        && matches!(own.kind, GenericKind::Value(_))
+                        && matches!(generic.kind, GenericKind::Value(_))
+                }
+            });
+        let listed = condition.as_ref().and_then(|condition| {
+            in_scope(program, owner, public, &sets[0].0, constants, |scope| {
+                listed(scope, generic, condition)
+            })
+        });
+        let choices = listed.or_else(|| match &generic.kind {
+            GenericKind::Value(ty) => every_value(program, ty),
+            _ => None,
+        });
+        let (Some(own), Some(choices)) = (own, choices) else {
+            continue;
+        };
+        if sets.len() * choices.len() > crate::INSTANCES {
+            return None;
+        }
+        sets = sets
+            .iter()
+            .flat_map(|(public, candidate)| {
+                choices.iter().map(move |choice| {
+                    let (mut public, mut candidate) = (public.clone(), candidate.clone());
+                    public[slot] = choice.clone();
+                    candidate[own] = choice.clone();
+                    (public, candidate)
+                })
+            })
+            .collect();
+    }
+    // A set that the mesh itself refuses is none that the candidate leaves.
+    if let Some(condition) = &condition {
+        sets.retain(|(arguments, _)| {
+            in_scope(program, owner, public, arguments, constants, |scope| {
+                declared_condition(scope, owner, arguments, condition)
+            }) != Some(false)
+        });
+    }
+    (!sets.is_empty()).then(|| sets.into_iter().map(|(_, own)| own).collect())
+}
+
+/// Each type or constant that `node`, a condition of the mesh, leaves for its
+/// parameter `generic`. `None` where it lists none.
+fn listed(
+    scope: &constant::Scope<'_>,
+    generic: &GenericParameter,
+    node: &SourceUse,
+) -> Option<Vec<Argument>> {
+    let program = scope.program;
     let node = node.condition_term();
-    let answer = |side: &SourceUse| fixed_answer(program, signature, side);
+    let side = |slot| listed(scope, generic, &node.operand(slot)?);
+    let named = |node: &SourceUse| {
+        let node = node.ungrouped();
+        matches!(program.binding_of(node.owner, node.used),
+            Some(Binding::Local { at, .. }) if *at == generic.at)
+    };
+    let choice = |node: &SourceUse| {
+        let node = node.ungrouped();
+        if let GenericKind::Value(ty) = &generic.kind {
+            let value = constant::read((node.owner, node.used), Some(ty), scope).ok()?;
+            // NUM-5: `0.0` in a set lists two constants.
+            let settled = matches!(
+                value,
+                ConstantValue::Int(_)
+                    | ConstantValue::Bool(_)
+                    | ConstantValue::Str(_)
+                    | ConstantValue::Member(_)
+            );
+            let text = node.text().to_string();
+            return settled.then_some(Argument::Constant(Constant { text, value }));
+        }
+        let ty = &program.written_of(node.owner, node.used)?.ty;
+        (whole(ty) && !names_parameter(ty)).then(|| Argument::Type(ty.clone()))
+    };
+    match node.predicate()? {
+        Predicate::And => side(Operand::Left).or_else(|| side(Operand::Right)),
+        Predicate::Or => Some([side(Operand::Left)?, side(Operand::Right)?].concat()),
+        Predicate::Equal => {
+            let (left, right) = node.predicate_pair()?;
+            let other = if named(&left) {
+                right
+            } else if named(&right) {
+                left
+            } else {
+                return None;
+            };
+            Some(vec![choice(&other)?])
+        }
+        Predicate::Membership => {
+            let (element, domain) = node.predicate_pair()?;
+            let domain = domain.ungrouped();
+            (named(&element) && domain.constraint_set())
+                .then(|| domain.parts().map(|part| choice(&part)).collect())?
+        }
+        _ => None,
+    }
+}
+
+/// Every value of a type that has few: a `bool`, an enum, and either with
+/// `null`.
+fn every_value(program: &Program, ty: &Type) -> Option<Vec<Argument>> {
+    let values = match ty {
+        Type::Scalar(Scalar::Bool) => vec![ConstantValue::Bool(false), ConstantValue::Bool(true)],
+        Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Enum,
+            ..
+        } => constant::enum_values(program, (*module, *declaration))?,
+        Type::Nullable(inner) => {
+            let mut values = every_value(program, inner)?;
+            values.push(Argument::Constant(Constant {
+                text: "null".to_string(),
+                value: ConstantValue::Null,
+            }));
+            return Some(values);
+        }
+        _ => return None,
+    };
+    let argument = |value: ConstantValue| {
+        Argument::Constant(Constant {
+            text: match &value {
+                ConstantValue::Bool(held) => held.to_string(),
+                ConstantValue::Member(member) => member.name.clone(),
+                _ => String::new(),
+            },
+            value,
+        })
+    };
+    Some(values.into_iter().map(argument).collect())
+}
+
+/// GEN-40.3: the answer of a condition that is one for all arguments, as
+/// that of `N == N` is, or that `told` has for those of one trial. `None`
+/// where the arguments that are left can decide it.
+fn fixed_answer(
+    program: &Program,
+    signature: &Signature,
+    told: &dyn Fn(&SourceUse) -> Option<bool>,
+    node: &SourceUse,
+) -> Option<bool> {
+    let node = node.condition_term();
+    let answer = |side: &SourceUse| fixed_answer(program, signature, told, side);
     let equal = |a: &SourceUse, b: &SourceUse| equals_itself(program, signature, a, b);
     match node.predicate() {
         Some(Predicate::Not) => answer(&node.operand(Operand::Sole)?).map(|held| !held),
@@ -544,21 +733,27 @@ fn fixed_answer(program: &Program, signature: &Signature, node: &SourceUse) -> O
             if [a, b].contains(&Some(settles)) || negates(&left, &right) || negates(&right, &left) {
                 return Some(settles);
             }
-            (a.is_some() && b.is_some()).then_some(!settles)
+            if a.is_some() && b.is_some() {
+                return Some(!settles);
+            }
+            told(&node)
         }
         Some(relation @ (Predicate::Equal | Predicate::NotEqual)) => {
             let (left, right) = node.predicate_pair()?;
-            equal(&left, &right).then_some(relation == Predicate::Equal)
+            if equal(&left, &right) {
+                return Some(relation == Predicate::Equal);
+            }
+            told(&node)
         }
         Some(Predicate::Membership) => {
             let (element, domain) = node.predicate_pair()?;
             let domain = domain.ungrouped();
             let listed = domain.constraint_set() && domain.parts().any(|one| equal(&element, &one));
-            listed.then_some(true)
+            if listed { Some(true) } else { told(&node) }
         }
         _ => match node.term() {
             Term::Atom(Literal::Bool(held)) => Some(*held),
-            _ => None,
+            _ => told(&node),
         },
     }
 }
@@ -662,6 +857,12 @@ fn added_conditions(
         (a.literal() && b.literal() || a.implied() && b.implied())
             && same_operand(a.view(), b.view())
     };
+    // GEN-16b: a graph asks temporal candidates too, and a node only value
+    // candidates. What the one is told says nothing of the other.
+    let one_phase = position(program, module, declared).is_some_and(|own| {
+        asks_as_graph(program, (module, own))
+            == asks_as_graph(program, (dispatch.module, dispatch.declaration))
+    });
     let corresponding = |a: &SourceUse, b: &SourceUse| {
         if a.predicate() != Some(Predicate::Call) {
             return same_term(a, b);
@@ -673,7 +874,7 @@ fn added_conditions(
             (Some((law, slot)), Some((other, position))) => {
                 law == other && slots[position] == Some(slot)
             }
-            (None, None) => matching_requirement(program, a, b, &same_term),
+            (None, None) => one_phase && matching_requirement(program, a, b, &same_term),
             _ => false,
         }
     };
