@@ -412,6 +412,20 @@ fn a_value_with_a_path_that_gives_none_is_null_there() {
 }",
         ),
         (
+            "conditions with statements",
+            "const fn f(first: bool, second: bool) -> tuple<i64?, i64> {
+    var seen = 0
+    let x: i64? = if ({
+        seen = seen * 10 + 1
+        first
+    }) { 10 } else if ({
+        seen = seen * 10 + 2
+        second
+    }) { 20 }
+    return (x, seen)
+}",
+        ),
+        (
             "a node",
             "fn f(tier: i64) -> bool {
     when {
@@ -422,8 +436,7 @@ fn a_value_with_a_path_that_gives_none_is_null_there() {
         ),
     ] {
         let source = format!("module m\n{function}\n");
-        let emitted = emit(&[("m.hgl", &source)]);
-        assert_eq!(emitted.reported, [""; 0], "{name}");
+        // `module` fails where anything is reported.
         let text = super::module(&source);
         assert!(text.contains("return ::std::nullopt;"), "{name}: {text}");
     }

@@ -234,13 +234,15 @@ test a_chain_with_no_else_in_a_function {
 }
 
 # EXPR-2: each condition is evaluated once, in order, and none after one holds.
-const fn noted(var seen: i64, digit: i64, holds: bool) -> bool {
-    seen = seen * 10 + digit
-    return holds
-}
 const fn conditions(first: bool, second: bool) -> tuple<i64?, i64> {
     var seen = 0
-    let x: i64? = if noted(seen, 1, first) { 10 } else if noted(seen, 2, second) { 20 }
+    let x: i64? = if ({
+        seen = seen * 10 + 1
+        first
+    }) { 10 } else if ({
+        seen = seen * 10 + 2
+        second
+    }) { 20 }
     return (x, seen)
 }
 

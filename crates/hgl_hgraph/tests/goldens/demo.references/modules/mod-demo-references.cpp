@@ -251,11 +251,11 @@ struct impl_
             }
             if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))
             {
-                ::hglrt::follow_designation(designated_01_, out_);
+                out_.set(::hglrt::designation(designated_01_));
             }
             if (designates_ == 1 && (::hglrt::ticked(designated_02_) || !designated_02_.valid()))
             {
-                ::hglrt::follow_designation(designated_02_, out_);
+                out_.set(::hglrt::designation(designated_02_));
             }
         });
         if (!(::hglrt::ticked(flag_hgl, input_loss_0_)))
@@ -271,13 +271,13 @@ struct impl_
             {
                 invalidated_.designate();
                 designates_ = 0;
-                ::hglrt::follow_designation(designated_01_, out_);
+                out_.set(::hglrt::designation(designated_01_));
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 2, 0.0, 0.0))
             {
                 invalidated_.designate();
                 designates_ = 1;
-                ::hglrt::follow_designation(designated_02_, out_);
+                out_.set(::hglrt::designation(designated_02_));
                 return;
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 0, 0.0, 0.0))
@@ -384,11 +384,11 @@ struct impl_
             }
             if (designates_ == 0 && (::hglrt::ticked(designated_01_0_) || !designated_01_0_.valid()))
             {
-                ::hglrt::follow_designation(designated_01_0_, out_);
+                out_.set(::hglrt::designation(designated_01_0_));
             }
             if (designates_ == 1 && (::hglrt::ticked(designated_01_1_) || !designated_01_1_.valid()))
             {
-                ::hglrt::follow_designation(designated_01_1_, out_);
+                out_.set(::hglrt::designation(designated_01_1_));
             }
         });
         if (!(::hglrt::ticked(idx_hgl, input_loss_0_)))

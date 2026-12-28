@@ -7,6 +7,11 @@ const fn maybe(big: bool) -> i64? => if big { 100 }
 const fn fee(tier: i64) -> i64? {
     if tier == 1 { 10 } else if tier == 2 { 20 }
 }
+# CTRL-10, EXPR-5: the outer float widens the nested integer literals.
+const fn branch_rate(a: bool, b: bool) -> f64 {
+    let rate = if a { 1.5 } else if b { 2 } else { 3 }
+    return rate
+}
 const fn doubled(size: i64) -> i64 {
     let kept = if size < 0 { return 0 } else { size }
     return kept * 2
@@ -29,6 +34,9 @@ test in_value_code {
     assert maybe(false) == null
     assert fee(2) == 20
     assert fee(3) == null
+    assert branch_rate(true, false) == 1.5
+    assert branch_rate(false, true) == 2.0
+    assert branch_rate(false, false) == 3.0
     assert doubled(-1) == 0
     assert doubled(2) == 4
     assert sign(.sell) == -1
