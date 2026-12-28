@@ -1654,6 +1654,8 @@ impl Emitter<'_> {
         (wired, form): (&str, Option<(&ResultForms, ResultForm)>),
         (watched, observed): (&[usize], &[usize]),
     ) -> Option<(String, String)> {
+        use super::graphs::{CALL_SITE, CALL_SITE_DEFAULT, CALL_SITE_PARAMETER};
+
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
         let mut given = vec![super::graphs::WIRING.to_string()];
@@ -1805,7 +1807,12 @@ impl Emitter<'_> {
         } else {
             ""
         };
-        let prototype = format!("{result} {}({})", placed.name, parameters.join(", "));
+        if !node {
+            parameters.push(CALL_SITE_PARAMETER.into());
+            given.push(CALL_SITE.into());
+        }
+        let prototype = format!("{result} {}({}", placed.name, parameters.join(", "));
+        let default = if node { "" } else { CALL_SITE_DEFAULT };
         // Keep each opaque configuration containing an `f64` distinct.
         let opaque_float = signature.parameters.iter().any(|parameter| {
             parameter.constant && opaque_float_configuration(program, &parameter.ty)
@@ -1835,10 +1842,10 @@ impl Emitter<'_> {
         let called = finish_call(&wired_arguments, &given);
         let split_called =
             (!split_params.is_empty()).then(|| finish_call(&split_wired_arguments, &split_given));
-        let mut declaration_text = format!("// {shown}\n{prototype};\n");
+        let mut declaration_text = format!("// {shown}\n{prototype}{default});\n");
         let mut definition_text = self.debug_stamp(
             placed.at,
-            format!("// {shown}\n{prototype}\n{{\n{INDENT}{gives}{called};\n}}\n"),
+            format!("// {shown}\n{prototype})\n{{\n{INDENT}{gives}{called};\n}}\n"),
         );
         if let Some(split_called) = split_called {
             let mut full_params = parameters;

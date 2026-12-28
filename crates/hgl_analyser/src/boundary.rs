@@ -86,6 +86,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/pack_lengths.rs",
     "values/selected_calls.rs",
     "values/candidates.rs",
+    "values/candidates/binding.rs",
     "values/candidates/success.rs",
     "values/candidates/trial_values.rs",
     "values/candidates/unselected.rs",
@@ -116,6 +117,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/law_calls.rs",
     "values/type_queries.rs",
     "values/instantiations.rs",
+    "values/dispatch.rs",
     "values/call_checks.rs",
     "values/operands.rs",
     // Slice 5 (#1441), C3: operators.
@@ -301,6 +303,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/pack_lengths.rs", 0),
     ("values/selected_calls.rs", 0),
     ("values/candidates.rs", 0),
+    ("values/candidates/binding.rs", 0),
     ("values/candidates/success.rs", 0),
     ("values/candidates/trial_values.rs", 0),
     ("values/candidates/unselected.rs", 0),
@@ -332,6 +335,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/type_queries.rs", 0),
     ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
+    ("values/dispatch.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 4),
     // Slice 5 (#1441), C3: operators.
