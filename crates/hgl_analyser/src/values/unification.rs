@@ -46,6 +46,9 @@ pub(super) fn infer_key_parts(
     fixed: &[Location],
     found: &mut [Option<Argument>],
 ) {
+    if !actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+        return;
+    }
     let mut keys = vec![None; generics.len()];
     collect_key_bindings(pattern, actual, generics, &mut keys, false);
     for (index, key) in keys.into_iter().enumerate() {
