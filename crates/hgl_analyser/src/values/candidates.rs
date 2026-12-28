@@ -42,7 +42,8 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    ParameterTypes, guarantees_success, parameter_types, payload_fits, result_in_candidate,
+    ParameterTypes, guarantees_success, homogeneous_candidate_pack, parameter_types, payload_fits,
+    result_in_candidate,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
@@ -5115,8 +5116,7 @@ fn candidate_bindings(
             let input = if given.by_place {
                 // EXPR-9, GEN-2: a candidate supplies the collection
                 // reading before its element parameters are known.
-                let collection =
-                    super::inference::collected(&parameter.ty, &given.value, actual.clone());
+                let collection = super::fit::collected(&parameter.ty, &given.value, actual.clone());
                 fixed = super::inference::counted(&parameter.ty, &given.value, collection);
                 &fixed
             } else if value_candidate
