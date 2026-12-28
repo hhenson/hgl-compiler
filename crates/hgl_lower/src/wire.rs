@@ -7,6 +7,7 @@ mod calls;
 mod capture;
 mod children;
 mod comprehension;
+mod dispatch;
 mod inputs;
 mod lifting;
 mod mapping;
@@ -16,6 +17,7 @@ mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
+pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub use lifting::{Admits, Lifted};
 pub(crate) use lifting::{binary_symbol, lifted};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
@@ -230,6 +232,9 @@ pub struct Call {
     /// FN-17: the graph of an anonymous function, which is this call's own.
     /// `None` for any other callee.
     pub graph: Option<Rc<Lowering>>,
+    /// GEN-39e: what the call chooses, where its callee is a dispatch. That
+    /// has no code of its own: a target runs one of the arms.
+    pub dispatch: Option<Box<Dispatched>>,
 }
 
 impl Call {

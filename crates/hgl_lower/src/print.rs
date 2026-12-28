@@ -65,8 +65,9 @@ use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, S
 use crate::services::BodyId;
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
-    self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
-    Operand, Parent, Parts, Position, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
+    self, Admits, Binding, Call, Capture, CaptureSource, Dispatched, Follow, Input, KeyedMap,
+    MapSource, Operand, Parent, Parts, Position, ProgramId, Read, Reduction, Run, Selector,
+    Unwritten, Wire, Wired,
 };
 
 mod nodes;
@@ -683,6 +684,62 @@ impl<'a> Printer<'a> {
         if let Some(path) = &call.path {
             let path = line.payload("path", &**path);
             let _ = write!(text, " path {path}");
+        }
+        if let Some(dispatched) = &call.dispatch {
+            text.push_str(&self.dispatched(line, dispatched));
+        }
+        text
+    }
+
+    /// What a call of a dispatch chooses, by program (GEN-39e). An arm is
+    /// written with its number.
+    fn dispatched(&self, line: &mut Line, dispatched: &Dispatched) -> String {
+        let mut text = format!(
+            " dispatch p{} of {}",
+            dispatched.selector,
+            self.ty(&dispatched.given)
+        );
+        let programs = |programs: &[ProgramId]| {
+            let programs: Vec<_> = programs
+                .iter()
+                .map(|(module, test)| {
+                    let path = self.program.modules.get(*module).map(|unit| &unit.path);
+                    let path = path.map_or("?", String::as_str);
+                    test.map_or_else(|| path.to_string(), |test| format!("{path} test {test}"))
+                })
+                .collect();
+            programs.join(", ")
+        };
+        for plan in &dispatched.plans {
+            let form = if plan.chooses { "switch" } else { "plain" };
+            let _ = write!(text, " {form} in [{}]", programs(&plan.programs));
+            if !plan.rounds.is_empty() {
+                let _ = write!(text, " round in [{}]", programs(&plan.rounds));
+            }
+            for (number, arm) in plan.arms.iter().enumerate() {
+                let _ = write!(text, " arm {number} {}", self.callee(line, &arm.callee));
+                if let Some(index) = arm.instance {
+                    let _ = write!(text, " instance {}", self.instance(index));
+                }
+                let inputs: Vec<_> = arm
+                    .inputs
+                    .iter()
+                    .map(|input| format!("p{}: {}", input.parameter, self.ty(&input.ty)))
+                    .collect();
+                let _ = write!(text, " ({})", inputs.join(", "));
+                if arm.built.on_activation() {
+                    text.push_str(" deferred");
+                }
+            }
+            let structs: Vec<_> = plan
+                .structs
+                .iter()
+                .map(|(ty, arm)| format!("{} {arm}", self.ty(ty)))
+                .collect();
+            let otherwise = plan
+                .otherwise
+                .map_or_else(|| "unmatched".to_string(), |arm| arm.to_string());
+            let _ = write!(text, " takes [{}] else {otherwise}", structs.join(", "));
         }
         text
     }

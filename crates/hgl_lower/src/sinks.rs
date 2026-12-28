@@ -114,6 +114,22 @@ struct Scan<'p, 'd> {
     found: &'p BTreeSet<BodyId>,
     wiring: bool,
     drops: Option<&'d mut HashMap<Location, bool>>,
+    /// Called with each call met ([`each_call`]).
+    visit: Option<&'d mut dyn FnMut(&mut Call)>,
+}
+
+/// Gives `visit` each call wired in `graph`, at any depth of its children and
+/// anonymous graphs. The flags it sets on them are [`compute`]'s to set again.
+pub(crate) fn each_call(
+    program: &Program,
+    instances: &Instances,
+    graph: &mut Graph,
+    visit: &mut dyn FnMut(&mut Call),
+) {
+    let found = BTreeSet::new();
+    let mut scan = Scan::new(program, instances, &found, false);
+    scan.visit = Some(visit);
+    scan.mark_graph(graph);
 }
 
 impl<'p, 'd> Scan<'p, 'd> {
@@ -129,6 +145,7 @@ impl<'p, 'd> Scan<'p, 'd> {
             found,
             wiring,
             drops: None,
+            visit: None,
         }
     }
 
@@ -378,6 +395,9 @@ impl<'p, 'd> Scan<'p, 'd> {
 
     /// FN-3, ERR-10: direct and transitive effects of a temporal call.
     fn mark_call(&mut self, call: &mut Call) -> bool {
+        if let Some(visit) = self.visit.as_deref_mut() {
+            visit(call);
+        }
         if let Callee::Anonymous(_) = &call.callee {
             // `Rc::make_mut` mutates in place here because each anonymous graph
             // hangs on its single call with refcount 1 during lowering.
@@ -388,7 +408,20 @@ impl<'p, 'd> Scan<'p, 'd> {
                 .map_or(self.wiring, |body| self.mark_graph(&mut body.graph));
             return found || self.wiring && call.callee.has_result(self.program) == Some(false);
         }
-        let Some((module, declaration)) = call.callee.declaration() else {
+        if let Some(dispatched) = &call.dispatch {
+            // GEN-39e, FN-3: as the branches of a `switch`. What a call that
+            // no program makes would do is not known.
+            return dispatched.plans.is_empty() && self.wiring
+                || dispatched
+                    .arms()
+                    .any(|arm| self.holds(&arm.callee, arm.instance));
+        }
+        self.holds(&call.callee, call.instance)
+    }
+
+    /// FN-3, ERR-10: the same of the declaration or instance that is called.
+    fn holds(&self, callee: &Callee, instance: Option<usize>) -> bool {
+        let Some((module, declaration)) = callee.declaration() else {
             return self.wiring;
         };
         let unit = &self.program.modules[module];
@@ -396,7 +429,7 @@ impl<'p, 'd> Scan<'p, 'd> {
             && crate::dropped_calls::call_is_effectful(
                 self.program,
                 self.instances,
-                call,
+                (callee, instance),
                 (module, declaration),
             )
         {
@@ -412,34 +445,28 @@ impl<'p, 'd> Scan<'p, 'd> {
                     | InterfaceKind::Publish
                     | InterfaceKind::Channel
             ),
-            DeclarationKind::Dispatch if self.wiring => {
-                let id = match call.instance {
-                    Some(position) => BodyId::Instance(position),
-                    None => BodyId::Declared((module, declaration)),
-                };
-                self.found.contains(&id)
-            }
-            DeclarationKind::Function(Role::Temporal)
+            // A dispatch stands here for its default block (GEN-39a.2).
+            DeclarationKind::Dispatch
+            | DeclarationKind::Function(Role::Temporal)
             | DeclarationKind::Implementation(Role::Temporal, _) => {
                 match unit.phases.get(declaration).copied().flatten() {
                     Some(Phase::Graph) => {
-                        let id = match call.instance {
+                        let id = match instance {
                             Some(position) => BodyId::Instance(position),
                             None => BodyId::Declared((module, declaration)),
                         };
                         self.found.contains(&id)
                     }
-                    Some(Phase::Node) => match call.instance.and_then(|pos| self.instances.at(pos))
-                    {
+                    Some(Phase::Node) => match instance.and_then(|pos| self.instances.at(pos)) {
                         Some(instance) => instance.signature.result.is_none(),
-                        None => call.callee.has_result(self.program) == Some(false),
+                        None => callee.has_result(self.program) == Some(false),
                     },
                     None => false,
                 }
             }
             DeclarationKind::NativeFunction(Role::Temporal)
             | DeclarationKind::NativeCandidate(Role::Temporal, _) => {
-                call.callee.has_result(self.program) == Some(false)
+                callee.has_result(self.program) == Some(false)
             }
             _ => false,
         }

@@ -706,13 +706,15 @@ analyser: partial
 - Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
 - Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
 
-lowering: planned
+lowering: partial
 
-- A direct call or a switch over the chosen implementation, with a bound on layouts (GEN-39e to GEN-39g, #3846).
+- A call of a dispatch holds a plan for each set of programs that choose alike: a plain call for a concrete struct, else a switch over the number of the implementation. The selector's connection keeps its type and has no view. Without a block an unknown struct has no number and the plan names `impl.unmatched` (GEN-39e, GEN-39f). Tests: `tests/dispatch.rs`.
+- A call on a round is a switch and refers to one layout for each implementation, instance and set of `const` values, up to `wire::LAYOUTS` (`graph.instance_limit`, GEN-39g, items 4 and 6).
+- See a service that only a candidate calls (SVC-11, #4005).
 
 hgraph: planned
 
-- Select by the concrete struct (GEN-39e, CTRL-2, #3848) and build a recursive call when chosen (GEN-39g, #3849).
+- Run the plan by the concrete struct and fail with `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, #3848). Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
 
 ## GEN-40
 
@@ -731,4 +733,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. Recursion checks (#3847) and lowering (#3846) remain. Mesh candidates and diagnostics are tracked under GEN-40 (#3900).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. Lowering's plans name the two execution codes. Recursion checks (#3847) and the failures in a run (#3848, #3849) remain. Mesh candidates and diagnostics are tracked under GEN-40 (#3900).

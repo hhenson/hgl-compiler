@@ -104,7 +104,33 @@ pub fn interface_signature(
     type_packs: &[TypePackArgument],
 ) -> Option<Signature> {
     kind_of(program, interface)?;
-    let mut signature = signature_of(program, interface)?.clone();
+    applied_signature(program, interface, generics, type_packs)
+}
+
+/// GEN-39a.3: the signature of `dispatch` with a call's generic arguments
+/// in place. A dispatch with no default block has no instance to give it.
+/// `None` where `dispatch` is no dispatch that was read.
+pub fn dispatch_signature(
+    program: &Program,
+    dispatch: Id,
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<Signature> {
+    let declared = &program.modules[dispatch.0].declarations[dispatch.1];
+    if declared.kind != DeclarationKind::Dispatch {
+        return None;
+    }
+    applied_signature(program, dispatch, generics, type_packs)
+}
+
+/// The signature of a declaration that no instance is made of.
+fn applied_signature(
+    program: &Program,
+    declaration: Id,
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<Signature> {
+    let mut signature = signature_of(program, declaration)?.clone();
     if signature.generics.is_empty() {
         return Some(signature);
     }

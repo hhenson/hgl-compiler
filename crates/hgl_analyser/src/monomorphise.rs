@@ -39,6 +39,9 @@
 //! leaves them out has an instance for each set of arguments in use,
 //! which lowering says as the search goes ([`monomorphise_with`]).
 //!
+//! A call of a dispatch asks for the default block and for each candidate
+//! that it can choose, in every program that calls it (GEN-39e).
+//!
 //! It ends: an instance is made once for its key; no more instances of
 //! one declaration are made from one call than [`crate::INSTANCES`]; and
 //! the target's limits ([`CallableLimits`]) bound the size, depth and
@@ -762,9 +765,11 @@ impl Monomorphised {
                 found.extend(self.asks_in_body(program, layouts, &function.body, expanding));
             } else {
                 found.extend(self.call_request(program, target, &[], callback.at));
+                found.extend(self.dispatch_requests(program, target, &[], callback.at));
             }
         }
         found.extend(self.call_request(program, callee, arguments, value.at));
+        found.extend(self.dispatch_requests(program, callee, arguments, value.at));
         // A taken default can introduce concrete calls and layouts that
         // do not exist in the declaration's open expression (UNIT-8, GEN-6g).
         if !generics.is_empty() || matches!(callee, Callee::Candidate { .. }) {
@@ -883,6 +888,26 @@ impl Monomorphised {
             materialized: false,
             at,
         })
+    }
+
+    /// GEN-39e.7: the instance of each candidate that a call of a dispatch
+    /// can choose. [`Monomorphised::call_request`] asks for the block's.
+    fn dispatch_requests(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+        at: Location,
+    ) -> Vec<Asked> {
+        let choices = crate::dispatch_choices(program, callee, arguments);
+        choices
+            .iter()
+            .flat_map(|choice| &choice.arms)
+            .filter(|arm| arm.callee.declaration() != callee.declaration())
+            .filter_map(|arm| {
+                self.call_request(program, &arm.callee, &arm.arguments(arguments), at)
+            })
+            .collect()
     }
 
     /// The instances the calls in `statements` ask for, in the order

@@ -221,6 +221,7 @@ impl Graphs {
             };
             graphs.bodies.insert(id, lowered);
         }
+        crate::rounds::mark(program, instances, &mut graphs.bodies);
         graphs.sinks = crate::sinks::compute(program, instances, &mut graphs.bodies);
         graphs
     }

@@ -178,7 +178,7 @@ mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;
-pub use services::{interface_signature, interface_value, response_reply};
+pub use services::{dispatch_signature, interface_signature, interface_value, response_reply};
 mod written;
 pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};

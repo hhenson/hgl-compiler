@@ -17,6 +17,7 @@ use super::{
 use crate::body::{GraphBody, Lowering};
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::Instance;
+use crate::packs::Slot;
 use crate::reasons;
 use crate::selection::bind_expression;
 use crate::services::ChannelInput;
@@ -39,6 +40,44 @@ impl Order {
         let changing = changes(value);
         self.changing |= changing;
         changing
+    }
+}
+
+/// Where a call's arguments stand among the parameters it is lowered with.
+#[derive(Clone, Copy)]
+pub(super) enum Placed<'a> {
+    /// At the parameters declared.
+    Declared,
+    /// At those of an instance (GEN-2, FN-8).
+    Instance(&'a Instance),
+    /// At those of a signature whose packs are expanded, of no instance.
+    Expanded(&'a [Slot]),
+}
+
+impl Placed<'_> {
+    /// The parameter that takes `argument`.
+    fn parameter(self, argument: &Argument) -> Option<usize> {
+        match self {
+            Self::Declared => argument.parameter.filter(|_| argument.pack.is_none()),
+            Self::Instance(instance) => instance.parameter(argument),
+            Self::Expanded(slots) => slots.iter().position(|slot| slot.takes(argument)),
+        }
+    }
+
+    /// The declared parameter that `index` is of, which owns its default.
+    fn original(self, index: usize) -> usize {
+        match self {
+            Self::Declared => index,
+            Self::Instance(instance) => instance.original_parameter(index),
+            Self::Expanded(slots) => slots[index].parameter,
+        }
+    }
+
+    fn instance(self) -> Option<usize> {
+        match self {
+            Self::Instance(instance) => Some(instance.position),
+            Self::Declared | Self::Expanded(_) => None,
+        }
     }
 }
 
@@ -98,8 +137,12 @@ impl Builder<'_, '_> {
                         callee,
                         &signature.parameters,
                         arguments,
-                        None,
+                        Placed::Declared,
                     );
+                }
+                // GEN-39e: a dispatch has no code of its own to call.
+                if *kind == DeclarationKind::Dispatch {
+                    return self.dispatch(expr, held, callee, arguments);
                 }
                 if matches!(kind, DeclarationKind::NativeFunction(_))
                     || matches!(kind, DeclarationKind::NativeCandidate(..))
@@ -128,7 +171,8 @@ impl Builder<'_, '_> {
                 (&signature.parameters, arguments, instance)
             }
         };
-        self.call_with(expr, held, callee, parameters, arguments, instance)
+        let placed = instance.map_or(Placed::Declared, Placed::Instance);
+        self.call_with(expr, held, callee, parameters, arguments, placed)
     }
 
     /// Lowers `call`, a channel call received in `form` (SVC-16), as the
@@ -153,16 +197,16 @@ impl Builder<'_, '_> {
     }
 
     /// Lowers the call `expr` of `callee`, whose signature has
-    /// `parameters`, given `arguments`: those of `instance` where it is a
-    /// generic declaration's.
-    fn call_with(
+    /// `parameters`, given `arguments`: those of an instance where it is a
+    /// generic declaration's (`placed`).
+    pub(super) fn call_with(
         &mut self,
         expr: &Expr,
         held: Held,
         callee: &Callee,
         parameters: &[Parameter],
         arguments: &[Argument],
-        instance: Option<&Instance>,
+        placed: Placed,
     ) -> Result<Operand, Unwritten> {
         let at = held.named.unwrap_or(expr.at);
         let site = self.site;
@@ -177,12 +221,7 @@ impl Builder<'_, '_> {
         let names_instance = |parameter: &Parameter| {
             service && parameter.configuration && parameter.name == INTERFACE_PATH
         };
-        let parameter_for = |arg: &Argument| {
-            instance.map_or_else(
-                || arg.parameter.filter(|_| arg.pack.is_none()),
-                |item| item.parameter(arg),
-            )
-        };
+        let parameter_for = |arg: &Argument| placed.parameter(arg);
         // ERR-12, ERR-15: a boundary that already read an input supplies
         // the ordinary variant of the consumer, without another read.
         let variant =
@@ -325,7 +364,7 @@ impl Builder<'_, '_> {
             {
                 continue;
             }
-            let declared = instance.map_or(index, |item| item.original_parameter(index));
+            let declared = placed.original(index);
             let from = if parameter.constant
                 && let Some(slot) = held.defaults.iter().position(|&p| p == declared)
             {
@@ -349,13 +388,14 @@ impl Builder<'_, '_> {
         let call = Call {
             callee: callee.clone(),
             site: expr.at,
-            instance: instance.map(|item| item.position),
+            instance: placed.instance(),
             inputs: inputs.into_iter().flatten().collect(),
             variant: variant.map(|(key, variant)| site.readers.register(key, variant)),
             publishes: Vec::new(),
             path,
             received: None,
             graph: self.anonymous(callee),
+            dispatch: None,
         };
         Ok(self.push(
             at,

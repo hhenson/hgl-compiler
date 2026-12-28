@@ -1,0 +1,344 @@
+//! GEN-39e to GEN-39g: a call of a dispatch as a switch over the number of
+//! the implementation, with what each program can choose there.
+
+use hgl_analyser::{DeclarationKind, Detail, Program};
+use hgl_diagnostics::Diagnostics;
+
+use super::{PASSES, declaration, program};
+use crate::Lowered;
+use crate::check::{self, Rule, Scope};
+use crate::instances::CallableLimits;
+use crate::selection::Graph;
+use crate::services::BodyId;
+use crate::sinks::each_call;
+use crate::wire::{Arm, Call, Dispatched, Operand, Plan};
+
+const LIMITS: CallableLimits = CallableLimits {
+    size: 128,
+    depth: 16,
+    growth: 16,
+};
+
+const TYPES: &str = r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+abstract struct Derivative : Instrument { strike: f64 }
+struct Option : Derivative {}
+struct Future : Derivative {}
+"#;
+
+fn with_lowered(rest: &str, then: impl FnOnce(&Lowered)) {
+    let source = format!("{TYPES}{rest}");
+    let program = program(&[("m.hgl", &source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    then(&lowered);
+}
+
+/// The position of module `m`.
+fn unit(program: &Program) -> usize {
+    program.module_index("m").expect("module m")
+}
+
+fn body<'a>(lowered: &'a Lowered, id: (usize, usize)) -> &'a Graph {
+    let lowering = lowered.graphs.body(BodyId::Declared(id)).expect("a graph");
+    &lowering.as_ref().expect("a lowered graph").graph
+}
+
+fn graph<'a>(lowered: &'a Lowered, name: &str) -> &'a Graph {
+    let module = unit(lowered.program);
+    let index = declaration(&lowered.program.modules[module], name);
+    body(lowered, (module, index))
+}
+
+/// The graph of the candidate whose first parameter is an `atomic` of `taken`.
+fn candidate<'a>(lowered: &'a Lowered, taken: &str) -> &'a Graph {
+    let module = unit(lowered.program);
+    let declared = &lowered.program.modules[module];
+    let taken = format!("atomic<{taken}>");
+    let index = (0..declared.declarations.len())
+        .find(|&index| {
+            matches!(
+                declared.declarations[index].kind,
+                DeclarationKind::Implementation(..)
+            ) && matches!(&declared.details[index], Detail::Callable(signature)
+                if signature.parameters[0].ty.to_string() == taken)
+        })
+        .expect("the candidate");
+    body(lowered, (module, index))
+}
+
+/// The calls of a dispatch wired in `graph`, in order.
+fn calls(lowered: &Lowered, graph: &Graph) -> Vec<Call> {
+    let mut found = Vec::new();
+    let mut graph = graph.clone();
+    each_call(lowered.program, &lowered.instances, &mut graph, &mut |call| {
+        if call.dispatch.is_some() {
+            found.push(call.clone());
+        }
+    });
+    found
+}
+
+fn dispatched(lowered: &Lowered, graph: &Graph) -> Dispatched {
+    let mut found = calls(lowered, graph);
+    assert_eq!(found.len(), 1);
+    *found.remove(0).dispatch.expect("a dispatch call")
+}
+
+/// The type that the arm which `name` takes writes for the selector.
+fn taken(dispatched: &Dispatched, plan: &Plan, name: &str) -> String {
+    let (_, number) = plan
+        .structs
+        .iter()
+        .find(|(ty, _)| ty.to_string() == name)
+        .expect("a struct of the program");
+    selector(dispatched, &plan.arms[*number])
+}
+
+fn selector(dispatched: &Dispatched, arm: &Arm) -> String {
+    arm.inputs[dispatched.selector].ty.to_string()
+}
+
+const RUNS: &str = r#"
+dispatch runs(what: atomic<Instrument>, spot: f64) -> i64 {
+    state count: i64 = 0
+    when valid(spot) {
+        count += 1
+        return count
+    }
+}
+impl fn runs(what: atomic<Derivative>, spot: f64) -> i64 {
+    state count: i64 = 10
+    when valid(spot) {
+        count += 1
+        return count
+    }
+}
+fn any_kind(what: atomic<Instrument>, spot: f64) -> i64 => runs(what, spot)
+fn a_share(what: atomic<Share>, spot: f64) -> i64 => runs(what, spot)
+test state_goes_on {
+    assert eval any_kind(what: [Share(id: "a")], spot: [1.0]) == [1]
+}
+test before_a_value {
+    assert eval a_share(what: [_, Share(id: "a")], spot: [1.0, 2.0]) == [1, 2]
+}
+"#;
+
+/// GEN-39e.1–4: an option and a future have one number, so the candidate goes
+/// on from one to the other. The connection is handed on as it is.
+#[test]
+fn an_abstract_selector_switches_by_number() {
+    with_lowered(RUNS, |lowered| {
+        let module = unit(lowered.program);
+        let [call] = calls(lowered, graph(lowered, "any_kind"))
+            .try_into()
+            .expect("one call");
+        let dispatched = call.dispatch.as_deref().expect("a dispatch call");
+        assert_eq!(dispatched.name, "runs");
+        assert_eq!(dispatched.given.to_string(), "Instrument");
+        assert!(matches!(
+            call.inputs[dispatched.selector].from,
+            Ok(Operand::Local { local: 0 })
+        ));
+        let plan = dispatched.plan((module, Some(0))).expect("a plan");
+        assert!(plan.plain((module, Some(0))).is_none());
+        assert_eq!(plan.arms.len(), 2);
+        assert_eq!(plan.structs.len(), 3);
+        for name in ["Option", "Future"] {
+            assert_eq!(taken(dispatched, plan, name), "atomic<Derivative>");
+        }
+        assert_eq!(taken(dispatched, plan, "Share"), "atomic<Instrument>");
+        // GEN-39f.1: the block takes a struct that the program does not know.
+        let block = &plan.arms[plan.otherwise.expect("the block")];
+        assert_eq!(selector(dispatched, block), "atomic<Instrument>");
+        assert_eq!(block.callee.declaration(), call.callee.declaration());
+        assert!(plan.rounds.is_empty());
+    });
+}
+
+/// GEN-39e.5: with a concrete struct nothing is left to choose, and its
+/// connection is not first taken as one of the declared parent.
+#[test]
+fn a_concrete_selector_is_a_plain_call() {
+    with_lowered(RUNS, |lowered| {
+        let program = (unit(lowered.program), Some(1));
+        let [call] = calls(lowered, graph(lowered, "a_share"))
+            .try_into()
+            .expect("one call");
+        let dispatched = call.dispatch.as_deref().expect("a dispatch call");
+        assert_eq!(dispatched.given.to_string(), "Share");
+        assert!(matches!(
+            call.inputs[dispatched.selector].from,
+            Ok(Operand::Local { local: 0 })
+        ));
+        let plan = dispatched.plan(program).expect("a plan");
+        let only = plan.plain(program).expect("a plain call");
+        assert_eq!(only.callee.declaration(), call.callee.declaration());
+        assert_eq!(plan.otherwise, None);
+    });
+}
+
+/// GEN-39f.2, GEN-39c.1: without a block nothing takes an unknown struct.
+/// GEN-39d.1, 7: each program has the structs of its own.
+#[test]
+fn each_program_chooses_among_its_structs() {
+    let source = r#"
+dispatch fee(what: atomic<Instrument>) -> i64
+impl fn fee(what: atomic<Share>) -> i64 => 1
+impl fn fee(what: atomic<Derivative>) -> i64 => 2
+fn charged(what: atomic<Instrument>) -> i64 => fee(what)
+test plain { assert eval charged(what: [Share(id: "a")]) == [1] }
+test one_more {
+    struct Swap : Derivative {}
+    assert eval charged(what: [Share(id: "a")]) == [1]
+}
+test uncalled { assert true }
+"#;
+    with_lowered(source, |lowered| {
+        let module = unit(lowered.program);
+        let dispatched = dispatched(lowered, graph(lowered, "charged"));
+        let first = dispatched.plan((module, Some(0))).expect("a plan");
+        let second = dispatched.plan((module, Some(1))).expect("a plan");
+        assert_eq!(first.otherwise, None);
+        assert_eq!((first.structs.len(), second.structs.len()), (3, 4));
+        assert_eq!(taken(&dispatched, second, "Swap"), "atomic<Derivative>");
+        assert!(dispatched.plan((module, Some(2))).is_none());
+    });
+}
+
+/// GEN-39g.2–4, 6: the calls on a part are on a round, one with a concrete
+/// struct too, and a `switch` each. The call that leads into the round is not
+/// on it, and neither is one with a struct that leads nowhere.
+#[test]
+fn a_call_on_a_part_is_on_a_round() {
+    let source = r#"
+struct Lent : Instrument { on: atomic<Instrument?> = null }
+struct Note : Instrument { inner: atomic<Note?> = null }
+struct Warrant : Instrument { on: atomic<Share> }
+dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 { return spot }
+fn share_worth(leg: atomic<Share>, spot: f64) -> f64 => worth(leg, spot)
+impl fn worth(what: atomic<Lent>, spot: f64) -> f64 => worth(not_null(what.on), spot) - 1.0
+impl fn worth(what: atomic<Note>, spot: f64) -> f64 => worth(not_null(what.inner), spot) - 1.0
+impl fn worth(what: atomic<Warrant>, spot: f64) -> f64 => share_worth(what.on, spot) / 10.0
+fn book(what: atomic<Instrument>, spot: f64) -> f64 => worth(what, spot)
+test parts {
+    assert eval book(what: [Lent(id: "b", on: Share(id: "a"))], spot: [5.0]) == [4.0]
+}
+"#;
+    with_lowered(source, |lowered| {
+        let program = (unit(lowered.program), Some(0));
+        let rounds = |graph: &Graph| {
+            let found = dispatched(lowered, graph);
+            let plan = found.plan(program).expect("a plan");
+            (
+                plan.chooses,
+                plan.rounds.contains(&program),
+                plan.plain(program).is_some(),
+            )
+        };
+        assert_eq!(rounds(candidate(lowered, "Lent")), (true, true, false));
+        assert_eq!(rounds(candidate(lowered, "Note")), (false, true, false));
+        assert_eq!(rounds(graph(lowered, "share_worth")), (false, false, true));
+        assert_eq!(rounds(graph(lowered, "book")), (true, false, false));
+    });
+}
+
+/// GEN-39e.6: two equal calls have a graph each, so they are two steps.
+/// GEN-2, GEN-39b.6, FN-18: an arm is the instance for the call's generic
+/// arguments, and takes the options by name in its own order.
+#[test]
+fn an_arm_is_an_instance_with_its_own_order() {
+    let source = r#"
+dispatch scaled<T>{rate: f64 = 1.0, lift: i64 = 0}(what: atomic<Instrument>, v: T) -> T => v
+impl fn scaled<T>{lift: i64, rate: f64}(what: atomic<Share>, v: T) -> T
+    requires add_(T, T) -> T => v + v
+fn whole(what: atomic<Instrument>, v: i64) -> i64 => scaled(what, v) + scaled(what, v)
+fn real(what: atomic<Instrument>, v: f64) -> f64 => scaled{rate: 2.0}(what, v)
+test both {
+    assert eval whole(what: [Share(id: "a")], v: [1]) == [4]
+    assert eval real(what: [Share(id: "a")], v: [1.0]) == [2.0]
+}
+"#;
+    with_lowered(source, |lowered| {
+        let program = (unit(lowered.program), Some(0));
+        let mut instances = Vec::new();
+        for (name, count) in [("whole", 2), ("real", 1)] {
+            let found = calls(lowered, graph(lowered, name));
+            assert_eq!(found.len(), count);
+            let dispatched = found[0].dispatch.as_deref().expect("a dispatch call");
+            let plan = dispatched.plan(program).expect("a plan");
+            let share = plan.structs.iter().find(|(ty, _)| ty.to_string() == "Share");
+            let arm = &plan.arms[share.expect("a share").1];
+            let instance = arm.instance.and_then(|index| lowered.instances.at(index));
+            let instance = instance.expect("the candidate's instance");
+            let public = &lowered.program.modules[program.0];
+            let Detail::Callable(public) = &public.details[declaration(public, "scaled")] else {
+                panic!("a dispatch has a signature");
+            };
+            for (input, declared) in arm.inputs.iter().zip(&public.parameters) {
+                let parameter = &instance.signature.parameters[input.parameter];
+                assert_eq!(parameter.name, declared.name);
+                assert_eq!(parameter.ty, input.ty);
+            }
+            assert_eq!(arm.result, instance.signature.result);
+            instances.push(instance.position());
+        }
+        assert_ne!(instances[0], instances[1]);
+    });
+}
+
+/// GEN-39e.7, FN-3, FN-9, ERR-5: each arm says what building it does, and a
+/// call holds a sink where one of its arms does.
+#[test]
+fn an_arm_is_built_as_a_case_is() {
+    let source = r#"
+fn note(what: atomic<Instrument>) { when { debug_print("{}", what.id) } }
+dispatch picked{choice: i64 = 1}(what: atomic<Instrument>) -> i64 => choice
+impl fn picked{choice: i64}(what: atomic<Share>) -> i64 {
+    switch choice { case 1: return 1 }
+    return 0
+}
+impl fn picked{choice: i64}(what: atomic<Derivative>) -> i64 {
+    note(what)
+    return 2
+}
+fn any_kind(what: atomic<Instrument>) -> i64 => picked(what)
+fn a_share(what: atomic<Share>) -> i64 => picked(what)
+test chosen {
+    assert eval any_kind(what: [Share(id: "a")]) == [1]
+    assert eval a_share(what: [Share(id: "a")]) == [1]
+}
+"#;
+    with_lowered(source, |lowered| {
+        let program = (unit(lowered.program), Some(0));
+        let found = dispatched(lowered, graph(lowered, "any_kind"));
+        let plan = found.plan(program).expect("a plan");
+        for arm in &plan.arms {
+            let deferred = selector(&found, arm) == "atomic<Share>";
+            assert_eq!(arm.built.on_activation(), deferred);
+        }
+        assert!(graph(lowered, "any_kind").holds_sink);
+        assert!(!graph(lowered, "a_share").holds_sink);
+    });
+}
+
+/// GEN-39e: the checker finds a struct whose number no arm has.
+#[test]
+fn a_number_without_an_arm_is_found() {
+    with_lowered(RUNS, |lowered| {
+        let mut broken = graph(lowered, "any_kind").clone();
+        let scope = Scope {
+            locals: 2,
+            inputs: 0,
+        };
+        assert!(check::graph(&broken, scope).is_ok());
+        each_call(lowered.program, &lowered.instances, &mut broken, &mut |call| {
+            let dispatched = call.dispatch.as_mut().expect("a dispatch call");
+            dispatched.plans[0].structs[0].1 = 2;
+        });
+        let found = check::graph(&broken, scope).expect_err("a broken plan");
+        assert!(found.iter().any(|broken| broken.rule == Rule::Dispatched));
+    });
+}

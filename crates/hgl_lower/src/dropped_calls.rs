@@ -11,7 +11,6 @@ use hgl_analyser::{Phase, Program, Role, codes};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use crate::instances::Instances;
-use crate::wire::Call;
 
 /// The dropped result must belong to the whole statement. An assignment or
 /// return in its arguments belongs to the caller, even inside a block.
@@ -215,14 +214,14 @@ fn anonymous_graph_depends_on_argument(program: &Program, call: &Expr) -> bool {
 pub(crate) fn call_is_effectful(
     program: &Program,
     instances: &Instances,
-    call: &Call,
+    (callee, instance): (&Callee, Option<usize>),
     (module, declaration): (usize, usize),
 ) -> bool {
     let unit = &program.modules[module];
-    let instance = call.instance.and_then(|position| instances.at(position));
+    let instance = instance.and_then(|position| instances.at(position));
     let has_result = instance
         .map(|instance| instance.signature.result.is_some())
-        .or_else(|| call.callee.has_result(program));
+        .or_else(|| callee.has_result(program));
     if has_result != Some(true) {
         return true;
     }

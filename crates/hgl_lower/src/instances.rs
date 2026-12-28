@@ -97,6 +97,14 @@ impl Instance {
         }
     }
 
+    /// The concrete parameter that `slot` of the declaration became.
+    pub(crate) fn slot(&self, slot: &Slot) -> Option<usize> {
+        match &self.slots {
+            Some(slots) => slots.iter().position(|own| own == slot),
+            None => slot.is_fixed().then_some(slot.parameter),
+        }
+    }
+
     /// Maps a runtime parameter index back to the declaration's
     /// parameter, which owns its default (UNIT-8).
     pub fn original_parameter(&self, index: usize) -> usize {

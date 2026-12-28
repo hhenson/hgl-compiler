@@ -254,6 +254,9 @@ pub struct DispatchTarget {
     pub generics: Vec<Argument>,
     /// GEN-10: each pack's actual entries, keyed by generic slot.
     pub type_packs: Vec<crate::hir::TypePackArgument>,
+    /// GEN-16: what answers each requirement that a candidate states. Empty
+    /// for the dispatch itself: its call has the answers of the block.
+    pub requirements: Vec<crate::hir::Answer>,
 }
 
 /// GEN-39c/d: one choice table per program and dispatch application.

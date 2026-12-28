@@ -942,7 +942,9 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         || callee.declaration().is_some_and(|(module, declaration)| {
             matches!(
                 program.modules[module].declarations[declaration].kind,
-                DeclarationKind::Function(Role::Temporal) | DeclarationKind::Interface(_)
+                DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
+                    | DeclarationKind::Interface(_)
             )
         });
     // The defaults of the `const` parameters the call leaves out, which

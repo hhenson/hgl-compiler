@@ -11,7 +11,7 @@ use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
 use hgl_analyser::hir::{Callee, Expr, ExprKind};
-use hgl_analyser::{DeclarationKind, Detail, Role, Type};
+use hgl_analyser::{DeclarationKind, Detail, Role, Type, dispatch_selector};
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
@@ -98,6 +98,7 @@ impl Builder<'_, '_> {
             let temporal = matches!(
                 unit.declarations[declaration].kind,
                 DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::NativeCandidate(Role::Temporal, _)
             );
@@ -129,6 +130,10 @@ impl Builder<'_, '_> {
             None
         };
         let signature = concrete.map_or(declared, |item| &item.signature);
+        // GEN-39e.4: the selector of a dispatch crosses as the struct that it
+        // is known to be, by which the call inside chooses.
+        let selector = dispatch_selector(site.program, callee, arguments)
+            .and_then(|(slot, known)| Some((slot, Type::Atomic(Box::new(known?)))));
         let lifted = call.is_lifted();
         if !lifted && !temporal {
             return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
@@ -185,7 +190,10 @@ impl Builder<'_, '_> {
                         raw.push(position);
                         &source.ty
                     } else if !lifted && !arg.is_connection() {
-                        &parameter.ty
+                        match &selector {
+                            Some((slot, ty)) if argument.parameter == Some(*slot) => ty,
+                            _ => &parameter.ty,
+                        }
                     } else if !lifted && arg.widened {
                         // The signature's type may still hold a generic `T?`;
                         // the analyser's mark says the argument's own `T` is

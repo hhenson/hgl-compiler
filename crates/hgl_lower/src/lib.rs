@@ -32,7 +32,8 @@
 //! * [`each`]: passes of composition loops in the enclosing graph (CTRL-7, CTRL-15);
 //! * [`statement`]: what each statement of a graph's body is (FN-3, CTRL-1);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
-//! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
+//! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2),
+//!   with what a call of a dispatch chooses in each program (GEN-39e);
 //! * [`code`]: value bindings, branches and exits of hooks and of value
 //!   functions, with a function's `expect` lines (EXPR-3, CTRL-10, FN-7, FN-20);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
@@ -86,6 +87,7 @@ pub mod pieces;
 pub mod print;
 pub mod reasons;
 pub mod references;
+mod rounds;
 pub mod runs;
 pub mod selection;
 pub mod services;

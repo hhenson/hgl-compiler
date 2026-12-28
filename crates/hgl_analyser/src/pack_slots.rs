@@ -21,6 +21,28 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// The one slot of a parameter that is no pack.
+    pub fn fixed(parameter: usize) -> Self {
+        Self {
+            parameter,
+            pack: None,
+        }
+    }
+
+    /// Whether this is the slot of a parameter that is no pack.
+    pub fn is_fixed(&self) -> bool {
+        self.pack.is_none()
+    }
+
+    /// GEN-39b.6: the same input, at the parameter that takes it in another
+    /// signature.
+    pub fn moved(&self, parameter: usize) -> Self {
+        Self {
+            parameter,
+            pack: self.pack.clone(),
+        }
+    }
+
     /// Whether this parameter takes the analysed argument.
     pub fn takes(&self, argument: &Argument) -> bool {
         Some(self.parameter) == argument.parameter && self.pack == argument.pack

@@ -9,12 +9,15 @@ use crate::calls::{
     LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
 };
 use crate::instances::Instances;
+use crate::selection::Built;
 use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{
-    Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
+    Argument, Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
     ValueCategory, walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Scalar, Type};
+use hgl_analyser::{
+    Detail, Injectable, LocalKind, Phase, Program, Scalar, Type, dispatch_choices,
+};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -712,22 +715,49 @@ type GraphIdentity = (usize, usize, Option<String>);
 /// A graph body together with its optional named specialization.
 type ComposedGraph<'a> = (Option<GraphIdentity>, &'a Body);
 
-/// A lowered graph body and its specialization identity, if it is named.
+/// The lowered graph bodies that a call composes, each with its
+/// specialization identity, if it is named: one, or for a call of a dispatch
+/// each that a program can choose there (GEN-39e.7).
 /// Anonymous graph bodies have no identity and cannot recursively name themselves.
-fn composed_graph<'a>(
+fn composed_graphs<'a>(
     program: &'a Program,
     instances: &'a Instances,
     value: &'a Expr,
-) -> Option<ComposedGraph<'a>> {
+) -> Vec<ComposedGraph<'a>> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &value.kind
     else {
-        return None;
+        return Vec::new();
     };
     if let Callee::Anonymous(function) = callee {
-        return (!function.template.value).then_some((None, &function.body));
+        return if function.template.value {
+            Vec::new()
+        } else {
+            vec![(None, &function.body)]
+        };
     }
+    let choices = dispatch_choices(program, callee, arguments);
+    if choices.is_empty() {
+        let named = named_graph(program, instances, callee, arguments);
+        return named.into_iter().collect();
+    }
+    let mut found = Vec::new();
+    for arm in choices.iter().flat_map(|choice| &choice.arms) {
+        let arguments = arm.arguments(arguments);
+        found.extend(named_graph(program, instances, &arm.callee, &arguments));
+    }
+    found
+}
+
+/// [`composed_graphs`] of a declaration that is called itself. `None` where
+/// it is no graph.
+fn named_graph<'a>(
+    program: &'a Program,
+    instances: &'a Instances,
+    callee: &Callee,
+    arguments: &[Argument],
+) -> Option<ComposedGraph<'a>> {
     let (module, declaration) = callee.declaration()?;
     let unit = &program.modules[module];
     if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
@@ -781,10 +811,10 @@ fn composes_store_in(
     if found {
         return true;
     }
-    for call in &calls {
-        let Some((identity, body)) = composed_graph(program, instances, call) else {
-            continue;
-        };
+    for (identity, body) in calls
+        .iter()
+        .flat_map(|call| composed_graphs(program, instances, call))
+    {
         if let Some(identity) = identity {
             if visited.contains(&identity) {
                 continue;
@@ -877,7 +907,7 @@ fn computed_in(
             found = Some(value.at);
             return false;
         }
-        if composed_graph(program, instances, value).is_some() {
+        if !composed_graphs(program, instances, value).is_empty() {
             graphs.push(value.clone());
             return true;
         }
@@ -924,28 +954,59 @@ fn computed_in(
         return found;
     }
     for call in &graphs {
-        let Some((identity, body)) = composed_graph(program, instances, call) else {
-            continue;
-        };
-        if let Some(identity) = identity {
-            if composed.contains(&identity) {
-                continue;
-            }
-            let (module, declaration, _) = identity;
-            if program.modules[module]
-                .expectations
-                .get(declaration)
-                .is_some_and(|expectations| !expectations.lines.is_empty())
-            {
+        for graph in composed_graphs(program, instances, call) {
+            if graph_may_fail(program, instances, graph, composed) {
                 return Some(call.at);
             }
-            composed.push(identity);
-        }
-        if computed_in(program, instances, &body.statements, &[], composed).is_some() {
-            return Some(call.at);
         }
     }
     None
+}
+
+/// [`computed_in`] of a called graph. False for one in `composed`.
+fn graph_may_fail(
+    program: &Program,
+    instances: &Instances,
+    (identity, body): ComposedGraph,
+    composed: &mut Vec<GraphIdentity>,
+) -> bool {
+    if let Some(identity) = identity {
+        if composed.contains(&identity) {
+            return false;
+        }
+        let (module, declaration, _) = identity;
+        if program.modules[module]
+            .expectations
+            .get(declaration)
+            .is_some_and(|expectations| !expectations.lines.is_empty())
+        {
+            return true;
+        }
+        composed.push(identity);
+    }
+    computed_in(program, instances, &body.statements, &[], composed).is_some()
+}
+
+/// GEN-39e.7, FN-9, ERR-5: what happens when the graph of `callee`, an
+/// implementation that the dispatch call at `at` can choose, is built. A
+/// node does its work when it runs.
+pub(crate) fn implementation_built(
+    program: &Program,
+    instances: &Instances,
+    callee: &Callee,
+    arguments: &[Argument],
+    at: Location,
+) -> Built {
+    let graph = named_graph(program, instances, callee, arguments);
+    let live_store = graph.as_ref().is_some_and(|(_, body)| {
+        composes_store(program, instances, &body.locals, &body.statements, &[])
+    });
+    let fails =
+        graph.is_some_and(|graph| graph_may_fail(program, instances, graph, &mut Vec::new()));
+    Built {
+        live_store,
+        fallible: fails.then_some(at),
+    }
 }
 
 /// True where `value` is a call that leaves out a parameter, or a struct

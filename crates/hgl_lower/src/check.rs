@@ -33,6 +33,8 @@
 //! * **A called child is its call**: the graph of a map, a reduction or a
 //!   capture is one statement, whose last step is the call (MAP-1, RED-5,
 //!   ERR-7).
+//! * **A dispatch call chooses** from the arms it has, each of which takes
+//!   every input of the call (GEN-39e).
 //! * **A run's plan** ([`RunPlan`], #1950): its call takes each
 //!   input the plan gives exactly once, and no two plans of a test
 //!   stand at one place.
@@ -54,7 +56,7 @@ use crate::runs::RunPlan;
 use crate::selection::{Form, Graph, Key, Output, Selection, Site, Step};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
-    Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Position, Reduction, Run,
+    Binding, Call, Dispatched, Input, KeyedMap, MapSource, Operand, Parent, Parts, Position, Reduction, Run,
     Selector, Unwritten, Wire, Wired,
 };
 
@@ -118,6 +120,9 @@ pub enum Rule {
     Taken(usize),
     /// Two plans of one test stand at the same place (#1950).
     SharedRun,
+    /// A dispatch call names an arm that it has not, or an arm does not take
+    /// each of its inputs (GEN-39e).
+    Dispatched,
 }
 
 impl fmt::Display for Violation {
@@ -142,6 +147,7 @@ impl fmt::Display for Violation {
             Rule::SharedInside => "has two places that wire at one location".to_string(),
             Rule::Taken(index) => format!("takes in#{index} other than once"),
             Rule::SharedRun => "is a run at the place of another".to_string(),
+            Rule::Dispatched => "chooses other than from its arms".to_string(),
         };
         write!(f, "{} step {}: {what}", self.path, self.step)
     }
@@ -629,6 +635,11 @@ impl Checker {
         for Input { from, .. } in &call.inputs {
             self.result(space, from);
         }
+        if let Some(dispatched) = &call.dispatch
+            && !chooses(dispatched, call.inputs.len())
+        {
+            self.report(space.step, Rule::Dispatched);
+        }
     }
 
     fn keyed_map(&mut self, space: &mut Space, map: &KeyedMap) {
@@ -763,6 +774,19 @@ impl Checker {
             _ => {}
         }
     }
+}
+
+/// GEN-39e: whether a dispatch call with `inputs` inputs names arms it has,
+/// and each arm takes every input.
+fn chooses(dispatched: &Dispatched, inputs: usize) -> bool {
+    dispatched.selector < inputs
+        && dispatched.plans.iter().all(|plan| {
+            let mut numbers = plan.structs.iter().map(|(_, arm)| *arm);
+            numbers.all(|arm| arm < plan.arms.len())
+                && plan.otherwise.is_none_or(|arm| arm < plan.arms.len())
+                && (plan.chooses || plan.arms.len() == 1)
+                && plan.arms.iter().all(|arm| arm.inputs.len() == inputs)
+        })
 }
 
 /// What a step gives in its space and its parent's.

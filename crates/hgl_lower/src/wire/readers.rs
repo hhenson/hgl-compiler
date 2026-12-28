@@ -6,7 +6,7 @@ use super::{Reading, reader_inner, reader_operand};
 use crate::calls::runtime_arguments;
 use crate::instances::Instances;
 use hgl_analyser::hir::{Callee, Expr, ExprKind, NodeMut, Stmt, Value, walk_statement_nodes_mut};
-use hgl_analyser::{Constant, ConstantValue, Detail, Phase, Program, Type};
+use hgl_analyser::{Constant, ConstantValue, DeclarationKind, Detail, Phase, Program, Type};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -145,8 +145,11 @@ pub(super) fn node_reads(
     };
     let (module, declaration) = callee.declaration()?;
     let unit = &program.modules[module];
+    // GEN-39e: the implementations of a dispatch share one input, so it is
+    // read before the call and not in the node that a value chooses.
     if unit.phases.get(declaration).copied().flatten() != Some(Phase::Node)
         || unit.is_source(declaration)
+        || unit.declarations[declaration].kind == DeclarationKind::Dispatch
     {
         return None;
     }
