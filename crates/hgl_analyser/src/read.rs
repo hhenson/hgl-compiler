@@ -386,9 +386,10 @@ impl Position {
         bare: true,
     };
 
-    /// One type of a constraint: open but for a type pack, which is a
-    /// sequence of types and no type (GEN-10d).
+    /// One type of a constraint: a single type with all required
+    /// arguments supplied (GEN-2a, GEN-10d).
     const OPERAND: Position = Position {
+        bare: false,
         pack: false,
         ..Position::OPEN
     };

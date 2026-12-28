@@ -147,7 +147,7 @@ analyser: partial
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
 - In a handler with manual validity, a leading `valid(input)` guards a read of
   that input on the right of `&&`. The reversed order reports `payload.unguarded`.
-- Configured `&&` and `||` still let the left operand guard the right in value code. Eager evaluation without that guard remains pending (#3886).
+- A configured `&&` or `||` is the call of its candidate in value code and a graph. Its left operand guards nothing in its right one, and what either tests is not proved after it (EXPR-20, ERR-12). Tests: `is_tests`, `selections`.
 
 lowering: partial
 
@@ -229,8 +229,10 @@ hgraph: partial
 - A hook can read a guarded field or tuple position of a fixed-list child, and
   a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
-- Left: Reports a child of a growing list at a connection-valued index in a
-  graph and other unsupported endpoint operations and projection forms.
+- A growing list's child at a connection-valued index is the same selection. An
+  index that is not valid, or is outside the list, designates no child
+  (GEN-21, TIME-10, #2171). Tests: `demo.live_list_index`.
+- Left: Reports unsupported endpoint operations and projection forms.
 
 ## EXPR-8
 
@@ -258,6 +260,7 @@ parser: done
 analyser: partial
 
 - An inferred struct keeps nested empty brackets until a sibling supplies the field type. A complete tuple key is checked at the literal even when a sibling waits for the graph instance. The instance checks newly inferred set and struct keys. A complete dictionary entry before or after a sibling can type a null inside that sibling’s nested tuples and collections. Without a place or such a sibling, the null needs a type (GEN-7, TYPE-1, TYPE-14, #3115).
+- Brackets are always a list, and a set or a dictionary stands in braces. Left: the entries below that read brackets as a set or a dictionary are the earlier rule, which the compiler follows until #4062 and #4064 (hgl_spec#699).
 - A sequence of values is a list or a set by the type expected, and with none a list of its values' one type, nullable when a `null` is among them; entries of two types, and entries that give no type, rejected
 - An inferred list with unfinished entries keeps its element type open until graph specialization can join them and widen eligible literals (EXPR-5, GEN-7).
 - Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets leave nested collection types to nonempty entries or branches beside them, in either order (#3080). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
@@ -296,7 +299,7 @@ parser: done
 analyser: partial
 
 - A brace entry names a configuration parameter first, then a generic value parameter, then an ordinary parameter. Functions, named operators and symbol operators use this order. Rejects repeated and unknown entries and entries no candidate for the operands declares.
-- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The target declines a declared option of one in value code, and of a graph's link of two values. The left operand of a graph's link narrows the right one only where both stay values (EXPR-6, ERR-12, #2669). Tests: `operator_symbols`, `selections`, emit `checked_calls`. Configuration after a callable name awaits #363.
+- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The left operand of a link narrows no read in the right one (EXPR-20, ERR-12). Tests: `operator_symbols`, `selections`, emit `checked_calls`. Configuration after a callable name awaits #363.
 
 ## EXPR-11
 
@@ -321,7 +324,6 @@ analyser: partial
 analyser: partial
 
 - The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
-- Configured `&&` and `||` still need eager operand checking (EXPR-20, #3886).
 
 lowering: partial
 
@@ -332,7 +334,7 @@ hgraph: partial
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
   and of eval configuration before target arguments and defaults.
-- Eager evaluation of both operands of configured `&&` and `||` in written order remains pending (EXPR-20, #3886).
+- Configured `&&` and `||` are written as the call of their candidate, which evaluates both operands (EXPR-20). Tests: emit `checked_calls`, `operator_symbols`.
 
 ## EXPR-14
 
@@ -471,7 +473,7 @@ analyser: partial
 
 - Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
 - In graph composition a configured link selects its own `and_` or `or_` call. Adjacent unconfigured links can still form a chain (hgl_spec#640).
-- Value code still needs the configured call with both operands evaluated in source order (#3886).
+- In value code a configured link is that call too, with both operands evaluated (#4095).
 
 ## EXPR-21
 
@@ -505,11 +507,11 @@ analyser: planned
 
 parser: planned
 
-- Proposed: sparse delta fields use the shared sequence-of-pairs syntax, including empty brackets.
+- Proposed: the entries of a sparse delta field stand in braces, and so do its removals, including the empty `{:}` and `{,}` (EXPR-9).
 
 analyser: planned
 
-- Proposed: reads sparse delta field entries in the shared sequence-of-pairs form.
+- Proposed: reads the entries of a sparse delta field as a dictionary and its removals as a set, both in braces (EXPR-9).
 
 ## EXPR-26
 

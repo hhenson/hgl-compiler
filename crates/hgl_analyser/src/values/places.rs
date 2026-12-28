@@ -189,6 +189,20 @@ pub(super) fn owner_shape(ty: &Type) -> &Type {
     }
 }
 
+/// GEN-19 condition 6: bytes and the TYPE-2 date and clock types own their members.
+pub(super) fn scalar_has_members(scalar: Scalar) -> bool {
+    matches!(
+        scalar,
+        Scalar::Bytes
+            | Scalar::Date
+            | Scalar::Time
+            | Scalar::ZonedTime
+            | Scalar::CivilDatetime
+            | Scalar::Datetime
+            | Scalar::ZonedDatetime
+    )
+}
+
 /// GEN-19 and GEN-20: a missing member of a language type uses EXPR-7.
 /// A memberless enum value uses the candidate diagnostic.
 pub(super) fn missing_member(ty: &Type, name: &str, at: Location) -> Option<Diagnostic> {
@@ -204,7 +218,7 @@ pub(super) fn missing_member(ty: &Type, name: &str, at: Location) -> Option<Diag
             format!("no candidate takes member `{name}` of `{ty}`"),
             "GEN-19",
         ),
-        Type::Scalar(scalar) if *scalar != Scalar::Bytes => language_missing(ty, name, at),
+        Type::Scalar(scalar) if !scalar_has_members(*scalar) => language_missing(ty, name, at),
         Type::Tuple(_)
         | Type::List { .. }
         | Type::Dict { .. }

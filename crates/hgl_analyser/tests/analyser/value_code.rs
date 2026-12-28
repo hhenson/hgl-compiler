@@ -1028,6 +1028,23 @@ const fn writes(input: i64) -> i64 {
     )]);
 }
 
+/// GEN-19 condition 6, TYPE-2: these names belong to date and clock
+/// types and must not receive the memberless-type diagnostic.
+#[test]
+fn date_and_clock_properties_are_not_memberless() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn date_year(d: date) -> i64 => d.year
+const fn time_hour(t: time) -> i64 => t.hour
+const fn zoned_minute(t: zoned_time) -> i64 => t.minute
+const fn civil_month(d: civil_datetime) -> i64 => d.month
+const fn utc_second(d: datetime) -> i64 => d.second
+const fn zoned_day(d: zoned_datetime) -> i64 => d.day
+"#,
+    )]);
+}
+
 /// GEN-19, GEN-7: reject a member after its base settles in the graph.
 #[test]
 fn memberless_base_settles_in_a_graph_instance() {
