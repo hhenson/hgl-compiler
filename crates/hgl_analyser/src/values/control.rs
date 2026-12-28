@@ -1866,6 +1866,14 @@ impl<'a> Typer<'a> {
         enum_members(self.env.program, ty)
     }
 
+    /// CTRL-12, CTRL-15: read an ordinary selector in the form the switch takes.
+    pub(super) fn switch_selector(&mut self, selector: Expr) -> Expr {
+        self.ordinary_payload(selector, |typer, ty| {
+            typer.enum_members(ty).is_some()
+                || matches!(ty, Type::Scalar(Scalar::Bool | Scalar::I64 | Scalar::Str))
+        })
+    }
+
     /// CTRL-12 and CTRL-15: the selector chooses the type of every label.
     pub(super) fn switch_type(&mut self, selector: &Expr) -> (Type, Option<usize>) {
         let members = self.enum_members(&selector.ty);
@@ -1878,14 +1886,9 @@ impl<'a> Typer<'a> {
         {
             return (selector.ty.clone(), members);
         }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
+        self.results.diagnostics.emit(selector_type_error(
+            &selector.ty,
             selector.at,
-            format!(
-                "this is `{}`, and a `switch` selects on a `bool`, `i64`, `str` or enum value",
-                selector.ty
-            ),
             self.loop_rule(),
         ));
         (Type::Unknown, None)
@@ -1914,6 +1917,7 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let selector = self.expression(&selector, None);
+        let selector = self.switch_selector(selector);
         // CTRL-15: "a `switch` over an ordinary value composes the one
         // case selected, and over a connection each case is a child
         // graph selected at runtime ... a case's assignments and returns
@@ -2717,4 +2721,15 @@ fn holds_type_query(node: &SourceUse) -> bool {
     let mut queries = Vec::new();
     super::type_queries::outermost_type_queries(node, &mut queries);
     !queries.is_empty()
+}
+
+/// CTRL-12, CTRL-15: the switch cannot select on this type.
+pub(super) fn selector_type_error(ty: &Type, at: Location, rule: &'static str) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!("this is `{ty}`, and a `switch` selects on a `bool`, `i64`, `str` or enum value"),
+        rule,
+    )
 }

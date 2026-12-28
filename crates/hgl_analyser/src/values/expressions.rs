@@ -545,7 +545,7 @@ impl<'a> Typer<'a> {
                 && (matches!(value.kind, ExprKind::Index { .. })
                     || self.member_call(node.view()).is_some())
         {
-            return (self.child_read(node.view(), value), node.used);
+            return (self.child_read(node.view(), value, fit), node.used);
         }
         (value, node.used)
     }
@@ -1094,6 +1094,7 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                     widened: false,
                 },
+                ExpressionFit::Value,
             );
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.

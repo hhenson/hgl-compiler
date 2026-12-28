@@ -924,7 +924,12 @@ impl<'a> Typer<'a> {
     /// [`ExprKind::CheckedChild`] records. TIME-4: "A child's guard is a
     /// test of `all_valid` of its input, or of `valid` of the child as
     /// the read names it, `valid(parts[1])` for `parts[1]`".
-    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
+    pub(super) fn child_read(
+        &mut self,
+        node: Written<'_>,
+        value: Expr,
+        fit: super::read_state::ExpressionFit,
+    ) -> Expr {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
@@ -1016,7 +1021,11 @@ impl<'a> Typer<'a> {
                     ty: held_type(self.env.program, &value.ty),
                     ..value
                 };
-                if let Some(input) = self.lift_child(&path, whole, &read) {
+                // ERR-14, FN-14: a null test of a checked whole read needs
+                // the endpoint in the body. A lifted snapshot loses that form.
+                let checked_here = fit == super::read_state::ExpressionFit::NullTest
+                    && self.takes_nullable_form(&read);
+                if !checked_here && let Some(input) = self.lift_child(&path, whole, &read) {
                     return Expr {
                         kind: ExprKind::Local(input),
                         ..read

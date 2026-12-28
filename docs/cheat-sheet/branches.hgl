@@ -14,7 +14,13 @@ const fn sign(side: Side) -> i64 {
         case .sell: { return -1 }
     }
 }
-const fn flag_sign(b: bool) -> i64 {
+const fn checked_flag_sign(b: result<bool, error>) -> i64 {
+    switch b {
+        case true: return 1
+        case false: return -1
+    }
+}
+const fn flag_sign(b: bool?) -> i64 {
     switch b {
         case true: return 1
         case false: return -1
@@ -29,6 +35,11 @@ test in_value_code {
     assert sign(.sell) == -1
     assert flag_sign(true) == 1
     assert flag_sign(false) == -1
+    assert checked_flag_sign(ok(true)) == 1
+    assert raises("value.null") { let ignored = flag_sign(null) }
+    assert raises("convert.invalid") {
+        let ignored = checked_flag_sign(err(error(message: "invalid flag", code: "convert.invalid")))
+    }
 }
 
 fn either(c: bool, a: i64, b: i64) -> i64 => if c { a } else { b }

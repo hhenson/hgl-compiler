@@ -151,7 +151,7 @@ fn fitted_pattern(supplied: &Type, pattern: &Type, expression: Option<&Expr>) ->
         .or_else(|| {
             // ERR-14: a result slot can take a checked child whole. Its list
             // extents are still known even if the public pattern omits them.
-            if matches!(pattern, Type::Result { error, .. } if **error == Type::Error) {
+            if matches!(not_null(Some(pattern)), Some(Type::Result { error, .. }) if **error == Type::Error) {
                 checked_child_result(expression?).and_then(|result| matching(&result.ty))
             } else {
                 None
@@ -238,9 +238,11 @@ impl<'a> Typer<'a> {
         let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
-        let bound = (!self.admits(expected, &value.ty))
-            .then(|| self.singleton_type_bound(expected))
-            .flatten();
+        // ERR-12, ERR-15: try the type as written before its singleton bound.
+        let bound = (!self.admits(expected, &value.ty)
+            && self.taken(expected, &value.ty).is_none())
+        .then(|| self.singleton_type_bound(expected))
+        .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
         let payload = self.wired_atomic(expected, &value);
         let expected = payload.as_ref().unwrap_or(expected);
@@ -353,17 +355,27 @@ impl<'a> Typer<'a> {
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
     pub(super) fn endpoint_read_form(&mut self, value: Expr, expected: &Type) -> Expr {
-        let nullable = matches!(expected, Type::Nullable(payload)
-            if !matches!(value.ty, Type::Nullable(_)) && self.admits(payload, &value.ty));
-        let result_type = match expected {
-            Type::Result {
-                value: success,
-                error,
-            } if **error == Type::Error && self.admits(success, &value.ty) => expected.clone(),
-            _ if nullable => Type::Result {
-                value: Box::new(value.ty.clone()),
-                error: Box::new(Type::Error),
-            },
+        // ERR-15: an outer nullable can hold the entire checked result.
+        let (result_type, nullable) = match not_null(Some(expected)) {
+            Some(
+                result @ Type::Result {
+                    value: success,
+                    error,
+                },
+            ) if **error == Type::Error && self.admits(success, &value.ty) => {
+                (result.clone(), false)
+            }
+            _ if matches!(expected, Type::Nullable(payload)
+                if !matches!(value.ty, Type::Nullable(_)) && self.admits(payload, &value.ty)) =>
+            {
+                (
+                    Type::Result {
+                        value: Box::new(value.ty.clone()),
+                        error: Box::new(Type::Error),
+                    },
+                    true,
+                )
+            }
             _ => return value,
         };
         let taken = nullable && self.takes_nullable_form(&value);

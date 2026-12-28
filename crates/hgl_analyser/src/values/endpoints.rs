@@ -770,7 +770,7 @@ if only.sequence() && only.view().entries().next().is_none());
 impl Typer<'_> {
     /// TYPE-11: a duration window's delta takes a result or nullable
     /// place, because a tick where a value only leaves has no delta.
-    /// `removed_value` of any window takes only a result.
+    /// `removed_value` takes a result, including at a nullable result place.
     pub(super) fn plain_cycle_reads(&mut self, statements: &[Stmt]) {
         // The checked reads are identified by address. The walk visits
         // the CheckedDelta of either admitted form before its read.

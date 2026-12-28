@@ -13,12 +13,16 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use crate::{LocalKind, codes, error};
 
+use super::constants::enum_argument_error;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
+    selector_type_error,
 };
 use super::fit::{field_value_type, fixed_list_for_parameter, not_null, open, whole};
-use super::forms::{atomic_payload, index_collection, indexed_payload, iterates, tagged_side};
+use super::forms::{
+    atomic_payload, index_collection, indexed_payload, iterates, read_source, tagged_side,
+};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
     iteration_types, record, record_with, resolve_contextual_tail,
@@ -861,10 +865,13 @@ impl GraphDestinations {
     }
 
     /// A deferred selector or label is checked at its concrete CTRL-15 switch.
-    fn fit_switch(&self, typer: &mut Typer<'_>, selector: &Expr, cases: &mut [hir::Case]) {
+    fn fit_switch(&self, typer: &mut Typer<'_>, selector: &mut Expr, cases: &mut [hir::Case]) {
         let selector_settled = self.known(selector);
         if !selector_settled && !cases.iter().any(|case| self.known(&case.label)) {
             return;
+        }
+        if selector_settled {
+            *selector = typer.switch_selector(selector.clone());
         }
         let (ty, _) = typer.switch_type(selector);
         if open(&ty) {
@@ -1398,6 +1405,28 @@ fn looped_over<'h>(node: &Node<'h>) -> Option<(&'h Expr, usize)> {
 /// CTRL-14: a deferred selector can move writes or returns into a
 /// runtime branch. Recheck whole and nested assignments, including
 /// ordinary values written by FN-15 calls.
+/// CTRL-15, TYPE-7: a payload read in these places requires an ordinary value.
+fn connection_payload_error(node: &Node<'_>) -> Option<hgl_diagnostics::Diagnostic> {
+    fn connection(value: &Expr) -> Option<&Expr> {
+        read_source(value).filter(|source| source.category == ValueCategory::Connection)
+    }
+    match node {
+        Node::Statement(Stmt::Switch { selector, .. }) => {
+            let source = connection(selector)?;
+            Some(selector_type_error(&source.ty, source.at, "CTRL-15"))
+        }
+        Node::Expression(Expr {
+            kind: ExprKind::EnumFrom { value, .. },
+            ty: Type::Named { name, .. },
+            ..
+        }) => {
+            let source = connection(value)?;
+            Some(enum_argument_error(name, &source.ty, source.at))
+        }
+        _ => None,
+    }
+}
+
 fn check_control(
     typer: &mut Typer<'_>,
     statements: &[Stmt],
@@ -1437,6 +1466,9 @@ fn check_control(
         _ => {}
     });
     hir::walk_statement_nodes(statements, &mut |node| {
+        if let Some(report) = connection_payload_error(&node) {
+            typer.results.diagnostics.emit(report);
+        }
         match node {
             Node::Expression(Expr { kind, at, .. }) => {
                 if let Some(selected) = Selected::of(typer.env.program, kind) {

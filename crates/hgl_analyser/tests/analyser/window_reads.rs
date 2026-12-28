@@ -315,7 +315,16 @@ fn removed_value_is_read_where_a_result_is_taken() {
         "{:?}",
         value.kind
     );
-    assert_eq!(value.ty.to_string(), "result<i64, error>");
+    // ERR-14, ERR-15 (#2294): a nullable result still takes the whole read.
+    let nullable = module(concat!(
+        "fn departure(readings: rolling_window<i64, 3>) -> result<i64, error>? {\n",
+        "    when { return removed_value(readings) }\n",
+        "}\n",
+    ));
+    assert!(nullable.summary().is_empty(), "{}", nullable.report);
+    let value = returned(&nullable, "departure");
+    assert!(matches!(value.kind, ExprKind::CheckedDelta(_)));
+    assert!(value.widened);
     assert_eq!(
         locals(&checked, "pushed_out")[1],
         "left: result<f64, error>"

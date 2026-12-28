@@ -492,11 +492,18 @@ impl<'a> Typer<'a> {
         } else {
             None
         };
+        let presence = config.is_none()
+            && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+        let left_null = presence && is_null(&left);
+        let right_null = presence && is_null(&right);
         let left = match (read.take(), left_place) {
             (Some(value), _) => Given::read(0, left.clone(), value),
             (None, Some(ty)) => {
                 let value = self.read_source(&left, Some(&ty));
                 Given::read(0, left.clone(), value)
+            }
+            (None, None) if right_null && left.ungrouped().projection() => {
+                self.operand_with_fit(0, left, ExpressionFit::NullTest)
             }
             (None, None) => self.operand(0, left),
         };
@@ -515,6 +522,8 @@ impl<'a> Typer<'a> {
         {
             let value = self.read_source(&right, Some(&ty));
             Given::read(1, right.clone(), value)
+        } else if left_null && right.ungrouped().projection() {
+            self.operand_with_fit(1, right, ExpressionFit::NullTest)
         } else {
             self.operand(1, right)
         };
@@ -1800,7 +1809,13 @@ impl<'a> Typer<'a> {
             operand.kind,
             ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_) | ExprKind::PresentChild(_)
         );
-        if refined || self.takes_nullable_form(operand) || !never_null(written) {
+        // ERR-14, ERR-15: the operand may already have taken its nullable
+        // form here, including when the checked read is inside a direct call.
+        if refined
+            || matches!(operand.kind, ExprKind::OrNull { .. })
+            || self.takes_nullable_form(operand)
+            || !never_null(written)
+        {
             return false;
         }
         if !self.env.instance().is_empty() {
@@ -1866,8 +1881,8 @@ impl<'a> Typer<'a> {
         let reread = |this: &mut Self, operand: &Given, other: Option<&Type>, null_beside: bool| {
             let inner = operand.source().ungrouped();
             if null_beside
-                && operand.value.ty == Type::Unknown
-                && (inner.block() || inner.conditional())
+                && (inner.projection()
+                    || operand.value.ty == Type::Unknown && (inner.block() || inner.conditional()))
             {
                 this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
             } else if super::operands::takes_its_type(operand.source()) {
@@ -1980,11 +1995,15 @@ impl<'a> Typer<'a> {
     /// candidate's parameter, or where the symbol is recorded as it is
     /// written, by [`Typer::operands_as_written`].
     pub(super) fn operand(&mut self, position: usize, node: SourceUse) -> Given {
+        self.operand_with_fit(position, node, ExpressionFit::Value)
+    }
+
+    fn operand_with_fit(&mut self, position: usize, node: SourceUse, fit: ExpressionFit) -> Given {
         if let Some(given) = self.sliced_operand(&Key::Position(position), &node) {
             return given;
         }
         let mark = self.mark();
-        let value = self.read_source(&node, Some(&Type::Unknown));
+        let value = self.read_source_with_fit(&node, Some(&Type::Unknown), fit);
         let by_place = typed_by_place(&node);
         let retried = (by_place || !whole(&value.ty))
             && self.results.diagnostics.len() == mark.results.diagnostics

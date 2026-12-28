@@ -600,3 +600,105 @@ fn f(x: i64, s: str) -> {result} {{
         }
     }
 }
+
+/// EXPR-5, ERR-12, ERR-15 (#2223): a singleton bound still reads the forms
+/// of the written type parameter and admits the concrete type it names.
+#[test]
+fn singleton_bounds_read_the_written_parameter() {
+    for requires in ["T in {i64}", "T == i64", "T in {i64, f64}"] {
+        let checked = module(&format!(
+            r#"
+const fn wrap<T>(x: T) -> result<T, error> => ok(x)
+const fn identity<T>(x: T) -> T => x
+const fn result_return<T>(x: T) -> T requires {requires} => wrap(x)
+const fn nullable_return<T>(x: T?) -> T requires {requires} => x
+const fn slots<T>(x: T, maybe: T?) -> T requires {requires} {{
+    let read: T = wrap(x)
+    return identity<T>(maybe)
+}}
+"#,
+        ));
+        assert!(
+            checked.summary().is_empty(),
+            "{requires}: {}",
+            checked.report
+        );
+    }
+    let checked =
+        module("const fn concrete<T>(witness: T, x: i64?) -> T requires T in {i64} => x\n");
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// ERR-12, ERR-15, CTRL-12, TYPE-7 (#2390): the selector and constructor
+/// record the same checked reads as an ordinary argument.
+#[test]
+fn selectors_and_enum_constructors_read_payloads() {
+    let checked = module(
+        r#"
+enum Side { buy, sell }
+const fn select(v: i64?) -> i64 {
+    switch v { case 1: return 1
+        default: return 2 }
+}
+const fn select_result(v: result<bool, error>) -> i64 {
+    switch v { case true: return 1
+        default: return 2 }
+}
+const fn construct(v: i64?) -> Side => Side(v)
+const fn construct_result(v: result<str, error>) -> Side => Side(v)
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for (name, from_result) in [
+        ("select", false),
+        ("select_result", true),
+        ("construct", false),
+        ("construct_result", true),
+    ] {
+        let mut reads = 0;
+        walk_statements(&body(&checked, name).statements, &mut |value| {
+            reads += usize::from(match &value.kind {
+                ExprKind::Raised {
+                    raise: Raise::Execution,
+                    ..
+                } => from_result,
+                ExprKind::NullRead {
+                    raise: Raise::Execution,
+                    ..
+                } => !from_result,
+                _ => false,
+            });
+        });
+        assert_eq!(reads, 1, "{name}");
+    }
+}
+
+/// CTRL-15, TYPE-7 (#2390): a connection needs an adaptor to read its payload.
+#[test]
+fn selector_and_constructor_reject_wrapped_connections() {
+    let checked = module(
+        r#"
+enum Side { buy, sell }
+fn select(v: i64?) -> i64 {
+    switch v { case 1: return 1
+        default: return 2 }
+}
+fn construct(v: result<i64, error>) -> Side => Side(v)
+"#,
+    );
+    let summary = checked.summary();
+    assert!(
+        summary
+            .iter()
+            .any(|line| line.contains("type/type.mismatch CTRL-15")),
+        "{}",
+        checked.report
+    );
+    assert!(
+        summary
+            .iter()
+            .any(|line| line.contains("type/type.mismatch TYPE-7")),
+        "{}",
+        checked.report
+    );
+}

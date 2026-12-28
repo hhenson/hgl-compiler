@@ -41,6 +41,16 @@ pub(super) fn received_type(ty: &Type, reads: impl Fn(&Type) -> bool) -> &Type {
     }
 }
 
+/// The container at the base of an implicit payload read.
+pub(super) fn read_source(value: &Expr) -> Option<&Expr> {
+    let (ExprKind::Raised { result: inner, .. } | ExprKind::NullRead { value: inner, .. }) =
+        &value.kind
+    else {
+        return None;
+    };
+    Some(read_source(inner).unwrap_or(inner))
+}
+
 /// What a place that expects another type takes of a value given to it
 /// (ERR-12, ERR-15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +221,26 @@ impl<'a> Typer<'a> {
             }
             Type::Nullable(payload) if reads(payload) => self.take(base, Taken::Read),
             _ => base,
+        }
+    }
+
+    /// ERR-12, ERR-15: a selector or enum conversion reads an ordinary
+    /// payload if its type fits the receiving context.
+    pub(super) fn ordinary_payload(
+        &mut self,
+        value: Expr,
+        accepts: impl FnOnce(&Self, &Type) -> bool,
+    ) -> Expr {
+        if self.composes(&value) {
+            return value;
+        }
+        let payload = received_type(&value.ty, |_| true);
+        if accepts(self, payload)
+            && let Some(taken) = self.taken(payload, &value.ty)
+        {
+            self.take(value, taken)
+        } else {
+            value
         }
     }
 

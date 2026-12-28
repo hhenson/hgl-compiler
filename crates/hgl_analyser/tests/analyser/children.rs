@@ -199,6 +199,9 @@ fn a_child_known_when_it_runs_is_checked_then() {
         "fn constant(parts: list<i64, 2>) -> result<i64, error> {\n",
         "    when all_valid(parts) { return parts[0] }\n",
         "}\n",
+        "fn nullable_result(parts: list<i64, 2>, slot: i64) -> result<i64, error>? {\n",
+        "    when { return parts[slot] }\n",
+        "}\n",
     ));
     // A child read at a constant index is no read checked when it runs,
     // and its place does not make it a result.
@@ -215,6 +218,14 @@ fn a_child_known_when_it_runs_is_checked_then() {
         "{checked_at:?}"
     );
     assert_eq!(checked_at.ty.to_string(), "result<i64, error>");
+    // ERR-14, ERR-15 (#2294): the outer nullable holds the checked result.
+    let nullable_result = returned(&checked, "nullable_result");
+    assert!(matches!(
+        nullable_result.kind,
+        ExprKind::CheckedChild { result: true, .. }
+    ));
+    assert_eq!(nullable_result.ty.to_string(), "result<i64, error>");
+    assert!(nullable_result.widened);
 }
 
 /// ERR-14 (#2258): `all_valid` of a dictionary or an unsized list does not
@@ -2090,4 +2101,51 @@ fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
 fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
 "#,
     )]);
+}
+
+/// ERR-14, FN-14 (#2886): a direct call can compare a guarded child with
+/// null using the same read as the hook that calls it.
+#[test]
+fn guarded_child_can_be_compared_with_null_inside_a_direct_call() {
+    for field in ["list<i64>?", "list<i64>"] {
+        let checked = common::module(&format!(
+            r#"
+struct Bundle {{ parts: {field} }}
+fn direct(h: Bundle) -> bool {{
+    when valid(h.parts) {{ return h.parts == null }}
+}}
+fn captured(h: Bundle) -> bool {{
+    when valid(h.parts) {{ return (fn() -> bool {{ return h.parts == null }})() }}
+}}
+"#,
+        ));
+        assert!(checked.summary().is_empty(), "{field}: {}", checked.report);
+        let ExprKind::Call {
+            callee: Callee::Anonymous(function),
+            ..
+        } = &returned(&checked, "captured").kind
+        else {
+            panic!("the hook returns the direct call");
+        };
+        let [
+            Stmt::Return {
+                value: Some(captured),
+                ..
+            },
+        ] = function.body.statements.as_slice()
+        else {
+            panic!("the direct call returns the null comparison");
+        };
+        for comparison in [returned(&checked, "direct"), captured] {
+            let ExprKind::Binary {
+                operator: BinaryOperator::Equal,
+                left,
+                ..
+            } = &comparison.kind
+            else {
+                panic!("expected a null comparison for {field}: {comparison:?}");
+            };
+            assert!(matches!(left.ty, hgl_analyser::Type::Nullable(_)));
+        }
+    }
 }

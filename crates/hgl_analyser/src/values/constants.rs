@@ -17,7 +17,7 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;
 use super::fit::{not_null, open, whole};
@@ -841,20 +841,15 @@ impl<'a> Typer<'a> {
             return ExprKind::Unread;
         };
         let (module, declaration) = (*module, *declaration);
+        let value = self.ordinary_payload(value, |_, ty| {
+            matches!(ty, Type::Scalar(Scalar::I64 | Scalar::Str))
+        });
         if !matches!(value.ty, Type::Scalar(Scalar::I64 | Scalar::Str)) {
             // What is not known has been reported (ERR-9).
             if !open(&value.ty) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    value.at,
-                    format!(
-                        "`{}` is constructed from a member's number, an `i64`, or its name, \
-                         a `str`, and this is `{}`",
-                        name, value.ty
-                    ),
-                    "TYPE-7",
-                ));
+                self.results
+                    .diagnostics
+                    .emit(enum_argument_error(name, &value.ty, value.at));
             }
             return ExprKind::Unread;
         }
@@ -1080,4 +1075,18 @@ impl<'a> Typer<'a> {
         };
         (!members.is_empty()).then_some((generic.at, members))
     }
+}
+
+/// TYPE-7: the enum constructor cannot take an argument of this type.
+pub(super) fn enum_argument_error(name: &str, ty: &Type, at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!(
+            "`{name}` is constructed from a member's number, an `i64`, or its name, \
+             a `str`, and this is `{ty}`"
+        ),
+        "TYPE-7",
+    )
 }

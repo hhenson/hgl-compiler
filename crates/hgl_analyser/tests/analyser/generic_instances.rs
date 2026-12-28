@@ -1953,15 +1953,20 @@ fn graph_instances_check_settled_switch_selectors_and_labels() {
         "    switch key { case 1: return 1 }\n",
         "    return 0\n",
         "}\n",
+        "fn wrong_selector<T>(const input: T) -> i64 {\n",
+        "    let key = if predicate(input) { 1.5 }\n",
+        "    switch key { default: return 1 }\n",
+        "}\n",
         "fn wrong() -> i64 => wrong_label(1)\n",
         "fn nullable() -> i64 => right_label(\"s\")\n",
         "fn temporal() -> i64 => right_label(1)\n",
+        "fn fraction() -> i64 => wrong_selector(\"s\")\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:15:22 type/type.mismatch EXPR-5",
-            "m.hgl:16:25 type/type.mismatch CTRL-15",
+            "m.hgl:19:22 type/type.mismatch EXPR-5",
+            "m.hgl:22:25 type/type.mismatch CTRL-15",
         ],
         "{}",
         checked.report

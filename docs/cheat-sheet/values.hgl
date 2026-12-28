@@ -227,6 +227,7 @@ fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
 fn under(name: str, bid: i64) -> dict<str, i64> => {name: bid}
 fn side_of(n: i64) -> Side => Side(n)
 fn side_named(name: str) -> Side => Side(name)
+const fn side_from_optional(n: i64?) -> Side => Side(n)
 fn replaced(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] = ask
@@ -236,6 +237,11 @@ fn raised(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] += ask
     return next
+}
+
+test enum_payload {
+    assert side_from_optional(1) == Side.sell
+    assert raises("value.null") { let ignored = side_from_optional(null) }
 }
 
 test of_connections {

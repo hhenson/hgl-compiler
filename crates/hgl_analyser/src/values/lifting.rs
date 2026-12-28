@@ -998,10 +998,13 @@ pub(super) fn record_with(
                 {
                     if let ExprKind::DeferredEnumFrom(value) = kind
                         && let Some(typer) = typer.as_deref_mut()
-                        && let Some(constructor) = typer.settle_enum_from(ty, value)
                     {
-                        *kind = constructor;
-                        settling = true;
+                        let constructor = typer
+                            .with_graph_locals(locals, |typer| typer.settle_enum_from(ty, value));
+                        if let Some(constructor) = constructor {
+                            *kind = constructor;
+                            settling = true;
+                        }
                     }
                     return;
                 }
