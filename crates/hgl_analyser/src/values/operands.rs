@@ -775,10 +775,11 @@ pub(super) fn takes_its_type(node: &SourceUse) -> bool {
 }
 
 /// CTRL-10, EXPR-9: a branch needs an outer type when none of its
-/// own value arms can supply one. Empty brackets can take a sibling's type.
+/// own value arms can supply one. An empty collection, `[]`, `{:}` or `{,}`,
+/// can take a sibling's type.
 pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
     !branch_has_tail(branch, |tail| {
-        !(takes_its_type(tail) || tail.sequence() && tail.empty_collection())
+        !(takes_its_type(tail) || tail.empty_collection())
     })
 }
 

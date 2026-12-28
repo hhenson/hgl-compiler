@@ -493,6 +493,59 @@ fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
 
+/// GEN-2, EXPR-9: the empty brace forms take nested collection types from
+/// the branches or entries beside them as empty brackets do, in either order.
+#[test]
+fn empty_braces_leave_nested_collection_inference_to_their_siblings() {
+    let checked = module(concat!(
+        "const fn levels<K, T>(values: dict<K, set<T>>) -> i64 => 5\n",
+        "const fn members<T>(values: set<T>) -> i64 => 6\n",
+        "const fn many<K, T>(values: list<dict<K, set<T>>>) -> i64 => 7\n",
+        "const fn groups<T>(values: list<set<T>>) -> i64 => 8\n",
+        "const fn a(c: bool) -> i64 => levels(if c { {:} } else { {\"a\": {1, 2}} })\n",
+        "const fn b(c: bool) -> i64 => levels(if c { {\"a\": {1, 2}} } else { {:} })\n",
+        "const fn d(c: bool) -> i64 => members(if c { {,} } else { {1, 2} })\n",
+        "const fn e(c: bool) -> i64 => members(if c { {1, 2} } else { {,} })\n",
+        "const fn f(c: bool, n: bool) -> i64 => members(if c { {,} } else { if n { {,} } else { {1, 2} } })\n",
+        "const fn g() -> i64 => many([{:}, {\"a\": {1, 2}}])\n",
+        "const fn h() -> i64 => many([{\"a\": {1, 2}}, {:}])\n",
+        "const fn i() -> i64 => groups([{,}, {1, 2}])\n",
+        "const fn j() -> i64 => groups([{1, 2}, {,}])\n",
+        "const fn k(c: bool) -> i64 {\n",
+        "    let kept = if c { {,} } else { {1, 2} }\n",
+        "    return members(kept)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-2, EXPR-9: empty braces still reject where no branch gives a type,
+/// and where the branch beside them is the other kind of collection.
+#[test]
+fn empty_braces_reject_where_no_branch_supplies_their_type() {
+    let checked = module(concat!(
+        "const fn levels<K, T>(values: dict<K, set<T>>) -> i64 => 5\n",
+        "const fn members<T>(values: set<T>) -> i64 => 6\n",
+        "const fn a(c: bool) -> i64 => levels(if c { {:} } else { {:} })\n",
+        "const fn b(c: bool) -> i64 => members(if c { {,} } else { {,} })\n",
+        "const fn d(c: bool) -> i64 => levels(if c { {,} } else { {\"a\": {1, 2}} })\n",
+        "const fn e(c: bool) -> i64 => members(if c { {:} } else { {1, 2} })\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:45 type/sequence.context_type EXPR-9",
+            "m.hgl:5:46 type/sequence.context_type EXPR-9",
+            "m.hgl:5:59 type/sequence.context_type EXPR-9",
+            "m.hgl:6:45 type/sequence.context_type EXPR-9",
+            "m.hgl:7:46 type/sequence.context_type EXPR-9",
+            "m.hgl:7:46 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-1a, FN-1, TYPE-12: type pack entries in a value function stand
 /// in ordinary positions.
 #[test]

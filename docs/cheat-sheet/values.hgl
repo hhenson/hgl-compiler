@@ -55,9 +55,9 @@ test brackets_say_the_types {
 const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
 
 const fn maybe_levels(empty: bool) -> bool =>
-    accepts_levels(if empty { [] } else { ["bid": [1, 2]] })
+    accepts_levels(if empty { {:} } else { {"bid": {1, 2}} })
 
-test empty_brackets_beside_nested_collections {
+test an_empty_literal_beside_nested_collections {
     assert maybe_levels(true)
     assert maybe_levels(false)
 }

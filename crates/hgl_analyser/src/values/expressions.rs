@@ -2107,9 +2107,9 @@ impl<'a> Typer<'a> {
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
-        // EXPR-9: defer empty brackets when another entry can supply a
+        // EXPR-9: defer an empty collection when another entry can supply a
         // type. Otherwise read them now so the missing type is reported
-        // at the empty brackets, including in `[[]]`.
+        // at the empty collection, including in `[[]]`.
         let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
