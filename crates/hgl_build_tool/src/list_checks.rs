@@ -620,7 +620,7 @@ fn long_steps_need_the_list_checks() {
     }
 }
 
-/// #4046: the builder checks the release notes of a change to any path that
+/// #4046: the builder checks the release notes of a pull request that changes any path that
 /// makes a release run.
 #[test]
 fn release_paths_select_the_release_note_check() {
@@ -630,9 +630,16 @@ fn release_paths_select_the_release_note_check() {
     let step = steps
         .iter()
         .find(|s| s["name"].as_str() == Some("check-release-notes"));
-    let selected = step.expect("the step check-release-notes")["paths"]
-        .as_array()
-        .unwrap();
+    let step = step.expect("the step check-release-notes");
+    // A step without `on` runs for each trigger.
+    if let Some(on) = step.get("on") {
+        let on = on.as_array().unwrap();
+        assert!(
+            on.iter().any(|t| t.as_str() == Some("pull-request")),
+            "check-release-notes does not run for a pull request"
+        );
+    }
+    let selected = step["paths"].as_array().unwrap();
     for path in tests["release"]["paths"].as_array().unwrap() {
         let wanted = format!("{}/**", path.as_str().unwrap());
         assert!(

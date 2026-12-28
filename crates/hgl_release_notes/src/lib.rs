@@ -199,7 +199,7 @@ pub fn first_rejected_path(root: &Path, base: &str) -> Result<Option<String>> {
 }
 
 /// What an author does about the rejected `path`.
-pub fn advice(path: &str) -> String {
+fn advice(path: &str) -> String {
     format!(
         "{path}: only a release cut, which sets a new workspace version in {MANIFEST}, writes release notes. Put this text in the page of the rule or guide it belongs to; the release cut collects its notes from the landed changes. To correct a published note, add its version and the reason to {CORRECTIONS}."
     )

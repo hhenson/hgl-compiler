@@ -998,7 +998,9 @@ It first fails where a submodule under `spec/` is not checked out at its pin.
 It also compares `crates/hgl_analyser/layers.toml` with the one where the
 change left `origin/main`: its totals may only fall. It refuses a change below
 the `[release]` paths of `tests.toml` outside a
-[release cut](../releases.md#cut-a-release).
+[release cut](../releases.md#cut-a-release), but for a correction of a
+published note: a new line in `docs/release-note-corrections.txt` with the
+version and the reason allows it.
 
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
