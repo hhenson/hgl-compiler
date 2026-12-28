@@ -1,5 +1,6 @@
 //! Compiler integration for reads of a window's held value on the hgraph SDK.
 
+use super::graph_control::run_two_sdk_cases;
 use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// TYPE-11 and FN-12: a value candidate of a graph-level operator takes
@@ -55,12 +56,8 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_window_converted_in_an_untyped_binding_holds_its_prices_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("window_conversion");
-    let file = write(
-        &root,
+    let _ = run_two_sdk_cases(
+        "window_conversion",
         "src/audit/conversion.hgl",
         concat!(
             "module audit.conversion\n",
@@ -80,21 +77,6 @@ fn a_window_converted_in_an_untyped_binding_holds_its_prices_on_the_sdk() {
             "test read_bound { assert eval bound([1.0, 2.0, 3.0, 7.0]) == [_, _, 2.0, 4.0] }\n",
             "test read_count { assert eval count([1.0, 2.0, 3.0, 7.0]) == [_, _, 3, 3] }\n",
         ),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert_eq!(
-        stdout,
-        "passed   executable  audit.conversion::read_bound\n\
-         passed   executable  audit.conversion::read_count\n\
-         rejection cases: 0 passed, 0 failed\n\
-         executable cases: 2 passed, 0 failed, 0 not run\n"
     );
 }
 

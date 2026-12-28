@@ -24,6 +24,26 @@ test the_count_starts_when_the_window_is_ready {
     assert eval sample_count(readings: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
 }
 
+/** The last three prices of a feed that can say it has none (TYPE-11). */
+fn last_three_quoted(price: f64?) -> rolling_window<f64?, 3, 1> {
+    when { return price }
+}
+
+/** How many of `prices` are there. */
+const fn count_quoted(prices: list<f64?>) -> i64 {
+    var count = 0
+    for price in prices {
+        if price != null { count += 1 }
+    }
+    return count
+}
+
+fn quoted(price: f64?) -> i64 => count_quoted(last_three_quoted(price))
+
+test a_missing_price_takes_its_place_in_the_window {
+    assert eval quoted(price: [1.0, null, 2.0, null]) == [1, 1, 2, 1]
+}
+
 /** The readings of the last five seconds. */
 fn last_5s(reading: f64) -> rolling_window<f64, 5s, 0s> {
     when { return reading }
@@ -34,6 +54,17 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 
 /** The mean of the readings of the last five seconds. */
 export fn timed_average(reading: f64) -> f64 => mean_of(last_5s(reading))
+
+/** A window of any type and sizes, which the call writes (GEN-8). */
+impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
+    when { return value }
+}
+
+/** The mean of the last four readings, from the second reading on. */
+export fn average_of_four(reading: f64) -> f64 {
+    let readings = convert<rolling_window<f64, 4, 2>>(reading)
+    return mean_of(readings)
+}
 
 /** The reading that an arrival pushed out of the window. */
 fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
@@ -124,4 +155,8 @@ test each_sensor_warms_up_independently {
     assert eval hall_average(
         name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
     ) == [_, _, _, 3.0]
+}
+
+test a_call_writes_the_sizes_of_its_window {
+    assert eval average_of_four(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 2.5, 4.25]
 }

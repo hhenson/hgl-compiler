@@ -94,6 +94,20 @@ pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
     )
 }
 
+/// GEN-1a, TYPE-13: true where a `result` in `ty`, at any depth, has a
+/// payload that is no ordinary value. `result<T, error>` and
+/// `result<i64, T>` are no types where T is a window.
+pub(super) fn result_of_a_connection(program: &Program, ty: &Type) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(part, Type::Result { value, error }
+                if connection_in_ordinary(program, value)
+                    || connection_in_ordinary(program, error))
+        },
+        &|_| false,
+    )
+}
+
 /// True where a part of `ty` that `test` finds stands outside every
 /// `delta`. A struct's argument stands where the struct's fields have the
 /// parameter it is given for: `has` says whether one has it outside a

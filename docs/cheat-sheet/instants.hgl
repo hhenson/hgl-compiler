@@ -33,6 +33,11 @@ fn two_seconds(price: f64) -> rolling_window<f64, 2s, 0s> {
     when { return price }
 }
 
+# GEN-8, TYPE-11: the call writes the sizes of the window.
+impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
+    when { return value }
+}
+
 const fn total(prices: list<f64>) -> f64 {
     var sum = 0.0
     for price in prices { sum += price }
@@ -40,6 +45,10 @@ const fn total(prices: list<f64>) -> f64 {
 }
 fn sum_three(price: f64) -> f64 => total(last_three(price))
 fn sum_from_two(price: f64) -> f64 => total(from_two(price))
+fn sum_converted(price: f64) -> f64 {
+    let window = convert<rolling_window<f64, 3>>(price)
+    return total(window)
+}
 fn sum_two_seconds(price: f64) -> f64 => total(two_seconds(price))
 fn newest(price: f64) -> f64 => from_two(price)[-1]
 fn oldest(price: f64) -> f64 => from_two(price)[0]
@@ -48,6 +57,16 @@ fn newest_given(price: f64) -> f64 => newest_of(from_two(price))
 fn newest_left_out(price: f64) -> f64 => newest_of()
 # TYPE-11, TYPE-14, FN-12: len lifts over an omissible window.
 fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
+
+# TYPE-11: a null arrives as any price does, and a set arrives whole.
+fn maybe_prices(price: f64?) -> rolling_window<f64?, 3, 1> {
+    when { return price }
+}
+fn count_maybe(price: f64?) -> i64 => len(maybe_prices(price))
+fn last_sets(sizes: atomic<set<i64>>) -> rolling_window<set<i64>, 3, 1> {
+    when { return sizes }
+}
+fn count_sets(sizes: atomic<set<i64>>) -> i64 => len(last_sets(sizes))
 
 # TYPE-11, FN-12: read each window as a list.
 const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])
@@ -59,6 +78,7 @@ fn sum_prices(price: f64) -> f64 => sum_a(prices_by_key(price))
 test windows {
     assert eval sum_prices(price: [1.0, 2.0, 4.0]) == [_, 3.0, 6.0]
     assert eval sum_three(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
+    assert eval sum_converted(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_from_two(price: [1.0, 2.0, 3.0, 4.0]) == [_, 3.0, 6.0, 9.0]
     assert eval sum_two_seconds(price: [0s: 1.0, 1s: 2.0]) == [0s: 1.0, 1s: 3.0, 2s + 1us: 2.0]
     assert eval newest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 2.0, 3.0, 4.0]
@@ -66,6 +86,8 @@ test windows {
     assert eval newest_given(price: [1.0, 2.0, 3.0]) == [_, 2.0, 3.0]
     assert eval newest_left_out(price: [1.0, 2.0]) == [_, _]
     assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+    assert eval count_maybe(price: [1.0, null, 2.0]) == [1, 2, 3]
+    assert eval count_sets(sizes: [{1, 2}, {1, 2}]) == [1, 2]
 }
 
 /** The value before this one: what other libraries call `lag`. */

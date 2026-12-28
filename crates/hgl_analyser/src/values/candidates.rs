@@ -1099,9 +1099,13 @@ impl<'a> Typer<'a> {
             let bare = listed::bare_result(candidate.2).is_some();
             let untold = admitted.untold;
             let mut trials = ReadingTrials::new(keeps_nullables);
+            let mut settled = false;
             for listed in self.requested_outputs(&reading, candidate.2, bare) {
-                // The candidate's arguments where its result is `listed`, and
-                // whether its result is another, which the call decides.
+                // Only the reading that asks the place first is left.
+                if settled && listed.is_some() {
+                    continue;
+                }
+                // The candidate's arguments where its result is `listed`.
                 let mut asked = None;
                 let mut decided = false;
                 let earlier_untold = std::mem::take(&mut admitted.untold);
@@ -1164,10 +1168,7 @@ impl<'a> Typer<'a> {
                     break;
                 }
                 admitted.untold |= earlier_untold;
-                let settled = self.output_settled(&tried, (bare, wanted.place), &asked, decided);
-                if settled {
-                    break;
-                }
+                settled = self.output_settled(&tried, bare, &asked, decided);
             }
             if let Some((fewest, possible)) = trials.possible
                 && trials
@@ -3972,7 +3973,7 @@ fn stated_member_types(
 /// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
 /// keyed brace is a dictionary or a struct; parentheses are a tuple.
 /// Only what the form rules out is false.
-fn form_admits(node: &SourceUse, ty: &Type) -> bool {
+pub(super) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     let collection = matches!(
@@ -3981,8 +3982,13 @@ fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     );
     match node.view().aggregate() {
         Some(Aggregate::Sequence) => match ty {
-            Type::Dict { .. } => {
-                node.empty_collection() || node.view().entries().any(|entry| entry.pair())
+            Type::Dict { .. } | Type::Set(_) => {
+                // EXPR-9: the parser keeps entries uniform. Empty
+                // brackets take either kind from their place.
+                node.view()
+                    .entries()
+                    .next()
+                    .is_none_or(|entry| entry.pair() == matches!(ty, Type::Dict { .. }))
             }
             Type::Tuple(_) => false,
             Type::Scalar(scalar) if *scalar != Scalar::Any => false,
@@ -4993,14 +4999,13 @@ fn candidate_bindings(
     // str) -> V` is the `i64?` that `get<i64?>(global_state, key)`
     // writes (core's CAP-6).
     let open_result = listed::bind_listed(listed, signature, &mut found);
-    let result_fallback =
-        signature
-            .result
-            .as_ref()
-            .zip(wanted.place)
-            .and_then(|(result, place)| {
-                infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
-            });
+    let result_fallback = signature
+        .result
+        .as_ref()
+        .zip(wanted.place.filter(|_| listed.is_none()))
+        .and_then(|(result, place)| {
+            infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
+        });
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];

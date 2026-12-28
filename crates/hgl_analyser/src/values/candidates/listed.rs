@@ -8,10 +8,14 @@ impl<'a> Typer<'a> {
     /// The requested outputs to try a candidate with, in order. GEN-5c,
     /// condition 5: where the operator's result is a parameter that the call
     /// does not write, those its `requires` lists by types the call writes.
-    /// `None` is the output with no listed one, which is all there is for a
-    /// callback and a required call: those ask for a whole signature (FN-17,
-    /// GEN-16). `bare` says that the candidate's result is a type parameter
-    /// alone, which its place and arguments are asked for first.
+    /// The place is then no more than checked against the result.
+    ///
+    /// `None` is the output with no listed one, whose place is asked before
+    /// the arguments. It is all there is for a callback and a required call,
+    /// which ask for a whole signature (FN-17, GEN-16). It is also the last
+    /// one where the candidate's result is a type parameter alone, `bare`,
+    /// that a parameter names too: the place then says what an argument is
+    /// taken as, an integer literal as an `f64` (GEN-2b, condition 2).
     pub(super) fn requested_outputs<'r>(
         &self,
         reading: &AdmissionReading<'r, 'a>,
@@ -19,14 +23,35 @@ impl<'a> Typer<'a> {
         bare: bool,
     ) -> Vec<Option<&'r Type>> {
         let wanted = reading.wanted;
+        let own: Vec<_> = signature.generics.iter().map(|one| one.at).collect();
         let asks = !wanted.explicit_result
             && wanted.callback.is_none()
             && !reading.options.requirement_probe
-            && signature.result.as_ref().is_some_and(names_parameter)
+            && (signature.result.as_ref()).is_some_and(|result| mentions(result, &own))
             && self.lists_a_written_type(reading.operator, reading.public, wanted.said);
-        let among = wanted.among.as_deref().filter(|_| asks).unwrap_or_default();
+        let Some(among) = wanted.among.as_deref().filter(|_| asks) else {
+            return vec![None];
+        };
+        if !bare {
+            // The first type that the result can be is the one asked for.
+            let mut outputs = Vec::new();
+            for listed in among {
+                let can_be = can_be(signature, listed);
+                if can_be != Some(false) {
+                    outputs.push(Some(listed));
+                }
+                if can_be == Some(true) {
+                    break;
+                }
+            }
+            return outputs;
+        }
         let mut outputs: Vec<_> = among.iter().map(Some).collect();
-        if outputs.is_empty() || !bare && wanted.place.is_some() {
+        let named = bare_result(signature).map(|index| own[index]);
+        if wanted.place.is_some()
+            && (signature.parameters.iter())
+                .any(|parameter| mentions(&parameter.ty, named.as_slice()))
+        {
             outputs.push(None);
         }
         outputs
@@ -72,24 +97,44 @@ impl<'a> Typer<'a> {
 
     /// Whether no later listed result is tried where this one did not admit
     /// the candidate. `asked` holds the candidate's arguments where its
-    /// result is the listed one, and `decided` says that its place or its
-    /// arguments made it another.
+    /// result is the listed one, and `decided` says that its arguments made
+    /// it another.
     pub(super) fn output_settled(
         &mut self,
         tried: &BoundCandidate<'_, 'a>,
-        (bare, place): (bool, Option<&Type>),
+        bare: bool,
         asked: &Option<(Vec<Argument>, Vec<hir::TypePackArgument>)>,
         decided: bool,
     ) -> bool {
         match asked {
-            // A place can still tell it from a later one (GEN-2b).
-            Some(_) if !bare => place.is_none(),
             Some((generics, type_packs)) => {
-                self.requires_known((tried.module, tried.declaration), generics, type_packs)
+                !bare
+                    || self.requires_known((tried.module, tried.declaration), generics, type_packs)
             }
             None => decided,
         }
     }
+}
+
+/// GEN-5c, condition 5: whether a candidate's result can be `listed`, that
+/// type itself. `None` where the type alone does not say one of the
+/// parameters the result names, as a pack's types: the arguments tell.
+fn can_be(signature: &Signature, listed: &Type) -> Option<bool> {
+    let result = signature.result.as_ref()?;
+    let generics = &signature.generics;
+    let mut found = vec![None; generics.len()];
+    infer(result, listed, generics, &mut found);
+    let mut map = Vec::new();
+    for (generic, found) in generics.iter().zip(&found) {
+        if mentions(result, &[generic.at]) {
+            if matches!(generic.kind, GenericKind::Pack { .. }) {
+                return None;
+            }
+            map.push((generic.at, found.as_ref()?));
+        }
+    }
+    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+    Some(placed(substitute_within(result, &map), &own) == *listed)
 }
 
 /// The one destination that core's two permitted enum results share.
