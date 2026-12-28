@@ -92,7 +92,8 @@ fn payment(key: str, amount: i64) -> str {
   error.
 - `settled(...)` tells of the outcome, a struct of the amount and whether it
   was paid. It is a statement, as a `publish` gives nothing
-  ([SVC-51][services]).
+  ([SVC-51][services]). Publishing keeps the settlement node wired while the
+  graph returns status ([FN-3][functions], [ERR-10][errors]).
 
 `status` turns that outcome into text. `is_ok` proves which side it holds
 ([ERR-3][errors]):
@@ -210,6 +211,7 @@ ran examples.payments_desk.backtest on hgraph: 3 publications
 
 [services]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md

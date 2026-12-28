@@ -110,6 +110,40 @@ fn verifiers_match_publish_dependencies() {
     }
 }
 
+/// The build tool embeds core's modules, so a job that builds it needs the
+/// submodules. Without them 2026.12.17 failed after its tag was public.
+#[test]
+fn jobs_that_build_the_tool_check_out_the_submodules() {
+    let source = include_str!("../../../../../.github/workflows/release.yml");
+    let mut jobs: Vec<(&str, String)> = Vec::new();
+    for line in source.lines().skip_while(|&line| line != "jobs:").skip(1) {
+        match line
+            .strip_prefix("  ")
+            .and_then(|name| name.strip_suffix(':'))
+        {
+            Some(name) if !name.starts_with([' ', '#']) => jobs.push((name, String::new())),
+            _ => {
+                if let Some((_, text)) = jobs.last_mut() {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+        }
+    }
+    let builds = ["cargo ", "package-release.sh", "check-debug-release.sh"];
+    let building: Vec<_> = jobs
+        .iter()
+        .filter(|(_, text)| builds.iter().any(|&command| text.contains(command)))
+        .collect();
+    assert!(building.len() >= 9, "found only {} jobs", building.len());
+    for (name, text) in building {
+        assert!(
+            text.contains("          submodules: recursive\n"),
+            "job {name} of release.yml builds the tool without the submodules"
+        );
+    }
+}
+
 #[test]
 fn artifacts_must_be_live_from_the_verified_attempt() {
     let mut fixture = Responses::default();

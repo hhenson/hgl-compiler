@@ -22,6 +22,9 @@ fn gapped(v: list<i64>) -> bool { when { return v == null } }
 fn gapped_not(v: list<i64>) -> bool { when { return v != null } }
 fn gapped_left(v: list<i64>) -> bool { when { return null == v } }
 fn short(v: rolling_window<i64, 3, 2>) -> bool { when valid(v) { return v == null } }
+# GEN-7, TYPE-14, ERR-14, ERR-15: validity precedes the minimum size.
+fn present<V>(v: V?) -> bool { when valid([]) { return valid(v) && v != null } }
+fn present_after(x: i64) -> bool => present<rolling_window<i64, 3, 2>>(collect(x))
 fn partial(d: dict<str, Pair>) -> bool { when { return d == null } }
 fn quiet(a: i64, b: i64) -> bool { when valid(a) && valid(b) { return delta_value(b) == null } }
 fn generic<T>(v: list<T>) -> bool { when { return v == null } }
@@ -50,6 +53,7 @@ test a_list_with_a_gap {
 }
 test a_window_below_its_minimum {
     assert eval short_after(x: [1, 2]) == [true, false]
+    assert eval present_after(x: [1, 2]) == [false, true]
 }
 test a_dictionary_with_a_partly_valid_entry {
     assert eval partial(d: [delta<dict<str, Pair>>(updated: {"a": delta<Pair>(left: 1)}), delta<dict<str, Pair>>(updated: {"a": delta<Pair>(right: 2)})]) == [true, false]

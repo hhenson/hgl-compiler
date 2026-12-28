@@ -69,9 +69,6 @@ enum Mode {
         #[command(subcommand)]
         command: test_pack::PackCommand,
     },
-    /// Run the packed workspace and account for Linux's static list checks.
-    #[cfg(unix)]
-    PackedWorkspace,
     /// Run the plain SDK and Core checks in one relocated pack.
     PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
@@ -214,8 +211,6 @@ fn run(mode: Mode) -> Result<u8> {
         } => test_pack::create(&archive, &cargo_options)?,
         #[cfg(unix)]
         Mode::Packed { command } => return test_pack::run(command),
-        #[cfg(unix)]
-        Mode::PackedWorkspace => return test_pack::workspace(),
         Mode::PackedSdk { suite } => return packed::sdk(suite).map(check_status),
         Mode::CheckCore {
             hgl,
