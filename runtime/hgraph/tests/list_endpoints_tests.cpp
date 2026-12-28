@@ -155,6 +155,15 @@ struct LoseRow {
         case 2:
             hglrt::publish(out, Delta{.updated = {{0, {.updated = {{0, 3}}}}}, .removed = {1}});
             break;
+        case 5:
+            // A merged batch empties a row, removes it, then writes elsewhere.
+            hglrt::publish(out, Delta{.updated = {{0, {.size_modified = 0}}}});
+            hglrt::publish(out, Delta{.removed = {0}});
+            hglrt::publish(out, Delta{.updated = {{1, {.updated = {{0, 6}}}}}});
+            break;
+        case 6:
+            CHECK_FALSE(hglrt::fn_valid(out[0]));
+            break;
         default:
             REQUIRE_FALSE(hglrt::fn_valid(out[0]));
             if (step.value() == 3) {
@@ -190,6 +199,12 @@ TEST_CASE("regrowth over a temporary write or ignored removal loses no row (TIME
         CHECK_FALSE(changes.back().updated.contains(0));
         CHECK(changes.back().updated.contains(1));
     }
+}
+
+TEST_CASE("a later sibling write leaves the empty row removed for the reader and next cycle (END-5, CSVC-11)") {
+    const auto& changes = changes_of<GrowingRows, LoseRow<GrowingRows>>(Dense<i64>{0, 5, 6});
+    REQUIRE(changes.size() == 2);
+    CHECK(changes.back() == LoseRow<GrowingRows>::Delta{.updated = {{1, {.updated = {{0, 6}}}}}, .removed = {0}});
 }
 
 struct ShrinkTupleRows {
