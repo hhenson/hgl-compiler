@@ -2492,15 +2492,15 @@ fn references_are_written() {
         // designation when the `return` executes".
         "out_.set(::hglrt::designation(high_hgl));",
         // "a `ref` result is a connection of T to whoever reads it".
-        "(wiring_, flag_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         // An input designated is given again, and followed.
-        "(wiring_, flag_hgl, low_hgl, high_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, low_hgl, high_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         "::hgraph::In<\"designated:low\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_",
         "if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))",
         // FN-16: a position of a fixed list designated, `items[idx]`: each
         // position given again, the index checked, and the one it names
         // published.
-        "(wiring_, idx_hgl, items_hgl, ::hglrt::element_port(items_hgl, 0), ::hglrt::element_port(items_hgl, 1))",
+        "(wiring_, idx_hgl, items_hgl, ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 0)), ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 1)))",
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
         "= ::hglrt::designated_position(::hglrt::checked_value(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
@@ -2825,7 +2825,7 @@ fn struct_field_reference_designations_are_written() {
     for written in [
         "::hgraph::In<\"designated:input.0\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f0_",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f1_",
-        "::hglrt::field_port<0>(input_hgl), ::hglrt::field_port<1>(input_hgl)",
+        "::hglrt::designated(wiring_, ::hglrt::field_port<0>(input_hgl)), ::hglrt::designated(wiring_, ::hglrt::field_port<1>(input_hgl))",
         "::hgraph::In<\"designated:input.0.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f0_1_",
         "::hglrt::field_port<1>(::hglrt::field_port<0>(input_hgl))",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",

@@ -231,6 +231,30 @@ fn mixed_capture(selected: bool, held: i64, x: i64) -> bool {
     } else { false }
 }
 
+# TYPE-11: only an arrival has a delta, so a window made in the arm shows that
+# it published, while one held from before is sampled.
+fn arrived(window: rolling_window<i64, 3, 1>, held: i64) -> bool {
+    when modified(window) && valid(window, held) {
+        let arrival: result<i64, error> = delta_value(window)
+        return is_ok(arrival)
+    }
+}
+
+fn arrived_plain(selected: bool, held: i64, x: i64) -> bool =>
+    if selected { arrived(keep(x), held) } else { false }
+
+fn arrived_capture(selected: bool, held: i64, x: i64) -> bool {
+    return if selected {
+        let seen = capture(arrived, keep(x), held)
+        seen.value
+    } else { false }
+}
+
+test a_first_attempt_gets_the_arrival_of_a_window_made_beside_it {
+    assert eval arrived_plain([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, true]
+    assert eval arrived_capture([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, true]
+}
+
 test a_first_attempt_samples_each_input_by_its_source {
     assert eval mixed_plain([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, false]
     assert eval mixed_capture([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, false]
@@ -260,4 +284,4 @@ test a_first_attempt_samples_the_whole_held_set {
     assert eval selected_plain([{1, 2}], [false, _, true]) == [false, _, true]
     assert eval selected_capture([{1, 2}], [false, _, true]) == [false, _, true]
 }
-# eval-run: compiler, 8 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)
+# eval-run: compiler, 9 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)

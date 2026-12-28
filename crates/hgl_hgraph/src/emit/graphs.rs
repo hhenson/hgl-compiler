@@ -1024,12 +1024,13 @@ impl<'a> Printer<'a> {
         given: &[(usize, String)],
         references: &[(usize, String)],
     ) -> (String, String) {
-        Self::callback_for(emitter, scope, child, given, references, Demand::Ordinary)
+        let demand = Demand::Ordinary;
+        let (body, ports) = Self::callback_for(emitter, scope, child, given, references, demand);
+        (body, ports.value)
     }
 
-    /// [`Printer::callback`] whose result is put to `demand`: the port is
-    /// that of the designation where a reference alone is asked for and the
-    /// call gives one apart (ERR-7, FN-16).
+    /// [`Printer::callback`] whose result is put to `demand`, with the
+    /// designation beside it where the call gives one apart (ERR-7, FN-16).
     pub(super) fn callback_for(
         emitter: &mut Emitter,
         scope: &mut Scope,
@@ -1037,7 +1038,7 @@ impl<'a> Printer<'a> {
         given: &[(usize, String)],
         references: &[(usize, String)],
         demand: Demand,
-    ) -> (String, String) {
+    ) -> (String, Ports) {
         let held = HeldInputs {
             given,
             references,
@@ -1045,21 +1046,11 @@ impl<'a> Printer<'a> {
             ..HeldInputs::default()
         };
         let mut body = String::new();
-        let mut result = String::new();
+        let mut result = Ports::single(String::new());
         emitter.with_statement_prelude(scope, 2, &mut body, |emitter, scope, _| {
-            let ports = Printer::run(steps, held)
+            result = Printer::run(steps, held)
                 .wire_with_demand(emitter, scope, call, demand)
                 .unwrap_or_else(|| Ports::single("0".into()));
-            result = match ports.reference {
-                Some(reference) if demand == Demand::Reference => {
-                    // The value half is still evaluated once (EXPR-2).
-                    scope
-                        .before
-                        .push(format!("static_cast<void>({});", ports.value));
-                    reference
-                }
-                _ => ports.value,
-            };
         });
         (body, result)
     }

@@ -56,14 +56,6 @@ hgraph::Port<S> captured_value(const hgraph::Port<captured<S>>& boundary) {
     return detail::captured_field<S>(boundary, 0);
 }
 
-/// `seen.value` of a capture of a call that returns a designation (ERR-7,
-/// FN-16): a connection of what it designates. A `ref` reader takes the
-/// designation the call returned, and an ordinary one follows it (TIME-10).
-template <class S>
-hgraph::Port<S> captured_value(const hgraph::Port<captured<hgraph::REF<S>>>& boundary) {
-    return detail::captured_field<hgraph::REF<S>>(boundary, 0).template as<S>();
-}
-
 /// `seen.error` of the capture `boundary` (ERR-7): a connection of `error`,
 /// which ticks with each failure of an evaluation the boundary covers.
 template <class S>
@@ -86,7 +78,8 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
 /// ERR-8 item 5: store both results outside the switch.
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
-                                     const hgraph::WiringPortRef* moved);
+                                     const hgraph::WiringPortRef* moved,
+                                     const hgraph::WiringPortRef* designation);
 
 /// The initial host, and the switch that owns subsequent attempts.
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor = false);
@@ -120,6 +113,70 @@ struct CaptureWiring {
     CaptureWiring(const CaptureWiring&) = delete;
     CaptureWiring& operator=(const CaptureWiring&) = delete;
     ~CaptureWiring() { current = outer; }
+};
+
+// ERR-7, FN-16, TIME-10: `.value` is an output of the boundary's own, which
+// takes the samples of a selection (CTRL-13) and keeps the last value after the
+// part has stopped (ERR-8). Where the call may return a designation, a node
+// beside it publishes that one, and a `ref` input given `.value` takes it
+// (`designated`).
+
+/// The name of the node that publishes the designation a captured call returns.
+inline constexpr const char* capture_designation_name = "hgl.capture_designation";
+
+/// The captured part's `reader` starts: it gives the designation of this attempt.
+void returns_designation(const hgraph::NodeView& reader, hgraph::DateTime now);
+
+/// What the captured part's `reader` found the call to return: a reference, or
+/// none. An attempt that has returned none yet leaves the one before it (ERR-8).
+void return_designation(const hgraph::NodeView& reader, std::optional<hgraph::TimeSeriesReference> found,
+                        hgraph::DateTime now);
+
+/// The parent's `holder` of the designation starts.
+void holds_designation(const hgraph::NodeView& holder, hgraph::DateTime now);
+
+/// The designation for the parent's `holder` to publish, or none.
+const std::optional<hgraph::TimeSeriesReference>& held_designation(const hgraph::NodeView& holder,
+                                                                   hgraph::DateTime now);
+
+/// Reads what the captured call returns, inside the part.
+template <class S>
+struct ReturnedDesignation {
+    static constexpr auto name = "hgl.returned_designation";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(hgraph::NodeView node, hgraph::DateTime now) { returns_designation(node, now); }
+
+    static void eval(hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
+                     hgraph::NodeView node, hgraph::DateTime now) {
+        std::optional<hgraph::TimeSeriesReference> found;
+        if (target.valid()) {
+            found = target.value();
+        }
+        return_designation(node, std::move(found), now);
+    }
+};
+
+/// Publishes the designation in the graph around the capture. It outlives each
+/// attempt. The inputs only rank it after the hosts that write to it.
+template <class S>
+struct HeldDesignation {
+    static constexpr auto name = capture_designation_name;
+
+    static void start(hgraph::NodeView node, hgraph::DateTime now) { holds_designation(node, now); }
+
+    static void eval(hgraph::In<"key", CaptureKey, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked>,
+                     hgraph::In<"initial", hgraph::TS<error>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>,
+                     hgraph::In<"branch", hgraph::TS<error>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>,
+                     hgraph::NodeView node, hgraph::DateTime now, hgraph::Out<hgraph::REF<S>> out) {
+        if (const auto& held = held_designation(node, now)) {
+            out.set(*held);
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
 };
 
 /// Register the child that try_except_ actually starts. Only this graph
@@ -187,46 +244,6 @@ struct CaptureArgument<hgraph::Port<hgraph::REF<S>>> {
 
 template <class G, class Signature = decltype(&G::compose)>
 struct CaptureBranches;
-
-/// Whether the connection `source` may be a designation that moves (FN-16).
-/// False for the ordinary output of a node in the graph being wired.
-bool may_designate(const hgraph::WiringPortRef& source);
-
-/// ERR-7, FN-16: whether some argument that the call `G` may return is given
-/// a designation, so that `.value` has one to pass on.
-template <class G, class... Args>
-bool returns_designation(const Args&... args) {
-    bool found = false;
-    std::size_t index = 0;
-    ([&] {
-        if constexpr (is_port<Args>) {
-            found = found || (G::capture_returns_argument(index) && may_designate(args.erased()));
-        }
-        ++index;
-    }(), ...);
-    return found;
-}
-
-/// The graph `G` of a call that returns only arguments with no designation. Its
-/// result is a connection of the boundary's own, which keeps the last value
-/// after the part has stopped (ERR-8), whatever the argument does then.
-template <class G, class Signature = decltype(&G::compose)>
-struct OrdinaryResult;
-
-template <class G, class S, class... P>
-struct OrdinaryResult<G, hgraph::Port<hgraph::REF<S>> (*)(hgraph::Wiring&, P...)> : named<G> {
-    static constexpr bool capture_watches_value([[maybe_unused]] std::size_t index) {
-        if constexpr (requires { G::capture_watches_value(index); }) {
-            return G::capture_watches_value(index);
-        } else {
-            return false;
-        }
-    }
-
-    static hgraph::Port<S> compose(hgraph::Wiring& wiring, P... parameters) {
-        return G::compose(wiring, std::forward<P>(parameters)...).template as<S>();
-    }
-};
 
 template <class G, class R, class... P>
 struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
@@ -345,21 +362,24 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
 };
 } // namespace detail
 
+/// ERR-7, FN-16: `value`, the result of a captured call, which may carry a
+/// designation: that of `reference`, where the call gives it apart (EXPR-7).
+template <class S>
+hgraph::Port<S> designating(hgraph::Wiring& wiring, hgraph::Port<S> value, const hgraph::Port<S>& reference) {
+    hgraph::wire<detail::ReturnedDesignation<S>>(wiring, designated(wiring, reference));
+    return value;
+}
+template <class S>
+hgraph::Port<S> designating(hgraph::Wiring& wiring, hgraph::Port<S> value) {
+    return designating<S>(wiring, value, value);
+}
+
 /// ERR-8, RUN-4: compose the call once and alternate between two live
 /// branches so a tick immediately following a failure selects afresh.
 template <class G, class... Args>
 auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... args) {
     using Branches = detail::CaptureBranches<G>;
     using Result = typename Branches::Result;
-    if constexpr (requires { G::capture_returns_argument(std::size_t{0}); }) {
-        if (!detail::returns_designation<G>(args...)) {
-            // `captured_value` gives a connection of what the call returns
-            // from either boundary.
-            auto port = capture_with_restart<detail::OrdinaryResult<G>>(wiring, restart, args...).erased();
-            port.schema = hgraph::schema_descriptor<typename Result::schema>::ts_meta();
-            return Result{wiring, std::move(port)};
-        }
-    }
     // CRUN-1: the first part belongs to the parent lifecycle, including
     // when a stop or an upstream failure prevents any selector evaluation.
     auto ticks = Branches::ticks(wiring, restart, args...);
@@ -390,22 +410,24 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     hgraph::SwitchBranchGraph inactive{{}, std::move(ended.graph)};
     auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
                                             std::move(inactive));
+    std::optional<hgraph::WiringPortRef> designation;
+    if constexpr (requires { G::returns_designation; }) {
+        using Value = typename detail::field_of<0, typename Result::schema>::schema;
+        designation = hgraph::wire<detail::HeldDesignation<Value>>(wiring, key, captured_error(Result{wiring, initial}),
+                                                                   captured_error(Result{wiring, branch}))
+                          .erased();
+    }
+    const auto* designates = designation ? &*designation : nullptr;
     using Keys = key_ticks::KeyTicks<typename Result::schema>;
     if constexpr (Keys::any) {
         const auto moved = key_ticks::all_key_ticks(wiring, {
             Keys::of(wiring, Result{wiring, initial}), Keys::of(wiring, Result{wiring, branch})}).erased();
-        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved)};
+        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved,
+                                                     designates)};
     } else {
-        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr)};
+        return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr,
+                                                     designates)};
     }
-}
-
-/// FN-3: [`keep`] of a capture whose `.value` may be a designation. Reading
-/// `.error` keeps the host, whichever output `.value` has.
-template <class S>
-hgraph::Port<captured<hgraph::REF<S>>> keep(hgraph::Wiring& wiring, hgraph::Port<captured<hgraph::REF<S>>> port) {
-    hgraph::wire<detail::Keep<hgraph::TS<error>>>(wiring, captured_error(port));
-    return port;
 }
 
 /// ERR-7: a capture with the default restart policy.

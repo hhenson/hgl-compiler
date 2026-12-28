@@ -41,7 +41,6 @@ use hgl_lower::selection::Selection;
 use super::Emitter;
 use super::forms::Family;
 use super::graphs::WIRING;
-use super::lists::fixed_list;
 use super::names;
 use super::nodes::{Context, Kind, OUT, STATE};
 use super::statements::Scope;
@@ -463,25 +462,20 @@ impl Emitter<'_> {
         text
     }
 
-    /// TIME-10: `port`, a connection of `ty`, as a `REF` input is given it. A
-    /// struct, tuple or fixed list may be made of separate connections
-    /// (EXPR-9, EXPR-15), which is known only where the program is wired:
-    /// `::hglrt::designated` gives one so made a reference that is present
-    /// from the start.
-    pub(super) fn designated_port(&mut self, ty: &Type, port: String) -> String {
-        let ty = ty.omission_removed();
-        if self.structural_parent(ty) || fixed_list(ty) {
-            format!("::{}::designated({WIRING}, {port})", runtime::NAMESPACE)
-        } else {
-            port
-        }
+    /// TIME-10: `port`, a connection, as a `REF` input is given it. It may be
+    /// made of separate connections (EXPR-9, EXPR-15), or be the `.value` of a
+    /// capture (ERR-7), which is known only where the program is wired:
+    /// `::hglrt::designated` gives the first a reference that is present from
+    /// the start, and the second the designation the captured call returned.
+    pub(super) fn designated_port(&self, port: &str) -> String {
+        format!("::{}::designated({WIRING}, {port})", runtime::NAMESPACE)
     }
 
-    /// The connection `port` of `ty`, whose form is `schema`, erased as the
+    /// The connection `port`, whose form is `schema`, erased as the
     /// input of a child graph that takes its designation (CTRL-2, MAP-2,
     /// TIME-10).
-    pub(super) fn preserved_port(&mut self, ty: &Type, schema: &str, port: String) -> String {
-        let port = self.designated_port(ty, port);
+    pub(super) fn preserved_port(&self, schema: &str, port: &str) -> String {
+        let port = self.designated_port(port);
         format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
     }
 
@@ -503,24 +497,25 @@ impl Emitter<'_> {
                 let port = local_names.local(&body.locals, place.local);
                 let ty = &body.locals[place.local].ty;
                 let (port, designated) = match (&place.projection, ty) {
-                    (Projection::Position(position), Type::List { element, .. }) => (
+                    (Projection::Position(position), Type::List { .. }) => (
                         format!("::{}::element_port({port}, {position})", runtime::NAMESPACE),
-                        Some((**element).clone()),
+                        true,
                     ),
                     (Projection::Field(path), _) => (
                         path.iter().fold(port, |acc, &member| {
                             format!("::{}::field_port<{member}>({acc})", runtime::NAMESPACE)
                         }),
-                        follow::field_path_type(self.program, ty, path),
+                        true,
                     ),
-                    (Projection::Whole, _) => (port, Some(ty.clone())),
+                    (Projection::Whole, _) => (port, true),
                     // The node follows a key or a live index through the
                     // container itself, and no `REF` of it.
-                    _ => (port, None),
+                    _ => (port, false),
                 };
-                match designated {
-                    Some(ty) => self.designated_port(&ty, port),
-                    None => port,
+                if designated {
+                    self.designated_port(&port)
+                } else {
+                    port
                 }
             })
             .collect()

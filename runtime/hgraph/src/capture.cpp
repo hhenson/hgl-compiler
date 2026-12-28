@@ -19,6 +19,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 namespace hglrt::detail {
 
@@ -40,6 +41,13 @@ struct Attempt {
     // A new activation of the same wiring still reports the original node.
     // Keep the first identity by wiring slot, scoped to this capture.
     std::map<std::size_t, std::string> origins;
+
+    // ERR-7, FN-16: what the call returned last, whether this attempt has
+    // returned a designation, the part's reader of it and its holder here.
+    std::optional<hgraph::TimeSeriesReference> designation;
+    bool designated = false;
+    std::optional<hgraph::NodePtr> reader;
+    std::optional<hgraph::NodePtr> holder;
     std::optional<error> replacement;
 
     void remember_origin(hgraph::GraphValue* graph, const error& failure, hgraph::DateTime now,
@@ -113,6 +121,15 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
         attempt.ended = true;
         attempt.ended_at = now;
         attempt.remember_origin(part, raised, now, event);
+        // ERR-8: a designation written in the pass that failed stands, though
+        // its reader is after the node that failed and did not run.
+        if (attempt.reader && attempt.holder) {
+            const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
+            if (returned.valid() && returned.modified()) {
+                hgraph::forward_delta(hgraph::NodeView{*attempt.holder}.output(now), returned);
+            }
+        }
+        attempt.reader.reset();
         if (run) {
             // The evaluation failure is caught. A stop failure now
             // starts a separate, escaping operation (ERR-17).
@@ -289,13 +306,66 @@ bool produced_inside(hgraph::NodeView producer, const void* graph_data) {
 
 } // namespace
 
-bool may_designate(const hgraph::WiringPortRef& source) {
-    // A child's own input, or a connection made of parts, does not show here
-    // what it is bound to.
-    if (!source.is_peered_source() || source.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
-        return true;
+void returns_designation(const hgraph::NodeView& reader, hgraph::DateTime now) {
+    const auto boundary = reader.graph().as_nested().parent_node();
+    auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
+    attempt.reader = reader.pointer();
+    attempt.designated = false;
+}
+
+void return_designation(const hgraph::NodeView& reader, std::optional<hgraph::TimeSeriesReference> found,
+                        hgraph::DateTime now) {
+    const auto boundary = reader.graph().as_nested().parent_node();
+    auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
+    if (!found && !attempt.designated) {
+        return;
     }
-    return hgraph::TypeRegistry::contains_ref(source.peered_node()->builder.type().schema()->output_schema);
+    attempt.designated = found.has_value();
+    attempt.designation = std::move(found);
+    // The holder is wired out where nothing reads the designation.
+    if (attempt.holder) {
+        const hgraph::NodeView holder{*attempt.holder};
+        holder.graph().schedule_node(holder.node_index(), now);
+    }
+}
+
+void holds_designation(const hgraph::NodeView& holder, hgraph::DateTime now) {
+    const auto selector = holder.input(now).indexed_child_at(0).bound_output().owner_node();
+    Attempt::of(selector).holder = holder.pointer();
+}
+
+const std::optional<hgraph::TimeSeriesReference>& held_designation(const hgraph::NodeView& holder,
+                                                                   hgraph::DateTime now) {
+    const auto selector = holder.input(now).indexed_child_at(0).bound_output().owner_node();
+    return Attempt::of(selector).designation;
+}
+
+std::optional<hgraph::WiringPortRef> captured_designation(const hgraph::WiringPortRef& port) {
+    const auto named = [](const hgraph::WiringPortRef& source, std::string_view name) {
+        if (!source.is_peered_source() || source.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
+            return false;
+        }
+        const auto* schema = source.peered_node()->builder.type().schema();
+        return schema && schema->display_name && std::string_view{schema->display_name} == name;
+    };
+    if (!named(port, result_name)) {
+        return std::nullopt;
+    }
+    // The value is the first field of the boundary. The error has none.
+    std::vector<std::size_t> path;
+    for (const std::size_t child : port.peered_path()) {
+        path.push_back(child);
+    }
+    if (path.empty() || path.front() != 0) {
+        return std::nullopt;
+    }
+    path.erase(path.begin());
+    const auto& inputs = port.peered_node()->inputs;
+    const auto& last = inputs[inputs.size() - 1].source;
+    if (!named(last, capture_designation_name)) {
+        return std::nullopt;
+    }
+    return hgraph::WiringPortRef::peered_source(last.peered_node(), std::move(path), port.schema);
 }
 
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
@@ -404,7 +474,8 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
 
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
-                                     const hgraph::WiringPortRef* moved) {
+                                     const hgraph::WiringPortRef* moved,
+                                     const hgraph::WiringPortRef* designation) {
     std::vector<hgraph::WiringPortRef> inputs{std::move(initial), key.erased(), std::move(branch)};
     auto& types = hgraph::TypeRegistry::instance();
     const auto* schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
@@ -414,7 +485,18 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
         schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                      {"branch", inputs[2].schema}, {"keys", inputs[3].schema}});
     }
-    auto descriptor = cached_compute<CaptureResult>(result_name, schema, inputs[0].schema, inputs.size());
+    const std::size_t active = inputs.size();
+    if (designation) {
+        // Not read here: a `ref` input given `.value` finds its source
+        // through this one (`captured_designation`).
+        inputs.push_back(*designation);
+        schema = moved ? types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
+                                             {"branch", inputs[2].schema}, {"keys", inputs[3].schema},
+                                             {"designation", inputs[4].schema}})
+                       : types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
+                                             {"branch", inputs[2].schema}, {"designation", inputs[3].schema}});
+    }
+    auto descriptor = cached_compute<CaptureResult>(result_name, schema, inputs[0].schema, active);
     return hgraph::graph_wiring_detail::add_concrete_node(
         wiring, typeid(CaptureResult), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),
         inputs, hgraph::Value{});

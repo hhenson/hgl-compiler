@@ -223,6 +223,38 @@ fn stopped_prices(price: i64, limit: i64) -> i64 {
 
 test a_stopped_graph_keeps_its_last_value { assert eval stopped_prices([7, _, 9, 10], [8, 7, _, _]) == [7] }
 
+# The same in a branch that stays selected.
+fn stopped_inside(on: bool, price: i64, limit: i64) -> i64 =>
+    if on { stopped_prices(price, limit) } else { 0 }
+
+test a_stopped_graph_in_a_branch_keeps_its_last_value { assert eval stopped_inside([true], [7, _, 9, 10], [8, 7, _, _]) == [7] }
+
+# CTRL-13: a temporal selection in the captured graph. A saved reader keeps the
+# bid, an ordinary one follows the branch, and a change of branch that gives the
+# same connection still ticks.
+fn switched(side: bool, bid: i64, ask: i64) -> i64 => if side { bid } else { ask }
+
+fn switched_prices(side: bool, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(switched, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn switched_uncaptured(side: bool, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = switched(side, bid, ask)
+    return report(remember(take, seen), seen)
+}
+
+fn switched_same(side: bool, bid: i64) -> i64 {
+    let seen = capture(switched, side, bid, bid)
+    return seen.value
+}
+
+test a_selection_inside {
+    assert eval switched_uncaptured([true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+    assert eval switched_prices([true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+    assert eval switched_same([true, false, false], [7]) == [7, 7, _]
+}
+
 # The second attempt fails too, and is removed. What it designated outside
 # itself is still there.
 fn price_at(probe: i64, price: i64) -> i64 {
@@ -238,6 +270,17 @@ fn retired_price(probe: i64, side: i64, bid: i64, ask: i64) -> i64 {
 }
 
 test a_removed_attempt_leaves_its_designation { assert eval retired_price([_, _, 1], [2, 2], [7], [11]) == [_, _, 11] }
+
+# What it designated inside itself is gone with it, and `.value` keeps the price.
+fn own_quote(side: i64, bid: i64, ask: i64) -> i64 =>
+    quote_then_fail(side, copied(bid), copied(ask))
+
+fn retired_own_price(probe: i64, side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture(own_quote, side, bid, ask)
+    return price_at(probe, seen.value)
+}
+
+test a_removed_attempt_leaves_its_last_value { assert eval retired_own_price([_, _, 1], [2, 2], [7], [11]) == [_, _, 11] }
 
 # TIME-10: a `ref` parameter that holds no reference, returned, publishes the
 # empty designation, and the reader of the saved price has none from then on.
@@ -317,4 +360,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 22 tests: the REF result of an Hgraph capture child, and a capture's connections as inputs of a switch branch (#2111, #2134)
+# eval-run: compiler, 25 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)

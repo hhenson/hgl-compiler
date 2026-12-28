@@ -33,7 +33,7 @@ namespace w_
 // pick(flag: bool, ref low: i64, ref high: i64) -> ref i64 (node), module demo.references, line 9
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pick_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -176,7 +176,7 @@ namespace w_
 // present(probe: bool, ref target: i64) -> i64 (node), module demo.references, line 37
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> present_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::present_hgl::impl_>(wiring_, probe_hgl, target_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::present_hgl::impl_>(wiring_, probe_hgl, ::hglrt::designated(wiring_, target_hgl));
 }
 }  // namespace w_
 
@@ -309,7 +309,7 @@ namespace w_
 // choose(flag: i64, low: i64, high: i64) -> ref i64 (node), module demo.references, line 70
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::choose_hgl::impl_>(wiring_, flag_hgl, low_hgl, high_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::choose_hgl::impl_>(wiring_, flag_hgl, low_hgl, high_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -426,7 +426,7 @@ namespace w_
 // route(idx: i64, items: list<i64, 2>) -> ref i64 (node), module demo.references, line 95
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> route_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> idx_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> items_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::route_hgl::impl_>(wiring_, idx_hgl, items_hgl, ::hglrt::element_port(items_hgl, 0), ::hglrt::element_port(items_hgl, 1)).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::route_hgl::impl_>(wiring_, idx_hgl, items_hgl, ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 0)), ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 1))).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -732,7 +732,7 @@ namespace w_
 // withdrawn(on: bool, ref low: i64) -> ref i64 (node), module demo.references, line 182
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> withdrawn_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> on_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::withdrawn_hgl::impl_>(wiring_, on_hgl, low_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::withdrawn_hgl::impl_>(wiring_, on_hgl, ::hglrt::designated(wiring_, low_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -759,7 +759,7 @@ namespace w_
 // handed(take: bool, ref target: i64) -> ref i64 (node), module demo.references, line 190
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> handed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_hgl::impl_>(wiring_, take_hgl, target_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -815,7 +815,7 @@ namespace w_
 // handed_if_valid(take: bool, ref target: i64) -> ref i64 (node), module demo.references, line 204
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> handed_if_valid_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_if_valid_hgl::impl_>(wiring_, take_hgl, target_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_if_valid_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -871,7 +871,7 @@ namespace w_
 // holds_one(take: bool, ref target: i64) -> bool (node), module demo.references, line 219
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> holds_one_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::holds_one_hgl::impl_>(wiring_, take_hgl, target_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::holds_one_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl));
 }
 }  // namespace w_
 
@@ -1031,7 +1031,7 @@ namespace w_::i_::sampled_hgl
 // sampled(take: bool, ref target: i64) -> ref i64 (node), the instance `i64`, module demo.references, line 51
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_i64_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::i_::sampled_hgl::of_i64_hgl::impl_>(wiring_, take_hgl, target_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::i_::sampled_hgl::of_i64_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_::i_::sampled_hgl
 

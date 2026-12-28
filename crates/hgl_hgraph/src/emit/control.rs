@@ -890,14 +890,14 @@ impl Emitter<'_> {
             .zip(&ports)
             .map(|(local, (port, schema))| {
                 if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
-                    self.preserved_port(&locals[*local].ty, schema, port.clone())
+                    self.preserved_port(schema, port)
                 } else {
                     format!("{port}.erased()")
                 }
             })
             .collect();
-        for (local, ref_port, schema) in &dual_ports {
-            erased.push(self.preserved_port(&locals[*local].ty, schema, ref_port.clone()));
+        for (_, ref_port, schema) in &dual_ports {
+            erased.push(self.preserved_port(schema, ref_port));
         }
         let slots = || fields.iter().flat_map(|field| &field.slots);
         erased.extend(slots().map(|slot| slot.erased.clone()));
@@ -1121,7 +1121,7 @@ impl Emitter<'_> {
             if preserved {
                 let reference = names::temporary("ref_field", self.temporary());
                 slots.push(FieldSlot {
-                    erased: self.preserved_port(&field.ty, &schema, reference.clone()),
+                    erased: self.preserved_port(&schema, &reference),
                     name: reference.clone(),
                     given: designation,
                 });
@@ -1129,7 +1129,7 @@ impl Emitter<'_> {
             }
         } else {
             slots.push(FieldSlot {
-                erased: self.preserved_port(&field.ty, &schema, name.clone()),
+                erased: self.preserved_port(&schema, &name),
                 name,
                 given: designation,
             });

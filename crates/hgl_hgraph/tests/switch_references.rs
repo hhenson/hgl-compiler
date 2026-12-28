@@ -518,7 +518,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
 
     assert_eq!(
         switch_inputs_of(&cpp, "direct_branch"),
-        "inputs_{probe_hgl.erased(), x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()};"
+        "inputs_{probe_hgl.erased(), ::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()};"
     );
     assert_eq!(
         switch_inputs_of(&cpp, "ordinary_only"),
@@ -779,23 +779,23 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
 
     assert_eq!(
         switch_inputs_of(&cpp, "through"),
-        "inputs_{show_hgl.erased(), x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
+        "inputs_{show_hgl.erased(), ::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
     );
     assert_eq!(
         switch_inputs_of(&cpp, "inner"),
-        "inputs_{x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
+        "inputs_{::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
     );
 
     let cross_outer = switch_inputs_of(&cpp, "cross_through");
     assert!(
-        cross_outer.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+        cross_outer.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && cross_outer.contains("show_hgl.erased()")
             && cross_outer.contains("probe_hgl.erased()"),
         "{cross_outer}"
     );
     let cross_inner = switch_inputs_of(&cpp, "cross_inner");
     assert!(
-        cross_inner.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+        cross_inner.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && cross_inner.contains("probe_hgl.erased()"),
         "{cross_inner}"
     );
@@ -805,7 +805,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     assert_eq!(mixed_inputs.len(), 2, "{mixed_body}");
     for inputs in &mixed_inputs {
         assert!(
-            inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            inputs.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
                 && inputs.contains("probe_hgl.erased()"),
             "{inputs}"
         );
@@ -828,7 +828,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     ] {
         let inputs = switch_inputs_of(&cpp, name);
         assert!(
-            inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            inputs.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
                 && inputs.contains("probe_hgl.erased()"),
             "{name}: {inputs}"
         );
@@ -836,7 +836,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
 
     let fold_inputs = switch_inputs_of(&cpp, "via_fold");
     assert!(
-        fold_inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+        fold_inputs.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && fold_inputs.contains("items_hgl.erased()"),
         "via_fold: {fold_inputs}"
     );
@@ -847,7 +847,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     assert_eq!(gen_through_inputs.len(), 1, "{gen_through_body}");
     assert!(
         gen_through_inputs[0]
-            .contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            .contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && gen_through_inputs[0].contains("show_hgl.erased()")
             && gen_through_inputs[0].contains("probe_hgl.erased()"),
         "gen_through instance: {}",
@@ -859,7 +859,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     assert_eq!(gen_inner_inputs.len(), 1, "{gen_inner_body}");
     assert!(
         gen_inner_inputs[0]
-            .contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            .contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && gen_inner_inputs[0].contains("probe_hgl.erased()"),
         "gen_inner instance: {}",
         gen_inner_inputs[0]
@@ -1815,7 +1815,7 @@ fn a_made_connection_is_designated_for_a_ref_reader() {
             "{name}: {call}"
         );
     }
-    for name in ["total", "first", "nested_left", "pick"] {
+    for name in ["total", "first", "nested_left"] {
         let call = wired(name);
         assert!(!call.contains("designated"), "{name}: {call}");
     }
@@ -1833,7 +1833,7 @@ fn an_argument_is_routed_before_a_later_one_rebinds_it() {
         let inputs = switch_inputs_of(&cpp, name);
         assert!(inputs.contains(", q_hgl.erased(), "), "{name}: {inputs}");
         assert!(
-            inputs.contains("z_hgl.as<::hgraph::REF<"),
+            inputs.contains("::hglrt::designated(wiring_, z_hgl).as<::hgraph::REF<"),
             "{name}: {inputs}"
         );
     }
@@ -1907,15 +1907,14 @@ fn capture_results() -> &'static str {
     emitted_once(&CPP, "review.capture_results.hgl", source)
 }
 
-/// ERR-7, FN-16, TIME-10 (#2111): the child of a capture gives a reference
-/// where its call may return a designation, and an ordinary connection where
-/// a node of the call makes the result.
+/// ERR-7, FN-16, TIME-10 (#2111): the child of a capture gives a designation
+/// beside its value where its call may return one, and none where a node of
+/// the call makes the result.
 #[test]
 fn a_capture_returns_the_designation_of_its_call() {
-    const INT: &str = "::hgraph::TS<::hgraph::Int>";
     let of = |name: &str| namespace_body(capture_results(), &format!("namespace n_::{name}_hgl\n"));
-    let reference = format!("static ::hgraph::Port<::hgraph::REF<{INT}>> compose(");
-    let returned = format!("return ::hglrt::selection_reference<{INT}>(");
+    let marked = "static constexpr bool returns_designation = true;";
+    let given = "return ::hglrt::designating<::hgraph::TS<::hgraph::Int>>(wiring_, ";
     for name in [
         "prices",
         "forwarded_prices",
@@ -1928,18 +1927,12 @@ fn a_capture_returns_the_designation_of_its_call() {
         "failed_prices",
         "left_prices",
         "stopped_prices",
+        "switched_prices",
     ] {
         let body = of(name);
-        assert_eq!(body.matches(&reference).count(), 1, "{name}: {body}");
-        assert_eq!(body.matches(&returned).count(), 1, "{name}: {body}");
+        assert_eq!(body.matches(marked).count(), 1, "{name}: {body}");
+        assert_eq!(body.matches(given).count(), 1, "{name}: {body}");
     }
-    // ERR-8: a returned argument is a designation only where it is given one.
-    let rule = "capture_returns_argument(std::size_t index) { return index == 0; }";
-    for name in ["argument_prices", "left_prices", "stopped_prices"] {
-        let body = of(name);
-        assert!(body.contains(rule), "{body}");
-    }
-    assert!(!of("prices").contains("capture_returns_argument"));
     // EXPR-7: a part is designated through the reference to the whole.
     let body = of("left_prices");
     let whole =
@@ -1951,10 +1944,8 @@ fn a_capture_returns_the_designation_of_its_call() {
     for name in ["copied_prices", "priced", "fault"] {
         let body = of(name);
         assert!(body.contains("::hglrt::capture<captured_"), "{body}");
-        assert!(
-            !body.contains(&reference) && !body.contains(&returned),
-            "{name}: {body}"
-        );
+        assert!(!body.contains(marked), "{name}: {body}");
+        assert!(!body.contains(given), "{name}: {body}");
     }
 }
 

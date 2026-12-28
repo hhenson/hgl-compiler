@@ -17,7 +17,7 @@
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
 //! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
-//! | A call that may return a designation: a `ref` result, or a graph that gives one or its own parameter on (ERR-7, FN-16) | the graph of the call returns `Port<REF<S>>`, which `::hglrt::captured_value` gives as a connection of S |
+//! | A call that may return a designation: a `ref` result, or a graph that gives on one, an argument, a part of one or a selection (ERR-7, FN-16) | the graph of the call gives it apart, `::hglrt::designating<S>(wiring_, value)`, and a `REF` input given `seen.value` takes it (`::hglrt::designated`) |
 //! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which is hgraph's `CanonicalError`; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
 //! | A cell of a trace of either (TST-5) | the value, `::hglrt::result<::hgraph::Int>{...}`, compared by its own equality, which excludes an error's provenance |
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
@@ -638,26 +638,32 @@ impl Emitter<'_> {
             [Output::Returned(ty)] => Some((ty, self.temporal_schema(ty, capture.at)?)),
             _ => None,
         };
-        // ERR-7, FN-16: a designation the call may return crosses back as a
-        // reference, and `.value` passes it on.
-        let (result, demand) = match &returned {
-            Some((_, schema)) if routes.returned.is_some() => (
-                format!("::hgraph::Port<::hgraph::REF<{schema}>>"),
-                Demand::Reference,
-            ),
-            Some((_, schema)) => (format!("::hgraph::Port<{schema}>"), Demand::Ordinary),
-            None => ("void".to_string(), Demand::Ordinary),
+        let result = match &returned {
+            Some((_, schema)) => format!("::hgraph::Port<{schema}>"),
+            None => "void".to_string(),
+        };
+        // ERR-7, FN-16: a call that may return a designation gives it to the
+        // boundary beside its value.
+        let demand = if routes.returned {
+            Demand::Reference
+        } else {
+            Demand::Ordinary
         };
         let (before, inner) =
             Printer::callback_for(self, scope, (producers, call), &given, &references, demand);
-        let statement = match &returned {
-            Some((ty, schema)) if routes.returned.is_some() => {
-                let port = self.designated_port(ty, inner);
+        let inner = match (&returned, inner.reference) {
+            (Some((_, schema)), reference) if routes.returned => {
+                let ports = [Some(WIRING.to_string()), Some(inner.value), reference];
+                let ports: Vec<_> = ports.into_iter().flatten().collect();
                 let library = runtime::NAMESPACE;
-                format!("return ::{library}::selection_reference<{schema}>({port});")
+                format!("::{library}::designating<{schema}>({})", ports.join(", "))
             }
-            Some(_) => format!("return {inner};"),
-            None => format!("{inner};"),
+            _ => inner.value,
+        };
+        let statement = if returned.is_some() {
+            format!("return {inner};")
+        } else {
+            format!("{inner};")
         };
         let name = names::temporary("captured", self.temporary());
         let graph = &program.modules[self.module].path;
@@ -670,27 +676,17 @@ impl Emitter<'_> {
                 value_watches.join(" || ")
             )
         };
-        // ERR-8, FN-16: the result is a designation only where one of these is.
-        let arguments: Vec<_> = routes
-            .returned
-            .iter()
-            .flatten()
-            .map(|index| format!("index == {index}"))
-            .collect();
-        let arguments = if arguments.is_empty() {
-            String::new()
+        let designates = if routes.returned {
+            format!("{INDENT}static constexpr bool returns_designation = true;\n")
         } else {
-            format!(
-                "{INDENT}static constexpr bool capture_returns_argument(std::size_t index) {{ return {}; }}\n",
-                arguments.join(" || ")
-            )
+            String::new()
         };
         let text = format!(
             "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph hgraph's\n\
              // `try_except_` evaluates as its child.\n\
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
-             {watches}{arguments}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
+             {watches}{designates}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:capture({callee_name})")),
             parameters.join(", ")
         );

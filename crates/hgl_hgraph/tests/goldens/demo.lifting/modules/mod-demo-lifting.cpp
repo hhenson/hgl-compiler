@@ -1451,7 +1451,7 @@ namespace w_
 // pick(flag: bool, ref low: i64?) -> ref i64? (node), module demo.lifting, line 291
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> pick_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> low_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, low_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl)).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
 }
 }  // namespace w_
 
@@ -1523,9 +1523,10 @@ struct impl_
     struct captured_03_
     {
         static constexpr auto name = "demo.lifting:capture(pick)";
-        static ::hgraph::Port<::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_00_, [[maybe_unused]] ::hgraph::Port<::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>> input_01_)
+        static constexpr bool returns_designation = true;
+        static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_00_, [[maybe_unused]] ::hgraph::Port<::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>> input_01_)
         {
-            return ::hglrt::selection_reference<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>(::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, input_00_, input_01_.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>()));
+            return ::hglrt::designating<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>(wiring_, ::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, input_00_, input_01_.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>()));
         }
     };
 

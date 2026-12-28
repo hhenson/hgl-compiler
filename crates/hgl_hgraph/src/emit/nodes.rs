@@ -1700,9 +1700,9 @@ impl Emitter<'_> {
                 let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
                 parameters.push(format!("::hgraph::Port<{schema}> {name}"));
                 // TIME-10: only a node's own `ref` input takes a designation.
-                let mut taken = |port: String| {
+                let taken = |port: String| {
                     if node && parameter.reference {
-                        self.designated_port(&parameter.ty, port)
+                        self.designated_port(&port)
                     } else {
                         port
                     }

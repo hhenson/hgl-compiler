@@ -156,7 +156,8 @@ lowering: partial
 - Finds the inputs the call may give to a reference input, so the boundary keeps
   their designations, and those it also projects (`hgl_lower::references`, #2105).
 - Finds the calls that may return a designation: a `ref` result, or a graph that
-  gives one or its own parameter on, also through another capture (#2111).
+  gives on one, its own parameter, a part of one or a temporal selection, also
+  through another capture (#2111).
 - A temporal branch takes `.value` and `.error` of a capture around it as
   connections of their own types (`hgl_lower::selection`, #2134).
 - Left: a `capture` of a call with no wiring, of an instance that is not written or of another form, and a read of a capture, are reported (`CAPTURE_CALL`, `CAPTURE_INSTANCE`, `CAPTURE_FORM`, `CAPTURE_READ`).
@@ -181,15 +182,15 @@ hgraph: partial
   crosses as the reference alone (#2111). A `ref` result passed in is absent before its
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
-- A designation that the call returns crosses back as `::hgraph::REF<S>`, and `.value`
-  passes it on: a `ref` reader saves what it designates then, and an ordinary reader
-  follows it (FN-16, TIME-10, #2111). `.error` is an ordinary connection. A graph
-  that returns an argument, or a part of one, does so only where that argument is a
-  designation. An ordinary one leaves `.value` its last value after the part stops
-  (ERR-8).
-- Left: the result of a temporal selection inside the call is an ordinary connection,
-  which carries the sample of a change of branch (CTRL-13). A designation of an
-  endpoint made inside the part ends with the part.
+- `.value` is an output of the boundary's own. It takes the sample of a change of
+  branch inside the call (CTRL-13) and keeps its last value after the part stops
+  (ERR-8). Where the call may return a designation, a node beside it publishes that
+  one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
+  gives on one, an argument, a part of one or a temporal selection, also through
+  nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
+- Left: a branch that gives `.value` on gives the ordinary connection, so a reader
+  that saves the branch's result follows the capture. A designation of an endpoint
+  made inside the part ends with the part.
 - A list written in the graph, or a struct or tuple with a field rebound, crosses
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).

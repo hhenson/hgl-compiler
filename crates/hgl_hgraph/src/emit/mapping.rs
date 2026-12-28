@@ -86,7 +86,7 @@ impl Emitter<'_> {
             if routes.needs_dual_route(position) {
                 let designation = format!("ref_{position}_");
                 designations.push((
-                    self.preserved_port(ty, &schema, format!("{name}reference_{position}_")),
+                    self.preserved_port(&schema, &format!("{name}reference_{position}_")),
                     format!("::hgraph::Port<{refs}> {designation}"),
                 ));
                 references.push((position, format!("{designation}.as<{schema}>()")));
@@ -134,7 +134,7 @@ impl Emitter<'_> {
                     let mut port = parent_name(source.position);
                     let split_source = matches!(input.source, MapSource::Split(_));
                     port = match (preserved, split_source) {
-                        (true, false) => self.preserved_port(ty, &schema, port),
+                        (true, false) => self.preserved_port(&schema, &port),
                         (true, true) => format!("{port}.as<{refs}>().erased()"),
                         (false, _) => format!("{port}.erased()"),
                     };
@@ -174,7 +174,7 @@ impl Emitter<'_> {
                     captures.push((capture, "auto".into(), parent.clone(), position));
                     runtime_parameters.push(parameter);
                     input_ports.push(if preserved {
-                        self.preserved_port(ty, &schema, parent)
+                        self.preserved_port(&schema, &parent)
                     } else {
                         format!("{parent}.erased()")
                     });
