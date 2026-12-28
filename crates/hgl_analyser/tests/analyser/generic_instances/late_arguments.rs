@@ -1002,6 +1002,20 @@ fn late_graph_uncalled_callback_constraints() {
     );
 }
 
+/// GEN-7a D1, FN-17a, GEN-5d: the two fixed inputs must agree as
+/// values passed by lifting, even while the last input remains open.
+#[test]
+fn late_graph_uncalled_callback_infers_from_held_inputs() {
+    let gid = "const fn gid<U, V>(a: U, b: U, c: V) -> i64 => 1\n";
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    for (element, expected) in [("i64", &NONE[..]), ("str", &mismatch)] {
+        let ap = format!(
+            "fn ap<P>(f: fn(dict<str, rolling_window<i64, 2>>, dict<str, list<{element}>>, P) -> i64, x: P) -> i64 => 1"
+        );
+        check_uncalled(gid, &ap, "1", "return ap(gid, chosen)", expected);
+    }
+}
+
 /// GEN-2d, TYPE-10, FN-17b: the open tuple member cannot supply N
 /// through the separate size expression. Its default fixes the size.
 #[test]

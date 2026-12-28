@@ -2444,10 +2444,10 @@ pub(super) fn adopt_decided_packs(
     false
 }
 
-/// GEN-10: a pack nothing has decided has no width either. A tuple of it is
+/// GEN-10: a pack nothing has decided or given a width has none. A tuple of it is
 /// no tuple of one unknown type, so a callback's place in `template` is left
-/// open and the callback's own written input says what the pack is (GEN-2).
-pub(super) fn open_callback_inputs(
+/// open and the callback's own input or result says what the pack is (GEN-2).
+pub(super) fn open_callback_places(
     pattern: &Type,
     generics: &[GenericParameter],
     found: &[Option<Argument>],
@@ -2468,6 +2468,11 @@ pub(super) fn open_callback_inputs(
         {
             *ty = Type::Unknown;
         }
+    }
+    if let (Some(result), Some(place)) = (&mut template.result, &declared.result)
+        && mentions(place, &open)
+    {
+        *result = Type::Unknown;
     }
 }
 
