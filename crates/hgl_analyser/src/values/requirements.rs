@@ -1232,14 +1232,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(parameter, choices)| {
-                relevant.contains(parameter)
-                    || (!choices.is_empty() && dependencies.contains(parameter))
-            })
-            .collect();
+        let memberships = self.call_memberships(&domains, &relevant, &dependencies);
         let mut combinations = self.admitted_trials(&domains, &memberships);
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
@@ -1590,33 +1583,15 @@ impl<'a> Typer<'a> {
                 members.extend(self.stated_member_bound(&term));
                 continue;
             }
-            // An existential `any` never proves an arbitrary member's type.
-            let Some(bound) = term.quantifier_name() else {
-                continue;
-            };
-            let (Some((view, name)), Some(body)) = (
-                term.iteration_domain().and_then(pack_view),
-                term.iteration_body(),
-            ) else {
-                continue;
-            };
-            let of_types = view.bare_name() == Some("types");
-            if self.binding(&view).is_some() {
-                continue;
-            }
-            let Some(Binding::Local { at, .. }) = self.binding(&name) else {
-                continue;
-            };
-            let Some(pack) = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == *at)
+            let Some(PackPredicate {
+                pack,
+                bound,
+                of_types,
+                body,
+            }) = self.pack_predicate(&term)
             else {
                 continue;
             };
-            let bound = Location::new(self.env.file, bound.span);
             let mut relations = Vec::new();
             conjoined_relations(&body, &mut relations);
             for relation in relations {
@@ -1624,7 +1599,7 @@ impl<'a> Typer<'a> {
                 if of_types {
                     let types = self.stated_element_bound(&relation, bound);
                     members.extend(types.map(|types| StatedPackMember {
-                        pack: pack.at,
+                        pack,
                         key: StatedPackKey::Every(bound),
                         types,
                     }));
@@ -1633,7 +1608,7 @@ impl<'a> Typer<'a> {
                 let Some(mut member) = self.stated_member_bound(&relation) else {
                     continue;
                 };
-                if member.pack == pack.at
+                if member.pack == pack
                     && matches!(member.key, StatedPackKey::One(ref key) if matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound))
                 {
                     member.key = StatedPackKey::Every(bound);
@@ -1845,6 +1820,12 @@ impl<'a> Typer<'a> {
             Argument::Type(_) | Argument::NoResult => None,
         };
         let (used, keys) = self.stated_member_keys(types, relevant, values, &bounds, &constant_at);
+        let predicates = self
+            .env
+            .declaration
+            .written_condition(self.env.program)
+            .map(|condition| self.pack_predicates(&condition))
+            .unwrap_or_default();
         let mut choices = Vec::new();
         for (index, (pack, key)) in keys.into_iter().enumerate() {
             let matching = bounds
@@ -1877,7 +1858,15 @@ impl<'a> Typer<'a> {
                         .collect()
                 })
                 .collect();
-            let types = self.intersect_member_bounds(matching)?;
+            let mut types = self.intersect_member_bounds(matching)?;
+            if !types.is_empty() {
+                for predicate in predicates.iter().filter(|predicate| predicate.pack == pack) {
+                    types.retain(|ty| predicate.admits(self.env.program, given, &key, ty));
+                    if types.is_empty() {
+                        return None;
+                    }
+                }
+            }
             // Unused keys establish reachability only. Multiplying by their
             // possible types would repeat the same check of this call.
             if index < used && !types.is_empty() {
@@ -2356,41 +2345,17 @@ impl<'a> Typer<'a> {
         else {
             return Vec::new();
         };
-        let mut quantifiers = Vec::new();
-        conjoined_terms(
-            &condition,
-            &|node| node.quantifier() == Some(CollectionMode::All),
-            &mut quantifiers,
-        );
         let mut found = Vec::new();
-        for each in quantifiers {
-            let (Some((view, name)), Some(body), Some(bound)) = (
-                each.iteration_domain().and_then(pack_view),
-                each.iteration_body(),
-                each.quantifier_name(),
-            ) else {
-                continue;
-            };
-            let Some(Binding::Local { at: over, .. }) = self.binding(&name) else {
-                continue;
-            };
-            if self.binding(&view).is_some() {
-                continue;
-            }
+        for predicate in self.pack_predicates(&condition) {
             for member in &members {
                 let Type::PackMember { pack, key, .. } = member else {
                     continue;
                 };
-                if pack != over {
+                if *pack != predicate.pack {
                     continue;
                 }
-                let one = if view.bare_name() == Some("types") {
-                    Argument::Type(member.clone())
-                } else {
-                    Argument::Constant(key.clone())
-                };
-                let binding = [(Location::new(self.env.file, bound.span), one)];
-                let stated = self.stated_guarantees(&body, &binding);
+                let binding = [(predicate.bound, predicate.argument(member, key))];
+                let stated = self.stated_guarantees(&predicate.body, &binding);
                 found.extend(
                     stated
                         .into_iter()
@@ -2405,6 +2370,43 @@ impl<'a> Typer<'a> {
             }
         }
         found
+    }
+
+    /// GEN-10: only conjoined universal predicates constrain an arbitrary entry.
+    fn pack_predicates(&self, condition: &SourceUse) -> Vec<PackPredicate> {
+        let mut quantifiers = Vec::new();
+        conjoined_terms(
+            condition,
+            &|node| node.quantifier() == Some(CollectionMode::All),
+            &mut quantifiers,
+        );
+        quantifiers
+            .iter()
+            .filter_map(|each| self.pack_predicate(each))
+            .collect()
+    }
+
+    fn pack_predicate(&self, each: &SourceUse) -> Option<PackPredicate> {
+        let (view, name) = pack_view(each.iteration_domain()?)?;
+        let Binding::Local { at, .. } = self.binding(&name)? else {
+            return None;
+        };
+        if self.binding(&view).is_some()
+            || !self
+                .env
+                .signature
+                .generics
+                .iter()
+                .any(|generic| generic.at == *at)
+        {
+            return None;
+        }
+        Some(PackPredicate {
+            pack: *at,
+            bound: Location::new(self.env.file, each.quantifier_name()?.span),
+            of_types: view.bare_name() == Some("types"),
+            body: each.iteration_body()?,
+        })
     }
 
     /// GEN-7, GEN-16: whether the enclosing declaration states that
@@ -3442,6 +3444,24 @@ fn refused_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
             }
         }
         _ => {}
+    }
+}
+
+/// GEN-10: the body and binding of an each over pack types or keys.
+struct PackPredicate {
+    pack: Location,
+    bound: Location,
+    of_types: bool,
+    body: SourceUse,
+}
+
+impl PackPredicate {
+    fn argument(&self, ty: &Type, key: &Constant) -> Argument {
+        if self.of_types {
+            Argument::Type(ty.clone())
+        } else {
+            Argument::Constant(key.clone())
+        }
     }
 }
 

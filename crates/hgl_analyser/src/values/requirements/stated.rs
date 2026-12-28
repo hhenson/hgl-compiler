@@ -193,7 +193,78 @@ impl Given<'_> {
     }
 }
 
+impl super::PackPredicate {
+    /// GEN-7b, GEN-10: test just this entry. Giving the pack a made-up
+    /// length would also settle unrelated predicates about other entries.
+    pub(super) fn admits(
+        &self,
+        program: &Program,
+        given: &[(Location, &Argument)],
+        key: &Constant,
+        ty: &Type,
+    ) -> bool {
+        let argument = self.argument(ty, key);
+        let mut bindings = given.to_vec();
+        bindings.push((self.bound, &argument));
+        let member = |pack, _: &str, index: &Constant| {
+            (pack == self.pack && index.value.same(&key.value) == Some(true)).then(|| ty.clone())
+        };
+        let written = |node: &SourceUse| {
+            let read = program.written_of(node.owner, node.used)?;
+            let projected =
+                substitute_with_members(&read.ty, &bindings, &member, crate::declared::weight(ty));
+            (whole(&projected) && !names_parameter(&projected)).then_some(projected)
+        };
+        // A named operation or an unresolved operand cannot exclude a trial.
+        super::holds(
+            &self.body,
+            &super::Condition {
+                program,
+                stated: &[],
+                value_of: &|_| None,
+                constant: &|_, _| None,
+                equal: &|_, _, _| None,
+                type_of: &|_| None,
+                declared: &|_| None,
+                annotation: &written,
+                callable: &|_| None,
+                caller_type: &written,
+                unvalued: &std::cell::Cell::new(None),
+                open_alternatives: true,
+            },
+        ) != Some(false)
+    }
+}
+
 impl Typer<'_> {
+    /// GEN-3b.5, GEN-7: another parameter can exclude a choice without
+    /// appearing in an operand, as U does in T != U. Independent conditions
+    /// need not multiply the trials of this call.
+    pub(in crate::values) fn call_memberships(
+        &self,
+        domains: &FiniteDomains,
+        relevant: &[Location],
+        dependencies: &[Location],
+    ) -> Vec<(Location, Vec<Argument>)> {
+        let seeds = relevant.iter().chain(dependencies).copied();
+        let related = match self.env.declaration.written_condition(self.env.program) {
+            Some(condition) => {
+                self.related_parameters(&condition, &self.env.signature.generics, seeds)
+            }
+            None => seeds.collect(),
+        };
+        domains
+            .parameter_memberships()
+            .filter(|(at, choices)| {
+                // An each does not require a nonempty pack. Keep an empty
+                // domain for a parameter used directly by the call.
+                related.contains(at)
+                    && (!choices.is_empty() || relevant.contains(at) || !dependencies.contains(at))
+            })
+            .map(|(at, choices)| (at, choices.to_vec()))
+            .collect()
+    }
+
     /// The combinations of `memberships` to judge a call for. More than the
     /// limit are left whole for the caller to report.
     pub(in crate::values) fn admitted_trials(

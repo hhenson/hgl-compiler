@@ -1097,14 +1097,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let mut memberships: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(parameter, choices)| {
-                relevant.contains(parameter)
-                    || (!choices.is_empty() && member_dependencies.contains(parameter))
-            })
-            .collect();
+        let mut memberships = self.call_memberships(&domains, &relevant, &member_dependencies);
         // GEN-13b: select once per type of N, sharing that choice
         // across all its occurrences. An actual value domain already
         // supplies the type and must not be multiplied by it.

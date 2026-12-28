@@ -704,10 +704,10 @@ impl<'a> Typer<'a> {
         let Type::Tuple(elements) = atomic_payload(base) else {
             return Type::Unknown;
         };
-        // GEN-7b, GEN-17: in a pass over exactly this tuple's pack,
-        // the key denotes an existing entry even with no minimum length.
+        // GEN-7b, GEN-17: a suffix does not shift the positional keys of
+        // a leading spread. A prefix would shift them.
         if self.modes.admitting_branch()
-            && let [element] = elements.as_slice()
+            && let [element, ..] = elements.as_slice()
             && let ExprKind::Local(local) = index.kind
             && let Some(binding) = self.flow.locals().get(local)
             && let Some(pack) = self.flow.symbolic_pack(binding.at)

@@ -154,6 +154,31 @@ fn a_listed_comparison_uses_only_admissible_types() {
     }
 }
 
+/// GEN-3b.5, GEN-7b: U affects the comparison only through T != U (#2404).
+#[test]
+fn a_condition_can_exclude_a_type_through_another_parameter() {
+    for (bound, admitted) in [
+        (" && U in {P}", true),
+        (" && U in {P, i64}", false),
+        ("", false),
+    ] {
+        let checked = module(&format!(
+            "struct P {{ v: i64 }}\n\
+             const fn less<T, U>(a: T, b: T, u: U) -> bool requires T in {{i64, P}} && T != U{bound} => a < b\n"
+        ));
+        if admitted {
+            assert!(checked.judged().is_empty(), "{}", checked.report);
+        } else {
+            assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+            assert!(
+                checked.report.contains("operator.no_candidate"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// GEN-3b.5, GEN-7b: only surviving options need candidates. If no
 /// choice survives, only independent evidence can justify the use (#2404).
 #[test]

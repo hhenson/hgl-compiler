@@ -237,8 +237,8 @@ analyser: partial
 - An instance with no result reads an arrow body as a statement. An explicit `return` with a value reports `type.mismatch` at the call and names the instance (FN-7).
 - The instance projects reflected pack-member types in operator operands and written generic arguments before checking and emitting the selected candidate (GEN-8, GEN-17).
 - A positive equality or finite membership for a reflected member can prove an operator call at the declaration (GEN-3, GEN-7, GEN-17). An equality can use the finite types stated for the member or the type parameter it names. Explicitly equated keys take the same trial type. Independent keys take independent trial types. Each instance selects using the actual reflected member.
-- Operator selection skips a listed type or option value only when the rest of the declaration’s requirements rule it out. An empty domain supplies no evidence. A forwarded function parameter uses the same type choice as the other operands (GEN-3b.5, GEN-7b, FN-17, #2404, #2275).
-- In a loop over pack keys, the analyser checks an operator on the corresponding entry at the declaration. An `each` can state the operation or give finite alternatives that all admit it (GEN-7b.3, GEN-10h, #2687).
+- Operator selection skips a listed type or option value only when the rest of the declaration’s requirements rule it out. This includes a finite choice for a parameter used only in a condition such as `T != U`. An empty domain supplies no evidence. A forwarded function parameter uses the same type choice as the other operands (GEN-3b.5, GEN-7b, FN-17, #2404, #2275).
+- In a loop over pack keys, the analyser checks an operator on the corresponding entry at the declaration. A fixed suffix after a leading tuple spread leaves its positional keys unchanged. An `each` can state the operation or give finite alternatives. Every alternative left by its predicates must admit the operation (GEN-7b.3, GEN-10h, #2687).
 - A public collection parameter supplies the context for bracket literals in each trial and instance, including empty collections and integer entries read as floats (GEN-7e, EXPR-5, EXPR-9, #2228).
 - Under a finite membership of a type parameter, an argument written as a sequence, `score([value])`, is read as each alternative's candidate parameter, with the parameter's locals and name reads seeing the alternative. An alternative without a candidate rejects the declaration (GEN-3, GEN-7, `a_membership_authorises_a_dependent_inline_list_argument`).
 - A tuple literal used as an operator operand takes each member's candidate parameter type. The analyser checks each position under that membership, including a local or a written type argument in a cold query. One incompatible member rejects the declaration (D2, D4, EXPR-8, TYPE-18, #1836).
@@ -706,7 +706,7 @@ parser: done
 analyser: partial
 
 - A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
-- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
+- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding. A direct `eval` or test `run` reports at the dispatch's name (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
 - Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
 
 lowering: planned
