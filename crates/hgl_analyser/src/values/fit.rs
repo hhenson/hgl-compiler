@@ -349,6 +349,25 @@ impl<'a> Typer<'a> {
         (field || self.wires_constant(pattern, value)).then(|| field_value_type(pattern))
     }
 
+    /// END-3, TYPE-16: the type published by an endpoint in this cycle.
+    /// Signals, also when omissible, have no delta.
+    pub(super) fn endpoint_delta_type(&mut self, of: &Type, at: Location) -> Option<Type> {
+        if matches!(not_null(Some(of)), Some(Type::Signal)) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Shape,
+                    codes::DELTA_UNSUPPORTED_SHAPE,
+                    at,
+                    format!("`{of}` has no delta"),
+                    "TYPE-16",
+                )
+                .with_note("a `signal` has no payload, and publishes no value of its own"),
+            );
+            return None;
+        }
+        Some(Type::delta(of.clone()))
+    }
+
     /// ERR-14: a checked temporal read takes its form at this use.
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
@@ -1407,6 +1426,9 @@ fn reads_delta(value: &Expr) -> bool {
             operation: EndpointOperation::DeltaValue,
             ..
         } | ExprKind::ChildEndpoint {
+            operation: EndpointOperation::DeltaValue,
+            ..
+        } | ExprKind::PackedEndpoint {
             operation: EndpointOperation::DeltaValue,
             ..
         }

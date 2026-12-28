@@ -971,6 +971,86 @@ fn a_module_constant_is_not_assigned() {
     );
 }
 
+/// EXPR-3: declaration names cannot be assigned, and the rest of the
+/// body still has to give the declared result.
+#[test]
+fn assignments_to_declarations_keep_checking_the_body() {
+    let checked = module(concat!(
+        "const fn total(x: i64) -> i64 {\n",
+        "    total += x\n",
+        "    total.status = x\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:10 type/return.missing FN-7",
+            "m.hgl:3:5 name/binding.immutable EXPR-3",
+            "m.hgl:4:5 name/binding.immutable EXPR-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-18 and EXPR-10: the operator supplies a keyed operand's schema
+/// for both a local and a field.
+#[test]
+fn compound_assignments_take_keyed_operands() {
+    let checked = module(concat!(
+        "struct Point { x: f64 }\n",
+        "struct Held { point: Point }\n",
+        "impl const fn add_(lhs: Point, rhs: Point) -> Point => Point(x: lhs.x + rhs.x)\n",
+        "const fn moved(origin: Point, held: Held) -> Point {\n",
+        "    var point = origin\n",
+        "    point += ({x: 1.0})\n",
+        "    var copy = held\n",
+        "    copy.point += ({x: 2.0})\n",
+        "    return point\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-18: a right operand can initialize the local before the update
+/// reads it. Any read still requires an assigned local (EXPR-3).
+#[test]
+fn compound_assignments_read_locals_after_the_operand() {
+    let checked = module(concat!(
+        "const fn initialized() -> i64 {\n",
+        "    var count: i64\n",
+        "    count += {\n",
+        "        count = 10\n",
+        "        2\n",
+        "    }\n",
+        "    return count\n",
+        "}\n",
+        "const fn uninitialized() -> i64 {\n",
+        "    var count: i64\n",
+        "    count += 2\n",
+        "    return count\n",
+        "}\n",
+        "const fn early_read() -> i64 {\n",
+        "    var count: i64\n",
+        "    count += {\n",
+        "        let old = count\n",
+        "        count = 10\n",
+        "        old\n",
+        "    }\n",
+        "    return count\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:5 name/binding.unassigned EXPR-3",
+            "m.hgl:18:19 name/binding.unassigned EXPR-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 // ---- Tuples and sequences ----
 
 /// EXPR-9: "The use site and expected type constrain element types ...
@@ -5176,7 +5256,8 @@ fn pairs_are_a_dictionary_where_one_is_expected() {
 /// The value is of the field's type; of a list's element type, under an
 /// `i64` index; of a dictionary's value type, under a key of its key
 /// type; or of a tuple's position, under a constant index ... A set has
-/// no place to assign. A compound assignment reads the place first".
+/// no place to assign." A compound assignment reads the selected place
+/// after its right operand (EXPR-18).
 #[test]
 fn a_place_inside_a_value_is_assigned() {
     let checked = module(concat!(

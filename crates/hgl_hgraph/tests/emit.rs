@@ -841,6 +841,23 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
     assert!(!unit.contains("reaches_a_division"), "{unit}");
 }
 
+/// EXPR-18 and TYPE-9: a guarded compound update reads the atomic
+/// payload and publishes the operator result through the whole output.
+#[test]
+fn a_compound_update_publishes_a_whole_atomic_output() {
+    let unit = module(concat!(
+        "module m\n",
+        "struct Meter { total: f64 }\n",
+        "impl const fn add_(lhs: Meter, rhs: Meter) -> Meter => Meter(total: lhs.total + rhs.total)\n",
+        "export fn metered(x: atomic<Meter>) -> atomic<Meter> {\n",
+        "    inject out\n",
+        "    when { if valid(out) { out += x } else { out = x } }\n",
+        "}\n",
+    ));
+    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
+    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+}
+
 /// TYPE-9: a whole atomic struct can carry supported set, map and growing
 /// list fields to lifted helpers. The unsupported shape is reported at
 /// the declaration and the trace that uses it.
@@ -5580,8 +5597,8 @@ fn a_propagation_after_a_constant_read_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-3, EXPR-13: a compound assignment reads its place first, and a
-/// read of a list's element may fail before the value is evaluated (EXPR-7).
+/// EXPR-18: the right operand can propagate a failure before the
+/// compound assignment looks up the list element.
 #[test]
 fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     let emitted = emit(&[(
@@ -5599,8 +5616,8 @@ fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-2: a `var` argument's place is read first, and an element's
-/// lookup is checked before a later argument reads a result.
+/// FN-15: a later argument can propagate a failure before the call
+/// looks up the element designated by the `var` argument.
 #[test]
 fn a_propagation_after_a_var_place_is_written() {
     let emitted = emit(&[(
