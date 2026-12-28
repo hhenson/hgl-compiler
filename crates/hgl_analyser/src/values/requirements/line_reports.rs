@@ -29,7 +29,7 @@ pub(super) fn application_reported(
             .any(|related| related.message == label && same_start(related.location, call.at))
             || same_start(earlier.primary, call.at) && earlier.notes.contains(&label)
     };
-    let application_label = making_label(application);
+    let label = making_label(application);
     diagnostics.as_slice().iter().any(|earlier| {
         let related = &earlier.related;
         if earlier.code != report.code
@@ -41,8 +41,8 @@ pub(super) fn application_reported(
         }
         // A result annotation and a construction can record the same
         // concrete application at different spans in the same caller.
-        let names_application = earlier.notes.contains(&application_label)
-            || related.iter().any(|label| label.message == application_label);
+        let names_application =
+            earlier.notes.contains(&label) || related.iter().any(|site| site.message == label);
         if names_application && callers.iter().all(|call| names(earlier, call)) {
             return true;
         }
