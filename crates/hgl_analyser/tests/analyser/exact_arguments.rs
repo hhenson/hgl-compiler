@@ -45,6 +45,14 @@ fn a_branch_with_a_literal_is_compared_by_its_own_type() {
         ("if q { x } else { 0 }", ["i64?", "any"]),
         ("if q { [n] } else { null }", ["list<i64>?", "any"]),
         ("if q { d } else { null }", ["Dog?", "Animal?"]),
+        (
+            "if q { if r { d } else { a } } else { null }",
+            ["Animal?", "any"],
+        ),
+        (
+            "if q { null } else { if r { a } else { d } }",
+            ["Animal?", "any"],
+        ),
         // GEN-5k (R4): a `T?` taken whole outranks a read of it (ERR-12).
         ("if q { x } else { 0 }", ["i64?", "i64"]),
         ("if q { x } else { 0 }", ["any", "i64"]),
@@ -62,7 +70,7 @@ fn a_branch_with_a_literal_is_compared_by_its_own_type() {
     }
     let checked = accepted(&format!(
         "abstract struct Animal {{ name: str }}\nstruct Dog : Animal {{}}\n{operators}\
-         const fn calls(q: bool, r: bool, n: i64, ns: list<i64>, d: Dog, x: i64?) {{\n{body}}}\n"
+         const fn calls(q: bool, r: bool, n: i64, ns: list<i64>, d: Dog, a: Animal, x: i64?) {{\n{body}}}\n"
     ));
     let mut chosen = selected(&checked, "calls");
     chosen.retain(|call| call.starts_with("pick"));

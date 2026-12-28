@@ -229,11 +229,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.instantiate_requests",
-        "GEN-8a: reject an `instantiate` request that nothing admits (#2385)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.pack_any_binds",
         "GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
     ),

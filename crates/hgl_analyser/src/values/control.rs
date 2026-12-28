@@ -521,21 +521,15 @@ impl<'a> Typer<'a> {
                 return self.instance_branches(kind, branches, place, node, false);
             };
             Some(selected)
-        } else if self.instance_field_condition(&guard) || self.open_pass_condition(&guard) {
+        } else if self.instance_field_condition(&guard)
+            || self.defer_concrete_field_condition(&guard, &condition)
+            || self.open_pass_condition(&guard)
+        {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             // GEN-7j: start a declaration read where this field guard
             // encloses a pack guard, or continue one already in progress.
-            let admit = admit
-                && (self.modes.admitting_branch()
-                    || [Some(&then), otherwise.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .flat_map(SourceUse::operations)
-                        .any(|part| {
-                            part.guard()
-                                .is_some_and(|guard| Self::holds_pack_membership(&guard))
-                        }));
+            let admit = admit && self.admits_deferred_field_branches(branches);
             return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -800,8 +794,9 @@ impl<'a> Typer<'a> {
             (Outcome::Value(ty), None) if self.modes.graph() => {
                 Outcome::Value(no_else_type(ty, selects, self.category(&then.value)))
             }
-            // "With no `else` it is as if its `else` were null: its
-            // value is a `T?`".
+            // CTRL-10: with no `else` the conditional keeps its `T?`
+            // even when its place guides the branch's literal type.
+            // ERR-12: the enclosing fit takes the payload where needed.
             (Outcome::Value(ty), None) => Outcome::Value(nullable(ty)),
             // The same holds where the branch written returns: the `if`
             // is then null and nothing else.
@@ -1189,6 +1184,8 @@ impl<'a> Typer<'a> {
         // Each HIR binding keeps its own type. The module's written
         // table can store only one type at a source location.
         let outer_written = self.results.collect_written(None);
+        let selections = self.results.selections_recorded();
+        let reported = self.results.diagnostics.len();
         for field in members {
             let observed = self.results.reports().map_or(0, Reports::len);
             let name_ty = Type::Scalar(Scalar::Str);
@@ -1253,7 +1250,47 @@ impl<'a> Typer<'a> {
             }
         }
         self.results.collect_written(outer_written);
+        // GEN-7e, CTRL-16: reread each pass with its own field binding when
+        // an instance must select a call. ERR-9: keep declaration rejections here.
+        if self.results.selections_recorded() != selections
+            && self.results.diagnostics.len() == reported
+        {
+            self.results.defer_field_loop();
+        }
         statements
+    }
+
+    /// GEN-7j: preserve declaration admission in a deferred field branch
+    /// that encloses a pack guard or is already being checked for admission.
+    fn admits_deferred_field_branches(
+        &self,
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
+    ) -> bool {
+        self.modes.admitting_branch()
+            || [Some(then), otherwise]
+                .into_iter()
+                .flatten()
+                .flat_map(SourceUse::operations)
+                .any(|part| {
+                    part.guard()
+                        .is_some_and(|guard| Self::holds_pack_membership(&guard))
+                })
+    }
+
+    /// CTRL-16, GEN-7j: a known field name can be compared with a generic
+    /// constant that only the instance supplies.
+    fn defer_concrete_field_condition(&mut self, guard: &SourceUse, condition: &SourceUse) -> bool {
+        if self.flow.field_passes().is_empty()
+            || !super::tables::loop_name_guard(self.env.program, guard.owner, guard.used)
+            || !self
+                .source_constant(guard, Some(&BOOL))
+                .is_ok_and(|value| self.left_to_instances(&value))
+        {
+            return false;
+        }
+        self.condition(condition);
+        self.results.defer_field_loop();
+        true
     }
 
     /// GEN-7j: hold projected arm types until the instance has checked the

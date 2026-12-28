@@ -301,7 +301,10 @@ analyser: done
 - In value functions and hooks: a block's value, the Boolean condition, required result
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
-- A consumed `if` of an `any` with no `else` or a null branch is an `any?` (TYPE-8, TYPE-14, #2073).
+- Two `any` arms give `any`. An omitted or null arm makes it `any?` (TYPE-8, TYPE-14).
+- A float arm supplies the type of integer literal tails in nested blocks and
+  else-if chains, including when the float arm is nullable. An omitted inner
+  arm keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 
@@ -320,6 +323,8 @@ hgraph: partial
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
+- Left: a nested value conditional with an omitted inner `else` can be
+  rejected during emission (#2290).
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
 - In a graph, a block that gives a connection is its statements, written before
@@ -489,6 +494,7 @@ analyser: partial
 
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
+- The current pack key can supply a generic value argument (GEN-8, GEN-17).
 - Before folding a guard in a pack-key pass, the body reader checks its
   `type(...)` queries with the pass's bindings. A query of an entry at a
   literal key uses that entry in every pass. A nested guard in a computed
@@ -505,6 +511,9 @@ analyser: partial
   over a generic struct, the type pack supplies the keys. A guard with a
   runtime operand checks both arms. A switch label can read the constant
   field name.
+- Each instance selects a deferred call with the field name and types of
+  the current pass (GEN-7e). A constant guard comparing the field name
+  to a generic value waits for the instance to supply that value (GEN-7j).
 - In a generic body, an `if` whose condition reads only the names of field
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested

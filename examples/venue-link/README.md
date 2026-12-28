@@ -71,7 +71,8 @@ A run binds both. The options in braces after `bind` are the queue's, and
 those after the name the adaptor's own:
 
 ```hgl
-bind venue::quoted{symbols: {"VOD.L",}}
+bind
+venue::quoted{symbols: {"VOD.L",}}
 bind{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
 ```
 
