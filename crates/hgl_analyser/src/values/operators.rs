@@ -856,11 +856,12 @@ impl<'a> Typer<'a> {
         written: &[(&Key, Written<'_>, Option<&Expr>)],
         expected: Option<&Type>,
     ) -> Option<Type> {
-        let target = written
+        let (target, (_, literal, _)) = written
             .iter()
-            .position(|(key, ..)| key.public_parameter(public) == Some(slot))?;
+            .enumerate()
+            .find(|(_, (key, ..))| key.public_parameter(public) == Some(slot))?;
         if written.len() < 2
-            || !contains_field_literal(written[target].1)
+            || !contains_field_literal(*literal)
             || written.iter().enumerate().any(|(at, (_, node, ready))| {
                 at != target && ready.is_none() && contains_braced_literal(*node)
             })
