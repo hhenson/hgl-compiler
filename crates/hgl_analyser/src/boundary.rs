@@ -117,6 +117,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/type_queries.rs",
     "values/instantiations.rs",
     "values/dispatch.rs",
+    "values/dispatch/rounds.rs",
     "values/call_checks.rs",
     "values/operands.rs",
     // Slice 5 (#1441), C3: operators.
@@ -256,7 +257,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("signatures/native.rs", 1),
     // Slice 4 (#1440).
     ("read.rs", 1),
-    ("read/applications.rs", 3),
+    // EXPR-9: brackets, and no braces, for a dictionary argument (#4064).
+    ("read/applications.rs", 5),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
     ("read/lengths.rs", 0),
@@ -336,6 +338,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/dispatch.rs", 0),
+    ("values/dispatch/rounds.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 4),
     // Slice 5 (#1441), C3: operators.

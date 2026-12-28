@@ -58,3 +58,9 @@ fn scalar<T, ...Ts>(const x: str?, args: ...Ts) -> bool {
 
 # expect-error(type, "key.unstable")
 instantiate scalar<Round, i64>
+
+# ERR-12, CTRL-16: the skipped arms retain the generic set check.
+test scalar_proofs {
+    assert both<i64>("text") == 0
+    assert absent<Round>(null) == 0
+}

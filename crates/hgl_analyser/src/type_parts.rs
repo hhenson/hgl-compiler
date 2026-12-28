@@ -47,7 +47,10 @@ fn value_parts(value: &ConstantValue) -> usize {
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             value_parts(left).saturating_add(value_parts(right))
         }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values)
+        | ConstantValue::Dict(values) => values
             .iter()
             .map(value_parts)
             .fold(0, usize::saturating_add),

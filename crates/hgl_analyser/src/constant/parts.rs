@@ -6,8 +6,8 @@
 //! constant, a generic value parameter" in a constant expression, and
 //! GEN-19a has such a read stand in one.
 //!
-//! The value of a struct and of a dictionary is not held as a
-//! [`ConstantValue`]: the constant is held by its name. A read of one is
+//! The value of a struct is not held as a [`ConstantValue`], nor that of a
+//! dictionary with an entry that has none: the constant is held by its name. A read of one is
 //! worked out from what the constant's declaration writes. It goes from
 //! the constant the read names to its expression, takes the argument, the
 //! default or the entry the read selects, and so on through each name and
@@ -309,6 +309,12 @@ pub(super) fn read_out(
         }
         ConstantValue::Tuple(values) => {
             return ConstantValue::Tuple(values.iter().map(part).collect());
+        }
+        ConstantValue::Set(values) => {
+            return ConstantValue::set(values.iter().map(part).collect());
+        }
+        ConstantValue::Dict(values) => {
+            return ConstantValue::dictionary(values.iter().map(part).collect());
         }
         value => return value.clone(),
     };
@@ -1109,7 +1115,7 @@ pub(crate) fn position(index: i64, length: usize) -> Option<usize> {
 impl ConstantValue {
     /// What `self[key]` selects of a `str`, of a `bytes` whose octets are
     /// known, or of a list or a tuple whose
-    /// elements are worked out. The type of a tuple's read has held its
+    /// elements are worked out, or of a dictionary. The type of a tuple's read has held its
     /// index within its length.
     pub(crate) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
         match (self, key) {
@@ -1132,6 +1138,21 @@ impl ConstantValue {
                     None => Selected::Outside,
                 }
             }
+            (ConstantValue::Dict(_), key) => {
+                let mut told = true;
+                for (name, value) in self.entries() {
+                    match name.equals(key) {
+                        Some(true) => return Selected::Value(value.clone()),
+                        Some(false) => {}
+                        None => told = false,
+                    }
+                }
+                if told {
+                    Selected::Outside
+                } else {
+                    Selected::Untold
+                }
+            }
             _ => Selected::Untold,
         }
     }
@@ -1148,11 +1169,13 @@ impl ConstantValue {
         match (of, key) {
             (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
             (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
-            (ConstantValue::Str(_) | ConstantValue::List(_) | ConstantValue::Tuple(_), _)
-                if key.unsettled() =>
-            {
-                read()
-            }
+            (
+                ConstantValue::Str(_)
+                | ConstantValue::List(_)
+                | ConstantValue::Tuple(_)
+                | ConstantValue::Dict(_),
+                _,
+            ) if key.unsettled() || of.unsettled() => read(),
             (of, _) if of.unsettled() => read(),
             _ => ConstantValue::Unevaluated,
         }

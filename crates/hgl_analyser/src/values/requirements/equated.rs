@@ -462,9 +462,10 @@ impl Typer<'_> {
         fn zero(value: &ConstantValue) -> bool {
             match value {
                 ConstantValue::Float(value) => *value == 0.0,
-                ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                    values.iter().any(zero)
-                }
+                ConstantValue::List(values)
+                | ConstantValue::Tuple(values)
+                | ConstantValue::Set(values)
+                | ConstantValue::Dict(values) => values.iter().any(zero),
                 _ => false,
             }
         }

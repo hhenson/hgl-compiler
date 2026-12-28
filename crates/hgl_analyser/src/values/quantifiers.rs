@@ -52,9 +52,10 @@ struct Offers {
 pub(super) fn contains_float_zero(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Float(f) => *f == 0.0,
-        ConstantValue::List(items) | ConstantValue::Tuple(items) => {
-            items.iter().any(contains_float_zero)
-        }
+        ConstantValue::List(items)
+        | ConstantValue::Tuple(items)
+        | ConstantValue::Set(items)
+        | ConstantValue::Dict(items) => items.iter().any(contains_float_zero),
         _ => false,
     }
 }

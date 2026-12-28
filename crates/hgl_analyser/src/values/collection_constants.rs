@@ -1,15 +1,9 @@
 //! EXPR-9 and EXPR-22 reject a repeated constant dictionary key or set member
 //! at its second occurrence. Runtime expressions continue to use collection equality.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-
-use super::Written;
-use hgl_diagnostics::{Category, Location};
-
-use super::Typer;
-use crate::types::{ConstantValue, Type};
-use crate::{codes, error};
+use super::{Typer, Written};
+use crate::constant::Keyed;
+use crate::types::Type;
 
 impl Typer<'_> {
     pub(super) fn check_collection_constants<'a>(
@@ -17,21 +11,12 @@ impl Typer<'_> {
         nodes: impl Iterator<Item = Written<'a>>,
         collection: &Type,
     ) {
-        let (ty, code, message) = match collection {
-            Type::Dict { key, .. } => (
-                key.as_ref(),
-                codes::DICT_DUPLICATE_KEY,
-                "this dictionary key is the same constant as an earlier key",
-            ),
-            Type::Set(element) => (
-                element.as_ref(),
-                codes::SET_DUPLICATE_MEMBER,
-                "this member of the set is the same constant as an earlier member",
-            ),
+        let (ty, kind) = match collection {
+            Type::Dict { key, .. } => (key.as_ref(), Keyed::Key),
+            Type::Set(element) => (element.as_ref(), Keyed::Member),
             _ => return,
         };
-        let mut known = HashMap::new();
-        let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
+        let mut written = crate::constant::Written::default();
         for node in nodes {
             let Ok(value) = self.read_value(node, Some(ty)) else {
                 continue;
@@ -40,30 +25,8 @@ impl Typer<'_> {
             // decides may repeat another in the instance.
             self.defer_value_check(&value, node);
             let at = node.at();
-            let first = if let Some(key) = value.key() {
-                match known.entry(key) {
-                    Entry::Occupied(entry) => Some(*entry.get()),
-                    Entry::Vacant(entry) => {
-                        entry.insert(at);
-                        None
-                    }
-                }
-            } else if let Some((_, first)) = symbolic
-                .iter()
-                .find(|(old, _)| old.same(&value) == Some(true))
-            {
-                Some(*first)
-            } else {
-                if value.same(&value) == Some(true) {
-                    symbolic.push((value, at));
-                }
-                None
-            };
-            if let Some(first) = first {
-                self.results.diagnostics.emit(
-                    error(Category::Type, code, at, message.to_string(), "EXPR-9")
-                        .with_related(first, "first written here"),
-                );
+            if let Some(first) = written.repeats(&value, at) {
+                self.results.diagnostics.emit(kind.report(first, at));
             }
         }
     }

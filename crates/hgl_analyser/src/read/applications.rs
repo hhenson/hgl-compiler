@@ -1187,7 +1187,9 @@ impl Reader<'_> {
             // parameter in place: the `T` of `S<T, const v: T>` and the
             // `list<T>` of `width<T, const Factors: list<T>>` (GEN-8, GEN-13).
             let at = known_at.map(|at| slots[at]);
-            let raw_expected = at.and_then(|at| types.get(at).cloned().flatten());
+            let raw_expected = at
+                .and_then(|at| types.get(at).cloned().flatten())
+                .filter(|ty| !self.brackets_only(argument, ty));
             // When `target` is known (a struct application or `instantiate`),
             // defer a value argument whose declared type depends on a later or
             // still-deferred parameter in this `<...>` list.
@@ -2059,6 +2061,20 @@ impl Reader<'_> {
             declaration.at.file,
             DescriptorUse::Destination,
         )
+    }
+
+    /// True for an argument with brackets and no braces where a dictionary
+    /// is expected, in it or inside it. Brackets are read there with no type
+    /// expected until EXPR-9 leaves them to lists (#4064).
+    fn brackets_only(&self, argument: Use, expected: &Type) -> bool {
+        let body = self.body();
+        let forms: Vec<WrittenForm> = walk::written(body, [argument])
+            .into_iter()
+            .map(|used| body.origin(used.site).form)
+            .collect();
+        expected.any_part(&|part| matches!(part, Type::Dict { .. }), &|_| false)
+            && forms.contains(&WrittenForm::Sequence)
+            && !forms.contains(&WrittenForm::Keyed)
     }
 
     /// The generic parameters of `target`, by where each is declared.

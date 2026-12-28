@@ -491,9 +491,10 @@ fn constant_weight(value: &ConstantValue) -> usize {
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
             .map(|(_, argument)| argument_weight(argument))),
-        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
-            sum(&mut parts.iter().map(constant_weight))
-        }
+        ConstantValue::List(parts)
+        | ConstantValue::Tuple(parts)
+        | ConstantValue::Set(parts)
+        | ConstantValue::Dict(parts) => sum(&mut parts.iter().map(constant_weight)),
         ConstantValue::Constructed { from: part, .. }
         | ConstantValue::Field(part, _)
         | ConstantValue::Octets { read: part, .. }

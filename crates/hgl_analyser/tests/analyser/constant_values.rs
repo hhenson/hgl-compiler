@@ -2321,81 +2321,129 @@ fn a_default_that_names_its_own_parameter_gives_no_value() {
     );
 }
 
-/// GEN-8c, EXPR-5, EXPR-9: a dictionary written for a generic value
-/// parameter is held to the parameter's type in brackets and in braces, for
-/// a function and a struct, and one that fits says that its value is not
-/// worked out (#2266). A module constant of either form is taken.
+/// What the braces of the cases below are given to: line 2 to line 16.
+const BRACED: &str = concat!(
+    "const PRICES: dict<str, i64> = {\"a\": 1}\n",
+    "const LEVELS: set<i64> = {2, 1}\n",
+    "const ROW: list<i64> = [1]\n",
+    "struct Book<const D: dict<str, i64>> { v: i64 }\n",
+    "struct Bag<const S: set<i64>> { v: i64 }\n",
+    "const fn book<const D: dict<str, i64>>() -> i64 => D[\"a\"]\n",
+    "const fn bag<const S: set<i64>>() -> i64 => len(S)\n",
+    "const fn typed<T, const D: dict<str, T>>(x: T) -> i64 => 1\n",
+    "const fn typed_bag<T, const S: set<T>>(x: T) -> i64 => 1\n",
+    "const fn names<const S: set<str>>() -> i64 => len(S)\n",
+    "const fn nested<const D: dict<str, set<i64>>>() -> i64 => len(D)\n",
+    "fn graph_book<const D: dict<str, i64>>(x: i64) -> i64 => x + D[\"a\"]\n",
+    "fn graph_bag<const S: set<i64>>(x: i64) -> i64 => x + len(S)\n",
+    "const fn book_of<const N: i64>() -> i64 => book<{\"a\": N}>()\n",
+    "const fn bag_of<const N: i64>() -> i64 => bag<{N, 2}>()\n",
+);
+
+/// EXPR-9, GEN-8c: a dictionary and a set in braces is a constant wherever
+/// a generic argument is written: after the name of a function, a graph and
+/// a struct, and by name (#2266). UNIT-13: two that hold the same are one
+/// constant, in whichever order they are written.
 #[test]
-fn a_written_dictionary_argument_is_held_to_its_type() {
-    let shared = concat!(
-        "const LISTED: dict<str, i64> = [\"a\": 1]\n",
-        "const BRACED: dict<str, i64> = {\"a\": 1}\n",
-        "const ROW: list<i64> = [1]\n",
-        "struct Box<const D: dict<str, i64>> { v: i64 }\n",
-        "const fn first<const D: dict<str, i64>>() -> i64 => 1\n",
-        "const fn typed<T, const D: dict<str, T>>(x: T) -> i64 => 1\n",
+fn braces_give_a_generic_value_parameter_a_set_or_a_dictionary() {
+    expect(
+        &format!(
+            "{BRACED}{}",
+            concat!(
+                "const fn a() -> i64 => book<{\"a\": 1, \"b\": 2}>() + book(D: {\"a\": 1})\n",
+                "const fn b() -> i64 => book<{:}>() + book<PRICES>()\n",
+                "const fn c() -> i64 => bag<{1, 2}>() + bag<{1,}>() + bag<{,}>() + bag<LEVELS>()\n",
+                "const fn d() -> i64 => bag(S: {1, 2}) + bag(S: {,}) + bag(S: LEVELS)\n",
+                "const fn e() -> i64 => names<{\"a\", \"b\"}>() + names<{,}>()\n",
+                "const fn f() -> i64 => typed<i64, {\"a\": 1}>(1) + typed(1.0, D: {\"a\": 1})\n",
+                "const fn g() -> i64 => typed_bag<i64, {1, 2}>(1) + typed_bag(1, S: {1, 2})\n",
+                "const fn h() -> i64 => nested<{\"a\": {1, 2}, \"b\": {,}}>()\n",
+                "fn i(x: i64) -> i64 => graph_book<{\"a\": 1}>(x) + graph_book(x, D: {\"a\": 1})\n",
+                "fn j(x: i64) -> i64 => graph_bag<{1, 2}>(x) + graph_bag(x, S: {1, 2})\n",
+                "const fn k(x: Book<{\"a\": 1, \"b\": 2}>) -> Book<{\"b\": 2, \"a\": 1}> => x\n",
+                "const fn l(x: Book<PRICES>) -> Book<{\"a\": 1}> => x\n",
+                "const fn m(x: Bag<LEVELS>) -> Bag<{1, 2}> => x\n",
+                "const fn n() -> i64 => book_of<4>() + bag_of<1>()\n",
+            )
+        ),
+        &[],
     );
-    let refused = "generic.argument_constant";
+}
+
+/// EXPR-5, EXPR-9: each entry is held to the parameter's type, and no
+/// member or key is repeated, in every place of the test above (#2266).
+#[test]
+fn braces_for_a_generic_value_parameter_are_held_to_its_type() {
     let mismatch = "type.mismatch";
     let cases = [
-        ("LISTED", None),
-        ("BRACED", None),
-        ("ROW", Some(mismatch)),
-        ("[\"a\": 1]", Some(refused)),
-        ("{\"a\": 1}", Some(refused)),
-        ("{:}", Some(refused)),
-        ("[]", Some(refused)),
-        ("[\"a\": \"b\"]", Some(mismatch)),
-        ("{\"a\": \"b\"}", Some(mismatch)),
-        ("[1: 1]", Some(mismatch)),
-        ("[1, 2]", Some(mismatch)),
-        ("{1, 2}", Some(mismatch)),
-        ("[(\"a\", 1)]", Some(mismatch)),
-        ("[\"a\": 1, \"a\": 2]", Some("dict.duplicate_key")),
-        ("{\"a\": 1, \"a\": 2}", Some("dict.duplicate_key")),
-        ("[\"a\": 1 // 0]", Some("constant.failure")),
+        ("book<{\"a\": \"b\"}>()", mismatch),
+        ("book(D: {\"a\": \"b\"})", mismatch),
+        ("book<{1: 1}>()", mismatch),
+        ("book<{1, 2}>()", mismatch),
+        ("book<{,}>()", mismatch),
+        ("book<ROW>()", mismatch),
+        ("typed<i64, {\"a\": \"b\"}>(1)", mismatch),
+        ("nested<{\"a\": {\"x\", \"y\"}}>()", mismatch),
+        ("bag<{\"x\", \"y\"}>()", mismatch),
+        ("bag<{\"x\",}>()", mismatch),
+        ("bag<{\"a\": 1}>()", mismatch),
+        ("bag<{:}>()", mismatch),
+        ("bag<ROW>()", mismatch),
+        ("bag_of<{1, 2}>()", mismatch),
+        ("bag_of<{\"a\": 1}>()", "generic.argument_constant"),
+        ("typed_bag<i64, {\"x\", \"y\"}>(1)", mismatch),
+        ("book<{\"a\": 1, \"a\": 2}>()", "dict.duplicate_key"),
+        ("book(D: {\"a\": 1, \"a\": 2})", "dict.duplicate_key"),
+        ("bag<{1, 1}>()", "set.duplicate_member"),
+        ("bag(S: {1, 1})", "set.duplicate_member"),
+        ("names<{\"a\", \"a\"}>()", "set.duplicate_member"),
+        ("book<{\"a\": 1 // 0}>()", "constant.failure"),
+        ("book<{\"a\": n}>()", "generic.argument_constant"),
+        ("bag<{n, 1}>()", "generic.argument_constant"),
+        // GEN-7l: the caller gives a member that repeats another.
+        ("bag_of<2>()", "generic.argument_constant"),
+        // CTRL-10: braces round one expression are a block, no set.
+        ("bag<{1}>()", "generic.argument_constant"),
     ];
-    // One module for each place, a case on each line from line 8.
-    let wanted: Vec<String> = (8..)
-        .zip(&cases)
-        .filter_map(|(line, (_, code))| Some(format!("{line} {}", (*code)?)))
-        .collect();
-    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
-    let places: [fn(usize, &str) -> String; 3] = [
-        |at, argument| format!("const fn call{at}() -> i64 => first<{argument}>()\n"),
-        |at, argument| format!("const fn call{at}() -> i64 => typed<i64, {argument}>(1)\n"),
-        |at, argument| format!("const fn take{at}(x: Box<{argument}>) -> i64 => 1\n"),
-    ];
-    for place in places {
-        let written: String = cases
-            .iter()
-            .enumerate()
-            .map(|(at, (argument, _))| place(at, argument))
-            .collect();
-        expect(&format!("{shared}{written}"), &wanted);
+    let mut text = BRACED.to_string();
+    let mut wanted = Vec::new();
+    for (index, (call, code)) in cases.iter().enumerate() {
+        text += &format!("const fn case{index}(n: i64) -> i64 => {call}\n");
+        wanted.push(format!("{} {code}", 17 + index));
     }
-    let written = module(&format!(
-        "{shared}const fn a() -> i64 => first<[\"a\": 1]>()\nconst fn b() -> i64 => first<{{\"a\": 1}}>()\n"
-    ));
-    assert_eq!(
-        written
-            .report
-            .matches("this compiler does not work out its value")
-            .count(),
-        2,
-        "{}",
-        written.report
-    );
-    // One that reads a parameter is no constant.
-    expect(
-        &format!("{shared}const fn a(x: i64) -> i64 => first<[\"a\": x]>()\n"),
-        &["8 generic.argument_constant"],
-    );
-    // A default is held to the type where it is declared.
-    expect(
-        &format!("{shared}const fn a<const D: dict<str, i64> = [\"a\": \"b\"]>() -> i64 => 1\n"),
-        &["8 type.mismatch"],
-    );
+    let places = [
+        (
+            "fn a(x: i64) -> i64 => graph_book<{\"a\": \"b\"}>(x)\n",
+            mismatch,
+        ),
+        (
+            "fn b(x: i64) -> i64 => graph_book(x, D: {\"a\": \"b\"})\n",
+            mismatch,
+        ),
+        (
+            "fn c(x: i64) -> i64 => graph_bag<{\"x\", 1}>(x)\n",
+            mismatch,
+        ),
+        (
+            "fn d(x: i64) -> i64 => graph_bag(x, S: {\"x\", 1})\n",
+            mismatch,
+        ),
+        (
+            "const fn e(x: Book<{\"a\": \"b\"}>) -> i64 => 1\n",
+            mismatch,
+        ),
+        ("const fn f(x: Bag<{\"x\", 1}>) -> i64 => 1\n", mismatch),
+        (
+            "const fn g(x: Book<{\"a\": 1}>) -> Book<{\"a\": 2}> => x\n",
+            mismatch,
+        ),
+    ];
+    for (line, (written, code)) in (17 + cases.len()..).zip(places) {
+        text += written;
+        wanted.push(format!("{line} {code}"));
+    }
+    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    expect(&text, &wanted);
 }
 
 /// The types of the parameters of the function `name` of `m`.

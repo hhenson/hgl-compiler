@@ -187,8 +187,13 @@ fn constant_expr(
         });
     }
     // A present aggregate has a payload the constant reader can project.
-    if matches!(value, ConstantValue::List(_) | ConstantValue::Tuple(_))
-        && let Type::Nullable(payload) = ty
+    if matches!(
+        value,
+        ConstantValue::List(_)
+            | ConstantValue::Tuple(_)
+            | ConstantValue::Set(_)
+            | ConstantValue::Dict(_)
+    ) && let Type::Nullable(payload) = ty
     {
         ty = *payload;
     }
@@ -242,6 +247,29 @@ fn constant_expr_kind(
                 .map(|item| constant_expr(program, item, element.clone(), at))
                 .collect::<Option<Vec<_>>>()?;
             Some(ExprKind::Sequence(entries))
+        }
+        ConstantValue::Set(items) => {
+            let element = match ty {
+                Type::Set(element) => element.as_ref(),
+                _ => &Type::Unknown,
+            };
+            let member = |item| constant_expr(program, item, element.clone(), at);
+            let members = items.iter().map(member).collect::<Option<_>>()?;
+            Some(ExprKind::Sequence(members))
+        }
+        ConstantValue::Dict(_) => {
+            let (key, of) = match ty {
+                Type::Dict { key, value } => (key.as_ref(), value.as_ref()),
+                _ => (&Type::Unknown, &Type::Unknown),
+            };
+            let entry = |(name, item)| {
+                Some((
+                    constant_expr(program, name, key.clone(), at)?,
+                    constant_expr(program, item, of.clone(), at)?,
+                ))
+            };
+            let entries = value.entries().map(entry).collect::<Option<_>>()?;
+            Some(ExprKind::Pairs(entries))
         }
         ConstantValue::Tuple(items) => {
             let parts = match ty {

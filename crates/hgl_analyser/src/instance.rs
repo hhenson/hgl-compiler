@@ -88,6 +88,7 @@ pub(crate) struct InstanceArguments<'a> {
     unwalked: bool,
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
+    parameter_sites: RefCell<Vec<Location>>,
 }
 
 impl InstanceArguments<'_> {
@@ -292,6 +293,7 @@ impl Program {
             unwalked: true,
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         // UNIT-7: a default has no formal parameters in scope. Run the
         // same membership-based selection here as in a specialized body.
@@ -413,6 +415,7 @@ impl Program {
             unwalked: false,
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
         let mut reread_sources = None;
@@ -449,6 +452,7 @@ impl Program {
             )
         {
             body = reread.body;
+            arguments.parameter_sites.replace(reread.parameter_sites);
             reread_sources = Some(reread.sources);
             dropped = reread.dropped;
             selected_pack_branches = reread.branches;
@@ -503,6 +507,7 @@ impl Program {
                 branch_types = reread.branch_types;
                 reread_body = true;
                 destinations = pending(&body, reread_sources);
+                arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
             result_uses = Some(ResultUseChecks {
@@ -592,6 +597,7 @@ impl Program {
                         .map_or(&[], Vec::as_slice),
                     pack_inputs: inputs.pack_inputs.unwrap_or_default(),
                     changed_results: RefCell::new(Vec::new()),
+                    parameter_sites: RefCell::new(Vec::new()),
                     ..arguments
                 };
                 self.placed_expectations(&lines, &placing, &functions)
@@ -599,6 +605,7 @@ impl Program {
         Some(CheckedInstance {
             signature: taken,
             body,
+            parameter_sites: arguments.parameter_sites.into_inner(),
             expectations,
             reread_body,
             dropped,
@@ -762,6 +769,14 @@ impl Program {
             };
         }
         let (at, placed_type) = (expression.at, expression.ty.clone());
+        // GEN-39g.2–3: a deferred branch may first expose a callback here.
+        // Preserve its origin before replacing the parameter in either form.
+        if matches!(
+            crate::instance_set::called_or_referenced(expression),
+            Some(Callee::Parameter { .. })
+        ) {
+            instance.parameter_sites.borrow_mut().push(at);
+        }
         match &mut expression.kind {
             // GEN-13: a generic value parameter read as a value is the
             // constant the call gives it.
@@ -1140,22 +1155,8 @@ impl Program {
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Sequence)
             }
-            ConstantValue::StringSet(names) => {
-                let Type::Set(element) = of else {
-                    return None;
-                };
-                Some(ExprKind::Sequence(
-                    names
-                        .iter()
-                        .map(|name| Expr {
-                            kind: ExprKind::Literal(Value::Str(name.clone())),
-                            ty: (**element).clone(),
-                            at,
-                            category: ValueCategory::Unsettled,
-                            widened: false,
-                        })
-                        .collect(),
-                ))
+            ConstantValue::StringSet(_) | ConstantValue::Set(_) | ConstantValue::Dict(_) => {
+                self.keyed_constant(value, of, at)
             }
             ConstantValue::Tuple(values) => {
                 let anys;
@@ -1179,6 +1180,53 @@ impl Program {
             }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
+        }
+    }
+
+    /// [`Self::constant`] of a set or a dictionary (EXPR-9): its members, or
+    /// its entries, each as a value of what `of` says of it.
+    pub(crate) fn keyed_constant(
+        &self,
+        value: &ConstantValue,
+        of: &Type,
+        at: Location,
+    ) -> Option<ExprKind> {
+        let part = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
+            Some(Expr {
+                kind: self.constant(value, ty, at)?,
+                ty: ty.clone(),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            })
+        };
+        // Under `any`, each part says its own type.
+        let any = matches!(of, Type::Scalar(Scalar::Any));
+        let member = match of {
+            Type::Set(element) => Some(element.as_ref()),
+            _ => any.then_some(of),
+        };
+        match value {
+            ConstantValue::StringSet(names) => {
+                let names = names.iter().cloned().map(ConstantValue::Str);
+                let members = names.map(|name| part(&name, member?));
+                members.collect::<Option<_>>().map(ExprKind::Sequence)
+            }
+            ConstantValue::Set(values) => {
+                let members = values.iter().map(|value| part(value, member?));
+                members.collect::<Option<_>>().map(ExprKind::Sequence)
+            }
+            _ => {
+                let (key, of) = match of {
+                    Type::Dict { key, value } => (key.as_ref(), value.as_ref()),
+                    _ if any => (of, of),
+                    _ => return None,
+                };
+                let entries = value.entries();
+                let entries =
+                    entries.map(|(name, value)| Some((part(name, key)?, part(value, of)?)));
+                entries.collect::<Option<_>>().map(ExprKind::Pairs)
+            }
         }
     }
 
