@@ -64,7 +64,7 @@ analyser: partial
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator. The other side is a trace of the same cells.
-- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. The harness recognizes traces returned from blocks and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
+- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
 
 lowering: done
 
@@ -107,7 +107,7 @@ analyser: partial
 - A typed struct cell, a growing-list cell or a dictionary cell written as pairs
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
-- Rejecting whole expected cells of types containing a plain abstract struct remains pending. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
+- Rejects whole expected cells of types containing a plain abstract struct. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
 - Mesh declarations and asks are pending (#3899).
 
 lowering: partial

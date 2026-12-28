@@ -1939,3 +1939,48 @@ test options {
         checked.report
     );
 }
+
+/// EXPR-5, TST-4: ordinary block tails must not multiply equality reads.
+#[test]
+fn nested_boolean_blocks_do_not_need_trace_probes() {
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(|| {
+            let mut expression = "1 == 1".to_string();
+            for _ in 0..16 {
+                expression = format!("({{ {expression} }}) == true");
+            }
+            let checked = common::module(&format!("test nested {{ assert {expression} }}\n"));
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// EXPR-10, TST-4: report a duplicate tolerance and still read its value.
+#[test]
+fn trace_comparison_rejects_duplicate_tolerances() {
+    let checked = common::module(
+        r#"fn pass(x: f64) -> f64 => x
+test options {
+    let seen = eval pass([1.0])
+    assert seen =={abs: 0.1, abs: "bad"} [1.0]
+}
+"#,
+    );
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("abs", "name/argument.duplicate"),
+            ("\"bad\"", "type/type.mismatch")
+        ],
+        "{}",
+        checked.report
+    );
+}
