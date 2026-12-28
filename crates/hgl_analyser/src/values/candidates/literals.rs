@@ -4,9 +4,45 @@
 //! counts at R3 (GEN-5j).
 
 use super::*;
+use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
+
+/// True when an integer literal was widened among the entries of a
+/// sequence or a tuple written out, at any depth. A literal widened
+/// inside a call by name among the entries is that call's, and is not
+/// counted; one widened under a symbol that is core's own arithmetic
+/// is.
+pub(super) fn widens_an_entry(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Widen(_) => true,
+        // CTRL-10, ERR-12: taking the payload of a nullable conditional
+        // still counts any literal widened while fitting its branches.
+        ExprKind::NullRead { value, .. } => widens_an_entry(value),
+        ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
+            entries.iter().any(widens_an_entry)
+        }
+        // Either side of a pair: `["a": 1]` where an `f64` is asked for.
+        ExprKind::Pairs(entries) => entries
+            .iter()
+            .any(|(key, value)| widens_an_entry(key) || widens_an_entry(value)),
+        // The value of a block, and of each branch of an `if`.
+        ExprKind::Block { .. } | ExprKind::If { .. } => value
+            .kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(widens_an_entry)),
+        // A symbol among the entries is read with the entry's type as
+        // its place, so that core's own arithmetic over literals may
+        // widen them: the `1` of `[-1]`, the `1` and `2` of `[1 + 2]`,
+        // where an `f64` is asked for. That is the entry's widening.
+        _ => {
+            negated(value).is_some_and(widens_an_entry)
+                || arithmetic(value)
+                    .is_some_and(|(_, left, right)| widens_an_entry(left) || widens_an_entry(right))
+        }
+    }
+}
 
 /// GEN-5h: a literal can be an argument or part of one read by place.
 pub(super) fn has_literals(given: &[Given]) -> bool {
