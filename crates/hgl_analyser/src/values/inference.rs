@@ -3669,7 +3669,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }

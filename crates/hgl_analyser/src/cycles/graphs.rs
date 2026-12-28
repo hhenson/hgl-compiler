@@ -79,7 +79,9 @@ fn wired(program: &Program) -> Wired {
 }
 
 fn is_graph(program: &Program, (module, declaration): Declared) -> bool {
-    program.modules[module].phases.get(declaration) == Some(&Some(Phase::Graph))
+    // FN-3, MESH-1: an ask depends on a key, even in an always-wired branch.
+    program.modules[module].declarations[declaration].kind != crate::program::DeclarationKind::Mesh
+        && program.modules[module].phases.get(declaration) == Some(&Some(Phase::Graph))
 }
 
 /// The always-wired calls in a graph's body, in source order.

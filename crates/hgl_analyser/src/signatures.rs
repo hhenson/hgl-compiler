@@ -206,6 +206,7 @@ fn ref_marks(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics
                     Some("a value candidate of an operator")
                 }
                 DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Mesh
                 | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _) => {
                     (phase == Some(Phase::Graph)).then_some("a graph")

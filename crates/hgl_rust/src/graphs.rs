@@ -313,6 +313,11 @@ impl<'a> Writer<'a> {
             return String::new();
         };
         let declared = &program.modules[module].declarations[declaration];
+        if declared.kind == DeclarationKind::Mesh {
+            // The enclosing graph may already have declined the result type.
+            self.piece.reach.broken = Some(unsupported(call.site, "a mesh ask"));
+            return String::new();
+        }
         if declared.kind != DeclarationKind::Function(Role::Temporal) {
             self.piece.reach.uses.insert((module, declaration, None));
             return String::new();

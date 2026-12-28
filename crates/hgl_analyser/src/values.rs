@@ -583,6 +583,7 @@ pub(crate) fn check(
                 // the phase pass holds it to.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _),
                     Some(Detail::Callable(signature)),
@@ -618,6 +619,7 @@ pub(crate) fn check(
                 // SVC-10: an adaptor's body is one too.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::Adaptor,

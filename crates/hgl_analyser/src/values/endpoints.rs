@@ -102,6 +102,7 @@ impl<'a> Typer<'a> {
         } else if matches!(
             self.env.declaration.kind,
             DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Mesh
                 | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _)
         ) {

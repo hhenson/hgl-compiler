@@ -56,8 +56,13 @@ impl<'a> Typer<'a> {
         };
         let declared = &unit.declarations[declaration];
         // SVC-3a item 3: the options of a service are fixed here.
-        let options = self.reference_options(node, name, signature)?;
-        if let Some(parameter) = missing_callback_configuration(signature, None) {
+        let options = self.reference_options(
+            node,
+            name,
+            signature,
+            declared.kind == crate::program::DeclarationKind::Mesh,
+        )?;
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, node) {
             self.callback_configuration(node.at(), parameter);
             return None;
         }

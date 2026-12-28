@@ -1264,7 +1264,7 @@ impl<'a> Typer<'a> {
             .all(|&declaration| {
                 matches!(
                     self.env.program.modules[module].declarations[declaration].kind,
-                    DeclarationKind::Function(_) | DeclarationKind::Dispatch
+                    DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
                         // SVC-3a: a service is what a function is.

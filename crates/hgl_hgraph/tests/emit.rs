@@ -7565,3 +7565,23 @@ fn an_applications_native_entry_is_wired_as_a_temporal_call() {
         );
     }
 }
+
+/// MESH-1: the declaration needs no wiring until there is an ask.
+#[test]
+fn a_mesh_ask_is_declined_at_the_call() {
+    let made = emit(&[(
+        "m.hgl",
+        "module m
+mesh price(id: i64) -> result<i64, error>
+fn quote(id: i64) -> result<i64, error> =>
+    price(id)
+",
+    )]);
+    assert!(
+        made.reported
+            .iter()
+            .any(|report| report.contains("m.hgl:4:") && report.contains("mesh")),
+        "{:?}",
+        made.reported
+    );
+}

@@ -143,11 +143,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TYPE-6: dispatch through cross-module recursive fields (#3865)",
     ),
     (
-        "hgl_spec/spec/language/meshes.md",
-        "examples.meshes",
-        "MESH-1: mesh declaration and asks (#3899)",
-    ),
-    (
         "hgl_spec/spec/language/types-and-values.md",
         "examples.key_parts",
         "TYPE-25: `with key` (#3884)",

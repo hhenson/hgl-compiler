@@ -7,13 +7,11 @@
 parser: partial
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators, dispatches, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
-- Mesh declarations in a named test remain pending (MESH-1, #3899).
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, dispatches, meshes, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
 
 analyser: partial
 
-- Dispatches bind in their named test. Left: choosing their candidates across tests (#3845).
-- Binding meshes declared in a named test remains pending (MESH-1, #3899).
+- Dispatches and meshes bind in their named test. Left: choosing their candidates across tests (#3845).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
@@ -91,7 +89,7 @@ parser: done
 
 analyser: partial
 
-- An eval calls a module function, a helper of its test, or a service. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
+- An eval calls a module function, a helper of its test, a dispatch, a mesh or a service. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
@@ -319,7 +317,7 @@ parser: done
 analyser: done
 
 - An integration test is a test, marked as one, with the limit `@timeout(...)` gives it
-- Its `run call` is read as an eval is, in real time; in a test that is none it is `run.position`
+- Its `run call` admits the same targets as an eval, including a mesh. It runs in real time; in a test that is none it is `run.position`
 - It may inject `run_config` before its other statements, and read it in its value code (RUN-6)
 
 hgraph: done

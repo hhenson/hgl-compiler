@@ -2132,6 +2132,20 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
         }
 }
 
+/// MESH-1.5: the reference itself can supply required options.
+pub(super) fn missing_reference_configuration<'a>(
+    signature: &'a Signature,
+    node: &super::SourceUse,
+) -> Option<&'a Parameter> {
+    signature.parameters.iter().find(|parameter| {
+        parameter.configuration
+            && !parameter.has_default
+            && !node
+                .configuration()
+                .any(|(name, _)| name.text.as_ref() == parameter.name.as_str())
+    })
+}
+
 /// A candidate can take its operator's configuration default (GEN-6).
 pub(super) fn missing_callback_configuration<'a>(
     signature: &'a Signature,

@@ -1407,11 +1407,12 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
 }
 
 impl CheckedArguments {
-    /// Only native renderers, schedule and a service have a source-based
+    /// Native renderers, schedule, services and meshes have a source-based
     /// call check.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
         let declared = &program.modules[module].declarations[declaration];
         let checked = declared.kind.interface().is_some()
+            || declared.kind == crate::program::DeclarationKind::Mesh
             || Some(module) == program.core()
                 && matches!(
                     declared.name.as_str(),

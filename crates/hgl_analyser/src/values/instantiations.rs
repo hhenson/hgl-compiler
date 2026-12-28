@@ -112,16 +112,16 @@ fn materialize_module(
                 };
                 let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
                 match callee_decl.kind {
-                    DeclarationKind::Function(_) | DeclarationKind::Dispatch => {
-                        selected.extend(materialize_function(
-                            typer,
-                            check.at,
-                            check.callee,
-                            signature,
-                            &arguments,
-                            faults,
-                        ))
-                    }
+                    DeclarationKind::Function(_)
+                    | DeclarationKind::Mesh
+                    | DeclarationKind::Dispatch => selected.extend(materialize_function(
+                        typer,
+                        check.at,
+                        check.callee,
+                        signature,
+                        &arguments,
+                        faults,
+                    )),
                     DeclarationKind::Operator => selected.extend(materialize_operator(
                         typer,
                         check.at,

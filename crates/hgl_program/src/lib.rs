@@ -127,6 +127,8 @@ pub mod codes {
     pub const IMPL_PACK: &str = "impl.pack";
     /// A candidate disagrees with a parameter in its operator's declaration (GEN-6).
     pub const IMPL_PARAMETER: &str = "impl.parameter";
+    /// MESH-1, MESH-10: the result must carry the standard error.
+    pub const MESH_RESULT: &str = "mesh.result";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
     pub const DISPATCH_SELECTOR: &str = "dispatch.selector";
     /// GEN-39b: only the dispatch itself may declare the default.

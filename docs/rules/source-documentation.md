@@ -9,6 +9,7 @@ parser: partial
 - A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
 - A code in a module's `errors` block (ERR-16) takes the comment before it
+- A mesh takes a comment on its declaration (MESH-1).
 - An interface, an adaptor and a native adaptor (SVC-2, SVC-10, SVC-30) take the comment before them
 - Left: a comment before an `application` line is `doc.unattached` (#2373).
 
@@ -31,6 +32,7 @@ parser: done
 
 analyser: partial
 
+- A mesh accepts its key and written options in `Args:`.
 - A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation (SDOC-1)
 - Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
 

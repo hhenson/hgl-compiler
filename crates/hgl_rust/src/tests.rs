@@ -997,3 +997,16 @@ export fn fixture_unused(input: i64) -> i64 => input
     assert!(said.is_empty(), "{said:?}");
     assert!(output.crates.iter().all(|krate| krate.name != "core_"));
 }
+
+/// MESH-1: decline the ask, even when the result type is unsupported too.
+#[test]
+fn a_mesh_ask_is_declined_at_the_call() {
+    let (_, said) = module(
+        "module m
+mesh price(id: i64) -> result<i64, error>
+fn quote(id: i64) -> result<i64, error> =>
+    price(id)
+",
+    );
+    assert_eq!(said, ["4: a mesh ask"]);
+}
