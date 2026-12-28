@@ -2,8 +2,8 @@
 //! that a generic body leaves to field passes or operator selection.
 
 use super::{
-    LawAnswer, TrialFacts, arguments_by_slot, conjoined_terms, named_operator, packs_pass_on,
-    passes_on, reflects, required,
+    LawAnswer, TrialFacts, arguments_by_slot, conjoined_terms, filled_slots, named_operator,
+    packed_struct, packs_pass_on, passes_on, reflects, required,
 };
 use crate::body::{Site, terms::Predicate};
 use crate::hir;
@@ -42,6 +42,32 @@ pub(super) fn operator_conjuncts(program: &Program, callee: (usize, usize)) -> V
             .operations()
             .any(|node| node.constraint_call() && named_operator(program, &node).is_some())
     });
+    conjuncts
+}
+
+/// GEN-7c.5, GEN-10d: the conjuncts of the `requires` of `callee`, a struct
+/// applied to `arguments`, that read a parameter which a pack spread among them
+/// may fill. Those are judged in each instance, and the body proves the rest.
+pub(super) fn conjuncts_of_spreads(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &[Argument],
+) -> Vec<SourceUse> {
+    let Some(read) = packed_struct(program, callee) else {
+        return Vec::new();
+    };
+    let Some((parameters, condition)) = required(program, callee) else {
+        return Vec::new();
+    };
+    let filled = &parameters[filled_slots(program, read, arguments)];
+    let mut conjuncts = Vec::new();
+    conjoined_terms(
+        &condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut conjuncts,
+    );
+    let waits = |at: Location| filled.iter().any(|generic| generic.at == at);
+    conjuncts.retain(|conjunct| conjunct.generic_reads(program).any(waits));
     conjuncts
 }
 

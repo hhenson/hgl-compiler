@@ -3,6 +3,7 @@
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
 use crate::const_inputs::ConstInputReads;
+use crate::declared::{WEIGHT, argument_weight};
 use crate::obligations::ObligationReads;
 use crate::substitution::Specialization;
 use crate::values::inference::ContextualPacks;
@@ -2646,9 +2647,9 @@ fn judging_structs(
 /// The generic arguments that `call` gives in an instance's body. GEN-10d: a
 /// struct's hold every type of a pack that is spread among them. Only one of
 /// `judging` has a condition to read them, so another keeps the pack folded:
-/// its types may name ever more of it (GEN-13). `None` where they would be
-/// more than [`ARGUMENTS`] has characters for, told before they are made: a
-/// field may spread the pack many times.
+/// its types may name ever more of it (GEN-13). `None` where the arguments
+/// together weigh more than [`WEIGHT`] in place, told before the rest are made:
+/// a field may spread the pack many times, and each of its types may be large.
 fn spread_arguments(
     call: &Made,
     judging: &HashSet<(usize, usize)>,
@@ -2658,23 +2659,23 @@ fn spread_arguments(
     if !judging.contains(&call.callee) {
         return Some(call.generics.clone());
     }
-    let length = |argument: &Argument| match argument {
-        Argument::Type(Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }) => enclosing
-            .bindings()
-            .iter()
-            .find(|(declared, _)| declared == at)
-            .map_or(1, |(_, pack)| pack.types.len()),
-        _ => 1,
+    let weighs = |argument: &Argument| match argument {
+        Argument::Type(ty) => enclosing.project(ty, map).map_or(1, |ty| weight(&ty)),
+        _ => argument_weight(argument),
     };
-    let total = call.generics.iter().map(length);
-    if total.fold(0, usize::saturating_add) > ARGUMENTS {
-        return None;
-    }
     let mut arguments = Vec::new();
+    let mut total = 0usize;
     for argument in &call.generics {
-        match spread_types(argument, map, enclosing) {
-            Some(types) => arguments.extend(types.into_iter().map(Argument::Type)),
-            None => arguments.push(argument.clone()),
+        let given = match spread_types(argument, map, enclosing) {
+            Some(types) => types.into_iter().map(Argument::Type).collect(),
+            None => vec![argument.clone()],
+        };
+        for argument in given {
+            total = total.saturating_add(weighs(&argument));
+            if total > WEIGHT {
+                return None;
+            }
+            arguments.push(argument);
         }
     }
     Some(arguments)

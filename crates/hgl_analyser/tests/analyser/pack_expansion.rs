@@ -1537,6 +1537,24 @@ fn a_body_proves_the_requires_over_a_pack_of_known_width() {
     );
 }
 
+/// GEN-7c, condition 5, GEN-10d: a pack spread beside a parameter of the body
+/// leaves to the instances only what reads the struct's own pack.
+#[test]
+fn a_body_proves_what_a_spread_cannot_affect() {
+    for pack in ["", " && each P in types(Ps) { P == i64 }"] {
+        let declared = format!("struct S<A, ...Ps> requires A == str{pack} {{ a: A }}\n");
+        let body = |requires: &str| {
+            format!("{declared}const fn f<T, ...Us>(x: S<T, ...Us>) -> i64{requires} => 1\n")
+        };
+        assert_eq!(
+            codes_by_line(&body("")),
+            ["3 constraint/requires.unmet"],
+            "{pack}"
+        );
+        assert_eq!(codes_by_line(&body(" requires T == str")), NONE, "{pack}");
+    }
+}
+
 /// GEN-3, GEN-10d: a pack spread over a fixed parameter and the struct's own
 /// pack says what each takes only once its length is known.
 #[test]
@@ -1561,24 +1579,36 @@ fn a_spread_that_fills_a_fixed_parameter_is_judged_in_the_instance() {
     }
 }
 
-/// GEN-13: a wide pack that a field passes on unchanged does not grow, and one
-/// that a field spreads many times over is stopped before it is made.
+/// GEN-13: a wide pack that a field passes on unchanged does not grow, however
+/// many instances pass it on, and one that a field spreads many times over is
+/// stopped before it is made, by the size of its types and not their number.
 #[test]
 fn only_a_pack_that_grows_is_bounded() {
     let types = vec!["i64"; 70].join(", ");
     let spread = vec!["...Ts"; 300].join(", ");
     let source = |field: &str, given: &str| {
         format!(
-            "struct Wide<...Ts> requires each T in types(Ts) {{ T == i64 }} {{\n    \
+            "struct Wide<...Ts> requires each T in types(Ts) {{ T != str }} {{\n    \
              next: Wide<{field}>?\n}}\n\
              const fn read(value: Wide<{given}>) -> i64 => 1\n"
         )
     };
     assert_eq!(codes_by_line(&source("...Ts", &types)), NONE);
-    assert_eq!(
-        codes_by_line(&source(&spread, "i64")),
-        ["5 type/generic.instance_limit"]
+    let large = format!("tuple<{}>", vec!["i64"; 200].join(", "));
+    for given in ["i64", large.as_str()] {
+        assert_eq!(
+            codes_by_line(&source(&spread, given)),
+            ["5 type/generic.instance_limit"]
+        );
+    }
+    // Seventy instances of one width, each making the next.
+    let chain = format!(
+        "struct Chain<const N: i64, ...Ts>\n    \
+         requires N != 100 && each T in types(Ts) {{ T != str }} {{\n    \
+         next: Chain<((N + 1) % 70), ...Ts>?\n}}\n\
+         const fn read(value: Chain<0, {types}>) -> i64 => 1\n"
     );
+    assert_eq!(codes_by_line(&chain), NONE);
 }
 
 /// GEN-3, GEN-13: a struct whose fields add to its pack without end is

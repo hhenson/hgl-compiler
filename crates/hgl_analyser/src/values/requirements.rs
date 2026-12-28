@@ -39,13 +39,13 @@ mod type_tests;
 mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
-use applied::{applied_packs, arguments_by_slot, packed_struct, spread_pack};
+use applied::{applied_packs, arguments_by_slot, filled_slots, packed_struct};
 pub(super) use branch_types::{branches_left_out, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
 use constants::{compared, one_of, unworked};
-use of_callee::ToldOfCallee;
+use of_callee::{ToldOfCallee, conjuncts_of_spreads};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
@@ -571,10 +571,6 @@ impl<'a> Typer<'a> {
                 return passes_on(generics, &own) || reflects(generics, &own);
             }
             self.env.declaration.kind != DeclarationKind::Struct
-                && (packed_struct(program, callee).is_none()
-                    || !generics
-                        .iter()
-                        .any(|given| spread_pack(program, given).is_some()))
                 && (instances::reflects_where(generics, &own, |pack, key, by_position| {
                     guaranteed_member(program, pack, key, by_position)
                 }) || self.env.signature.generics.iter().any(|parameter| {
@@ -1269,6 +1265,7 @@ impl<'a> Typer<'a> {
         stated.extend(
             self.conjuncts_of_field_names(callee, (generics, type_packs))
                 .iter()
+                .chain(&conjuncts_of_spreads(program, callee, generics))
                 .map(SourceUse::site),
         );
         if !memberships.is_empty() && combinations.is_empty() {
@@ -1494,6 +1491,7 @@ impl<'a> Typer<'a> {
             .conjuncts_of_operators(callee, (generics, packs))
             .iter()
             .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
+            .chain(&conjuncts_of_spreads(program, callee, generics))
             .map(SourceUse::site)
             .collect();
         trials.iter().all(|types| {

@@ -3,6 +3,7 @@
 //! [`super`].
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use hgl_diagnostics::Location;
 
@@ -72,7 +73,7 @@ fn spread_source(program: &Program, ty: &Type) -> Option<Location> {
 }
 
 /// [`spread_source`] of a generic argument.
-pub(super) fn spread_pack(program: &Program, argument: &Argument) -> Option<Location> {
+fn spread_pack(program: &Program, argument: &Argument) -> Option<Location> {
     match argument {
         Argument::Type(ty) => spread_source(program, ty),
         Argument::Constant(_) | Argument::NoResult => None,
@@ -80,27 +81,41 @@ pub(super) fn spread_pack(program: &Program, argument: &Argument) -> Option<Loca
 }
 
 /// GEN-10d: the parameters of the struct `read` that the packs spread among
-/// `arguments` may fill, where its own pack is not the only one: `A` and `Ps`
-/// of `<A, ...Ps>` for `S<...Us>`. Which types they get is told once the
-/// lengths of the packs are. Empty where each spread falls in the pack.
-fn open_slots(
+/// `arguments` may fill: `A` and `Ps` of `<A, ...Ps>` for `S<...Us>`, and `Ps`
+/// alone for `S<i64, ...Us>`. What those get is told once the lengths of the
+/// packs are. Two packs of the struct's own divide what is between them no one
+/// way, with or without a spread. Empty where each parameter's part is known.
+pub(super) fn filled_slots(
     program: &Program,
     read: &StructType,
     arguments: &[Argument],
-) -> std::ops::Range<usize> {
+) -> Range<usize> {
     let spreads = |argument: &Argument| spread_pack(program, argument).is_some();
     let packed = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
-    let (Some(first), Some(last), Some(pack)) = (
-        arguments.iter().position(spreads),
-        arguments.iter().rposition(spreads),
+    let packs = (
         read.generics.iter().position(packed),
-    ) else {
+        read.generics.iter().rposition(packed),
+    );
+    let (Some(first), Some(last)) = packs else {
         return 0..0;
     };
+    let spread = arguments.iter().position(spreads);
+    if spread.is_none() && first == last {
+        return 0..0;
+    }
     let count = read.generics.len();
-    let behind = (arguments.len() - last - 1).min(count - pack - 1);
-    let open = first.min(pack)..count - behind;
-    if open.len() == 1 { 0..0 } else { open }
+    let given = arguments.len();
+    let after = arguments
+        .iter()
+        .rposition(spreads)
+        .map_or(given, |at| given - at - 1);
+    spread.unwrap_or(given).min(first)..count - after.min(count - last - 1)
+}
+
+/// [`filled_slots`], where they are more than the struct's one pack.
+fn open_slots(program: &Program, read: &StructType, arguments: &[Argument]) -> Range<usize> {
+    let filled = filled_slots(program, read, arguments);
+    if filled.len() == 1 { 0..0 } else { filled }
 }
 
 /// What an application or a call gives `callee`, with one argument for each
