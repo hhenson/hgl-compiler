@@ -932,3 +932,55 @@ fn instances_whose_arguments_read_alike_are_numbered() {
         ["f64", "str", "a_b", "a_b_4", "a_b_5", "a_b_5_5", "a_b_6"]
     );
 }
+
+/// EXPR-34.9, GEN-7: specialize both the connection and the comparison
+/// of its immutable cast binding with null.
+#[test]
+fn a_generic_cast_uses_the_instance_input_shape() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn probe<T>(x: T) -> bool {
+    let r = x as Round
+    return r != null
+}
+fn plain(x: Shape) -> bool => probe<Shape>(x)
+fn held(x: atomic<Shape>) -> bool => probe<atomic<Shape>>(x)
+"#,
+    )]);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    for (name, lifted) in [("plain", false), ("held", true)] {
+        let (callee, arguments) = call(body(&program, "m", name));
+        let instance = instances
+            .find_call(&program, callee, arguments)
+            .expect(name);
+        let hgl_analyser::hir::Stmt::Declare {
+            value: Some(cast), ..
+        } = &instance.body.statements[0]
+        else {
+            panic!("expected a cast binding")
+        };
+        assert!(
+            matches!(cast.kind, ExprKind::StructCast { lifted: actual, .. } if actual == lifted)
+        );
+        let payload = match &cast.ty {
+            Type::Atomic(inner) if lifted => inner.as_ref(),
+            ty if !lifted => ty,
+            ty => panic!("unexpected cast type {ty}"),
+        };
+        assert!(
+            matches!(payload, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Named { name, .. } if name == "Round"))
+        );
+        let comparison = returned(&instance.body);
+        assert_eq!(comparison.is_connection(), lifted);
+        assert_eq!(
+            matches!(
+                comparison.kind,
+                ExprKind::CastPresence { present: true, .. }
+            ),
+            !lifted
+        );
+    }
+}
