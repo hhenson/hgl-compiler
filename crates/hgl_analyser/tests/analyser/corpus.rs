@@ -278,11 +278,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
     ),
     (
-        "hgl_spec/spec/language/control-flow-and-sources.md",
-        "examples.field_loops",
-        "CTRL-7, CTRL-12, ERR-14: a loop over a struct input's fields in a node (#373, #2485)",
-    ),
-    (
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.held_endpoints",
         "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",

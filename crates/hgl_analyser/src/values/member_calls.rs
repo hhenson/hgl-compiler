@@ -26,7 +26,15 @@ impl<'a> Typer<'a> {
     /// it is read itself.
     pub(super) fn member_call(&self, call: Written<'_>) -> Option<(Written<'a>, MemberName)> {
         let (value, name) = self.projection_call(call, CoreName::GetAttr)?;
-        Some((value, self.member_name(name)?))
+        let read = self.member_name(name).or_else(|| {
+            let local = self.local_use(name.ungrouped())?;
+            self.flow
+                .fields()
+                .iter()
+                .any(|field| field.name == local)
+                .then_some(MemberName::Instance(ConstantValue::Unknown))
+        })?;
+        Some((value, read))
     }
 
     /// GEN-19d: the base and key of a written core index, in slot order.

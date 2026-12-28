@@ -1121,7 +1121,14 @@ impl<'a> Typer<'a> {
             // Nor is one whose fields a loop only names (`names_fields`).
             let ty = &self.flow.locals()[local].ty;
             let child = self.reads_children()
-                && (self.continues_chain(node.view(), ty) || self.names_fields(node.view(), ty));
+                && (self.continues_chain(node.view(), ty)
+                    || self.names_fields(node.view(), ty)
+                    || self.loop_names_only(node.view())
+                        && super::requirements::category_holds(
+                            self.env.program,
+                            ty,
+                            super::requirements::Categories::ANY_STRUCT,
+                        ) == Some(true));
             if !child && self.modes.naming() != Some(at) {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where

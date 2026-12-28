@@ -802,9 +802,7 @@ impl<'a> Typer<'a> {
                         })
             }
             _ => self.member_call(parent).is_some_and(|(_, name)| {
-                (dependent_child_type(ty)
-                    && matches!(name, MemberName::Field(_))
-                    && self.may_have_dependent_field(ty))
+                (dependent_child_type(ty) && self.may_have_dependent_field(ty))
                     || self.struct_member(ty, &name)
             }),
         }
@@ -828,20 +826,23 @@ impl<'a> Typer<'a> {
                 ..
             }
         );
-        of_struct
-            && node
-                .body()
-                .parents
-                .parent(node.used.term)
-                .filter(|(_, edge)| *edge == Edge::Domain)
-                .is_some_and(|(parent, _)| {
-                    matches!(node.to(parent).term(), Term::Iterate {
+        of_struct && self.loop_names_only(node)
+    }
+
+    /// CTRL-12, EXPR-17: a one-name loop or comprehension over this operand.
+    pub(super) fn loop_names_only(&self, node: Written<'_>) -> bool {
+        node.body()
+            .parents
+            .parent(node.used.term)
+            .filter(|(_, edge)| *edge == Edge::Domain)
+            .is_some_and(|(parent, _)| {
+                matches!(node.to(parent).term(), Term::Iterate {
                         kind: IterationKind::Each,
-                        collect: CollectionMode::Nothing,
+                        collect: CollectionMode::Nothing | CollectionMode::List,
                         binders,
                         ..
                     } if binders.len() == 1)
-                })
+            })
     }
 
     /// CTRL-17: what a `for` over the fields of `sequence`, written at

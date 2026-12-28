@@ -93,6 +93,24 @@ impl Categories {
         self.0 == 0
     }
 
+    /// Whether a type of which `facts` hold is in one of these: each says
+    /// it is in one of a set of categories (`true`), or in none of them. A
+    /// stated set within these holds; one apart from them does not, and
+    /// neither does one that excludes them. `None` where no fact says.
+    pub(super) fn told_by(self, facts: &[(Self, bool)]) -> Option<bool> {
+        facts.iter().find_map(|&(stated, positive)| {
+            if positive && stated.within(self) {
+                Some(true)
+            } else if positive && stated.intersection(self).is_empty()
+                || !positive && self.within(stated)
+            {
+                Some(false)
+            } else {
+                None
+            }
+        })
+    }
+
     /// True when every category of `self` is in `other`.
     pub(crate) fn within(self, other: Self) -> bool {
         self.0 & !other.0 == 0

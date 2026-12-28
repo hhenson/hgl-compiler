@@ -510,7 +510,7 @@ impl<'a> Typer<'a> {
                     // passes and in an admission read already in progress.
                     let admit = admit
                         && (self.modes.admitting_branch()
-                            || !self.flow.field_names().is_empty()
+                            || !self.flow.fields().is_empty()
                             || !self.flow.field_passes().is_empty());
                     return self.instance_branches(kind, branches, place, node, admit);
                 }
@@ -970,13 +970,36 @@ impl<'a> Typer<'a> {
                 self.env.program.modules[*module].details.get(*declaration)
         {
             let sequence = self.held_sequence(domain.view(), sequence);
-            return self.field_loop(node, sequence, &names, &layout.members);
+            let body = node.iteration_body();
+            let statements =
+                self.field_passes(sequence, &names, &layout.members, |typer, mut pass| {
+                    pass.extend(typer.loop_body(body.as_ref()));
+                    Some(pass_block(pass, at))
+                });
+            return pass_block(statements, at);
         }
+        let (names, outer, _, _) = self.bind_iteration(&domain, &sequence, &names);
+        let body = self.loop_body(node.iteration_body().as_ref());
+        self.flow.leave_loop(outer);
+        Stmt::For {
+            names,
+            sequence,
+            body,
+            at,
+        }
+    }
+
+    /// CTRL-12, EXPR-17: both loop forms introduce the same bindings.
+    fn bind_iteration(
+        &mut self,
+        domain: &SourceUse,
+        sequence: &Expr,
+        names: &[TokenSite],
+    ) -> (Vec<LocalId>, LoopMark, ValueCategory, bool) {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let generic_fields = !self.modes.graph()
-            && matches!(names.len(), 1 | 2)
+        let generic_fields = matches!(names.len(), 1 | 2)
             && matches!(
                 sequence.ty,
                 Type::Parameter { .. } | Type::PackMember { .. }
@@ -988,26 +1011,35 @@ impl<'a> Typer<'a> {
             ) == Some(true);
         let types = if generic_fields {
             self.results.defer_field_loop();
-            let mut types = vec![Type::Scalar(Scalar::Str)];
-            if let Some(value) = names.get(1) {
-                let at = Location::new(self.env.file, value.span);
-                types.push(Type::Parameter {
-                    name: value.text.to_string(),
-                    at,
-                });
-                field_item = Some((at, value.text.to_string(), sequence.ty.clone()));
-            }
-            types
+            // GEN-19b: with one name, `getattr_(q, name)` reads the field,
+            // and the type it has is named so.
+            let (bound, shown) = match names.get(1) {
+                Some(value) => (value, value.text.to_string()),
+                None => (
+                    &names[0],
+                    format!("getattr_({}, {})", domain.text(), names[0].text),
+                ),
+            };
+            let at = Location::new(self.env.file, bound.span);
+            field_item = Some((at, shown.clone(), sequence.ty.clone()));
+            vec![
+                Type::Scalar(Scalar::Str),
+                Type::Parameter { name: shown, at },
+            ]
         } else {
-            self.loop_bindings(&sequence, names.len())
+            self.loop_bindings(sequence, names.len())
         };
         // CTRL-15: what the loop binds.
         let over = if self.modes.graph() {
-            self.category(&sequence)
+            self.category(sequence)
         } else {
             ValueCategory::Value
         };
-        let categories = bound_by_loop(over, &sequence.ty, names.len());
+        let categories = if generic_fields {
+            vec![ValueCategory::Value, over]
+        } else {
+            bound_by_loop(over, &sequence.ty, names.len())
+        };
         let names: Vec<LocalId> = names
             .iter()
             .zip(types)
@@ -1019,28 +1051,27 @@ impl<'a> Typer<'a> {
         for (local, category) in names.iter().zip(categories) {
             self.flow.settle_category(*local, category);
         }
-        let outer = self.enter_loop(&domain, &sequence, &names);
-        // GEN-10: a positive `each` over the struct's field types makes
-        // its operations known for the field value in the body.
-        if let Some(item) = field_item {
-            self.flow.bind_field_item(item);
+        let outer = self.enter_loop(domain, sequence, &names);
+        if let Some((at, label, over)) = field_item {
+            self.flow.bind_field(super::read_flow::FieldBinding {
+                name: names[0],
+                over,
+                at,
+                label,
+                choices: None,
+            });
+            if let Some(choices) = self.finite_domains().parameter_choices(at) {
+                let types = choices
+                    .iter()
+                    .filter_map(|choice| match choice {
+                        Argument::Type(ty) => Some(ty.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                self.flow.set_field_choices(types);
+            }
         }
-        // GEN-19: the field name reads that field of another value.
-        if generic_fields {
-            let value = names
-                .get(1)
-                .map(|&local| self.flow.locals()[local].ty.clone());
-            self.flow
-                .bind_field_name(names[0], sequence.ty.clone(), value);
-        }
-        let body = self.loop_body(node.iteration_body().as_ref());
-        self.flow.leave_loop(outer);
-        Stmt::For {
-            names,
-            sequence,
-            body,
-            at,
-        }
+        (names, outer, over, generic_fields)
     }
 
     /// GEN-7, GEN-17: `for key in arg_keys(Ps)` composes its body once
@@ -1125,19 +1156,21 @@ impl<'a> Typer<'a> {
     /// fields in order before the struct's own. Each pass has a typed
     /// field binding and its own lexical block. `sequence` is `None`
     /// where nothing is held for the passes (`held_sequence`).
-    fn field_loop(
+    fn field_passes(
         &mut self,
-        node: &SourceUse,
         sequence: Option<Expr>,
         names: &[TokenSite],
         members: &[crate::types::Member],
-    ) -> Stmt {
-        let at = node.at();
-        let body = node.iteration_body();
+        mut visit: impl FnMut(&mut Self, Vec<Stmt>) -> Option<Stmt>,
+    ) -> Vec<Stmt> {
         let mut statements = Vec::new();
         let base = sequence.map(|sequence| {
-            self.flow
-                .hold(sequence, ValueCategory::Value, &mut statements)
+            let category = if self.modes.graph() {
+                self.category(&sequence)
+            } else {
+                ValueCategory::Value
+            };
+            self.flow.hold(sequence, category, &mut statements)
         });
         let name = &names[0];
         let name_at = Location::new(self.env.file, name.span);
@@ -1156,6 +1189,7 @@ impl<'a> Typer<'a> {
                 name_ty.clone(),
                 true,
             );
+            self.flow.settle_category(name_local, ValueCategory::Value);
             let mut pass = vec![Stmt::Declare {
                 local: name_local,
                 value: Some(Expr {
@@ -1177,13 +1211,14 @@ impl<'a> Typer<'a> {
                     ty.clone(),
                     true,
                 );
+                self.flow.settle_category(local, base.category);
                 pass.push(Stmt::Declare {
                     local,
                     value: Some(Expr {
                         kind,
                         ty,
                         at: value_at,
-                        category: ValueCategory::Value,
+                        category: base.category,
                         widened: false,
                     }),
                 });
@@ -1193,7 +1228,7 @@ impl<'a> Typer<'a> {
                 value: ConstantValue::Str(field.name.clone()),
             });
             self.flow.enter_field_pass(name_at, pass_name);
-            pass.extend(self.loop_body(body.as_ref()));
+            statements.extend(visit(self, pass));
             self.flow.leave_field_pass();
             // TYPE-18: the next pass reads the same syntax with a
             // different field binding. Keep only the enclosing queries.
@@ -1206,10 +1241,9 @@ impl<'a> Typer<'a> {
             {
                 reports.list_cases(observed);
             }
-            statements.push(pass_block(pass, at));
         }
         self.results.collect_written(outer_written);
-        pass_block(statements, at)
+        statements
     }
 
     /// GEN-7j: hold projected arm types until the instance has checked the
@@ -1224,7 +1258,7 @@ impl<'a> Typer<'a> {
         if self.env.inputs.arguments.is_none() {
             self.defer_use(guard, Entry::Pass, guard.at());
         }
-        if self.flow.field_passes().is_empty() && self.flow.field_names().is_empty() {
+        if self.flow.field_passes().is_empty() && self.flow.fields().is_empty() {
             return false;
         }
         checked.get_or_insert_with(|| self.condition(condition));
@@ -1280,7 +1314,7 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.field_names().is_empty() || Self::holds_pack_membership(condition) {
+        if self.flow.fields().is_empty() || Self::holds_pack_membership(condition) {
             return false;
         }
         let mut pending = false;
@@ -1291,12 +1325,7 @@ impl<'a> Typer<'a> {
                     let Some(local) = self.source_local(&part) else {
                         continue;
                     };
-                    if self
-                        .flow
-                        .field_names()
-                        .iter()
-                        .any(|(name, ..)| *name == local)
-                    {
+                    if self.flow.fields().iter().any(|field| field.name == local) {
                         pending = true;
                     } else if !self
                         .flow
@@ -1418,6 +1447,83 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-17: hold the receiver once and expand one entry per field in
+    /// layout order. Each entry owns its bindings, just like a statement pass.
+    fn field_list(
+        &mut self,
+        entry: &SourceUse,
+        sequence: Option<Expr>,
+        names: &[TokenSite],
+        members: &[crate::types::Member],
+        expected: Option<&Type>,
+        fit: ExpressionFit,
+    ) -> (ExprKind, Type) {
+        let (mut element, fixed) = match not_null(expected) {
+            Some(Type::List { element, size }) => (
+                Some((**element).clone()),
+                size.as_ref()
+                    .is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded)),
+            ),
+            _ => (None, false),
+        };
+        let over_connection = self.modes.graph()
+            && sequence
+                .as_ref()
+                .is_some_and(|value| self.category(value) == ValueCategory::Connection);
+        let mut entries = Vec::with_capacity(members.len());
+        let statements = self.field_passes(sequence, names, members, |typer, statements| {
+            let before = typer.flow.assigned().to_vec();
+            let returned = typer.flow.returned();
+            let present = typer.flow.present().len();
+            let (value, _) =
+                typer.expression_with_fit(entry, element.as_ref(), ValueUse::Required, fit);
+            let ty = element.get_or_insert_with(|| value.ty.clone());
+            let pattern = fit.input_type(&value, ty);
+            let value = typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry");
+            typer.flow.cut_facts(present);
+            typer.flow.resume(&before, returned, true);
+            entries.push(Expr::unsettled(
+                ExprKind::Block {
+                    statements,
+                    value: Some(Box::new(value)),
+                },
+                ty.clone(),
+                entry.at(),
+            ));
+            None
+        });
+        if element.is_none() && expected.is_none() {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::SEQUENCE_CONTEXT,
+                entry.at(),
+                "nothing here says what this sequence holds: write its type".to_string(),
+                "EXPR-9",
+            ));
+        }
+        let connected = over_connection
+            || self.modes.graph()
+                && entries
+                    .iter()
+                    .any(|entry| self.category(entry) == ValueCategory::Connection);
+        let ty = Type::List {
+            element: Box::new(element.unwrap_or(Type::Unknown)),
+            size: if fixed || connected {
+                Self::pass_count(entries.len())
+            } else {
+                None
+            },
+        };
+        let value = Expr::unsettled(ExprKind::Sequence(entries), ty.clone(), entry.at());
+        (
+            ExprKind::Block {
+                statements,
+                value: Some(Box::new(value)),
+            },
+            ty,
+        )
+    }
+
     /// Check the list type and the scope of each entry (EXPR-17).
     pub(super) fn list_comprehension(
         &mut self,
@@ -1436,25 +1542,22 @@ impl<'a> Typer<'a> {
         let before_sequence = self.results.diagnostics.len();
         let mut sequence = self.loop_iterable(&sequence_node);
         // EXPR-17: the names bind as a `for` statement's do (CTRL-12).
-        let binding_types = self.loop_bindings(&sequence, names.len());
-        let sequence_reported = self.results.diagnostics.len() != before_sequence;
-        let over = if self.modes.graph() {
-            self.category(&sequence)
-        } else {
-            ValueCategory::Value
-        };
-        let item_categories = bound_by_loop(over, &sequence.ty, names.len());
-        let bindings: Vec<LocalId> = names
-            .iter()
-            .zip(binding_types)
-            .map(|(name, ty)| {
-                let at = Location::new(self.env.file, name.span);
-                self.declare(name.text.as_ref(), at, LocalKind::Iteration, ty, true)
-            })
-            .collect();
-        for (local, category) in bindings.iter().zip(item_categories) {
-            self.flow.settle_category(*local, category);
+        if matches!(names.len(), 1 | 2)
+            && let Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } = &sequence.ty
+            && let Some(Detail::Struct(layout)) =
+                self.env.program.modules[*module].details.get(*declaration)
+        {
+            let sequence = self.held_sequence(sequence_node.view(), sequence);
+            return self.field_list(&entry, sequence, &names, &layout.members, expected, fit);
         }
+        let (bindings, outer, over, generic_fields) =
+            self.bind_iteration(&sequence_node, &sequence, &names);
+        let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
             _ => (None, None),
@@ -1465,9 +1568,7 @@ impl<'a> Typer<'a> {
         let before = self.flow.assigned().to_vec();
         let returned = self.flow.returned();
         let present = self.flow.present().len();
-        let outer = self.enter_loop(&sequence_node, &sequence, &bindings);
         let (value, _) = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
-        self.flow.leave_loop(outer);
         let value = match element {
             Some(element) => {
                 let pattern_type = fit.input_type(&value, element);
@@ -1479,11 +1580,13 @@ impl<'a> Typer<'a> {
             }
             None => value,
         };
+        self.flow.leave_loop(outer);
         self.flow.cut_facts(present);
         self.flow.resume(&before, returned, true);
         // GEN-8c: prove a constant collection once, while its lexical
         // scope is available. Keep that proof through graph settlement.
         let collection_size = if self.modes.graph()
+            && !generic_fields
             && !sequence_reported
             && over != ValueCategory::Connection
             && fixed_list_extent(&sequence.ty).is_none()
@@ -1493,7 +1596,7 @@ impl<'a> Typer<'a> {
             None
         };
         let before_size = self.results.diagnostics.len();
-        let size = if sequence_reported {
+        let size = if sequence_reported || generic_fields {
             fixed.cloned()
         } else if let Some(size) = &collection_size {
             Some(size.clone())

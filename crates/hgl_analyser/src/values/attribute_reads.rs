@@ -76,12 +76,12 @@ impl<'a> Typer<'a> {
         // only in each instance, which reads the name as its constant. Here
         // the read of the value looped over is that pass's field value.
         let local = self.local_use(name.ungrouped())?;
-        let (over, item) = self
+        let field = self
             .flow
-            .field_names()
+            .fields()
             .iter()
-            .find(|(bound, ..)| *bound == local)
-            .map(|(_, over, item)| (over.clone(), item.clone()))?;
+            .find(|field| field.name == local)?;
+        let (over, item) = (field.over.clone(), field.ty());
         let base = self.expression_use(value, None);
         // GEN-8: each instance holds the second to its pass's field.
         let written = self.written_types(call, callee, public, generics);
@@ -91,11 +91,13 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let ty = match item {
-            Some(item) if base.ty == over => item,
-            _ => Type::Unknown,
+        let ty = if base.ty == over {
+            self.membership_type(item)
+        } else {
+            Type::Unknown
         };
-        Some((ExprKind::Unread, ty))
+        let (kind, _) = self.awaited_member(base, name, at);
+        Some((kind, ty))
     }
 
     /// IDX-1, GEN-7/8: apply the same owner and result checks at
@@ -533,7 +535,9 @@ impl<'a> Typer<'a> {
     /// struct a hook reads the children of, the read keeps its base, so what
     /// holds of every child is judged where it is declared (TIME-5, FN-16).
     fn awaited_member(&self, base: Expr, name: Written<'_>, at: Location) -> (ExprKind, Type) {
-        let kind = if self.modes.hook().is_some() && self.input_of(&base).is_some() {
+        let kind = if self.modes.hook().is_some()
+            && (self.input_of(&base).is_some() || self.whole_input_origin(&base).is_some())
+        {
             ExprKind::DeferredMember {
                 base: Box::new(base),
                 name: name.text().to_string(),

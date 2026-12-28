@@ -61,8 +61,8 @@ export const fn changed_fields<S>(before: S, after: S) -> str
     requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
 {
     var names = ""
-    for name, value in before {
-        if value != getattr_(after, name) {
+    for name in before {
+        if getattr_(before, name) != getattr_(after, name) {
             names += name + ";"
         }
     }

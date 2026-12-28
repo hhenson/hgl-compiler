@@ -88,19 +88,36 @@ impl Typer<'_> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return domains;
         };
-        let own: Vec<_> = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect();
-        let mut relations = Vec::new();
-        conjoined_relations(&condition, &mut relations);
+        let mut own = self.env.generic_locations();
+        let mut stated = Vec::new();
+        conjoined_relations(&condition, &mut stated);
+        let mut relations: Vec<_> = stated.into_iter().map(|term| (term, None)).collect();
+        // GEN-10h: each loop selects its own field. Only positive universal
+        // bounds on this loop's subject constrain that selection.
+        for field in self.flow.fields() {
+            let Type::Parameter { at: subject, .. } = &field.over else {
+                continue;
+            };
+            for (name, body) in self.field_quantifiers(&condition, *subject) {
+                if !own.contains(&name) {
+                    own.push(name);
+                }
+                let mut terms = Vec::new();
+                conjoined_relations(&body, &mut terms);
+                relations.extend(terms.into_iter().map(|term| (term, Some((name, field.at)))));
+            }
+        }
         let mut present = Vec::new();
         let mut dependent = Vec::new();
-        for relation in relations {
-            if let Some((at, choices)) = self.stated_membership(&relation, &own, true) {
+        for (relation, field) in relations {
+            let named = |at: Location| match field {
+                Some((name, item)) if name == at => item,
+                _ => at,
+            };
+            if let Some((at, choices)) =
+                self.stated_membership(&relation, &own, true, field.map(|(name, _)| name))
+            {
+                let at = named(at);
                 let alternatives: Vec<_> = choices
                     .iter()
                     .map(|choice| TypeAlternative::of(choice, &own))
@@ -141,7 +158,11 @@ impl Typer<'_> {
                         domains.restrict(slot, vec![Argument::Type(ty.clone())]);
                     }
                 };
-                match (FiniteSlot::from_type(left), FiniteSlot::from_type(right)) {
+                let slot = |ty: &Type| match FiniteSlot::from_type(ty) {
+                    Some(FiniteSlot::Parameter(at)) => Some(FiniteSlot::Parameter(named(at))),
+                    other => other,
+                };
+                match (slot(left), slot(right)) {
                     (Some(a), Some(b)) => domains.join(a, b),
                     (Some(slot), None) => restrict(&mut domains, slot, right),
                     (None, Some(slot)) => restrict(&mut domains, slot, left),
@@ -555,7 +576,8 @@ impl FiniteDomains {
         required
     }
 
-    fn parameter_choices(&self, at: Location) -> Option<&[Argument]> {
+    /// Finite choices after intersecting the bounds on this slot.
+    pub(in crate::values) fn parameter_choices(&self, at: Location) -> Option<&[Argument]> {
         let index = self.group(&FiniteSlot::Parameter(at))?;
         self.groups[index].choices.as_deref()
     }

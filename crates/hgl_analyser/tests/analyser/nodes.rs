@@ -1248,3 +1248,46 @@ fn a_wake_asked_for_in_a_handler_an_input_runs_keeps_a_node_awake() {
     // No temporal input: no input's wake runs the first handler.
     assert!(warned("", "when { schedule(scheduler, 1s) }"));
 }
+
+/// GEN-19b, TIME-9: the instance resolves the field position, but the
+/// declaration already knows that the read names an input child.
+#[test]
+fn a_generic_field_name_selects_an_input_endpoint() {
+    let checked = module(
+        "struct Quote {\n    bid: i64\n    ask: i64\n}\n\
+         fn count<S>(quote: S) -> i64 requires S in struct {\n\
+             when valid(quote) {\n\
+                 var n = 0\n\
+                 for name in quote {\n\
+                     if valid(getattr_(quote, name)) { n += 1 }\n\
+                 }\n\
+                 return n\n\
+             }\n\
+         }\n\
+         fn counted(q: Quote) -> i64 => count(q)\n",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-17, TIME-1: naming the fields reads no payload. Binding the
+/// values reads the whole input and needs all_valid.
+#[test]
+fn field_comprehensions_in_hooks_use_the_statement_guards() {
+    let read = |guard: &str, ty: &str, entry: &str| {
+        module(&format!(
+            "struct Quote {{\n    bid: i64\n    ask: i64\n}}\n\
+             fn fields(quote: Quote, tick: i64) -> list<{ty}, 2> {{\n\
+                 when {guard} {{ return [for {entry}] }}\n\
+             }}\n"
+        ))
+        .summary()
+    };
+    assert!(read("valid(tick)", "str", "name in quote: name").is_empty());
+    let values = "name, value in quote: value";
+    assert!(read("all_valid(quote)", "i64", values).is_empty());
+    let errors = read("valid(quote)", "i64", values);
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains("payload.unguarded")),
+        "{errors:?}"
+    );
+}

@@ -3,13 +3,18 @@
 //! it is written, and which requirements its `each` makes known in a
 //! loop over the struct's fields.
 
+use super::{Categories, CategorySubject, category_facts, conjoined_terms};
+use crate::body::terms::CollectionMode;
 use crate::declared::MemberTypes;
-use crate::values::SourceUse;
+use crate::hir::{Body, Local};
+use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
+use crate::values::{SourceUse, Typer};
+use hgl_diagnostics::Location;
 
 use crate::FIELD_TYPES;
 use crate::hir;
-use crate::program::{Binding, DeclarationKind, Program};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, Type};
 
 /// The view name and the type's name in a `field_types(S)` form, the
@@ -151,4 +156,80 @@ pub(in crate::values) fn tests_its_body(
         }
     }
     (!possible).then_some(false)
+}
+
+/// Where the loops of a body bind their names. A type parameter declared at
+/// one is the field value of a loop over an `S` (GEN-10h), which stands for
+/// a type of its own until an instance reads the loop.
+pub(super) fn field_values(body: &Body) -> Vec<Location> {
+    let bound = |local: &&Local| local.kind == LocalKind::Iteration;
+    body.locals
+        .iter()
+        .filter(bound)
+        .map(|local| local.at)
+        .collect()
+}
+
+impl Typer<'_> {
+    /// GEN-10: `node` as an `each` over `field_types(S)`, `S` bound to the
+    /// generic parameter declared at `subject`: where its name is bound,
+    /// and its body.
+    pub(super) fn field_quantifier(
+        &self,
+        node: &SourceUse,
+        subject: Location,
+    ) -> Option<(Location, SourceUse)> {
+        if node.quantifier() != Some(CollectionMode::All) {
+            return None;
+        }
+        let (_, name) = node.iteration_domain().and_then(field_view)?;
+        // The parameter the name is bound to, however it is spelled:
+        // `s::Row` names no generic parameter `Row`.
+        let over_subject = matches!(self.binding(&name), Some(Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        }) if *at == subject);
+        let bound = node.quantifier_name().filter(|_| over_subject)?;
+        Some((
+            Location::new(self.env.file, bound.span),
+            node.iteration_body()?,
+        ))
+    }
+
+    /// Each such `each` that `condition` cannot hold without (GEN-10h).
+    pub(super) fn field_quantifiers(
+        &self,
+        condition: &SourceUse,
+        subject: Location,
+    ) -> Vec<(Location, SourceUse)> {
+        let mut stated = Vec::new();
+        let over = |term: &SourceUse| self.field_quantifier(term, subject);
+        conjoined_terms(condition, &|term| over(term).is_some(), &mut stated);
+        stated.iter().filter_map(over).collect()
+    }
+
+    /// Whether `ty`, the field value of a loop over an `S`, is in one of
+    /// `asked`, by what each `each` over the fields of `S` states of its
+    /// name (GEN-10h).
+    pub(super) fn field_category(&self, ty: &Type, asked: Categories) -> Option<bool> {
+        let Type::Parameter { at: field, .. } = ty else {
+            return None;
+        };
+        let binding = self
+            .flow
+            .fields()
+            .iter()
+            .find(|binding| binding.at == *field)?;
+        let Type::Parameter { at: subject, .. } = &binding.over else {
+            return None;
+        };
+        let program = self.env.program;
+        let condition = self.env.declaration.written_condition(program)?;
+        let mut facts = Vec::new();
+        for (name, body) in self.field_quantifiers(&condition, *subject) {
+            let subject = CategorySubject::Parameter(name);
+            facts.extend(category_facts(&body, program, self.env.file, subject, true));
+        }
+        asked.told_by(&facts)
+    }
 }

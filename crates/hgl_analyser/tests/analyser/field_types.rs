@@ -364,6 +364,310 @@ fn a_positive_each_over_the_view_makes_s_a_struct_for_a_loop() {
     );
 }
 
+/// A generic function under `requires`, with `body` in its loop over the
+/// fields of a value of `S`. `both` is an operator with
+/// a candidate for an `i64` and for a `str`.
+fn field_loop(requires: &str, body: &str) -> Vec<String> {
+    module(&format!(
+        concat!(
+            "struct Quote {{ size: i64 }}\n",
+            "operator both<T>(value: T) -> str\n",
+            "impl const fn both(value: i64) -> str => \"i64\"\n",
+            "impl const fn both(value: str) -> str => \"str\"\n",
+            "const fn looped<S>(quote: S) -> i64\n",
+            "    requires {requires}\n",
+            "{{\n",
+            "    var total = 0\n",
+            "    for name, value in quote {{\n",
+            "        {body}\n",
+            "    }}\n",
+            "    return total\n",
+            "}}\n",
+            "test fields {{ assert looped(Quote(size: 2)) >= 0 }}\n",
+        ),
+        requires = requires,
+        body = body
+    ))
+    .summary()
+}
+
+/// GEN-10h, GEN-3b: a membership or an equality an `each` states of a
+/// field's type authorizes on the field what every listed type has a
+/// candidate for, as it does on a value of a plain `T`.
+#[test]
+fn an_each_that_lists_the_field_types_makes_their_operations_known() {
+    let either = "each T in field_types(S) { T in {i64, f64} }";
+    let only = "each T in field_types(S) { T == i64 }";
+    for (requires, body) in [
+        (either, "if value + value > value { total += 1 }"),
+        (either, "if value > 0 { total += 1 }"),
+        (only, "if value > 0 { total += 1 }"),
+        (only, "total += value"),
+        ("each T in field_types(S) { T in {i64} }", "total += value"),
+        ("each T in field_types(S) { i64 == T }", "total += value"),
+        (only, "let text = both(value)"),
+        (
+            "each T in field_types(S) { T in {i64, str} }",
+            "let text = both(value)",
+        ),
+        (
+            "S == Quote && each T in field_types(S) { T in {i64, str} && both(T) -> str }",
+            "let text = both(value)",
+        ),
+        // Each of the two bounds holds of the field.
+        (
+            "each T in field_types(S) { T in {i64, f64} } && each U in field_types(S) { U in {i64, str} }",
+            "total += value",
+        ),
+    ] {
+        assert_eq!(
+            field_loop(requires, body),
+            Vec::<String>::new(),
+            "{requires}: {body}"
+        );
+    }
+}
+
+/// A generic function under `outer`, whose loop over the fields of an `S`
+/// gives each to `inner`, a generic function with the `requires` and the
+/// result given. The declaration alone must settle the membership.
+fn field_given(outer: &str, inner: (&str, &str)) -> Vec<String> {
+    let (requires, result) = inner;
+    module(&format!(
+        concat!(
+            "struct Point {{ x: i64 }}\n",
+            "struct Quote {{\n    size: i64\n    price: f64\n}}\n",
+            "struct Line {{\n    from: Point\n    to: Point\n}}\n",
+            "operator leaf<T>(value: T) -> bool\n",
+            "impl const fn leaf(value: i64) -> bool => true\n",
+            "impl const fn leaf(value: f64) -> bool => true\n",
+            "const fn inner<X>(v: X) -> bool requires {requires} => {result}\n",
+            "const fn outer<S>(quote: S) -> bool requires {outer} {{\n",
+            "    var all = true\n",
+            "    for name, value in quote {{ all = inner(value) }}\n",
+            "    return all\n",
+            "}}\n",
+        ),
+        outer = outer,
+        requires = requires,
+        result = result
+    ))
+    .summary()
+}
+
+/// GEN-7c, GEN-10h: a call given the field value of a loop is judged where
+/// it is declared, and holds where the callee's `requires` holds for all
+/// the `each` admits.
+#[test]
+fn a_field_value_satisfies_a_callee_by_what_the_each_states() {
+    let either = "each T in field_types(S) { T in {i64, f64} }";
+    for (outer, inner) in [
+        (either, ("X in {i64, f64}", "v > 0")),
+        (either, ("X in {i64, f64, str}", "true")),
+        (either, ("X != str", "true")),
+        (either, ("lt_(X, X) -> bool", "v < v")),
+        // GEN-7c.6: operator conjuncts wait for the concrete pass.
+        ("S in struct", ("lt_(X, X) -> bool", "v < v")),
+        (
+            "each T in field_types(S) { T == i64 }",
+            ("X == i64", "v == 1"),
+        ),
+        (
+            "each T in field_types(S) { leaf(T) -> bool }",
+            ("leaf(X) -> bool", "leaf(v)"),
+        ),
+        (
+            "each T in field_types(S) { T in struct }",
+            ("X in struct", "true"),
+        ),
+        (
+            "each T in field_types(S) { T == Point }",
+            ("X in struct", "true"),
+        ),
+        (
+            "S in struct && each T in field_types(S) { T in struct || T in abstract struct }",
+            ("X in struct || X in abstract struct", "true"),
+        ),
+    ] {
+        assert_eq!(
+            field_given(outer, inner),
+            Vec::<String>::new(),
+            "{outer}: {inner:?}"
+        );
+    }
+}
+
+/// GEN-7c: where the `each` admits a type the callee does not, or makes
+/// nothing known (GEN-10h, condition 2), the call rejects where it is
+/// declared, once.
+#[test]
+fn a_field_value_a_callee_may_not_take_rejects_where_the_loop_is_declared() {
+    let either = "each T in field_types(S) { T in {i64, f64} }";
+    for (outer, requires) in [
+        (either, "X in {str}"),
+        (either, "X in {i64}"),
+        (either, "X != i64"),
+        (either, "X in struct"),
+        ("S in struct", "X in {i64, f64}"),
+        ("S in struct", "X in struct"),
+        ("each T in field_types(S) { T in struct }", "X in enum"),
+        ("each T in field_types(S) { !T in struct }", "X in struct"),
+        (
+            "S in struct && (S == Quote || each T in field_types(S) { T in {i64, f64} })",
+            "X in {i64, f64}",
+        ),
+    ] {
+        let reports = field_given(outer, (requires, "true"));
+        assert_eq!(reports.len(), 1, "{outer}: {requires}: {reports:?}");
+        assert!(
+            reports[0].contains("requires.unmet"),
+            "{outer}: {requires}: {reports:?}"
+        );
+    }
+}
+
+/// GEN-7c: each of two field values is judged by what the `each` states,
+/// for every combination, and one inside a type as the field value is.
+#[test]
+fn field_values_of_two_loops_are_judged_together() {
+    let given = |requires: &str| {
+        module(&format!(
+            concat!(
+                "const fn pair<X, Y>(v: list<X>, w: Y) -> bool requires {requires} => true\n",
+                "const fn outer<S>(quote: S) -> bool\n",
+                "    requires each T in field_types(S) {{ T in {{i64, f64}} }}\n",
+                "{{\n",
+                "    var all = true\n",
+                "    for name, value in quote {{\n",
+                "        for other, second in quote {{ all = pair([value], second) }}\n",
+                "    }}\n",
+                "    return all\n",
+                "}}\n",
+            ),
+            requires = requires
+        ))
+        .summary()
+    };
+    assert_eq!(
+        given("X in {i64, f64} && Y in {i64, f64}"),
+        Vec::<String>::new()
+    );
+    for requires in [
+        "X in {i64, f64} && Y in {i64}",
+        "X in {i64} && Y in {i64, f64}",
+        "X == Y",
+    ] {
+        let reports = given(requires);
+        assert_eq!(reports.len(), 1, "{requires}: {reports:?}");
+        assert!(
+            reports[0].contains("requires.unmet"),
+            "{requires}: {reports:?}"
+        );
+    }
+}
+
+/// GEN-19b, GEN-7: in a loop with one name `getattr_(quote, name)` is the
+/// field a second name would bind, and is judged as that is.
+#[test]
+fn a_field_read_by_the_name_of_a_loop_has_the_type_a_second_name_has() {
+    let summary = |requires: &str, names: &str, statement: &str| {
+        module(&format!(
+            concat!(
+                "operator leaf<T>(value: T) -> str\n",
+                "impl const fn leaf(value: i64) -> str => \"i64\"\n",
+                "impl const fn leaf(value: str) -> str => \"str\"\n",
+                "const fn inner<X>(v: X) -> bool requires X in {{i64, str}} => true\n",
+                "const fn outer<S>(quote: S) requires {requires} {{\n",
+                "    for {names} in quote {{ {statement} }}\n",
+                "}}\n",
+            ),
+            requires = requires,
+            names = names,
+            statement = statement
+        ))
+        .summary()
+    };
+    let known = "each T in field_types(S) { leaf(T) -> str }";
+    let listed = "each T in field_types(S) { T in {i64, str} }";
+    let numbers = "each T in field_types(S) { T in {i64, f64} }";
+    for (requires, statement, code) in [
+        (known, "let text = leaf(FIELD)", None),
+        (listed, "let text = leaf(FIELD)", None),
+        (listed, "let held = inner(FIELD)", None),
+        (numbers, "let more = FIELD > 0", None),
+        (
+            "S in struct",
+            "let text = leaf(FIELD)",
+            Some("operator.no_candidate"),
+        ),
+        (
+            numbers,
+            "let text = leaf(FIELD)",
+            Some("operator.no_candidate"),
+        ),
+        (
+            "S in struct",
+            "let more = FIELD + 1",
+            Some("operator.no_candidate"),
+        ),
+        (
+            "S in struct",
+            "let flag: bool = FIELD",
+            Some("type.mismatch"),
+        ),
+        (
+            "S in struct",
+            "let held = inner(FIELD)",
+            Some("requires.unmet"),
+        ),
+        (numbers, "let held = inner(FIELD)", Some("requires.unmet")),
+    ] {
+        for (names, field) in [("name", "getattr_(quote, name)"), ("name, value", "value")] {
+            let reports = summary(requires, names, &statement.replace("FIELD", field));
+            let what = format!("{requires}: {names}: {statement}: {reports:?}");
+            assert_eq!(reports.len(), usize::from(code.is_some()), "{what}");
+            assert!(code.is_none_or(|code| reports[0].contains(code)), "{what}");
+        }
+    }
+}
+
+/// GEN-3b, condition 3: an operation one listed type has no candidate for
+/// rejects where the loop is declared. GEN-10h, condition 2: an `each` that
+/// need not hold makes nothing known, and GEN-10: one over another
+/// parameter's fields speaks for no field of `S`.
+#[test]
+fn an_each_that_lists_the_field_types_makes_no_other_operation_known() {
+    assert_eq!(
+        field_loop(
+            "each T in field_types(S) { T in {i64, f64} }",
+            "let text = both(value)"
+        ),
+        ["m.hgl:11:20 operator/operator.no_candidate GEN-5"]
+    );
+    // Two fields need not be of one type.
+    assert_eq!(
+        field_loop(
+            "each T in field_types(S) { T in {i64, f64} }",
+            "for other, second in quote { let sum = value + second }"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        field_loop(
+            "each T in field_types(S) { T in {i64, str} }",
+            "for other, second in quote { let sum = value + second }"
+        ),
+        ["m.hgl:11:54 operator/operator.no_candidate OPS-1"]
+    );
+    assert_eq!(
+        field_loop(
+            "S in struct && (S == Quote || each T in field_types(S) { T in {i64, str} })",
+            "let text = both(value)"
+        ),
+        ["m.hgl:11:20 operator/operator.no_candidate GEN-5"]
+    );
+}
+
 /// GEN-10: an enum named where the declaration is written is no struct,
 /// so neither quantifier over its view holds.
 #[test]
@@ -871,4 +1175,34 @@ fn an_unsettled_pack_keeps_the_other_fields_known() {
         "{}",
         rejected.report
     );
+}
+
+/// EXPR-17, EXPR-9: a pass per field, one element type, and the
+/// surrounding list type supplies the element for an empty layout.
+#[test]
+fn field_comprehensions_check_the_entries_of_each_pass() {
+    let checked = module(
+        "struct Empty {}\n\
+         const fn empty(q: Empty) -> list<str> => [for name in q: name]\n\
+         const fn names<S>(q: S) -> list<str> requires S in struct => [for name in q: name]\n\
+         const fn take(const labels: list<str>) -> str => labels[0]\n\
+         struct Quote { bid: i64 }\n\
+         fn first(const q: Quote) -> str => take([for name in q: name])\n",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for (fields, code) in [
+        ("", "sequence.context_type"),
+        ("bid: i64\n    label: str", "type.mismatch"),
+    ] {
+        let checked = module(&format!(
+            "struct Row {{\n    {fields}\n}}\n\
+             const fn entries(row: Row) {{ let xs = [for name, value in row: value] }}\n"
+        ));
+        let errors = checked.summary();
+        assert!(
+            matches!(errors.as_slice(), [error] if error.contains(code)),
+            "{}",
+            checked.report
+        );
+    }
 }

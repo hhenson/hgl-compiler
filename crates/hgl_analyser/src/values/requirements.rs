@@ -564,7 +564,7 @@ impl<'a> Typer<'a> {
                 // this one is decided all the same, its report left out
                 // as a repeat (ERR-9), so that a part check of it finds it
                 // rejected where it is.
-                let own: Vec<Location> = self.env.generic_locations();
+                let own = self.stated_for();
                 let function = self.env.program.modules[callee.0].declarations[callee.1].kind
                     != DeclarationKind::Struct;
                 if function && (passes_on(generics, &own) || reflects(generics, &own)) {
@@ -592,7 +592,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let program = self.env.program;
-        let own: Vec<Location> = self.env.generic_locations();
+        let own = self.stated_for();
         // A struct applied with a generic parameter of the declaration
         // being read is told for each instance ([`instances_hold`]).
         let function =
@@ -893,7 +893,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let program = self.env.program;
-        let own: Vec<_> = self.env.generic_locations();
+        let own = self.stated_for();
         let report = match held {
             Some(true) => {
                 self.leave_provisional(provisional, &condition, at);
@@ -1079,6 +1079,7 @@ impl<'a> Typer<'a> {
                 equal: &equal,
                 callable: &|_| None,
                 quantified: &|_, _, _| None,
+                field_category: &|_, _| None,
                 unvalued: &unvalued,
                 open_alternatives: false,
                 type_packs: packs,
@@ -1090,7 +1091,7 @@ impl<'a> Typer<'a> {
 
     /// Each member of `combination`, by the generic parameter it is of:
     /// `` `T` = `str` ``.
-    fn members_named(&self, combination: &[(Location, Argument)]) -> Vec<String> {
+    pub(super) fn members_named(&self, combination: &[(Location, Argument)]) -> Vec<String> {
         combination
             .iter()
             .map(|(at, member)| {
@@ -1099,8 +1100,15 @@ impl<'a> Typer<'a> {
                     .signature
                     .generics
                     .iter()
-                    .find(|generic| generic.at == *at)
-                    .map_or("_", |generic| generic.name.as_str());
+                    .map(|generic| (generic.at, generic.name.as_str()))
+                    .chain(
+                        self.flow
+                            .fields()
+                            .iter()
+                            .map(|field| (field.at, field.label.as_str())),
+                    )
+                    .find(|(known, _)| known == at)
+                    .map_or("_", |(_, name)| name);
                 let member = match member {
                     Argument::Type(ty) => ty.to_string(),
                     Argument::Constant(constant) => constant.text.clone(),
@@ -1202,7 +1210,7 @@ impl<'a> Typer<'a> {
         laws: &[LawAnswer],
     ) -> bool {
         let program = self.env.program;
-        let own: Vec<Location> = self.env.generic_locations();
+        let own = self.stated_for();
         let evidence_types = generics
             .iter()
             .filter_map(|argument| match argument {
@@ -2250,13 +2258,13 @@ impl<'a> Typer<'a> {
     /// What the enclosing declaration's requirements may speak for:
     /// its generic parameters, and the field value of each loop being
     /// read over a value of one (GEN-7, GEN-10).
-    fn stated_for(&self) -> Vec<Location> {
+    pub(super) fn stated_for(&self) -> Vec<Location> {
         self.env
             .signature
             .generics
             .iter()
             .map(|generic| generic.at)
-            .chain(self.flow.field_items().iter().map(|(item, _, _)| *item))
+            .chain(self.flow.fields().iter().map(|field| field.at))
             .collect()
     }
 
@@ -2294,14 +2302,11 @@ impl<'a> Typer<'a> {
         // being read. They follow the others, which `answers` gives in
         // order.
         let mut index = calls.len();
-        for (item, name, over) in self.flow.field_items() {
-            let Type::Parameter { at: subject, .. } = over else {
+        for binding in self.flow.fields() {
+            let Type::Parameter { at: subject, .. } = &binding.over else {
                 continue;
             };
-            let field = Type::Parameter {
-                name: name.clone(),
-                at: *item,
-            };
+            let field = binding.ty();
             for (operator, operands, result, asking) in
                 self.field_guarantees(&condition, *subject, &field)
             {
@@ -2507,35 +2512,12 @@ impl<'a> Typer<'a> {
                 }
                 left
             }
-            None if node.quantifier() == Some(CollectionMode::All) => {
-                let (Some((_, name)), Some(body)) = (
-                    node.iteration_domain().and_then(field_view),
-                    node.iteration_body(),
-                ) else {
-                    return Vec::new();
-                };
-                // The parameter the name is bound to, however it is
-                // spelled: `s::Row` names no generic parameter `Row`.
-                let bound_to = match self.binding(&name) {
-                    Some(Binding::Local {
-                        at,
-                        kind: LocalKind::GenericParameter,
-                    }) => Some(*at),
-                    _ => None,
-                };
-                let Some(bound) = node.quantifier_name() else {
-                    return Vec::new();
-                };
-                if bound_to != Some(subject) {
-                    return Vec::new();
+            _ => match self.field_quantifier(node, subject) {
+                Some((name, body)) => {
+                    self.stated_guarantees(&body, &[(name, Argument::Type(field.clone()))])
                 }
-                let binding = [(
-                    Location::new(self.env.file, bound.span),
-                    Argument::Type(field.clone()),
-                )];
-                self.stated_guarantees(&body, &binding)
-            }
-            _ => Vec::new(),
+                None => Vec::new(),
+            },
         }
     }
 
@@ -3650,21 +3632,8 @@ pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categorie
             };
             if parameters.iter().any(|generic| generic.at == at) {
                 let file = declaration.at.file;
-                // A stated set within those asked holds; one apart from
-                // them does not, and neither does one that excludes them.
-                return category_facts(&condition, program, file, subject, true)
-                    .into_iter()
-                    .find_map(|(stated, positive)| {
-                        if positive && stated.within(categories) {
-                            Some(true)
-                        } else if positive && stated.intersection(categories).is_empty()
-                            || !positive && categories.within(stated)
-                        {
-                            Some(false)
-                        } else {
-                            None
-                        }
-                    });
+                let facts = category_facts(&condition, program, file, subject, true);
+                return categories.told_by(&facts);
             }
         }
     }
@@ -3884,6 +3853,8 @@ pub(super) struct Condition<'c> {
     /// caller: what the caller's `requires` states of it answers a category
     /// and a parent (GEN-3b, GEN-3e).
     pub(super) caller_type: &'c dyn Fn(&SourceUse) -> Option<Type>,
+    /// GEN-10h: categories stated for the selected field.
+    pub(super) field_category: &'c dyn Fn(&Type, Categories) -> Option<bool>,
     /// Set where a comparison is not told because a value it compares
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as
@@ -4117,6 +4088,7 @@ struct Told<'t> {
     callable: &'t dyn Fn(&SourceUse) -> Option<bool>,
     /// Read a requirement using this iteration's bound type or key.
     quantified: &'t QuantifiedCall<'t>,
+    field_category: &'t dyn Fn(&Type, Categories) -> Option<bool>,
     /// See [`Condition::unvalued`].
     unvalued: &'t std::cell::Cell<Option<Unvalued>>,
     /// See [`Condition::open_alternatives`].
@@ -4158,6 +4130,7 @@ pub(super) fn declared_requirement(
             },
             callable: &|_| None,
             quantified: &|_, _, _| None,
+            field_category: &|_, _| None,
             unvalued: &std::cell::Cell::new(None),
             open_alternatives: true,
             type_packs: &[],
@@ -4386,6 +4359,7 @@ fn requires_holds(
             },
             annotation: &written,
             callable: place.callable,
+            field_category: place.field_category,
             caller_type: &caller_type,
             unvalued: place.unvalued,
             open_alternatives: place.open_alternatives,
@@ -4855,7 +4829,8 @@ fn category_membership(
     {
         return Some(held);
     }
-    category_holds(of.program, &(of.caller_type)(left)?, category)
+    let raw = (of.caller_type)(left)?;
+    category_holds(of.program, &raw, category).or_else(|| (of.field_category)(&raw, category))
 }
 
 /// The verdict for a condition with any resolved type packs in scope.

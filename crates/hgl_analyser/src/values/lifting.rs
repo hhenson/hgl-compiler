@@ -808,8 +808,20 @@ fn category_with_functions(
         ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => all(&mut entries.iter()),
         ExprKind::Pairs(entries) => all(&mut entries.iter().flat_map(|(key, value)| [key, value])),
         ExprKind::Block {
-            value: Some(value), ..
-        } => category(value),
+            statements,
+            value: Some(value),
+        } => {
+            // EXPR-17: an expanded field comprehension holds the iterable
+            // once. Its connection counts even if every entry is a name.
+            if let [Stmt::Declare { local, value: Some(receiver) }] = statements.as_slice()
+                && matches!(value.kind, ExprKind::Sequence(_))
+                && locals.get(*local).is_some_and(|local| local.name.starts_with(crate::hir::FIELD_LOOP_LOCAL_PREFIX))
+            {
+                join(category(receiver), category(value))
+            } else {
+                category(value)
+            }
+        }
         // CTRL-13: "It is a connection when its condition is one or
         // either branch's value is". CTRL-10: "A branch that returns
         // from the function gives the `if` no value and takes no

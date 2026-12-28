@@ -315,6 +315,7 @@ impl<'a> BoundCandidate<'_, 'a> {
                 (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
             },
             callable: &|_| None,
+            field_category: &|_, _| None,
             caller_type: &|node| {
                 matches!(
                     program.binding_of(node.owner, node.used),

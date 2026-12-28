@@ -320,7 +320,18 @@ pub(in crate::values) fn instances_hold(
             {
                 dependent_patterns.insert((index, position));
             }
+            let fields = module
+                .bodies
+                .get(position)
+                .and_then(Option::as_ref)
+                .filter(|_| program.generic_field_loops.contains(&(index, position)))
+                .map(fields::field_values)
+                .unwrap_or_default();
             for (call_index, call) in made.into_iter().enumerate() {
+                // GEN-10h: only the concrete field passes make instances.
+                if passes_on(&call.generics, &fields) || packs_pass_on(&call.type_packs, &fields) {
+                    continue;
+                }
                 // FN-19 and GEN-7: in a body that forwards packs, a call
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk

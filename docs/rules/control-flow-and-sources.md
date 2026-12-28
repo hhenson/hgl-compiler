@@ -366,6 +366,9 @@ analyser: partial
 - In a hook a one-name loop over a struct input or a child of one reads none
   of its payload, so it needs no guard. Each field the body reads needs its
   own, and a two-name loop needs `all_valid` of what it runs over (TIME-1).
+  This includes list comprehensions. In a generic hook the field read
+  keeps its input as the endpoint root until the instance supplies the
+  field position (TIME-9, GEN-19b, #2400).
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 

@@ -429,6 +429,7 @@ impl<'a> Typer<'a> {
                 equal: &equal,
                 callable: &callable,
                 quantified: &quantified,
+                field_category: &|ty, asked| typer.borrow().field_category(ty, asked),
                 unvalued: &unvalued,
                 open_alternatives: false,
                 type_packs,

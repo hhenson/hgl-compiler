@@ -67,7 +67,13 @@ const fn selected_field<T>(row: Quote, value: T) -> i64 {
     return 0
 }
 
+# EXPR-17, CTRL-12: both loop forms use the fields in declaration order.
+const fn field_names(row: Quote) -> list<str> => [for name in row: name]
+const fn field_values(row: Quote) -> list<i64, 1> => [for name, value in row: value]
+
 test field_pass_selection {
+    assert field_names(Quote(bid: 5)) == ["bid"]
+    assert field_values(Quote(bid: 5)) == [5]
     assert selected_field(Quote(bid: 5), 1) == 5
     assert selected_field(Quote(bid: 5), "ignored") == 0
 }
