@@ -110,7 +110,7 @@ fn a_fault_of_every_pass_is_reported_once() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:15 operator/operator.no_candidate OPS-1"],
+        ["m.hgl:6:19 operator/operator.no_candidate OPS-1"],
         "{}",
         checked.report
     );

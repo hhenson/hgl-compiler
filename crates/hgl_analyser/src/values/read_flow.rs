@@ -143,6 +143,13 @@ pub(super) struct ArmPackLookup {
 pub(super) enum StatedOf {
     /// A type parameter, `T`, or the member of a pack at a key, `Ps[k]`.
     Type(Type),
+    /// Every element of this pack meets the bound. Its minimum proves
+    /// which positional reads reach an element (GEN-7d, GEN-10).
+    PackElements {
+        pack: Location,
+        minimum: u64,
+        positional: bool,
+    },
     /// The type of each field of the struct parameter declared here, in a
     /// loop over them.
     Fields(Location),

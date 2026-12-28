@@ -1,0 +1,42 @@
+module m
+
+# CTRL-5, CTRL-10: only the returning path skips the block's tail.
+fn guarded_if(x: i64, y: i64, const outer: bool, const gate: bool) -> i64 {
+    let z = {
+        if outer { if gate { return y } }
+        let v = x + 1
+        v
+    }
+    return z
+}
+
+fn guarded_switch(x: i64, y: i64, const outer: bool, const gate: bool) -> i64 {
+    let z = {
+        switch outer {
+            case true:
+                switch gate {
+                    case true: return y
+                    default: {}
+                }
+            default: {}
+        }
+        let v = x + 1
+        v
+    }
+    return z
+}
+
+test wiring_time_if_fallthrough {
+    assert eval guarded_if([10, 20], [40, 50], false, false) == [11, 21]
+    assert eval guarded_if([10, 20], [40, 50], false, true) == [11, 21]
+    assert eval guarded_if([10, 20], [40, 50], true, false) == [11, 21]
+    assert eval guarded_if([10, 20], [40, 50], true, true) == [40, 50]
+}
+
+test wiring_time_switch_fallthrough {
+    assert eval guarded_switch([10, 20], [40, 50], false, false) == [11, 21]
+    assert eval guarded_switch([10, 20], [40, 50], false, true) == [11, 21]
+    assert eval guarded_switch([10, 20], [40, 50], true, false) == [11, 21]
+    assert eval guarded_switch([10, 20], [40, 50], true, true) == [40, 50]
+}
+# eval-run: compiler, 2 tests: Regression for connection-block lowering with nested wiring-time guards (#3842)

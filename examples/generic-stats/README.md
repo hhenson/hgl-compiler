@@ -387,6 +387,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
 
@@ -396,6 +397,13 @@ tuple of the positions it takes, here one of the pack's types
 
 ```hgl
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+```
+
+`amount_cells` forwards the currency and amount as connections. A null
+row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
+
+```hgl
+export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 ```
 
 `audit_row` makes the row of a change to an amount. Called with

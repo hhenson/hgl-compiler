@@ -72,6 +72,19 @@ fn bid_spread(quote: atomic<Quote>?, reference: atomic<Quote>?) -> i64 {
 fn spreads(quotes: dict<str, atomic<Quote>>, reference: atomic<Quote>) -> dict<str, i64> =>
     map(bid_spread, quotes, reference: reference)
 
+# CTRL-16, GEN-7j: a field name and a type test can select together.
+const fn selected_field<T>(row: Quote, value: T) -> i64 {
+    for name in row {
+        if T is i64 && name == "bid" { return row.bid }
+    }
+    return 0
+}
+
+test field_pass_selection {
+    assert selected_field(Quote(bid: 5), 1) == 5
+    assert selected_field(Quote(bid: 5), "ignored") == 0
+}
+
 test in_a_graph {
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
     assert eval both(pair: [[1, 2]]) == [[2, 4]]

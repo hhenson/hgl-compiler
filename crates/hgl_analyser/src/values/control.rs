@@ -1593,8 +1593,8 @@ impl<'a> Typer<'a> {
         let returned = self.flow.returned();
         let present = self.flow.present().len();
         let outer = self.enter_loop(&sequence_node, &sequence, &bindings);
-        if let Some((_, RangePasses::InInstance)) = passes {
-            self.flow.bind_pending_range(bindings[0]);
+        if let (Some((_, RangePasses::InInstance)), [name]) = (passes, bindings.as_slice()) {
+            self.flow.bind_pending_range(*name);
         }
         let (value, _) = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
         self.flow.leave_loop(outer);
