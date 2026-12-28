@@ -1,4 +1,5 @@
-//! Struct literals contextualized by comparison operands (EXPR-10, TYPE-5, OPS-12).
+//! Brace literals contextualized by the other operand of a symbol
+//! (EXPR-9, EXPR-10, EXPR-19, TYPE-5, OPS-12).
 
 use crate::common;
 
@@ -163,4 +164,49 @@ fn a_literal_that_cannot_take_the_payloads_shape_keeps_its_rejection() {
             checked.report
         );
     }
+}
+
+/// EXPR-19, EXPR-9, GEN-3c: a candidate whose place stays generic takes a
+/// brace operand of a symbol as it takes the named call's argument, on
+/// either side, beside a candidate that takes an element (#3666). The
+/// operators are ones core declares no set or dictionary candidate for.
+#[test]
+fn a_generic_place_takes_a_brace_operand_as_the_named_call_does() {
+    let checked = module(
+        r#"
+impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> set<T> requires C == set<T> => rhs
+impl const fn mul_<T>(lhs: set<T>, rhs: T) -> set<T> => lhs
+impl const fn div_<C, T>(lhs: set<T>, rhs: C) -> C requires C == set<T> => rhs
+impl const fn div_<T>(lhs: T, rhs: set<T>) -> set<T> => rhs
+impl const fn mod_<C, K, V>(lhs: C, rhs: dict<K, V>) -> dict<K, V>
+    requires C == dict<K, V> => rhs
+impl const fn mod_<K, V>(lhs: dict<K, V>, rhs: K) -> dict<K, V> => lhs
+const fn named(marks: set<i64>) -> set<i64> => mul_(marks, {,})
+const fn brackets(marks: set<i64>) -> set<i64> => marks * []
+const fn braces(marks: set<i64>) -> set<i64> => marks * {,}
+const fn nested(groups: set<set<i64>>) -> set<set<i64>> => groups * {{1,},}
+const fn nested_named(groups: set<set<i64>>) -> set<set<i64>> => mul_(groups, {{1,},})
+const fn left_named(marks: set<i64>) -> set<i64> => div_({,}, marks)
+const fn left(marks: set<i64>) -> set<i64> => ({,}) / marks
+const fn keyed_named(rows: dict<i64, i64>) -> dict<i64, i64> => mod_(rows, {:})
+const fn keyed(rows: dict<i64, i64>) -> dict<i64, i64> => rows % {:}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-5, EXPR-10: a generic place that does not take the literal leaves
+/// the struct its schema, from the candidate that does.
+#[test]
+fn a_generic_place_that_does_not_fit_keeps_the_struct_schema() {
+    let checked = module(
+        r#"
+struct Pair { p: i64 }
+impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> C requires C == Pair => lhs
+impl const fn mul_(lhs: Pair, rhs: Pair) -> Pair => rhs
+const fn fields(a: Pair) -> Pair => a * ({p: 1})
+const fn entries(a: Pair) -> Pair => a * {1,}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

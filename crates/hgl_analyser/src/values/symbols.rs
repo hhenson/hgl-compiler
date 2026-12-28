@@ -600,8 +600,11 @@ impl<'a> Typer<'a> {
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
     /// the other operand alone determines the same place across signatures.
-    /// A candidate whose place remains generic supplies no schema; a
-    /// differing concrete candidate leaves the brace to its ordinary reading.
+    /// A candidate whose place remains generic supplies no schema. Where it
+    /// takes the brace as written, as `set<T>` takes `{,}`, no other
+    /// candidate's place is forced on the brace: selection reads it for each,
+    /// as it does the named call's argument (EXPR-19, EXPR-9). A differing
+    /// concrete candidate leaves the brace to its ordinary reading too.
     fn braced_symbol_place(
         &mut self,
         operator: OperatorRef,
@@ -615,6 +618,9 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut common = None;
+        // The brace as an argument with nothing expected of it, read once
+        // and only where a candidate's place stays generic.
+        let mut as_written: Option<Given> = None;
         let wanted = Wanted {
             said: None,
             place: result,
@@ -657,34 +663,41 @@ impl<'a> Typer<'a> {
             if !whole(&ty) || open(&ty) {
                 return None;
             }
-            if super::inference::mentions(&ty, &missing) {
-                continue;
-            }
-            // Test the shape without reading any field names. The ordinary
-            // matcher excludes unmet requirements and missing options.
-            let placeholder = Given::read(
-                position,
-                node.clone(),
-                Expr {
-                    at: node.at(),
-                    ty: ty.clone(),
-                    kind: ExprKind::Unread,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                },
-            );
+            let generic = super::inference::mentions(&ty, &missing);
+            let mark = self.mark();
+            let brace = if generic {
+                as_written
+                    .get_or_insert_with(|| self.operand(position, node.clone()))
+                    .clone()
+            } else {
+                // Test the shape without reading any field names. The ordinary
+                // matcher excludes unmet requirements and missing options.
+                Given::read(
+                    position,
+                    node.clone(),
+                    Expr {
+                        at: node.at(),
+                        ty: ty.clone(),
+                        kind: ExprKind::Unread,
+                        category: ValueCategory::Unsettled,
+                        widened: false,
+                    },
+                )
+            };
             let mut operands = entries.to_vec();
             if position == 0 {
-                operands.extend([placeholder, other.clone()]);
+                operands.extend([brace, other.clone()]);
             } else {
-                operands.extend([other.clone(), placeholder]);
+                operands.extend([other.clone(), brace]);
             }
-            let mark = self.mark();
             let (admitted, _) =
                 self.admitted(operator, &[candidate_info], &operands, &wanted, None);
             self.take_back(mark, false);
             if admitted.is_empty() {
                 continue;
+            }
+            if generic {
+                return None;
             }
             if common.as_ref().is_some_and(|old| old != &ty) {
                 return None;
