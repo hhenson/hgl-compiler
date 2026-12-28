@@ -124,7 +124,7 @@ fn outer_gate(value: i64, step: i64) -> i64 {
             let failure: result<i64, error> = err(error(message: "outer refused"))
             return failure
         }
-        return value
+        if valid(value) { return value }
     }
 }
 
@@ -153,8 +153,10 @@ fn window_sample(window: rolling_window<i64, 3, 1>, step: i64) -> tuple<bool, bo
             let failure: result<tuple<bool, bool, bool>, error> = err(error(message: "refused"))
             return failure
         }
-        let arrival: result<i64, error> = delta_value(window)
-        return (modified(window), last_modified(window) == last_modified(step), is_err(arrival))
+        if valid(window) {
+            let arrival: result<i64, error> = delta_value(window)
+            return (modified(window), last_modified(window) == last_modified(step), is_err(arrival))
+        }
     }
 }
 
