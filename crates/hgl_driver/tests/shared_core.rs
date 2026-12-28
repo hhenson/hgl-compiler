@@ -40,6 +40,12 @@ const SAMPLE: &[(&str, Option<&str>)] = &[
         "module m\nstruct Tag {}\nimpl const fn eq_(lhs: Tag, rhs: Tag) -> bool => missing\n",
         Some("name.unknown"),
     ),
+    // LEX-2 and TST-13: malformed explicit source without either corpus trigger.
+    ("module m\n/* never closed\n", Some("comment.unclosed")),
+    (
+        "module m\nfn f(x: i64) -> 5 => x\n",
+        Some("syntax.expected_token"),
+    ),
     // TST-13: the candidate exists only in the restored case.
     (
         "module m\nstruct Tag {}\n# expect-error(name, \"name.unknown\")\nimpl const fn eq_(lhs: Tag, rhs: Tag) -> bool => missing\n",
@@ -68,6 +74,24 @@ fn shared_core_matches_fresh() {
     if cfg!(feature = "nightly") {
         corpus(&mut cases);
     }
+    let mut cases: Vec<_> = cases.into_iter().map(|files| (files, None)).collect();
+    // TST-18 and TST-20: the annotated part sorts first, but its duplicate
+    // diagnostic must still belong to the restored file, not the surviving part.
+    cases.push((
+        vec![
+            (
+                "b.hgl".into(),
+                b"module examples.shared_part part curves\nexport const FLAT: f64 = 0.0\n"
+                    .to_vec(),
+            ),
+            (
+                "a.hgl".into(),
+                b"# expect-error(module, \"module.duplicate_part\")\nmodule examples.shared_part part curves\nexport const STEEP: f64 = 1.0\n"
+                    .to_vec(),
+            ),
+        ],
+        Some(("module.duplicate_part", 1)),
+    ));
     eprintln!("comparing {} programs", cases.len());
     // Respect the test runner's configured parallelism. Each worker owns
     // its red trees, diagnostics and program, sharing only the bundled base.
@@ -85,8 +109,10 @@ fn shared_core_matches_fresh() {
                 .stack_size(hgl_analyser::stack_size(Limits::DEFAULT))
                 .spawn_scoped(scope, move || {
                     // The counter only assigns distinct indices into immutable cases.
-                    while let Some(files) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        compare(files);
+                    while let Some((files, rejection)) =
+                        cases.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        compare(files, *rejection);
                     }
                 })
                 .unwrap();
@@ -94,7 +120,7 @@ fn shared_core_matches_fresh() {
     });
 }
 
-fn compare(files: &[(String, Vec<u8>)]) {
+fn compare(files: &[(String, Vec<u8>)], rejection: Option<(&str, usize)>) {
     let name = files[0].0.as_str();
     let input = ProgramSources {
         files: files.to_vec(),
@@ -180,12 +206,15 @@ fn compare(files: &[(String, Vec<u8>)]) {
             );
         }
     }
-    // Plain analysis does not omit and restore owners. Keep the two-path
-    // runner check on the focused restoration case (TST-13).
-    if let Some((text, _)) = sample
-        && text.contains("expect-error")
-    {
-        rejection_cases(name, &fresh, &shared);
+    // Plain analysis does not omit and restore owners. Exercise both
+    // declaration and whole-file restoration through the runner.
+    let rejection = rejection.or_else(|| {
+        sample
+            .filter(|(text, _)| text.contains("expect-error"))
+            .and_then(|(_, code)| code.map(|code| (code, 0)))
+    });
+    if let Some((code, owner)) = rejection {
+        rejection_cases(name, &fresh, &shared, code, owner);
     }
     // TST-1, SDOC-6: production checks the source without runnable examples.
     let production = |use_base| {
@@ -203,8 +232,8 @@ fn compare(files: &[(String, Vec<u8>)]) {
     outputs(name, &a, &b, &left);
 }
 
-/// TST-13: check that a candidate really is restored and rejected.
-fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed) {
+/// TST-13, TST-18: check which owner is restored and rejected.
+fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, code: &str, owner: usize) {
     let check = |parsed: &Parsed| {
         hgl_driver::checked::check(
             &parsed.sources,
@@ -222,6 +251,9 @@ fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed) {
         "{:?}",
         a.diagnostics
     );
+    let diagnostic = &a.expected[0].diagnostic;
+    assert_eq!(diagnostic.code.as_str(), code, "{name}");
+    assert_eq!(diagnostic.primary.file, fresh.files[owner].file, "{name}");
     assert_eq!((a.passed, a.failed), (b.passed, b.failed), "{name}");
     assert_eq!(a.expected.len(), b.expected.len(), "{name}");
     for (x, y) in a.expected.iter().zip(&b.expected) {
