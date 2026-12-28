@@ -840,6 +840,22 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
     assert!(!unit.contains("reaches_a_division"), "{unit}");
 }
 
+/// EXPR-18 and TYPE-9: a guarded compound update reads the atomic
+/// payload and publishes the operator result through the whole output.
+#[test]
+fn a_compound_update_publishes_a_whole_atomic_output() {
+    let unit = module(concat!(
+        "module m\n",
+        "struct Meter { total: f64 }\n",
+        "impl const fn add_(lhs: Meter, rhs: Meter) -> Meter => Meter(total: lhs.total + rhs.total)\n",
+        "export fn metered(x: atomic<Meter>) -> atomic<Meter> {\n",
+        "    inject out\n",
+        "    when { if valid(out) { out += x } else { out = x } }\n",
+        "}\n",
+    ));
+    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+}
+
 /// TYPE-9: a whole atomic struct can carry supported set, map and growing
 /// list fields to lifted helpers. The unsupported shape is reported at
 /// the declaration and the trace that uses it.

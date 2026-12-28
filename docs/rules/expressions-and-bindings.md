@@ -443,6 +443,7 @@ lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
+- A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
 - Left: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial
@@ -450,6 +451,7 @@ hgraph: partial
 - For graph compound assignments to fields and tuple positions, generated
   wiring saves the left operand's parents before the right operand can
   rebind the root (GEN-21e.3, Core IDX-7).
+- A guarded compound update of a whole atomic output publishes the new payload (TYPE-9, TIME-7).
 - One of an ordinary value evaluates its place's indices, then its right
   operand, and then reads the place, a `str` append included (`emit/calls.rs`).
 - Left: writes through list or dictionary indices and atomic fields.

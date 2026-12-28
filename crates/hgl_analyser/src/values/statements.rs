@@ -1218,6 +1218,8 @@ impl<'a> Typer<'a> {
                         DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_) => {
                             "a function"
                         }
+                        DeclarationKind::Dispatch => "a dispatch",
+                        DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
                         DeclarationKind::Operator => "an operator",
                         DeclarationKind::Struct
                         | DeclarationKind::Enum
