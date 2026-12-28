@@ -1421,6 +1421,70 @@ fn a_partly_known_tuple_decides_no_pack_of_a_candidate() {
     );
 }
 
+/// The code and the line of each finding of `source`.
+fn codes_by_line(source: &str) -> Vec<String> {
+    let line = |place: &str| place.split(':').nth(1).unwrap_or_default().to_string();
+    let checked = common::module(source);
+    checked
+        .findings
+        .iter()
+        .map(|finding| format!("{} {}", line(&finding.at), finding.code))
+        .collect()
+}
+
+/// GEN-3, GEN-10, TYPE-5: a struct's `requires` is judged with the types its
+/// pack takes, inferred from a field or written, with a parameter after the
+/// pack too.
+#[test]
+fn a_structs_requires_reads_the_types_of_its_pack() {
+    let declared = concat!(
+        "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n",
+        "struct N<...Ps, const n: i64> requires n == 1 && each T in types(Ps) { T == str } { v: i64 }\n",
+    );
+    let fails: &[&str] = &["4 constraint/requires.unmet"];
+    let holds: &[&str] = &[];
+    for (body, expected) in [
+        ("S(a: (1, 1))", fails),
+        ("S<i64, i64>(a: (1, 1))", fails),
+        ("S(a: (\"a\", 1))", fails),
+        ("N<i64, 1>(v: 1)", fails),
+        ("N<str, 2>(v: 1)", fails),
+        ("S(a: (\"a\", \"b\"))", holds),
+        ("S<str, str>(a: (\"a\", \"b\"))", holds),
+        ("N<str, str, 1>(v: 1)", holds),
+        ("N<1>(v: 1)", holds),
+    ] {
+        let source =
+            format!("{declared}const fn e() -> bool {{ let s = {body}\n    return true\n}}\n");
+        assert_eq!(codes_by_line(&source), expected, "{body}");
+    }
+}
+
+/// GEN-3, GEN-7, GEN-10d: a struct applied to a pack of the body is judged in
+/// each instance, with every type the instance gives the pack.
+#[test]
+fn a_structs_requires_over_a_pack_passed_on_is_judged_in_each_instance() {
+    let declared = concat!(
+        "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n",
+        "const fn wrap<...Us>(x: tuple<...Us>) -> i64 {\n",
+        "    let s = S<...Us>(a: x)\n",
+        "    return 1\n",
+        "}\n",
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn good() -> i64 => wrap((\"a\", \"b\"))\n"
+        )),
+        NONE
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn bad() -> i64 => wrap((\"a\", 1))\n"
+        )),
+        ["7 constraint/requires.unmet"]
+    );
+}
+
 /// GEN-13, GEN-14: a parameter whose kind its own declaration does not
 /// tell may be a type or a value among the arguments.
 #[test]

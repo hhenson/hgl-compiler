@@ -316,8 +316,6 @@ impl<'a> Typer<'a> {
         trial: TrialFacts<'_>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
-        // GEN-10c: a struct's application gives its pack's types among its
-        // arguments, and each requirement that spells the pack reads them.
         let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
         let supplied_packs = trial.supplied_packs || matches!(applied, Cow::Owned(_));
         let (generics, type_packs) = (&*generics, &*applied);
