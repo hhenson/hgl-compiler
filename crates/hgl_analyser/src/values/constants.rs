@@ -571,12 +571,13 @@ impl<'a> Typer<'a> {
                 .zip(expected)
                 .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
         };
-        // A field-name argument can fail at the same source in several passes.
+        // A loop name can fail at the same source in several passes.
         if let Some(report) = report
-            && (!self
-                .env
-                .program
-                .is_field_name_argument(node.owner, node.used)
+            && (self.flow.pack_passes().is_empty()
+                && !self
+                    .env
+                    .program
+                    .is_field_name_argument(node.owner, node.used)
                 || !self.results.diagnostics.as_slice().contains(&report))
         {
             self.results.diagnostics.emit(report);
