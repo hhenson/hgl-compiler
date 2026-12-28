@@ -76,6 +76,8 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/meshes.rs"]
+mod meshes;
 #[path = "emit/negative_indices.rs"]
 mod negative_indices;
 #[path = "emit/no_result_maps.rs"]
@@ -118,6 +120,8 @@ mod unlisted_natives;
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
 mod whole_windows;
+#[path = "emit/window_elements.rs"]
+mod window_elements;
 
 /// What the target makes of a program.
 struct Emitted {
@@ -2119,8 +2123,8 @@ fn a_direct_window_value_index_reads_the_held_list() {
 }
 
 /// A window the target does not write yet is reported where its type is
-/// written, and blocks what reaches it: one of a nullable V, whose delta
-/// is the nullable's own (TYPE-11). Direct window invalidation is supported (END-4).
+/// written, and blocks what reaches it: one of a nullable list, whose delta
+/// is the atomic's own (TYPE-11). Direct window invalidation is supported (END-4).
 #[test]
 fn a_window_not_written_yet_is_reported() {
     let emitted = emit_with(
@@ -2129,8 +2133,8 @@ fn a_window_not_written_yet_is_reported() {
             concat!(
                 "module m\n",
                 "\n",
-                "fn kept(reading: f64) -> rolling_window<f64?, 3> {\n",
-                "    when { return reading }\n",
+                "fn kept(reading: f64) -> rolling_window<list<f64>?, 3> {\n",
+                "    when { return [reading] }\n",
                 "}\n",
                 "\n",
                 "fn counted(readings: rolling_window<i64, 2>) -> i64 {\n",
@@ -2138,7 +2142,7 @@ fn a_window_not_written_yet_is_reported() {
                 "}\n",
                 "\n",
                 "test a_nullable_window {\n",
-                "    assert eval kept(reading: [1.0, 2.0]) == [1.0, 2.0]\n",
+                "    assert eval kept(reading: [1.0, 2.0]) == [[1.0], [2.0]]\n",
                 "}\n",
                 "\n",
                 "fn cleared(reading: i64) -> rolling_window<i64, 2> {\n",
@@ -2159,11 +2163,13 @@ fn a_window_not_written_yet_is_reported() {
     );
     assert_eq!(
         emitted.blocked("a_nullable_window").as_deref(),
-        Some("m.hgl:12:12 the hgraph target does not write the type `rolling_window<f64?, 3>` yet")
+        Some(
+            "m.hgl:12:12 the hgraph target does not write the type `rolling_window<list<f64>?, 3>` yet"
+        )
     );
     assert!(
         emitted.reported.contains(
-            &"m.hgl:3:4 the hgraph target does not write a temporal value of `rolling_window<f64?, 3>` yet"
+            &"m.hgl:3:4 the hgraph target does not write a temporal value of `rolling_window<list<f64>?, 3>` yet"
                 .to_string()
         ),
         "{:?}",
