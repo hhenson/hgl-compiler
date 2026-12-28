@@ -17,6 +17,7 @@ use std::hash::Hash;
 use super::slots::Slots;
 use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
 use crate::memory::{Link, Slab, Stamped, Stored};
+use crate::mesh::SnapshotField;
 use crate::outer::Divided;
 use crate::stored::registered;
 use crate::types::Value;
@@ -72,12 +73,12 @@ registered! {
 
 // CTRL-13. A map keeps its frames. Copy only the visible entries into
 // an owned dictionary, including keys with no published value.
-impl<K: Key, V: Stored + Clone> crate::mesh::Moving for Dict<K, V> {
+impl<K: Key, V: Stored + SnapshotField> crate::mesh::Moving for Dict<K, V> {
     const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|source, now| {
         let mut copy = Self::default();
         let dict = copy.own();
         dict.begin(now);
-        source.copy_entries(dict, now, true);
+        source.copy_entries(dict, now, true, V::snapshot_field);
         dict.finish();
         copy
     });
@@ -95,10 +96,13 @@ impl<K: Key, V> Default for Dict<K, V> {
 impl<K: Key, V: Stored> Dict<K, V> {
     // Capture and mesh snapshots share the distinction between an
     // absent key and an existing member without a published value.
-    fn copy_entries(&self, target: &mut dict::Dict<K, V>, now: Time, replace: bool)
-    where
-        V: Clone,
-    {
+    fn copy_entries(
+        &self,
+        target: &mut dict::Dict<K, V>,
+        now: Time,
+        replace: bool,
+        copy_value: impl Fn(&V) -> V,
+    ) {
         let slots = self.slots();
         if replace {
             target.table.remove_all();
@@ -108,7 +112,7 @@ impl<K: Key, V: Stored> Dict<K, V> {
             if !entry.held {
                 target.remove(entry.key);
             } else if let Some(value) = self.value(at) {
-                target.set(entry.key.clone(), value.clone());
+                target.set(entry.key.clone(), copy_value(value));
             } else {
                 let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
                 if target.table.valid(slot) {
@@ -283,7 +287,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             };
         };
         let now = self.now();
-        source.copy_entries(self.edit(), now, replace);
+        source.copy_entries(self.edit(), now, replace, V::clone);
         // ERR-8.5, CTRL-13. Entry into the new part publishes even
         // when both dictionaries are empty and the delta is empty.
         if replace && input.valid() {

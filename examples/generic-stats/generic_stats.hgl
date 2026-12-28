@@ -421,3 +421,18 @@ fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample
 test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
+
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+
+test audits_only_the_chosen_amount_field {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert amount_field_changed<"minor">(before, after)
+    assert !amount_field_changed<"currency">(before, after)
+}

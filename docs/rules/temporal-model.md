@@ -263,8 +263,12 @@ hgraph: partial
   same way (TYPE-16). An empty child given back by a whole write or delta
   stays valid and quiet. A final drop or a position left as a gap loses that
   value (END-5, #3196).
-  Left: a position removed and given an equal value ticks (#2586).
-  `removed` leaves out a position that held no value before it was dropped (#2757).
+  The writer sees an explicitly removed empty row as absent immediately
+  in validity checks and whole reads. Restoring it in the same evaluation
+  preserves both publication times (#2586).
+- A list delta names a composite position that lost its last value through
+  a nested delta (#2813). A shrink or regrowth omits positions that held no
+  value on entry, even after a temporary write (#2757, #2816, #2907).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested

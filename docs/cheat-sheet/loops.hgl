@@ -80,6 +80,19 @@ test field_pass_selection {
     assert named_field<"ask">(Quote(bid: 5)) == 0
 }
 
+# GEN-8, GEN-17, CTRL-16: each pass supplies its own generic value argument.
+const fn position<const Key: i64>() -> i64 => Key + 1
+
+const fn sum_positions<...Ps>() -> i64 {
+    var total = 0
+    for k in arg_keys(Ps) { total += position<k>() }
+    return total
+}
+
+test pack_key_arguments {
+    assert sum_positions<i64, str>() == 3
+}
+
 test in_a_graph {
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
     assert eval both(pair: [[1, 2]]) == [[2, 4]]
