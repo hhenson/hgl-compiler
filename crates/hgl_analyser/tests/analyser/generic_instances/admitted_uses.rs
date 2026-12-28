@@ -166,16 +166,7 @@ fn a_condition_can_exclude_a_type_through_another_parameter() {
             "struct P {{ v: i64 }}\n\
              const fn less<T, U>(a: T, b: T, u: U) -> bool requires T in {{i64, P}} && T != U{bound} => a < b\n"
         ));
-        if admitted {
-            assert!(checked.judged().is_empty(), "{}", checked.report);
-        } else {
-            assert_eq!(checked.judged().len(), 1, "{}", checked.report);
-            assert!(
-                checked.report.contains("operator.no_candidate"),
-                "{}",
-                checked.report
-            );
-        }
+        checked.assert_operator_admission(admitted);
     }
 }
 
@@ -189,21 +180,27 @@ fn a_condition_only_value_type_can_exclude_an_operand_type() {
              const fn less<T, N>(a: T, b: T) -> bool\n\
              requires T in {{i64, P}} && type(N) in {{{types}}} && (T != P || type(N) == str) => a < b\n"
         ));
-        if admitted {
-            assert!(checked.judged().is_empty(), "{}", checked.report);
-        } else {
-            assert_eq!(checked.judged().len(), 1, "{}", checked.report);
-            assert!(
-                checked.report.contains("operator.no_candidate"),
-                "{}",
-                checked.report
-            );
+        checked.assert_operator_admission(admitted);
+        if !admitted {
             assert!(
                 checked.report.contains("`type(N)` = `str`"),
                 "{}",
                 checked.report
             );
         }
+    }
+}
+
+/// GEN-3b.5, GEN-13b: the known value of N survives a type(N) trial (#2404).
+#[test]
+fn a_value_equality_still_constrains_a_comparison_under_a_type_bound() {
+    for (value, admitted) in [(0, true), (1, false)] {
+        let checked = module(&format!(
+            "struct P {{ v: i64 }}\n\
+             const fn less<T, const N: i64>(a: T, b: T) -> bool\n\
+             requires T in {{i64, P}} && N == {value} && type(N) in {{i64, str}} && (T != P || N != 0) => a < b\n"
+        ));
+        checked.assert_operator_admission(admitted);
     }
 }
 

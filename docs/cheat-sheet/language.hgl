@@ -11,16 +11,31 @@ impl const fn combined(a: str, b: str) -> str => a + b
 # GEN-39a–d. A new descendant needs a candidate or a default.
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
+struct Option : Instrument { on: atomic<Instrument?> = null }
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
+# GEN-39g. The underlying instrument is a part of the option.
+impl fn label(what: atomic<Option>) -> str => label(not_null(what.on))
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
     assert eval label(what: [Share(id: "a")]) == ["a"]
 }
 
-const fn same<T>(value: T) -> T => value
+const fn same<T>(value: T) -> T requires T == i64 => value
 instantiate same<i64>
+instantiate same<_>
+# expect-error(constraint, "requires.unmet")
+instantiate same<str>
+
+operator without_candidate<T>(value: T) -> i64
+# expect-error(operator, "operator.no_candidate")
+instantiate without_candidate<i64>
+
+# GEN-3b, GEN-7b, GEN-13b. Every remaining type must support the operator.
+const fn smaller<T>(a: T, b: T) -> bool
+    requires T in {i64, Share} && T != Share => a < b
+const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
 
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
@@ -89,6 +104,9 @@ const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } && n != 0 => n
 
 test operators_and_packs {
+    assert smaller(1, 2)
+    assert negative<-1>()
+    assert !negative<1.5>()
     assert held<type(1)>() == 1
     assert from_end<-1>([3.0, 5.0]) == 5.0
     assert first_data_key("header", 7, 8) == 1

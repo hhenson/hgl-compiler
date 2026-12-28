@@ -120,6 +120,8 @@ pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
 pub(super) enum InstanceFact {
     /// The written location of a selected branch.
     Arm(Location),
+    /// A function parameter resolved while binding a spread (FN-17, FN-19).
+    ForwardedCall(Location),
     /// The expression whose value is dropped, grouping included (ERR-10).
     Dropped(Location),
     /// A type written in a branch that a test of a type selects, where it is
@@ -725,6 +727,14 @@ impl<'a> Results<'a> {
                 selected.push(InstanceFact::Arm(arm));
                 self.changes.get_mut().push(Change::InstanceFact);
             }
+        }
+    }
+
+    /// GEN-39g.2: a spread can resolve a callback before instance placement.
+    pub(super) fn record_forwarded_call(&mut self, at: Location) {
+        if let Some(target) = self.instance_facts {
+            target.borrow_mut().push(InstanceFact::ForwardedCall(at));
+            self.changes.get_mut().push(Change::InstanceFact);
         }
     }
 

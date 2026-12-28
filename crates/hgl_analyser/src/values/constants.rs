@@ -37,6 +37,23 @@ use crate::{codes, error};
 /// EXPR-7: lists and tuples both take an `i64` index.
 pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
 
+/// The type of a constant bound at this location, including a pack key (GEN-17).
+pub(super) fn bound_constant_type<'a>(
+    program: &Program,
+    at: Location,
+    arguments: impl IntoIterator<Item = (Location, &'a Argument)>,
+) -> Option<Type> {
+    arguments.into_iter().find_map(|(binding, argument)| {
+        if binding == at
+            && let Argument::Constant(constant) = argument
+        {
+            crate::constant::given_type(program, &constant.value)
+        } else {
+            None
+        }
+    })
+}
+
 /// The type of the generic value parameter declared at `at`, one of
 /// `generics`, with the arguments `given` in place (GEN-13).
 fn given_value_type(
@@ -158,12 +175,13 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         // GEN-7: an instance read gives each generic value parameter its
-        // argument, as a field pass gives the field it is given; a
-        // lexical read has neither.
+        // argument. CTRL-16 and GEN-17: an active pass supplies its
+        // field name or pack key.
         let arguments: Vec<_> = self
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .chain(self.env.instance())
             .map(|(at, value)| (*at, value))
             .collect();
@@ -182,6 +200,7 @@ impl<'a> Typer<'a> {
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .map(|(at, value)| (*at, value))
             .collect();
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
@@ -261,6 +280,10 @@ impl<'a> Typer<'a> {
                 self.pending_field_names()
                     .any(|declared| declared == at)
                     .then_some(Type::Scalar(Scalar::Str))
+            })
+            .or_else(|| {
+                let arguments = self.flow.bound().iter().map(|(at, value)| (*at, value));
+                bound_constant_type(self.env.program, at, arguments)
             })
     }
 

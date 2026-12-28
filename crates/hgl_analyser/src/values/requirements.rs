@@ -52,7 +52,9 @@ pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
-pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
+pub(super) use solving::{
+    strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
+};
 pub(super) use stated::{abstract_struct, matching_condition};
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
@@ -84,7 +86,7 @@ use type_pass::type_pass;
 
 use super::SourceUse;
 pub(super) use super::requirement_solver::Unvalued;
-use super::requirement_solver::{Asking, Tested};
+use super::requirement_solver::{Asking, Tested, Unjudged};
 use crate::body::{
     Term, TokenSite,
     terms::{
@@ -1085,6 +1087,7 @@ impl<'a> Typer<'a> {
                 type_packs: packs,
                 caller_pack: &caller_pack,
                 member_fault: None,
+                nested_member: None,
             },
         )
     }
@@ -1704,7 +1707,7 @@ impl<'a> Typer<'a> {
         let used: Vec<_> = bounds
             .iter()
             .filter(|member| {
-                keys.iter().any(|(pack, key)| {
+                keys.iter().any(|MemberKey { pack, key, .. }| {
                     *pack == member.pack
                         && match &member.key {
                             StatedPackKey::One(stated) => {
@@ -1739,27 +1742,36 @@ impl<'a> Typer<'a> {
         values: &[Location],
         bounds: &[StatedPackMember],
         constant_at: &impl Fn(Location) -> Option<ConstantValue>,
-    ) -> (usize, Vec<(Location, Constant)>) {
-        let remember = |keys: &mut Vec<(Location, Constant)>, pack, key: &Constant| {
+    ) -> (usize, Vec<MemberKey>) {
+        let remember = |keys: &mut Vec<MemberKey>, pack, key: &Constant, by_position| {
             let value = key.value.substituted(constant_at);
-            if !keys
-                .iter()
-                .any(|(at, known)| *at == pack && known.value.same(&value) == Some(true))
+            if let Some(known) = keys
+                .iter_mut()
+                .find(|known| known.pack == pack && known.key.value.same(&value) == Some(true))
             {
-                keys.push((
+                // GEN-17a: a known integer key also identifies its position.
+                known.by_position &= by_position;
+            } else {
+                keys.push(MemberKey {
                     pack,
-                    Constant {
+                    key: Constant {
                         text: key.text.clone(),
                         value,
                     },
-                ));
+                    by_position,
+                });
             }
         };
         let keys = RefCell::new(Vec::new());
         for ty in types {
             ty.any_part(
                 &|part| {
-                    if let Type::PackMember { pack, key, .. } = part
+                    if let Type::PackMember {
+                        pack,
+                        key,
+                        by_position,
+                        ..
+                    } = part
                         && self
                             .env
                             .signature
@@ -1767,7 +1779,7 @@ impl<'a> Typer<'a> {
                             .iter()
                             .any(|slot| slot.at == *pack)
                     {
-                        remember(&mut keys.borrow_mut(), *pack, key);
+                        remember(&mut keys.borrow_mut(), *pack, key, *by_position);
                     }
                     false
                 },
@@ -1783,14 +1795,14 @@ impl<'a> Typer<'a> {
             let binds_type = bound.types.values().iter().any(|ty| mentions(ty, ordinary));
             match &bound.key {
                 StatedPackKey::One(key) if binds_type || key.value.names_one_of(values) => {
-                    remember(&mut keys, bound.pack, key);
+                    remember(&mut keys, bound.pack, key, false);
                 }
                 StatedPackKey::Every(_) if binds_type => {
                     for named in bounds {
                         if named.pack == bound.pack
                             && let StatedPackKey::One(key) = &named.key
                         {
-                            remember(&mut keys, named.pack, key);
+                            remember(&mut keys, named.pack, key, false);
                         }
                     }
                 }
@@ -1828,7 +1840,15 @@ impl<'a> Typer<'a> {
             .map(|condition| self.pack_predicates(&condition))
             .unwrap_or_default();
         let mut choices = Vec::new();
-        for (index, (pack, key)) in keys.into_iter().enumerate() {
+        for (
+            index,
+            MemberKey {
+                pack,
+                key,
+                by_position,
+            },
+        ) in keys.into_iter().enumerate()
+        {
             let matching = bounds
                 .iter()
                 .filter(|member| {
@@ -1862,7 +1882,7 @@ impl<'a> Typer<'a> {
             let mut types = self.intersect_member_bounds(matching)?;
             if !types.is_empty() {
                 for predicate in predicates.iter().filter(|predicate| predicate.pack == pack) {
-                    types.retain(|ty| predicate.admits(self, given, &key, ty));
+                    types.retain(|ty| predicate.admits(self, given, &key, by_position, ty));
                     if types.is_empty() {
                         return None;
                     }
@@ -3450,6 +3470,13 @@ fn refused_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
     }
 }
 
+/// GEN-17a: an ordinal in a tuple can denote an entry whose key is a name.
+struct MemberKey {
+    pack: Location,
+    key: Constant,
+    by_position: bool,
+}
+
 /// GEN-10: the body and binding of an each over pack types or keys.
 struct PackPredicate {
     name: String,
@@ -4164,6 +4191,8 @@ struct Told<'t> {
     caller_pack: &'t CallerPack<'t>,
     /// A failed pack member lookup while judging this condition.
     member_fault: Option<&'t std::cell::RefCell<Option<super::dependent_packs::MemberFault>>>,
+    /// A nested admission fault whose answer the current subtree still needs.
+    nested_member: Option<&'t Cell<Option<Unjudged>>>,
 }
 
 /// GEN-6: what the operator's condition says of the types and values
@@ -4210,6 +4239,7 @@ fn declared_requirement_with_types(
             type_packs: &[],
             caller_pack: &|_| StatedPack::default(),
             member_fault: None,
+            nested_member: None,
         },
     )
 }
@@ -4449,6 +4479,7 @@ fn requires_holds(
             takes_names: &takes_names,
             named: &named,
             value_type: &value_type,
+            nested_member: place.nested_member,
         }),
         &[],
     )
@@ -4588,6 +4619,20 @@ fn unmet(
         DeclarationKind::Struct => "application",
         _ => "call",
     };
+    unmet_at(program, (module, declaration), at, condition, what, "GEN-3")
+}
+
+/// Build a false-requirement diagnostic for a call, application, or request.
+pub(super) fn unmet_at(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    at: Location,
+    condition: &SourceUse,
+    what: &str,
+    rule: &'static str,
+) -> hgl_diagnostics::Diagnostic {
+    let declared_in = &program.modules[module];
+    let declared = &declared_in.declarations[declaration];
     error(
         Category::Constraint,
         codes::REQUIRES_UNMET,
@@ -4596,7 +4641,7 @@ fn unmet(
             "the `requires` of `{}` does not hold for this {what}",
             declared.name
         ),
-        "GEN-3",
+        rule,
     )
     .with_related(
         Location::new(declared_in.files[declared.file].file, condition.span()),
@@ -4819,6 +4864,8 @@ struct PackScope<'a> {
     named: &'a dyn Fn(&SourceUse) -> Option<Type>,
     /// GEN-7c: read a forwarded value's type using the caller's trial.
     value_type: &'a dyn Fn(&SourceUse) -> Option<Type>,
+    /// See [`Told::nested_member`].
+    nested_member: Option<&'a Cell<Option<Unjudged>>>,
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
@@ -4907,6 +4954,24 @@ fn category_membership(
 
 /// The verdict for a condition with any resolved type packs in scope.
 fn holds_with_packs(
+    node: &SourceUse,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let Some(member) = scope.and_then(|scope| scope.nested_member) else {
+        return holds_subtree(node, of, scope, keys);
+    };
+    // Preserve a sibling's fault, but keep this subtree's fault only
+    // while its own answer is still needed (GEN-15, GEN-17b.5).
+    let earlier = member.take();
+    let held = holds_subtree(node, of, scope, keys);
+    let nested = member.take();
+    member.set(earlier.or(nested.filter(|_| held.is_none())));
+    held
+}
+
+fn holds_subtree(
     node: &SourceUse,
     of: &Condition,
     scope: Option<&PackScope<'_>>,

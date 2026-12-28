@@ -201,26 +201,20 @@ impl super::PackPredicate {
         typer: &Typer<'_>,
         given: &[(Location, &Argument)],
         key: &Constant,
+        by_position: bool,
         ty: &Type,
     ) -> bool {
         let program = typer.env.program;
         let argument = self.argument(ty, key);
         let mut bindings = given.to_vec();
         bindings.push((self.bound, &argument));
-        // GEN-17: a symbolic key still projects its member, but it
-        // cannot settle a comparison with a constant. A position counted
-        // from the end, or into a named pack, is not a known key either.
+        // GEN-17a.1, GEN-17b.2: an explicit integer key is known even
+        // for a pack that accepts names. A tuple position in that pack
+        // still projects the entry without telling us its key.
         let generics = &typer.env.signature.generics;
         let constants = match &key.value {
             ConstantValue::Str(_) => bindings.as_slice(),
-            ConstantValue::Int(i)
-                if *i >= 0
-                    && !generics
-                        .iter()
-                        .any(|g| g.at == self.pack && g.keyed_by_name) =>
-            {
-                bindings.as_slice()
-            }
+            ConstantValue::Int(i) if *i >= 0 && !by_position => bindings.as_slice(),
             _ => given,
         };
         let value_of = |name: &str| {
@@ -340,6 +334,15 @@ impl Typer<'_> {
             let GenericKind::Value(declared) = &generic.kind else {
                 continue;
             };
+            // GEN-3b.5, GEN-13b: an equality can already supply N.
+            // A type-only trial would hide its value from other predicates.
+            if let Some((_, value @ Argument::Constant(constant))) =
+                self.flow.bound().iter().find(|(slot, _)| *slot == at)
+                && super::known_constant(&constant.value)
+            {
+                memberships.push((at, vec![value.clone()]));
+                continue;
+            }
             let types = self
                 .untyped_parameter_types(at)
                 .into_iter()

@@ -261,6 +261,21 @@ impl Checked {
             .collect()
     }
 
+    /// GEN-7b: a use is admitted or has a single missing operator candidate.
+    #[track_caller]
+    pub fn assert_operator_admission(&self, admitted: bool) {
+        let codes: Vec<_> = self
+            .judging()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: &[&str] = if admitted {
+            &[]
+        } else {
+            &["operator/operator.no_candidate"]
+        };
+        assert_eq!(codes, expected, "{}", self.report);
+    }
+
     /// The names module `path` is waiting on the prelude for.
     pub fn prelude_names(&self, path: &str) -> Vec<&str> {
         self.program

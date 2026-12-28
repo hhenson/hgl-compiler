@@ -262,7 +262,14 @@ fn nothing_but_an_adaptor_assigns_an_output() {
     marked(&[
         (
             "lib.hgl",
-            "module lib\nexport feed ticks() -> i64\nexport const fn one() -> i64 => 1\n",
+            concat!(
+                "module lib\n",
+                "export feed ticks() -> i64\n",
+                "export const fn one() -> i64 => 1\n",
+                "export abstract struct Item { id: str }\n",
+                "export dispatch choose(x: atomic<Item>) -> str\n",
+                "export adaptor source serves ticks { ticks = 1 }\n",
+            ),
         ),
         (
             "m.hgl",
@@ -272,7 +279,9 @@ feed limit() -> i64
 fn graph() -> i64 {
     limit = 3 #! local:type/adaptor.output SVC-10
     lib::ticks = 3 #! local:type/adaptor.output SVC-10
-    lib::one = 3 #! local:type/adaptor.output SVC-10
+    lib::one = 3 #! name/binding.immutable EXPR-3
+    lib::choose = 3 #! name/binding.immutable EXPR-3
+    lib::source = 3 #! name/binding.immutable EXPR-3
     return 1
 }
 const fn value() -> i64 {

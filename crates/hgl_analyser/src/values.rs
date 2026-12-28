@@ -140,7 +140,7 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
-pub(crate) use held::held_type;
+pub use held::held_type;
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
 // How many positions a node's lists have since then (TYPE-16e).
@@ -999,6 +999,8 @@ pub(crate) fn check(
 pub(crate) struct InstanceRead {
     /// The checked expressions and statements.
     pub(crate) body: hir::Body,
+    /// Function parameter calls resolved by the spread reader (FN-19).
+    pub(crate) parameter_sites: Vec<Location>,
     /// Expressions read as statements before grouping or selection (ERR-10).
     pub(crate) dropped: Vec<Location>,
     /// The arms selected by this instance (CTRL-16).
@@ -1382,15 +1384,18 @@ fn read_instance_body<'e>(
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();
     let mut dropped = Vec::new();
+    let mut parameter_sites = Vec::new();
     for read in facts.into_inner() {
         match read {
             InstanceFact::Arm(at) => branches.push(at),
+            InstanceFact::ForwardedCall(at) => parameter_sites.push(at),
             InstanceFact::Dropped(at) => dropped.push(at),
             InstanceFact::Type(at, ty) => branch_types.push((at, ty)),
         }
     }
     Some(InstanceRead {
         body: body?,
+        parameter_sites,
         dropped,
         branches,
         branch_types,
