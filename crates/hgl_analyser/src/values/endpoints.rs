@@ -16,7 +16,7 @@ use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::fit::{not_null, nullable, reads_cycle, whole};
+use super::fit::{nullable, reads_cycle, whole};
 use super::read_state::EntryKey;
 use super::references::RefRead;
 use super::unification::type_pack;
@@ -575,25 +575,6 @@ if only.sequence() && only.view().entries().next().is_none());
         } else {
             delta
         }
-    }
-
-    /// END-3, TYPE-16: the type published by an endpoint in this cycle.
-    /// Signals, also when omissible, have no delta.
-    pub(super) fn endpoint_delta_type(&mut self, of: &Type, at: Location) -> Option<Type> {
-        if matches!(not_null(Some(of)), Some(Type::Signal)) {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Shape,
-                    codes::DELTA_UNSUPPORTED_SHAPE,
-                    at,
-                    format!("`{of}` has no delta"),
-                    "TYPE-16",
-                )
-                .with_note("a `signal` has no payload, and publishes no value of its own"),
-            );
-            return None;
-        }
-        Some(Type::delta(of.clone()))
     }
 
     /// The generic arguments written on an endpoint operation, held to
