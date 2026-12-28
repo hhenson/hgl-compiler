@@ -3825,14 +3825,10 @@ fn a_nullable_struct_is_taken_whole_as_its_ancestors_nullable() {
 
 /// GEN-6h, FN-15: a legal constant or mutable place can witness a tie.
 #[test]
-fn modifiers_and_overlapping_guards_allow_tie_witnesses() {
+fn modifiers_and_overlapping_type_guards_allow_tie_witnesses() {
     for text in [
         CROSS.replace(") ->", ", const n: i64) ->"),
         CROSS.replace("fn amb<B>(a:", "fn amb<B>(var a:"),
-        "operator p(v: i64, const z: i64) -> i64
-impl const fn p(v: i64, const z: i64) -> i64 requires z in {1, 2} => 1
-impl const fn p(v: i64, const z: i64) -> i64 requires z in {2, 3} => 2"
-            .to_string(),
         "struct Round { radius: f64 }
 struct Square { side: f64 }
 struct Other { size: i64 }
@@ -3845,4 +3841,20 @@ impl const fn kind<T>(value: T) -> i64 requires T in {Round, Other} => 2"
         assert!(!checked.rejected, "{}", checked.report);
         assert_eq!(warnings(&checked).len(), 2, "{}", checked.report);
     }
+}
+
+/// GEN-6e, GEN-6h: the option selecting both candidates is a generic value.
+#[test]
+fn a_shared_option_value_witnesses_a_tie() {
+    let text = "operator p(v: i64) -> i64
+impl const fn p<const z: i64>(v: i64) -> i64 requires z in {1, 2} => 1
+impl const fn p<const z: i64>(v: i64) -> i64 requires z in {2, 3} => 2";
+    let checked = module(text);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(warnings(&checked).len(), 2, "{}", checked.report);
+    assert_ambiguous(&module(&format!(
+        "{text}\nconst fn call_it() -> i64 => p(1, z: 2)"
+    )));
+    let disjoint = module(&text.replace("{2, 3}", "{3, 4}"));
+    assert!(disjoint.findings.is_empty(), "{}", disjoint.report);
 }

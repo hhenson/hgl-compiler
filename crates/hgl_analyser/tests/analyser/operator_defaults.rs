@@ -149,9 +149,9 @@ const fn invalid() -> bool => forward(false)",
 
 #[test]
 fn required_configuration_is_held_to_the_selected_parameter() {
-    // FN-18, GEN-16: the public bool and a selected candidate's
-    // parameter are both checked when configuration is supplied. GEN-7b,
-    // condition 5: a type whose candidate takes another has none with it.
+    // GEN-6g, GEN-16: the requirement omits fallback. The bool candidate
+    // cannot take the inherited false at i64, so the requirement already
+    // fails before the body can supply its explicit true.
     let checked = module(
         "operator pick<T>{fallback: bool = false}(value: T) -> i64
 impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
@@ -162,7 +162,7 @@ const fn rejected() -> i64 => forward(false)",
     );
     assert_eq!(
         checked.judged(),
-        ["m.hgl:7:31 operator/operator.no_candidate GEN-5"],
+        ["m.hgl:7:31 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );

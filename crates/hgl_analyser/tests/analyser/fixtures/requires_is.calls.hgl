@@ -54,7 +54,9 @@ impl const fn dbl(v: f64) -> f64 => v * 2.0
 
 operator tied<T>(value: T) -> str
 
+# expect-error(warning, "operator.candidates_tie")
 impl const fn tied<T>(value: T) -> str requires T is Shape => "shape"
+# expect-error(warning, "operator.candidates_tie")
 impl const fn tied<T>(value: T) -> str requires T is Flat => "flat"
 
 operator bounded<T>(value: T) -> str requires T is Shape

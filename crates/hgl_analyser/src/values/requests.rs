@@ -17,11 +17,12 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
 use super::requirements::result_sets;
+use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{bare_parameter, infer, type_pack};
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
-use crate::declared::{agree, substitute_with_packs, substitute_within};
+use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::ReflectedCall;
@@ -150,33 +151,6 @@ pub(super) enum OutputInputs<'a> {
     Inferred,
     Value(Vec<Option<Argument>>, &'a [hir::TypePackArgument]),
     DeclarationWitness,
-}
-
-/// An operator's `result` with the arguments of `map` in place, and each
-/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
-fn with_written_packs(
-    result: &Type,
-    map: &[(Location, &Argument)],
-    packs: &[(Location, Vec<Type>)],
-) -> Type {
-    if packs.is_empty() {
-        return substitute_within(result, map);
-    }
-    let weight = packs
-        .iter()
-        .flat_map(|(_, types)| types)
-        .map(crate::declared::weight)
-        .fold(1, usize::saturating_add);
-    substitute_with_packs(
-        result,
-        map,
-        &|_, _, _| None,
-        &|at| {
-            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
-            Some(types.clone())
-        },
-        weight,
-    )
 }
 
 /// The type packs that `requested` gives, each with its types. A pack the

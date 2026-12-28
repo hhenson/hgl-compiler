@@ -1161,7 +1161,6 @@ fn record_tied_call<'t>(
         );
     // GEN-6h, FN-15: a mutable local supplies a place. A const input
     // needs a construction-time value, also in a temporal call.
-    let mut options = Vec::new();
     let (locals, given): (Vec<_>, Vec<_>) = inputs
         .enumerate()
         .map(|(position, (key, ty))| {
@@ -1169,9 +1168,6 @@ fn record_tied_call<'t>(
                 key.public_parameter(signature)
                     .is_some_and(|slot| signature.parameters[slot].constant)
             });
-            if constant {
-                options.push((position, witness_constants(typer, candidates, &key, ty)));
-            }
             let category = if graph && !constant {
                 ValueCategory::Connection
             } else {
@@ -1188,7 +1184,7 @@ fn record_tied_call<'t>(
                 },
                 category,
             };
-            let input = Given::witness(
+            let mut input = Given::witness(
                 key,
                 Expr {
                     kind: ExprKind::Local(position),
@@ -1198,44 +1194,74 @@ fn record_tied_call<'t>(
                     widened: false,
                 },
             );
+            if constant && let Some(seed) = scalar_seed(ty) {
+                supply_constant(&mut input, seed);
+            }
             (local, input)
         })
         .unzip();
     typer.use_instance_locals(locals);
     let mut given = given;
-    let mut outcome = CachedOutcome::Unknown;
-    // Enumerate a bounded product without allocating it. With no const
-    // inputs the empty assignment still gives one ordinary trial.
-    let count = options.iter().fold(1usize, |count, (_, values)| {
-        count.saturating_mul(values.len())
-    });
-    for mut index in 0..count.min(MAX_CONFIG_TRIALS) {
-        for (slot, values) in &options {
-            let value = values[index % values.len()].clone();
-            index /= values.len();
-            let input = &mut given[*slot];
-            let pair = (input.value.ty.clone(), value);
-            input.constant = Some(std::sync::Arc::new(crate::program_tables::OptionReadings {
-                fits: vec![pair.clone()],
-                failed: Vec::new(),
-                original: Some(pair),
-                scope: None,
-            }));
+    let outcome = judge_witness(typer, operator, public, candidates, witness, &given, ties);
+    // GEN-6e: only a generic value option can be read by a guard.
+    // Keep the omitted call's outcome for the configuration search.
+    let mut tried = Vec::new();
+    let mut budget = MAX_CONFIG_TRIALS;
+    for (_, _, signature) in candidates {
+        for generic in &signature.generics {
+            let GenericKind::Value(ty) = &generic.kind else {
+                continue;
+            };
+            let key = Key::Generic(generic.name.clone());
+            if tried.contains(&(&generic.name, ty))
+                || !whole(ty)
+                || names_parameter(ty)
+                || candidates
+                    .iter()
+                    .filter(|(_, _, s)| key.generic_parameter(s).is_some())
+                    .take(2)
+                    .count()
+                    < 2
+            {
+                continue;
+            }
+            tried.push((&generic.name, ty));
+            for value in witness_constants(typer, candidates, &key, ty) {
+                if budget == 0 {
+                    return outcome;
+                }
+                budget -= 1;
+                let mut input = Given::witness(
+                    key.clone(),
+                    Expr {
+                        kind: ExprKind::Unread,
+                        ty: ty.clone(),
+                        at: declaration.at,
+                        category: ValueCategory::Value,
+                        widened: false,
+                    },
+                );
+                supply_constant(&mut input, value);
+                given.push(input);
+                judge_witness(typer, operator, public, candidates, witness, &given, ties);
+                given.pop();
+            }
         }
-        outcome = judge_witness(typer, operator, public, candidates, witness, &given, ties);
     }
     outcome
 }
 
-/// GEN-6h: try constants from guards, including the shared member of
-/// overlapping sets. A plain scalar also witnesses an unguarded input.
-fn witness_constants(
-    typer: &Typer,
-    candidates: &[Candidate<'_>],
-    key: &Key,
-    ty: &Type,
-) -> Vec<Constant> {
-    let mut choices = Vec::new();
+fn supply_constant(input: &mut Given, value: Constant) {
+    let pair = (input.value.ty.clone(), value);
+    input.constant = Some(std::sync::Arc::new(crate::program_tables::OptionReadings {
+        fits: vec![pair.clone()],
+        failed: Vec::new(),
+        original: Some(pair),
+        scope: None,
+    }));
+}
+
+fn scalar_seed(ty: &Type) -> Option<Constant> {
     let seed = match ty {
         Type::Scalar(Scalar::I64) => Some(ConstantValue::Int(0)),
         Type::Scalar(Scalar::F64) => Some(ConstantValue::Float(0.0)),
@@ -1243,18 +1269,24 @@ fn witness_constants(
         Type::Scalar(Scalar::Str) => Some(ConstantValue::Str(String::new())),
         _ => None,
     };
-    if let Some(value) = seed {
-        choices.push(Constant {
-            text: String::new(),
-            value,
-        });
-    }
+    seed.map(|value| Constant {
+        text: String::new(),
+        value,
+    })
+}
+
+/// GEN-6h: try constants from guards, including the shared member of
+/// overlapping sets. A plain scalar also witnesses an unguarded option.
+fn witness_constants(
+    typer: &Typer,
+    candidates: &[Candidate<'_>],
+    key: &Key,
+    ty: &Type,
+) -> Vec<Constant> {
+    let mut choices: Vec<_> = scalar_seed(ty).into_iter().collect();
     let program = typer.env.program;
     for &(module, index, signature) in candidates {
-        let Some(slot) = key.public_parameter(signature) else {
-            continue;
-        };
-        if !signature.parameters[slot].constant {
+        if key.generic_parameter(signature).is_none() {
             continue;
         }
         let Some(condition) =

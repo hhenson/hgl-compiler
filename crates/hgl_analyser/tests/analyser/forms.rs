@@ -1636,6 +1636,7 @@ fn an_assignment_to_a_slice_is_reported_once() {
 fn a_generic_candidate_gives_the_result_its_operator_does() {
     for (operator, candidate, body) in [
         ("<T>(v: T) -> T", "<T>(v: T) -> i64", "1"),
+        ("<T>(v: T) -> T", "<T>(v: T) -> any", "1"),
         ("<T>(v: T) -> T", "<T>(v: T) -> f64", "2.5"),
         ("<T>(v: T) -> T", "<T>(v: T) -> list<T>", "[v]"),
         ("<T>(v: T) -> T", "<T>(v: list<T>) -> T", "v[0]"),

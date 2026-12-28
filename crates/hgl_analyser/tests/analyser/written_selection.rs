@@ -126,7 +126,10 @@ const fn good() -> bool => pick(false)"
         "{operator}impl const fn pick{{fallback: bool}}(value: bool) -> bool => fallback
 const fn bad() -> bool => pick(false)"
     ));
-    assert_eq!(checked.summary(), ["m.hgl:2:32 type/type.mismatch EXPR-5"]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:27 operator/operator.no_candidate GEN-5"]
+    );
 }
 
 /// GEN-8c, GEN-8d: a value written after the operator's name is the

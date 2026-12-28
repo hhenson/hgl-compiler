@@ -1334,9 +1334,14 @@ fn a_dependent_option_can_rule_out_a_repeat() {
 /// FN-17b.1, GEN-7b.4: fallback to a requirement still needs agreement.
 #[test]
 fn a_plain_arrow_cannot_widen_for_a_callback() {
-    for candidate in [
-        "impl const fn measure(x: i64) -> i64 => x",
-        "impl const fn measure<T>(x: T) -> i64 => 1",
+    // GEN-7b: only the second candidate works for every T. It supplies
+    // the declared nullable result independently of the plain arrow.
+    for (candidate, expected) in [
+        (
+            "impl const fn measure(x: i64) -> i64 => x",
+            &["m.hgl:5:69 type/type.mismatch FN-17"][..],
+        ),
+        ("impl const fn measure<T>(x: T) -> i64 => 1", &[]),
     ] {
         assert_found(
             &[
@@ -1346,7 +1351,7 @@ fn a_plain_arrow_cannot_widen_for_a_callback() {
                 "const fn bad<T>(x: T) -> i64? requires measure(T) -> i64 => run_val(measure, x)",
                 "const fn good<T>(x: T) -> i64? requires measure(T) -> i64 => measure(x)",
             ],
-            &["m.hgl:5:69 type/type.mismatch FN-17"],
+            expected,
         );
     }
 }

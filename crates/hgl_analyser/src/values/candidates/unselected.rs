@@ -155,10 +155,14 @@ impl<'a> Typer<'a> {
                 // GEN-6g: read the inherited expression in its own scope, in
                 // the candidate's input type. Calls and still-open inputs are
                 // checked when the selected default is specialized (UNIT-8).
-                let expected = crate::values::constants::parameter_default_type(
-                    &parameter.ty,
-                    written_null(&default),
-                );
+                if written_null(&default) {
+                    // UNIT-8, ERR-9: a malformed public null is diagnosed
+                    // at its declaration. Otherwise even any needs a ?.
+                    return !matches!(inherited.ty, Type::Nullable(_))
+                        || matches!(written.parameters[index].ty, Type::Signal);
+                }
+                let expected =
+                    crate::values::constants::parameter_default_type(&parameter.ty, false);
                 if !whole(expected) || names_parameter(expected) {
                     return true;
                 }

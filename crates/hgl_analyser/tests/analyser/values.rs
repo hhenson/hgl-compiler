@@ -2761,7 +2761,12 @@ fn an_operators_joined_requirements_of_its_result_all_hold() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:12:16 operator/operator.no_candidate GEN-5"]
+        [
+            "m.hgl:4:15 operator/impl.requires GEN-6",
+            "m.hgl:8:15 operator/impl.requires GEN-6",
+            "m.hgl:9:15 operator/impl.requires GEN-6",
+            "m.hgl:12:16 operator/operator.no_candidate GEN-5",
+        ]
     );
     assert_eq!(locals(&checked, "uses")[1], "one: str");
 }

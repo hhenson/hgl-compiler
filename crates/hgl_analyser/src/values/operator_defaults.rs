@@ -476,6 +476,7 @@ fn check_declared_defaults<'a>(
                 at,
                 follows_omitted_default(parameter, default, &own),
             ),
+            false,
             diagnostics,
         );
     }
@@ -547,15 +548,11 @@ fn check_inherited_defaults<'a>(
         let carry_path = follows_omitted_default(parameter, default, &own);
         let concrete =
             applied_parameter(program, &candidate.parameters[slot], &map, &supplied_packs);
-        if matches!(candidate.parameters[slot].ty, Type::Nullable(_))
-            && program.inherited_default(callee, slot, &concrete).is_none()
-        {
-            continue;
-        }
         checking.specialize(
             program,
             (*operator, operator_generics, &packs),
             (default, written, &concrete, at, carry_path),
+            matches!(candidate.parameters[slot].ty, Type::Nullable(_)),
             diagnostics,
         );
     }
@@ -837,6 +834,7 @@ impl<'a> Defaults<'a> {
             Location,
             bool,
         ),
+        implicit_null: bool,
         diagnostics: &mut Diagnostics,
     ) {
         let pack_condition = default.needs_pack_specialization();
@@ -869,6 +867,17 @@ impl<'a> Defaults<'a> {
             parameter,
             &mut reports,
         );
+        // GEN-6g.4: use the same fallback as inherited_default, without
+        // specializing this expression a second time just to check its type.
+        if implicit_null
+            && reports.has_errors()
+            && reports
+                .as_slice()
+                .iter()
+                .all(|report| report.category == Category::Type)
+        {
+            return;
+        }
         if !reports.has_errors() && default.names_generic_parameter(&own) {
             with_configuration_typer(program, owner, &mut reports, |typer| {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);

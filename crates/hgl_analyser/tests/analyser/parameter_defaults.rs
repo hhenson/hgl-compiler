@@ -1583,7 +1583,12 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
         "const fn nullable_rejects_empty() -> i64 => empty_list(\"hi\")\n",
         "const fn non_nullable_rejects_list() -> i64 => pick_required(\"hi\")\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:19:48 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
 
     let parameter_of = |callee: &Callee| {
         let (module, declaration) = callee.declaration().unwrap();
@@ -1664,16 +1669,6 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
             "{caller}: expected LeftOut::Null"
         );
     }
-
-    // Known validation limit (#2243): candidate selection on `main` still
-    // selects this incompatible non-nullable candidate; here we check only
-    // that `left_out` refuses to admit the default.
-    let rejected_callee = sole_candidate_call(&checked, "non_nullable_rejects_list");
-    let rejected_parameter = parameter_of(&rejected_callee);
-    assert!(
-        left_out(&checked.program, &rejected_callee, 1, &rejected_parameter).is_none(),
-        "non-nullable candidate must not admit incompatible aggregate default"
-    );
 }
 
 /// GEN-6b.4, TYPE-8, EXPR-5: a candidate that widens a concrete operator

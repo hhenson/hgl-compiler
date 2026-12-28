@@ -2611,28 +2611,29 @@ fn unread(constant: &Constant) -> bool {
     constant.value.same(&constant.value) != Some(true)
 }
 
+// A constant not known agrees with any, as a type not known does:
+// what is wrong with it has been reported, or it is still to be
+// said (ERR-9).
+fn constants_agree_as(left: &Constant, right: &Constant, agreement: Agreement<'_>) -> bool {
+    matches!(left.value, ConstantValue::Unknown)
+        || matches!(right.value, ConstantValue::Unknown)
+        || left
+            .value
+            .same(&right.value)
+            .unwrap_or_else(|| match agreement {
+                Agreement::Possible => true,
+                Agreement::CandidateResult(fixed) => !known_apart(&left.value, &right.value, fixed),
+                Agreement::AsRead => unread(left) || unread(right),
+                _ => false,
+            })
+}
+
 /// Compare the known parts, deciding whether an unresolved constant
 /// can agree according to the kind of comparison.
 fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
     let agree = |left: &Type, right: &Type| agree_as(left, right, agreement);
-    // A constant not known agrees with any, as a type not known does:
-    // what is wrong with it has been reported, or it is still to be
-    // said (ERR-9).
-    let constants_agree = |left: &Constant, right: &Constant| {
-        matches!(left.value, ConstantValue::Unknown)
-            || matches!(right.value, ConstantValue::Unknown)
-            || left
-                .value
-                .same(&right.value)
-                .unwrap_or_else(|| match agreement {
-                    Agreement::Possible => true,
-                    Agreement::CandidateResult(fixed) => {
-                        !known_apart(&left.value, &right.value, fixed)
-                    }
-                    Agreement::AsRead => unread(left) || unread(right),
-                    _ => false,
-                })
-    };
+    let constants_agree =
+        |left: &Constant, right: &Constant| constants_agree_as(left, right, agreement);
     // An atomic or a delta normalizes once its payload is known (TYPE-9,
     // TYPE-16): with a part not known it may be another form.
     let unread_form = |ty: &Type| {

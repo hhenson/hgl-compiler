@@ -448,7 +448,7 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
             "operator pick_child_only<T>(value: T, other: T) -> i64\n",
             "impl const fn pick_child_only<U>(value: Child, other: U) -> i64 => 0\n",
-            "operator pick_any_result<R>(value: R) -> R\n",
+            "operator pick_any_result<R>(value: R) -> any\n",
             "impl const fn pick_any_result<T>(value: T) -> any => 1\n",
             "instantiate choose_member<i64>\n",
             "instantiate inspect_any<i64>\n",
