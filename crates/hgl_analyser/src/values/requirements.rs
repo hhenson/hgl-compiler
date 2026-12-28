@@ -2070,9 +2070,11 @@ impl<'a> Typer<'a> {
             Some(true) => return,
         };
         // GEN-7p: the same root can make distinct failing applications.
-        let report = line_reports::with_making_calls(report, &[path()]);
-        if !self.results.diagnostics.as_slice().contains(&report) {
-            self.results.diagnostics.emit(report);
+        let path = path();
+        if !line_reports::application_reported(self.results.diagnostics, &report, &path) {
+            self.results
+                .diagnostics
+                .emit(line_reports::with_making_calls(report, &[path]));
         }
     }
 
