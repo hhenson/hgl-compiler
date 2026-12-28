@@ -1,7 +1,7 @@
 // Whether an input holds what a lifted function's argument reads (the
 // language's FN-11 and FN-12, core's LIFT-11), as an `expect` line reads
-// its inputs (FN-20): `fn_admitted`. Beside it, whether an input holds a
-// whole value that a success can be made of (ERR-15): `fn_whole`.
+// its inputs (FN-20): `fn_admitted`. Beside it, the whole value that an
+// input holds, for a success to be made of (ERR-15): `whole_if_held`.
 //
 // The generated code asks it before a node's `expect` line that reads an
 // input. It spans every temporal form, so it sits after them all: a struct's
@@ -20,6 +20,7 @@
 #include <hglrt/windows.h>
 
 #include <cstddef>
+#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -156,24 +157,14 @@ bool fn_admitted(const E& endpoint) {
     }
 }
 
-/// Whether the input `endpoint` holds a whole T, which a success made of it
-/// holds (ERR-15): "it is valid and TIME-1 gives a whole value at every
-/// depth". A whole read of it then does not fail. It asks more than
-/// `fn_admitted`: a position of an unsized list that holds no value, where
-/// the table of TIME-1 gives none for it, as for an `i64`, is not whole.
+/// The whole T that the input `endpoint` holds, which a success made of it
+/// holds (ERR-15), or none where "it is valid and TIME-1 gives a whole value
+/// at every depth" is not so. It asks more than `fn_admitted`: a position of
+/// an unsized list that holds no value, where the table of TIME-1 gives none
+/// for it, as for an `i64`, is not whole. A null that is held is whole.
 template <class E>
-bool fn_whole(const E& endpoint) {
-    using S = schema_of<E>;
-    if constexpr (detail::bundle<S>) {
-        return endpoint_read<S>::complete(endpoint);
-    } else if constexpr (detail::list_schema<S>::value || detail::dict_schema<S>::value) {
-        return whole<S>::read(endpoint).has_value();
-    } else if constexpr (detail::is_window<S>::value) {
-        return fn_all_valid(endpoint);
-    } else {
-        // A scalar, an atomic, a set, and a nullable, whose null is whole.
-        return fn_valid(endpoint);
-    }
+std::optional<schema_value_t<schema_of<E>>> whole_if_held(const E& endpoint) {
+    return whole<schema_of<E>>::read(endpoint);
 }
 
 } // namespace hglrt

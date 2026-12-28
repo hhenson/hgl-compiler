@@ -57,6 +57,28 @@ export fn keep(flag: bool, ref low: i64) -> ref i64 {{
     }
 }
 
+/// Checks the first read node of `unit`: where it `clears`, it runs without a
+/// valid input, holds each text of `guard` and invalidates its output, and
+/// otherwise it does none of these. `case` names it in a failure.
+fn assert_read_clears(unit: &str, guard: &[&str], clears: bool, case: &str) {
+    let node = unit
+        .split("\"m:read:")
+        .nth(1)
+        .and_then(|node| node.split("};").next())
+        .unwrap_or_else(|| panic!("no read node for {case} in\n{unit}"));
+    let shared = [
+        "InputValidity::Unchecked> input_",
+        "if (::hglrt::fn_valid(out_)) ::hglrt::fn_invalidate(out_);",
+    ];
+    for written in shared.iter().chain(guard) {
+        assert_eq!(
+            node.contains(written),
+            clears,
+            "{case}: {written} in\n{node}"
+        );
+    }
+}
+
 /// ERR-15, END-4: the node that reads a held result as a `T?` runs without
 /// a valid input and clears its output (hgl-compiler#2155), where the
 /// success is nullable too. One that reads the plain T asks for a valid
@@ -78,25 +100,13 @@ export fn saved(x: i64) -> {read} {{
         keyed_unit(&source, read)
     };
     let cleared = "if (!::hglrt::fn_valid(input_))\n";
-    let withdrawn = "if (::hglrt::fn_valid(out_)) ::hglrt::fn_invalidate(out_);";
     for (success, read, clears) in [
         ("i64", "i64?", true),
         ("i64?", "i64?", true),
         ("i64", "i64", false),
     ] {
         let unit = unit(success, read);
-        let node = unit
-            .split("\"m:read:")
-            .nth(1)
-            .and_then(|node| node.split("};").next())
-            .unwrap_or_else(|| panic!("no reader of {success} as {read} in\n{unit}"));
-        for written in ["InputValidity::Unchecked> input_", cleared, withdrawn] {
-            assert_eq!(
-                node.contains(written),
-                clears,
-                "{success} as {read}: {written} in\n{node}"
-            );
-        }
+        assert_read_clears(&unit, &[cleared], clears, &format!("{success} as {read}"));
     }
 }
 
@@ -122,18 +132,13 @@ export fn made(x: {ty}) -> result<{ty}, error> => ok(x)
 "#
         );
         let unit = keyed_unit(&source, ty);
-        let node = unit
-            .split("\"m:read:")
-            .nth(1)
-            .and_then(|node| node.split("};").next())
-            .unwrap_or_else(|| panic!("no node makes a success of {ty} in\n{unit}"));
-        for written in [
-            "InputValidity::Unchecked> input_",
-            "if (!::hglrt::fn_whole(input_))\n",
-            "if (::hglrt::fn_valid(out_)) ::hglrt::fn_invalidate(out_);",
-        ] {
-            assert!(node.contains(written), "{ty}: {written} in\n{node}");
-        }
+        // The value is read once: what is asked is what is published.
+        let guard = [
+            "auto whole_ = ::hglrt::whole_if_held(input_);\n",
+            "if (!whole_.has_value())\n",
+            "{*::std::move(whole_)}",
+        ];
+        assert_read_clears(&unit, &guard, true, ty);
     }
 }
 

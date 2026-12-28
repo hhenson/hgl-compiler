@@ -108,6 +108,29 @@ export fn price_from_either(prices: dict<str, f64>) -> f64? {
 }
 ```
 
+Another feed gives each quote as a `result`, a good quote or a failure.
+`ok` makes a quote joined from two sides fit it. A success holds a whole
+quote, so with only a bid there is no result yet, and no failure either
+([ERR-2][errors], [ERR-15][errors]):
+
+```hgl
+/** The spread of each good quote of a feed, in basis points; a failed quote gives none. */
+export fn quoted_spread_bps(quote: result<Quote, error>) -> f64 {
+    when {
+        if is_ok(quote) { return spread_bps_of(quote.value) }
+    }
+}
+
+/** The spread of a market whose sides arrive apart. */
+export fn joined_spread_bps(bid: f64, ask: f64) -> f64 => quoted_spread_bps(ok(Quote(bid: bid, ask: ask)))
+```
+
+```hgl
+test a_quote_in_part_is_no_success_yet {
+    assert eval joined_spread_bps(bid: [99.0, _, 98.0], ask: [_, 101.0, 102.0]) == [_, 200.0, 400.0]
+}
+```
+
 The widest spread is different: it depends on every quote so far, not
 only the latest. A function that remembers is a node, written by hand. A
 body with `state` or a `when` is one ([FN-2][functions]):
@@ -351,6 +374,7 @@ passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
 passed   executable  examples.pricing::the_backup_fills_in_for_a_venue_with_no_price
+passed   executable  examples.pricing::a_quote_in_part_is_no_success_yet
 passed   executable  examples.pricing::the_opening_reference_publishes_once
 passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known_one
 passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
@@ -362,7 +386,7 @@ passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 15 passed, 0 failed, 0 not run
+executable cases: 16 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

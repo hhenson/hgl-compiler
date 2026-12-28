@@ -108,6 +108,20 @@ test the_backup_fills_in_for_a_venue_with_no_price {
         [99.5, 100.0, null]
 }
 
+/** The spread of each good quote of a feed, in basis points; a failed quote gives none. */
+export fn quoted_spread_bps(quote: result<Quote, error>) -> f64 {
+    when {
+        if is_ok(quote) { return spread_bps_of(quote.value) }
+    }
+}
+
+/** The spread of a market whose sides arrive apart. */
+export fn joined_spread_bps(bid: f64, ask: f64) -> f64 => quoted_spread_bps(ok(Quote(bid: bid, ask: ask)))
+
+test a_quote_in_part_is_no_success_yet {
+    assert eval joined_spread_bps(bid: [99.0, _, 98.0], ask: [_, 101.0, 102.0]) == [_, 200.0, 400.0]
+}
+
 /** The previous close and its venue, available once as a session opens. */
 export fn opening_reference(const previous_close: f64, const venue: str) -> tuple<f64, str> =>
     (previous_close, venue)

@@ -1,5 +1,5 @@
 module demo.whole_success
-# eval-run: compiler, 9 tests: the node that makes a success of a connection (#4072)
+# eval-run: compiler, 10 tests: the node that makes a success of a connection (#4072)
 
 # ERR-15: "a success holds a whole T". While the T is not whole the result is
 # not valid, "and the conversion raises no failure" (hgl-compiler#4072).
@@ -15,6 +15,10 @@ struct Noted {
 struct Keyed {
     id: i64
     quote: Quote
+}
+struct Recent {
+    id: i64
+    prices: rolling_window<f64, 3, 2>
 }
 
 const fn whole(quote: Quote) -> result<Quote, error> => ok(quote)
@@ -54,6 +58,18 @@ fn known_rows(rows: result<dict<str, Quote>, error>) -> bool {
     when { return is_ok(rows) }
 }
 fn of_rows(rows: dict<str, Quote>) -> bool => known_rows(ok(rows))
+
+fn collect(id: i64, price: f64) -> Recent {
+    inject out
+    when {
+        out.id = id
+        out.prices = price
+    }
+}
+fn known_recent(recent: result<Recent, error>) -> bool {
+    when { return is_ok(recent) }
+}
+fn of_recent(id: i64, price: f64) -> bool => known_recent(ok(collect(id, price)))
 
 # Whether the result is valid in each cycle in which `pulse` ticks.
 fn held(pulse: i64, quote: result<Quote, error>) -> bool {
@@ -96,6 +112,9 @@ test an_entry_in_part_waits {
             delta<dict<str, Quote>>(updated: {"b": delta<Quote>(ask: 2.0)}),
         ],
     ) == [true, _, true]
+}
+test a_window_below_its_minimum_waits {
+    assert eval of_recent(id: [1, _, 2], price: [1.0, 2.0, 3.0]) == [_, true, true]
 }
 test a_lost_field_clears_the_success {
     assert eval held_ok(
