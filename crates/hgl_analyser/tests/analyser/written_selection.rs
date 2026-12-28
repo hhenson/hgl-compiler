@@ -2,7 +2,7 @@
 //! definition it takes before a default or a first reading does (GEN-5,
 //! GEN-6g, GEN-7e, GEN-8c, FN-4).
 
-use crate::common::{Checked, body, module, selected};
+use crate::common::{Checked, body, check, locals, module, selected};
 use hgl_analyser::call_inputs::{LeftOut, left_out};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, walk_statement_nodes};
 use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Detail, Role};
@@ -459,4 +459,178 @@ impl const fn which(x: f64?) -> i64 => 2
 const fn chosen(q: bool) -> i64 => which<f64>(if q { 7 } else { null })",
     );
     assert_eq!(selected(&checked, "chosen"), ["which(f64?)"]);
+}
+
+/// The operator and the candidate of the listed-result tests: O is one of
+/// two types that what the call writes says.
+const TURNED: &str = concat!(
+    "operator turned<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+    "impl fn turned<X>(value: X) -> X => value\n",
+);
+
+/// The candidates of core's `convert` that build a window, and a reader.
+const WINDOWED: &str = concat!(
+    "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+    "    when { return value }\n",
+    "}\n",
+    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
+);
+
+/// The codes of the errors of `function`, checked beside `declarations` alone.
+fn codes(declarations: &str, function: &str) -> Vec<String> {
+    let checked = module(&format!("{declarations}{function}"));
+    (checked.judging())
+        .map(|finding| finding.code.to_string())
+        .collect()
+}
+
+/// GEN-5c, GEN-2b, GEN-8: with no typed place, a result the operator lists
+/// says the generic parameters that the arguments leave open.
+#[test]
+fn a_listed_result_binds_a_generic_candidate_in_an_untyped_binding() {
+    let checked = accepted(&format!(
+        "{WINDOWED}{}",
+        concat!(
+            "fn bound(price: f64) -> f64 {\n",
+            "    let window = convert<rolling_window<f64, 3>>(price)\n",
+            "    return mean(window)\n",
+            "}\n",
+            "fn aged(price: f64) -> i64 {\n",
+            "    let window = convert<rolling_window<f64, 5m, 0s>>(price)\n",
+            "    return len(window)\n",
+            "}\n",
+            "fn placed(price: f64) -> rolling_window<f64, 3> => ",
+            "convert<rolling_window<f64, 3>>(price)\n",
+        )
+    ));
+    assert_eq!(
+        locals(&checked, "bound"),
+        ["price: f64", "window: rolling_window<f64, 3>"]
+    );
+    assert_eq!(
+        locals(&checked, "aged"),
+        ["price: f64", "window: rolling_window<f64, 5m, 0s>"]
+    );
+}
+
+/// GEN-5c: a place of another size, and an argument of another type, admit
+/// no candidate, in a typed place and in an untyped binding.
+#[test]
+fn a_listed_result_admits_no_other_size_or_type() {
+    for function in [
+        "fn other_size(price: f64) -> rolling_window<f64, 5> => convert<rolling_window<f64, 3>>(price)\n",
+        "fn other_type(count: i64) -> rolling_window<f64, 3> => convert<rolling_window<f64, 3>>(count)\n",
+        "fn other_bound(count: i64) -> i64 {\n    let window = convert<rolling_window<f64, 3>>(count)\n    return len(window)\n}\n",
+    ] {
+        assert_eq!(
+            codes(WINDOWED, function),
+            ["operator/operator.no_candidate"],
+            "{function}"
+        );
+    }
+}
+
+/// GEN-5c: the argument can say that the result is the second listed one,
+/// of a temporal and of a value candidate, bound or in its place.
+#[test]
+fn an_argument_keeps_the_second_listed_result() {
+    for phase in ["", "const "] {
+        let candidate = TURNED.replace("impl fn", &format!("impl {phase}fn"));
+        let checked = accepted(&format!(
+            "{candidate}{}",
+            concat!(
+                "fn second(outcome: result<i64, error>) -> result<i64, error> {\n",
+                "    let kept = turned<i64>(outcome)\n",
+                "    return kept\n",
+                "}\n",
+                "fn direct(outcome: result<i64, error>) -> result<i64, error> => ",
+                "turned<i64>(outcome)\n",
+                "fn first(count: i64) -> i64 {\n",
+                "    let kept = turned<i64>(count)\n",
+                "    return kept\n",
+                "}\n",
+            )
+        ));
+        assert_eq!(
+            locals(&checked, "second"),
+            ["outcome: result<i64, error>", "kept: result<i64, error>"]
+        );
+        assert_eq!(locals(&checked, "first"), ["count: i64", "kept: i64"]);
+    }
+}
+
+/// GEN-2b, conditions 2 and 3: the listed result decides before the
+/// argument, which is then an `f64` literal or a struct that inherits.
+#[test]
+fn a_listed_result_decides_what_the_argument_is_taken_as() {
+    let checked = accepted(&format!(
+        "{}{}",
+        TURNED.replace("impl fn", "impl const fn"),
+        concat!(
+            "abstract struct Shape { name: str }\n",
+            "struct Round : Shape { radius: f64 }\n",
+            "const fn literal() -> f64 {\n",
+            "    let kept = turned<f64>(1)\n",
+            "    return kept\n",
+            "}\n",
+            "const fn widened(round: Round) -> str {\n",
+            "    let kept = turned<Shape>(round)\n",
+            "    return kept.name\n",
+            "}\n",
+        )
+    ));
+    assert_eq!(locals(&checked, "literal"), ["kept: f64"]);
+    assert_eq!(locals(&checked, "widened"), ["round: Round", "kept: Shape"]);
+}
+
+/// GEN-5c, ERR-15: a conversion that can fail gives its `result`, in a
+/// candidate of any operator that lists it.
+#[test]
+fn a_listed_fallible_result_stays_a_result() {
+    let checked = accepted(concat!(
+        "operator turned<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+        "impl const fn turned<X, const size: i64>(value: X) -> result<list<X, size>, error> ",
+        "=> ok([for i in 0..<size: value])\n",
+        "const fn tried(count: i64) -> bool {\n",
+        "    let kept = turned<list<i64, 3>>(count)\n",
+        "    return is_ok(kept)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        locals(&checked, "tried"),
+        ["count: i64", "kept: result<list<i64, 3>, error>"]
+    );
+}
+
+/// GEN-5c: the candidate's module is not asked: one of an imported module
+/// is bound as one of the caller's is.
+#[test]
+fn a_listed_result_binds_a_candidate_of_another_module() {
+    let checked = check(&[
+        (
+            "windows.hgl",
+            concat!(
+                "module windows\n",
+                "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+                "    when { return value }\n",
+                "}\n",
+            ),
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use windows as rows\n",
+                "fn bound(price: f64) -> i64 {\n",
+                "    let window = convert<rolling_window<f64, 3>>(price)\n",
+                "    return len(window)\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "bound"),
+        ["price: f64", "window: rolling_window<f64, 3>"]
+    );
 }

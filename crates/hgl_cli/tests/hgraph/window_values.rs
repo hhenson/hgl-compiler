@@ -49,6 +49,55 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
     );
 }
 
+/// GEN-5c, GEN-2b: a generic candidate that the written type of an untyped
+/// binding selects makes the window of that size, in a generic caller too:
+/// the mean waits for three prices, and a fourth evicts the first.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_window_converted_in_an_untyped_binding_holds_its_prices_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window_conversion");
+    let file = write(
+        &root,
+        "src/audit/conversion.hgl",
+        concat!(
+            "module audit.conversion\n",
+            "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+            "    when { return value }\n",
+            "}\n",
+            "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
+            "fn bound(price: f64) -> f64 {\n",
+            "    let window = convert<rolling_window<f64, 3>>(price)\n",
+            "    return mean(window)\n",
+            "}\n",
+            "fn counted<T>(price: T) -> i64 {\n",
+            "    let window = convert<rolling_window<T, 3>>(price)\n",
+            "    return len(window)\n",
+            "}\n",
+            "fn count(price: f64) -> i64 => counted(price)\n",
+            "test read_bound { assert eval bound([1.0, 2.0, 3.0, 7.0]) == [_, _, 2.0, 4.0] }\n",
+            "test read_count { assert eval count([1.0, 2.0, 3.0, 7.0]) == [_, _, 3, 3] }\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.conversion::read_bound\n\
+         passed   executable  audit.conversion::read_count\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 2 passed, 0 failed, 0 not run\n"
+    );
+}
+
 /// TYPE-11, ERR-14: a direct index of a window's value, `readings[0]`
 /// in a hook, reads the ordinary `list<V>` the window read gives, oldest
 /// first, no child of the endpoint (#899). The indexed read publishes
