@@ -203,12 +203,12 @@ fn the_word_that_opens_a_line_links_to_nothing() {
     );
 }
 
-/// #1521, SDOC-4: the JSON path requests no signature projection, which
-/// only the HTML site reads. The counts come from the writers themselves, the
+/// #1521, #2004, SDOC-4: the JSON path requests no classified header and no
+/// signature projection, which only the HTML site reads. The counts come from the writers themselves, the
 /// site being the positive control, and the JSON keeps every default,
 /// initializer and candidate.
 #[test]
-fn json_requests_no_signature_projection_and_keeps_every_field() {
+fn json_requests_no_signature_work_and_keeps_every_field() {
     let (program, sources) = checked(concat!(
         "module m\n",
         "export const n: i64 = 7\n",
@@ -227,9 +227,8 @@ fn json_requests_no_signature_projection_and_keeps_every_field() {
     let site = hgl_doc::take();
     assert_eq!(json.projected, 0, "the JSON path projects no signature");
     assert!(site.projected > 0, "the HTML site does: {site:?}");
-    // The analyser's classification of each header is not skipped.
-    assert!(json.classified > 0);
-    assert_eq!(json.classified, site.classified);
+    assert_eq!(json.classified, 0, "the JSON path classifies no header");
+    assert!(site.classified > 0, "the HTML site does: {site:?}");
 
     let model: Value = serde_json::from_slice(&written).unwrap();
     let module = model["modules"]
@@ -262,6 +261,50 @@ fn json_requests_no_signature_projection_and_keeps_every_field() {
             .len(),
         1
     );
+}
+
+/// #2004, SDOC-4, FN-14: lambda parameters in a default shadow a constant.
+/// The JSON keeps the written default without classifying a name. The site
+/// links the function called, and keeps each lambda's parameter plain.
+#[test]
+fn a_shadowing_default_is_classified_for_the_site_alone() {
+    let default = "apply(fn(x: i64) => x, apply(fn(x: i64) => x, 1))";
+    let (program, sources) = checked(&format!(
+        "module demo.docs
+const x: i64 = 3
+const fn apply(f: const fn(i64) -> i64, v: i64) -> i64 => f(v)
+export const fn sample(v: i64 = {default}) -> i64 => v
+export const fn plain(v: i64 = x) -> i64 => v
+"
+    ));
+    hgl_doc::take();
+    let mut written = Vec::new();
+    hgl_doc::write_json(&mut written, &program, &sources, |_| "m.hgl".into(), true).unwrap();
+    assert_eq!(hgl_doc::take(), hgl_doc::Counts::default());
+    let model: Value = serde_json::from_slice(&written).unwrap();
+    let sample = model["modules"][0]["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|declaration| declaration["name"] == "sample")
+        .unwrap();
+    assert_eq!(sample["parameters"][0]["default"], default);
+
+    let site = hgl_doc::build_site(&program, &sources, |_| "m.hgl".into(), true);
+    assert!(hgl_doc::take().classified > 0);
+    let page = site
+        .iter()
+        .find(|file| file.path == "modules/mod-demo.docs.html")
+        .expect("the module's page");
+    let page = String::from_utf8_lossy(&page.contents);
+    let call = "<a href=\"#decl-apply\">apply</a>(fn(x: i64) =&gt; x, ";
+    for expected in [
+        format!("{call}{call}1))"),
+        // The same name outside a lambda is the constant.
+        "(v: i64 = <a href=\"#decl-x\">x</a>)".to_string(),
+    ] {
+        assert!(page.contains(&expected), "missing {expected}\n{page}");
+    }
 }
 
 /// UNIT-3, UNIT-14, SDOC-10: an exported operator publishes module

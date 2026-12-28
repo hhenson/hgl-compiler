@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
+use hgl_analyser::denied::Denied;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_hgraph::Output;
 use hgl_hgraph::provider::ProviderFiles;
@@ -255,6 +256,7 @@ impl BuildSession {
         &mut self,
         sources: &ProgramSources,
         limits: LimitArgs,
+        denied: &[Denied],
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
         self.inputs = sources.trees.clone();
@@ -267,6 +269,7 @@ impl BuildSession {
                 providers::roots(&sources.trees),
                 &self.files,
                 limits,
+                denied,
                 &self.toolchain_key,
                 &self.workspace.cache,
                 self.debug,
@@ -476,7 +479,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
-    let prepared = hgl_runner::prepare_all(&sources, &files, &diagnostics, selection);
+    let prepared =
+        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };
