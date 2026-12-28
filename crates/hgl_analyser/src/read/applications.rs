@@ -343,7 +343,9 @@ impl Slots {
 /// value parameter inside a size or generic argument (GEN-8, GEN-13).
 fn type_mentions_location(ty: &Type, target: Location) -> bool {
     ty.any_part(
-        &|part| matches!(part, Type::Parameter { at, .. } if *at == target),
+        &|part| {
+            matches!(part, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } if *at == target)
+        },
         &|constant| constant.value.names_one_of(&[target]),
     )
 }
@@ -1119,9 +1121,10 @@ impl Reader<'_> {
         let mut deferred: Vec<DeferredConstant> = Vec::new();
         // The types an application gives its pack, unless an expansion of
         // another pack or an argument that is no type is among them.
-        let mut held = target
-            .and(given.pack)
-            .and_then(|pack| Some((*places.get(slots[pack])?, Some(Vec::new()))));
+        // A callable may infer its pack from the call's operands (GEN-10).
+        let mut held = given
+            .pack
+            .and_then(|pack| Some((*places.get(slots[pack])?, target.map(|_| Vec::new()))));
         let mut before: Beside = (0, Some(0));
         for entry in self.entries(list) {
             let Entry {

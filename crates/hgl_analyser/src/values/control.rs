@@ -1718,12 +1718,21 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// CTRL-16: what `entry` ends in in the pass being read, through each `if`
-    /// that a constant condition selects a branch of, and whether that is the
-    /// null of one with no `else` (CTRL-10).
+    /// CTRL-16: what `entry` ends in in the pass being read, through each block
+    /// and each `if` that a constant condition selects a branch of, and whether
+    /// that is the null of an `if` with no `else` (CTRL-10).
     fn pass_tail(&mut self, entry: &SourceUse) -> (SourceUse, bool) {
         let mut tail = ungrouped(entry.clone());
-        while let Some(guard) = tail.guard().filter(|_| tail.conditional()) {
+        loop {
+            if tail.block()
+                && let Some(value) = tail.tail()
+            {
+                tail = ungrouped(value);
+                continue;
+            }
+            let Some(guard) = tail.guard().filter(|_| tail.conditional()) else {
+                break;
+            };
             let mark = self.mark();
             let selected = self.active_range_condition(&guard, &mut None);
             self.take_back(mark, false);
@@ -1754,7 +1763,8 @@ impl<'a> Typer<'a> {
             };
             match (read(Operand::Lower), read(Operand::Upper)) {
                 (Some(lower), Some(upper))
-                    if crate::constant::worked_out(&lower)
+                    if self.bounds_answered_by_core(sequence)
+                        && crate::constant::worked_out(&lower)
                         && crate::constant::worked_out(&upper) =>
                 {
                     Some(ConstantValue::range_length(lower, upper))

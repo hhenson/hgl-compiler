@@ -116,13 +116,9 @@ fn a_fault_of_every_pass_is_reported_once() {
     );
 }
 
-/// GEN-4a, EXPR-16, EXPR-7: an operator that is HGL code decides what a bound
-/// or an index comes to. The compiler does not run it: the range stays as it
-/// is written, and no index is judged with the native `+` in its place. A `+`
-/// of a program's own beside core's of two `i64` is a tie (GEN-5), so this
-/// core has another in its place.
-#[test]
-fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
+/// Checks `program` with a core whose `+` of two `i64` is HGL code that gives 1.
+/// A program's own beside core's would tie with it (GEN-5).
+fn with_hgl_addition(program: &str) -> Checked {
     const NATIVE: &str = "native impl const fn add_(lhs: i64, rhs: i64) -> i64\n";
     let mut files: Vec<(&str, String)> = (hgl_analyser::CORE_FILES.iter())
         .map(|&(name, text)| (name, text.replace("\r\n", "\n")))
@@ -135,6 +131,18 @@ fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
         NATIVE,
         "impl const fn add_(lhs: i64, rhs: i64) -> i64 => 1\n",
     );
+    files.push(("m.hgl", program.to_string()));
+    let files: Vec<_> = (files.iter())
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    check(&files)
+}
+
+/// GEN-4a, EXPR-16, EXPR-7: an operator that is HGL code decides what a bound
+/// or an index comes to. The compiler does not run it: the range stays as it
+/// is written, and no index is judged with the native `+` in its place.
+#[test]
+fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
     let program = concat!(
         "module m\n",
         "fn counted(x: f64) -> f64 {\n",
@@ -148,11 +156,7 @@ fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
         "    return last\n",
         "}\n",
     );
-    files.push(("m.hgl", program.to_string()));
-    let files: Vec<_> = (files.iter())
-        .map(|(name, text)| (*name, text.as_str()))
-        .collect();
-    let checked = check(&files);
+    let checked = with_hgl_addition(program);
     assert!(checked.findings.is_empty(), "{}", checked.report);
     assert!(
         matches!(
@@ -218,5 +222,67 @@ fn the_entries_of_the_passes_are_a_written_lists() {
         ["type/type.mismatch", "type/sequence.context_type"],
         "{}",
         checked.report
+    );
+}
+
+/// GEN-4a, EXPR-17: nor is the size of a loop form's list taken from it.
+#[test]
+fn an_operator_that_is_hgl_code_gives_a_loop_form_no_size() {
+    let checked = with_hgl_addition(concat!(
+        "module m\n",
+        "fn counted(x: f64) -> list<f64, 2> => [for i in 0..<(1 + 1): x]\n",
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(codes, ["type/list.size"], "{}", checked.report);
+}
+
+/// CTRL-10, CTRL-16, TYPE-14: the branch that a pass selects says whether an
+/// entry is null, also inside a block.
+#[test]
+fn a_branch_that_no_pass_selects_makes_no_entry_nullable() {
+    let checked = module(concat!(
+        "fn first(x: f64) -> f64 {\n",
+        "    let ys = [for i in 0..<1: { if i == 0 { x } else { null } }]\n",
+        "    return ys[0]\n",
+        "}\n",
+        "fn both(x: f64) -> f64? {\n",
+        "    let ys = [for i in 0..<2: { if i == 0 { x } else { null } }]\n",
+        "    return ys[0]\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (name, ty) in [("first", "list<f64, 1>"), ("both", "list<f64?, 2>")] {
+        let ys = body(&checked, name).locals.iter().find(|l| l.name == "ys");
+        assert_eq!(ys.expect("ys").ty.to_string(), ty, "{name}");
+    }
+}
+
+/// GEN-7c, TYPE-5: each pass applies the struct to its own value, and the type
+/// written there stays open for the module.
+#[test]
+fn each_pass_keeps_its_own_application() {
+    let checked = module(concat!(
+        "struct Row<const N: i64> { value: f64 }\n",
+        "fn rows(x: f64) -> f64 {\n",
+        "    var sum = x\n",
+        "    for i in 0..<2 { sum = sum + Row<i>(value: x).value }\n",
+        "    return sum\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let mut applied = Vec::new();
+    walk_statements(&body(&checked, "rows").statements, &mut |value| {
+        if matches!(value.kind, ExprKind::Construct { .. }) {
+            applied.push(value.ty.to_string());
+        }
+    });
+    assert_eq!(applied, ["Row<0>", "Row<1>"]);
+    let module = checked.program.module("m").expect("module m");
+    let shared = module.written.iter().map(|written| written.ty.to_string());
+    assert!(
+        shared
+            .into_iter()
+            .all(|ty| ty != "Row<0>" && ty != "Row<1>"),
+        "no pass's type stands for the source"
     );
 }

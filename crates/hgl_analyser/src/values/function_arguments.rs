@@ -1041,25 +1041,6 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        // GEN-13: fit dependent public options once their type arguments
-        // are resolved. An option the read pass already rejected needs
-        // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(
-            bindings.specified,
-            signature,
-            &bindings.explicit.sources,
-        );
-        let reported = self.results.diagnostics.len();
-        self.generic_values(
-            name,
-            declared,
-            &signature.generics,
-            (&public_options, &[]),
-            &mut found,
-        );
-        if self.results.diagnostics.len() != reported {
-            return None;
-        }
         let mut type_packs = self.reference_packs(
             node.at(),
             &signature.generics,
@@ -1108,6 +1089,26 @@ impl<'a> Typer<'a> {
                 };
                 type_packs.push(pack);
             }
+        }
+        // GEN-13: fit dependent public options once their type arguments
+        // are resolved. An option the read pass already rejected needs
+        // no further diagnostic (ERR-9).
+        let public_options = self.dependent_written_values(
+            bindings.specified,
+            signature,
+            &bindings.explicit.sources,
+        );
+        let reported = self.results.diagnostics.len();
+        self.generic_values(
+            name,
+            declared,
+            &signature.generics,
+            (&public_options, &[]),
+            &type_packs,
+            &mut found,
+        );
+        if self.results.diagnostics.len() != reported {
+            return None;
         }
         type_packs.sort_by_key(|pack| pack.parameter);
         for pack in &type_packs {

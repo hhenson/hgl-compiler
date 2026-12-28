@@ -147,9 +147,14 @@ impl Typer<'_> {
     ) -> R {
         let queries = self.type_query_locations.len();
         let observed = self.results.reports().map_or(0, Reports::len);
+        // A type written in the loop may differ in every pass. Each HIR node
+        // keeps its own. The module's written table can store only one type at
+        // a source location, and keeps the one that is open.
+        let outer_written = self.results.collect_written(None);
         let outer = self.enter_range_pass(name, value, count);
         let result = read(self);
         self.leave_range_pass(outer);
+        self.results.collect_written(outer_written);
         // TYPE-18: a query can have another type in the next pass.
         self.restore_type_queries(queries);
         // CORE-11: each pass has calls of its own, at the same sites.

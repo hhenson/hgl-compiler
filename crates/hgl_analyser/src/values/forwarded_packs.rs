@@ -792,17 +792,17 @@ impl<'a> Typer<'a> {
 /// One concrete specialization reached by a call with a forwarding path.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForwardingInstance {
-    declaration: (usize, usize),
-    generics: Vec<crate::Argument>,
-    requirements: Vec<crate::hir::Answer>,
-    functions: Vec<(usize, Callee)>,
-    type_packs: Vec<crate::hir::TypePackArgument>,
-    pack_inputs: Vec<crate::hir::PackInput>,
+    pub(super) declaration: (usize, usize),
+    pub(super) generics: Vec<crate::Argument>,
+    pub(super) requirements: Vec<crate::hir::Answer>,
+    pub(super) functions: Vec<(usize, Callee)>,
+    pub(super) type_packs: Vec<crate::hir::TypePackArgument>,
+    pub(super) pack_inputs: Vec<crate::hir::PackInput>,
     /// The ordinary const inputs a check in the body reads (FN-1, FMT-3),
     /// carried with the entries so the instance is read with both.
-    constants: crate::program_tables::ReadInputs,
+    pub(super) constants: crate::program_tables::ReadInputs,
     /// The module's test candidates remain visible through a pack call (TST-1).
-    test_candidates: Option<crate::TestCandidateScope>,
+    pub(super) test_candidates: Option<crate::TestCandidateScope>,
 }
 
 /// GEN-7, FN-17/19: inputs that can change a forwarding body's checks.
@@ -1034,23 +1034,37 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        Self::from_callee(program, callee, Some(arguments))
+        Self::from_callee(program, callee, arguments)
     }
 
     /// A static reference can reach a forwarding body even without its own
     /// pack arguments, through the ordinary calls the referenced body makes.
     /// Each gives the instance its const inputs too (FN-1, GEN-7): a call its
     /// arguments, and a reference its configuration's defaults (FN-18).
-    fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
-        let (module, declaration) = called_or_referenced(expression)?.declaration()?;
+    pub(super) fn resolved(program: &crate::Program, expression: &Expr) -> Option<Self> {
         let mut instance = match &expression.kind {
-            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, None),
+            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, &[]),
             ExprKind::Call {
                 callee, arguments, ..
-            } => Self::from_callee(program, callee, Some(arguments)),
+            } => Self::from_callee(program, callee, arguments),
             _ => None,
         }?;
         (_, instance.constants) = program.made_const_inputs(expression)?;
+        Some(instance)
+    }
+
+    fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
+        let instance = Self::resolved(program, expression)?;
+        let (module, declaration) = instance.declaration;
+        // FN-19 needs the call's entries. GEN-39d also follows the
+        // reference itself, before a callback has received its inputs.
+        if matches!(&expression.kind, ExprKind::StaticCallable(_))
+            && let crate::Detail::Callable(signature) =
+                &program.modules[module].details[declaration]
+            && signature.parameters.iter().any(|p| p.pack.is_some())
+        {
+            return None;
+        }
         if let crate::Detail::Callable(signature) = &program.modules[module].details[declaration]
             && signature.generics.is_empty()
             && signature
@@ -1084,7 +1098,7 @@ impl ForwardingInstance {
     fn from_callee(
         program: &crate::Program,
         callee: &Callee,
-        arguments: Option<&[crate::hir::Argument]>,
+        arguments: &[crate::hir::Argument],
     ) -> Option<Self> {
         use crate::types::Argument;
         let declaration = callee.declaration()?;
@@ -1093,16 +1107,6 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        // The call of a pack-taking reference must supply its entries.
-        if arguments.is_none()
-            && signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.pack.is_some())
-        {
-            return None;
-        }
-        let arguments = arguments.unwrap_or_default();
         let type_packs = callee.type_packs();
         let known = |ty: &Type| super::fit::whole(ty) && !names_parameter(ty);
         if !callee
@@ -1172,7 +1176,7 @@ impl ForwardingInstance {
         )
     }
 
-    fn inputs(&self) -> crate::InstanceInputs<'_> {
+    pub(super) fn inputs(&self) -> crate::InstanceInputs<'_> {
         crate::InstanceInputs {
             functions: &self.functions,
             type_packs: &self.type_packs,

@@ -14,7 +14,7 @@ use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
 use super::*;
-use crate::body::{TermKey, walk};
+use crate::body::{Term, TermKey, terms::IterationKind};
 use crate::instance_set::called_or_referenced;
 use crate::values::law_calls::{LexicalLaws, callback_law, function_laws};
 use crate::values::{self, lifting};
@@ -213,6 +213,8 @@ pub(in crate::values) fn instances_hold(
     for (index, module) in program.modules.iter().enumerate() {
         for position in 0..module.declarations.len() {
             let mut made = Vec::new();
+            // How many calls are those of a body that forwards packs (FN-19).
+            let mut forwarding = 0;
             if let Some(Some(body)) = module.bodies.get(position) {
                 // FN-4/17: reaching the graph with a concrete callback
                 // discovers the pair and consumers of its result. Its
@@ -223,6 +225,7 @@ pub(in crate::values) fn instances_hold(
                     body
                 };
                 made_in(program, Some((index, position)), roots, &mut made);
+                forwarding = made.len() * usize::from(values::has_forwarded_calls(body));
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
                 }
@@ -325,7 +328,7 @@ pub(in crate::values) fn instances_hold(
                 // Each instance reads the entry, and the forwarding walk
                 // finds the call there with its type. So with a call that a
                 // range's name gives a constant (CTRL-16, GEN-7j).
-                if awaits_pass(program, module, position, call_index < body_calls, &call) {
+                if awaits_pass(program, module, position, call_index < forwarding, &call) {
                     continue;
                 }
                 // ERR-9: a generic argument the body works out from its
@@ -1220,25 +1223,25 @@ pub(in crate::values) fn instances_hold(
 }
 
 /// Whether a call or an application that `module`'s declaration at `position`
-/// makes is known only in the passes that are read for it. One `in_body`, which
-/// forwards packs, can be given a pack entry not yet read (FN-19), and in any
+/// makes is known only in the passes that are read for it. One that is
+/// `forwarding`, in a body that forwards packs, can be given a pack entry not yet read (FN-19), and in any
 /// a generic argument can name what a range binds (CTRL-16, GEN-7j).
 fn awaits_pass(
     program: &Program,
     module: &crate::Module,
     position: usize,
-    in_body: bool,
+    forwarding: bool,
     call: &Made,
 ) -> bool {
-    let body = module.bodies.get(position).and_then(Option::as_ref);
-    if in_body && reads_pending_entry(call) && body.is_some_and(values::has_forwarded_calls) {
+    if forwarding && reads_pending_entry(call) {
         return true;
     }
     if call.generics.is_empty() && call.type_packs.is_empty() {
         return false;
     }
     let integer = Type::Scalar(crate::types::Scalar::I64);
-    let ranges: Vec<Location> = body
+    let ranges: Vec<Location> = (module.bodies.get(position))
+        .and_then(Option::as_ref)
         .into_iter()
         .flat_map(|body| &body.locals)
         .filter(|local| local.kind == LocalKind::Iteration && local.ty == integer)
@@ -1246,24 +1249,26 @@ fn awaits_pass(
         .collect();
     passes_on(&call.generics, &ranges)
         || packs_pass_on(&call.type_packs, &ranges)
-        || (call.generics.iter()).any(|argument| names_unread_pass(program, argument))
+        || (call.generics.iter()).any(|argument| left_to_passes(program, argument))
 }
 
-/// CTRL-16: whether `argument`, as it is written in a type, still waits for the
-/// pass of a loop whose name it reads: no pass that was read composes it.
-fn names_unread_pass(program: &Program, argument: &Argument) -> bool {
+/// CTRL-16, TYPE-18: whether `argument`, as it is written in a type inside a
+/// loop, is still open: each pass that reads the type resolves it for its own
+/// HIR alone, and holds it to the struct's `requires`.
+fn left_to_passes(program: &Program, argument: &Argument) -> bool {
     let unread = |constant: &Constant| {
         let ConstantValue::DeferredTypeQuery(at) = constant.value else {
             return false;
         };
         program.declared_query(at).is_some_and(|(_, _, written)| {
-            walk::references(written.body(), written.used).any(|used| {
+            let body = written.body();
+            body.parents.ancestors(written.used.term).any(|around| {
                 matches!(
-                    program.binding_of(written.owner, used),
-                    Some(Binding::Local {
-                        kind: LocalKind::Iteration,
+                    body.term(around.term),
+                    Term::Iterate {
+                        kind: IterationKind::Each,
                         ..
-                    })
+                    }
                 )
             })
         })
@@ -2624,7 +2629,19 @@ pub(crate) fn instance_name(
     let mut arguments = generics.iter().map(Argument::to_string).collect::<Vec<_>>();
     for pack in packs {
         if let Some(argument) = arguments.get_mut(pack.parameter) {
-            let types = pack.types.iter().map(Type::to_string).collect::<Vec<_>>();
+            let types = pack
+                .types
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    // GEN-17, GEN-39d.2: named keys can change admission even
+                    // when every entry has the same type.
+                    match pack.keys.get(index) {
+                        Some(hir::PackKey::Name(name)) => format!("{name}: {ty}"),
+                        _ => ty.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>();
             *argument = format!("[{}]", types.join(", "));
         }
     }
