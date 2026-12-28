@@ -1,4 +1,5 @@
 module demo.window_outputs
+# eval-run: compiler, 1 test: the node the emitter writes where a lifted value function takes the window of a selected candidate (GEN-5c, #4071)
 
 # A value function takes the window that an operator's call gives as the list
 # it holds, the window declared, written in the call or decided by the argument
