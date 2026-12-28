@@ -126,3 +126,5 @@ test shape_held {
     assert eval each(round: [round], square: [square]) == [2.0]
     assert eval fixed_end(row: [[round]], square: [square]) == [0.0]
 }
+
+# eval-run: compiler, 1 test: TIME-9a's example on the hgraph runtime but for moved and moved_end, whose writes it does not have #3967 #4054

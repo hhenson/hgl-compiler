@@ -15,3 +15,5 @@ fn recent_title(recent: Recent) -> str => by_graph(recent)
 test w {
     assert raises("struct.unknown") { eval recent_title(recent: [delta<Recent>(name: "a")]) }
 }
+
+# eval-run: compiler, 1 test: Hgraph refusal of the whole value of a struct with a window, as the graph is built #3967

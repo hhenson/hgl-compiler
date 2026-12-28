@@ -125,3 +125,5 @@ test is_test {
     assert eval cast_radii(shape: [round, square]) == [2.0, 0.0]
     assert eval radii(shape: [square, round]) == [_, 2.0]
 }
+
+# eval-run: compiler, 1 test: Hgraph emission of the struct tests and proved reads of EXPR-34's own example #3967

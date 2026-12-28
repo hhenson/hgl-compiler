@@ -196,3 +196,5 @@ test unknown {
     assert raises("struct.unknown") { eval kind(shape: [round]) }
     assert raises("struct.unknown") { eval direct(shape: [round]) }
 }
+
+# eval-run: compiler, 4 tests: Hgraph ports that keep the struct a connection was given through graph calls, parts and selections, and struct.unknown as the graph is built #3967

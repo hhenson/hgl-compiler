@@ -183,6 +183,7 @@ mod tests {
         let value_and_type_writers = [
             include_str!("values.rs"),
             include_str!("expectations.rs"),
+            include_str!("given.rs"),
             include_str!("graphs.rs"),
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),

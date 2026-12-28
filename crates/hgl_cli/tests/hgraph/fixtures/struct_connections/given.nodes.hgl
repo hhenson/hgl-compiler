@@ -110,3 +110,5 @@ test more {
     assert eval holds(book: [book], key: ["x", "z"]) == [true, false]
     assert eval tupled(pair: [(round, 1)]) == ["r"]
 }
+
+# eval-run: compiler, 2 tests: Hgraph views of the declared fields of a plain abstract struct in a node, and tests over more than one parent #3967
