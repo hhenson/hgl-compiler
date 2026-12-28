@@ -90,6 +90,7 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.eval_placement",
         &[(6, "phase/run.position"), (12, "phase/run.position")],
     ),
+    // CTRL-6: examples.return_labels lacks switch.return_value at line 17 (#3882).
     // GEN-16i: warnings, which the text says beside each.
     (
         "examples.generic_operator_option",
@@ -121,6 +122,51 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
 
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "examples.atomic_fields",
+        "EXPR-7: field types read from an atomic struct (#3865)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "examples.configured_values",
+        "EXPR-6, EXPR-20: configured Boolean links give no guard facts (#3886)",
+    ),
+    (
+        "hgl_spec/spec/language/expressions-and-bindings.md",
+        "examples.is_test",
+        "EXPR-34: the `as` cast (#3868)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.options",
+        "TYPE-6: dispatch through cross-module recursive fields (#3865)",
+    ),
+    (
+        "hgl_spec/spec/language/meshes.md",
+        "examples.meshes",
+        "MESH-1: mesh declaration and asks (#3899)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.key_parts",
+        "TYPE-25: `with key` (#3884)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.key_places",
+        "TYPE-25: nested key types and dotted key parts (#3884)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.whole_keys",
+        "TYPE-1: unstable whole abstract-struct keys (#3878)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.recursive_entries",
+        "TYPE-6: recursion through a dictionary of atomic elements (#3865)",
+    ),
     (
         "hgl_core/spec/diagnostics.md",
         "examples.diagnostics",
@@ -198,11 +244,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_type_condition",
-        "GEN-5j: a condition on a size counts with the candidate's types (#2329)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_written_value",
         "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
     ),
@@ -264,7 +305,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/temporal-model.md",
         "examples.shape_held",
-        "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
+        "EXPR-34, TIME-9a: the `as` cast and leaf rule (#3868, hgl_spec#617)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

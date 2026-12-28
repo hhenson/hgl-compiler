@@ -73,17 +73,19 @@ hgl-rust: partial
 
 ## SVC-5
 
-analyser: done
+analyser: partial
 
 - Types a `subscribe` call as a connection of its result type, its key a temporal argument (SVC-42).
+- The key types that name parts remain pending (TYPE-25, #3884).
 
 lowering: done
 
 - Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
-hgraph: done
+hgraph: partial
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
+- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3884).
 
 hgl-rust: partial
 
@@ -179,6 +181,7 @@ lowering: partial
 
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
+- Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
 - A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the target's limits decline it (FN-17).
@@ -518,9 +521,10 @@ analyser: done
 
 ## SVC-42
 
-analyser: done
+analyser: partial
 
 - Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call, a `serves` or a `bind` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
+- Subscribe keys with named parts (TYPE-25, #3884) and checks for unstable whole abstract-struct keys (TYPE-1, #3878) remain pending.
 
 ## SVC-43
 

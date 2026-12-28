@@ -1,0 +1,47 @@
+module demo.service_eval
+
+subscribe spot_of(id: str) -> f64
+fn wrap(id: str) -> f64 => spot_of(id)
+adaptor fixed serves spot_of { spot_of = {"a": 5.0} }
+
+# TST-5, SVC-3: both calls use the default service instance.
+test a_service {
+    bind fixed
+    assert eval spot_of(id: ["a"]) == [5.0]
+}
+
+test a_wrapped_service {
+    bind fixed
+    assert eval wrap(id: ["a"]) == [5.0]
+}
+
+feed fee() -> i64
+adaptor fees{amount: i64} serves fee { fee = amount }
+
+# TST-5, SVC-3: both instance selectors work for a direct source.
+test a_feed {
+    bind fees{amount: 7}
+    bind fees{amount: 9} at "other"
+    assert eval fee() == [7]
+    assert eval fee{path: "other"}() == [9]
+}
+
+publish audit(divisor: i64)
+
+fn check_divisors(divisors: dict<requestor_id, i64>) {
+    when modified(divisors) {
+        for client, divisor in delta_value(divisors).updated {
+            let quotient = 7 // divisor
+        }
+    }
+}
+
+adaptor auditor serves audit { check_divisors(audit.divisor) }
+
+# TST-8, SVC-52: the void eval delivers its replayed publication to the adaptor.
+test a_publish {
+    bind auditor
+    eval audit(divisor: [1])
+    assert raises("numeric.division_by_zero") { eval audit(divisor: [0]) }
+}
+# eval-run: compiler, 4 tests: Direct service evals and a wrapped subscription (TST-5, TST-8, SVC-3, #3919)

@@ -218,6 +218,7 @@ analyser: partial
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
+- The `switch.return_value` warning for a same-line return and label with two valid readings remains pending (#3882).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
@@ -306,9 +307,12 @@ lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
-- In a graph, a block with no statements gives its tail as a connection. A returning
-  block follows CTRL-5 above. Other blocks with statements are `Block` steps.
+- In a graph, a block with no statements gives its tail as a connection. A block
+  with a temporal exit follows CTRL-5 above. Other blocks with statements are
+  `Block` steps.
   A block with neither statements nor a tail is reported defensively (`WIRE_BLOCK`).
+- Nested wiring-time guards leave the fallthrough declarations and tail in the
+  same connection block (CTRL-5).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -410,7 +414,11 @@ hgl-rust: partial
   and repeated walks. The hand-wired `Quote` checks two independent fields
   in `memory/tests.rs`. `loss_at_stop` checks split inputs across dictionary
   replacement (#3615).
-- Building the composite delta on a change of endpoint remains open (4e).
+- On a key change the hand-wired resolver samples valid fields and removes
+  previously held fields missing from the new entry, recursively. See
+  `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
+- Whole struct and list references, branch samples of composites and
+  generated code remain open.
 
 ## CTRL-14
 
@@ -512,13 +520,11 @@ analyser: partial
   in them, and the `requires` of the structs they apply, at any depth of
   their fields (#3057). A condition that is no constant, `T is Shape && flag`,
   checks both.
-- Left: where such a condition also names what a loop binds,
-  `T is Shape && name == "x"`, but for a key of a pack, each instance judges the
-  keys and deltas of both branches, whatever the passes select, and the
-  `signal`s, the spread packs and the `requires` of its types' fields are not
-  judged (#3166).
-- Left: the separate instance walk can still check a nested type-test arm
-  that an enclosing guard skips (#3356).
+- A type-test guard can also read a field name or a pack key. Each pass
+  checks only the arm it selects. A guard reading an ordinary loop value
+  checks both arms (#3166).
+- The instance walk checks a nested type-test arm only in passes that reach
+  it through the enclosing guards (#3356).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).
