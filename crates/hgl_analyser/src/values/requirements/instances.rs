@@ -56,6 +56,16 @@ impl Made {
     fn given(&self) -> Given<'_> {
         (&self.generics, &self.type_packs)
     }
+
+    /// GEN-7c, ERR-9: a struct rejected with the body's own arguments
+    /// must not be judged again with each substitution. A required
+    /// operation has no callee to look up until an instance answers it.
+    fn rejected_struct(&self, program: &Program, diagnostics: &Diagnostics) -> bool {
+        self.required.is_none()
+            && program.modules[self.callee.0].declarations[self.callee.1].kind
+                == DeclarationKind::Struct
+            && rejected_instance(program, (self.callee, self.at), self.given(), diagnostics)
+    }
 }
 
 /// What `made` gives each generic parameter of its callee, `detail`, and
@@ -405,20 +415,13 @@ pub(in crate::values) fn instances_hold(
                 dependent_patterns.insert((index, position));
             }
             for (call_index, call) in made.into_iter().enumerate() {
-                // GEN-7c, ERR-9: a struct rejected with the body's own
-                // arguments must not be judged again with each substitution.
-                if call.required.is_none()
-                    && program.modules[call.callee.0].declarations[call.callee.1].kind
-                        == DeclarationKind::Struct
-                    && rejected_instance(program, (call.callee, call.at), call.given(), diagnostics)
-                {
-                    continue;
-                }
                 // FN-19 and GEN-7: in a body that forwards packs, a call
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk
                 // finds the call there with its type.
-                if forwarding && call_index < body_calls && reads_pending_entry(&call) {
+                if call.rejected_struct(program, diagnostics)
+                    || forwarding && call_index < body_calls && reads_pending_entry(&call)
+                {
                     continue;
                 }
                 // ERR-9: a generic argument the body works out from its
