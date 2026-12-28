@@ -17,6 +17,7 @@ mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
+pub(crate) use dispatch::programs;
 pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub use lifting::{Admits, Lifted};
 pub(crate) use lifting::{binary_symbol, lifted};

@@ -233,6 +233,7 @@ fn graph_plans(
     let operations = operations::Operations::of(program);
     let mut runs = Runs::of(program, &instances, &operations, &readers, passes);
     let mut graphs = Graphs::of(program, &instances, &readers, &services, passes);
+    graphs.enter_runs(program, &instances, &mut runs);
     graphs.warn_dropped_calls(program, &instances, &mut runs, diagnostics);
     GraphPlans {
         instances,

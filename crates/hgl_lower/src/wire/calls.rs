@@ -56,7 +56,7 @@ pub(super) enum Placed<'a> {
 
 impl Placed<'_> {
     /// The parameter that takes `argument`.
-    fn parameter(self, argument: &Argument) -> Option<usize> {
+    pub(super) fn parameter(self, argument: &Argument) -> Option<usize> {
         match self {
             Self::Declared => argument.parameter.filter(|_| argument.pack.is_none()),
             Self::Instance(instance) => instance.parameter(argument),

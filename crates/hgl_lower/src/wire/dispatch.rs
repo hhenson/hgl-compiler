@@ -11,17 +11,19 @@
 //! the program that is run (GEN-39d.1), so a call holds a [`Plan`] for each
 //! set of programs that choose alike.
 
-use hgl_analyser::hir::{Argument, Body, Callee, Expr, Local, ValueCategory};
+use std::collections::BTreeSet;
+
+use hgl_analyser::hir::{Argument, Callee, Expr};
 use hgl_analyser::{
-    Detail, DispatchArm, INSTANCES, LocalKind, Program, ServiceInstances, Signature, Type,
-    dispatch_choices, dispatch_selector, dispatch_signature,
+    Detail, DispatchArm, Program, ServiceInstances, Signature, Type, dispatch_choices,
+    dispatch_selector, dispatch_signature,
 };
 use hgl_diagnostics::Location;
 
 use super::calls::Placed;
-use super::{Builder, Held, Operand, Step, Unwritten, Wire, Wired};
+use super::{Builder, Call, Held, Input, Operand, Step, Unwritten, Wire, Wired};
 use crate::graphs::implementation_built;
-use crate::packs::{Captures, Slot};
+use crate::packs::{Captures, Slot, expanded};
 use crate::reasons;
 use crate::selection::Built;
 
@@ -29,10 +31,19 @@ use crate::selection::Built;
 /// named test, its position there ([`hgl_analyser::DispatchTable::program`]).
 pub type ProgramId = (usize, Option<usize>);
 
-/// GEN-39g.6: the most layouts that wiring makes for the calls on one round.
-/// It fails with [`codes::GRAPH_INSTANCE_LIMIT`](crate::codes::GRAPH_INSTANCE_LIMIT)
-/// at the call that asks for one more.
-pub const LAYOUTS: usize = INSTANCES;
+/// The programs that call a dispatch, each once.
+pub(crate) fn programs(program: &Program) -> BTreeSet<ProgramId> {
+    let tables = program.dispatch_tables.iter();
+    tables.map(|table| table.program).collect()
+}
+
+/// GEN-39g.6: the most layouts that wiring makes for one call that leads into
+/// a round. A target gives it to its table of layouts, which in the engine is
+/// `hgl_engine::Layouts`. That fails with
+/// [`codes::GRAPH_INSTANCE_LIMIT`](crate::codes::GRAPH_INSTANCE_LIMIT) at the
+/// call that asks for one more. A layout is wired inside the one that refers
+/// to it first, so this bounds the depth of wiring too.
+pub const LAYOUTS: usize = 256;
 
 /// What a call of a dispatch chooses. The call's own inputs are those of the
 /// dispatch, and its callee has the public signature.
@@ -57,11 +68,6 @@ impl Dispatched {
         self.plans
             .iter()
             .find(|plan| plan.programs.contains(&program))
-    }
-
-    /// Each implementation that some program can choose here.
-    pub(crate) fn arms(&self) -> impl Iterator<Item = &Arm> {
-        self.plans.iter().flat_map(|plan| &plan.arms)
     }
 }
 
@@ -93,12 +99,16 @@ pub struct Plan {
     /// Whether the selector is the `atomic` of an abstract struct.
     pub chooses: bool,
     /// GEN-39g.3: those of [`Plan::programs`] in which this call leads back
-    /// to where it stands. The calls on a round and the one that leads into
-    /// it share one layout for each arm's [`Arm::callee`] and
-    /// [`Arm::instance`] and the values given to its `const` parameters
-    /// (GEN-39g.6). A layout is made once and referred to again, and
-    /// [`LAYOUTS`] bounds how many there are.
+    /// to where it stands. It refers to a layout in the table of the call that
+    /// led into the round ([`Plan::enters`]), and makes it there if it is the
+    /// first to ask for it.
     pub rounds: Vec<ProgramId>,
+    /// GEN-39g.6: those in which this call leads into a round from outside it.
+    /// Each time it is wired it opens a table of layouts of its own, so two
+    /// such calls share none. A layout is told by the arm's [`Arm::callee`] and
+    /// [`Arm::instance`], which hold the generic arguments and the functions,
+    /// and by the [`Call::layout_values`] at the call.
+    pub enters: Vec<ProgramId>,
 }
 
 impl Plan {
@@ -132,6 +142,14 @@ pub struct Arm {
     pub built: Built,
 }
 
+impl Call {
+    /// GEN-39g.6: the ordinary values that this call gives, in the order of
+    /// its inputs. With the arm they tell one layout of a round from another.
+    pub fn layout_values(&self) -> impl Iterator<Item = &Input> {
+        self.inputs.iter().filter(|input| input.constant.is_some())
+    }
+}
+
 /// The parameter of an implementation that takes one input of the call.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -143,38 +161,32 @@ pub struct ArmInput {
 }
 
 /// The dispatch's signature as one call takes it: the generic arguments in
-/// place and each entry of a pack a parameter of its own (FN-8, FN-17).
-struct Public {
-    signature: Signature,
+/// place and each entry of a pack a parameter of its own (FN-8, FN-17). A
+/// dispatch with no block has no instance to give it.
+pub(super) struct Public {
+    pub(super) signature: Signature,
     slots: Option<Vec<Slot>>,
 }
 
 impl Public {
-    fn of(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<Self> {
+    /// `None` where `callee` is no dispatch.
+    pub(super) fn of(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<Self> {
         let id = callee.declaration()?;
+        let applied = dispatch_signature(program, id, callee.generics(), callee.type_packs())?;
         let Detail::Callable(declared) = program.modules[id.0].details.get(id.1)? else {
             return None;
         };
         let captures = Captures::of(program, callee, declared, arguments);
-        let mut signature =
-            dispatch_signature(program, id, callee.generics(), callee.type_packs())?;
-        // A dispatch may have no body. Expansion needs only its parameters.
-        let mut body = Body {
-            locals: signature
-                .parameters
-                .iter()
-                .map(|parameter| Local {
-                    at: parameter.at,
-                    name: parameter.name.clone(),
-                    kind: LocalKind::Parameter,
-                    ty: parameter.ty.clone(),
-                    category: ValueCategory::Value,
-                })
-                .collect(),
-            statements: Vec::new(),
-        };
-        let (slots, _) = captures.expand(&mut signature, &mut body);
+        let (signature, slots) = expanded(applied, captures);
         Some(Self { signature, slots })
+    }
+
+    /// Where the call's arguments stand among its parameters.
+    pub(super) fn placed(&self) -> Placed<'_> {
+        match &self.slots {
+            Some(slots) => Placed::Expanded(slots),
+            None => Placed::Declared,
+        }
     }
 
     /// The declared parameter that the runtime parameter `index` is of.
@@ -218,10 +230,11 @@ impl Builder<'_, '_> {
         let given = given.as_ref().clone();
         let mut plans = Vec::new();
         for choice in dispatch_choices(program, callee, arguments) {
+            let given = (arguments, choice.programs.as_slice());
             let arms = choice
                 .arms
                 .iter()
-                .map(|arm| self.arm(expr, at, arm, &public, arguments))
+                .map(|arm| self.arm(expr.at, at, arm, &public, given))
                 .collect::<Result<Vec<_>, _>>()?;
             plans.push(Plan {
                 programs: choice.programs,
@@ -230,19 +243,16 @@ impl Builder<'_, '_> {
                 otherwise: choice.otherwise,
                 chooses: choice.chooses,
                 rounds: Vec::new(),
+                enters: Vec::new(),
             });
         }
-        let placed = match &public.slots {
-            Some(slots) => Placed::Expanded(slots),
-            None => Placed::Declared,
-        };
         let made = self.call_with(
             expr,
             held,
             callee,
             &public.signature.parameters,
             arguments,
-            placed,
+            public.placed(),
         )?;
         if let Some(Step::Wire(Wire {
             what: Wired::Call { call },
@@ -262,11 +272,11 @@ impl Builder<'_, '_> {
     /// The implementation `found` as this call would run it.
     fn arm(
         &self,
-        expr: &Expr,
+        site: Location,
         at: Location,
         found: &DispatchArm,
         public: &Public,
-        arguments: &[Argument],
+        (arguments, programs): (&[Argument], &[ProgramId]),
     ) -> Result<Arm, Unwritten> {
         let program = self.site.program;
         let instances = self.site.instances;
@@ -307,7 +317,13 @@ impl Builder<'_, '_> {
             instance: instance.map(|item| item.position),
             inputs,
             result: signature.result.clone(),
-            built: implementation_built(program, instances, &found.callee, &arguments, expr.at),
+            built: implementation_built(
+                program,
+                instances,
+                (&found.callee, arguments.as_slice()),
+                site,
+                programs,
+            ),
         })
     }
 }

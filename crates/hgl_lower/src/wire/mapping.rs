@@ -441,6 +441,7 @@ impl Builder<'_, '_> {
                 }],
                 gives: returned.into_iter().collect(),
                 holds_sink: false,
+                holds_sink_in: Vec::new(),
             },
             captures,
         ))

@@ -711,10 +711,23 @@ impl<'a> Printer<'a> {
             programs.join(", ")
         };
         for plan in &dispatched.plans {
-            let form = if plan.chooses { "switch" } else { "plain" };
-            let _ = write!(text, " {form} in [{}]", programs(&plan.programs));
-            if !plan.rounds.is_empty() {
-                let _ = write!(text, " round in [{}]", programs(&plan.rounds));
+            // GEN-39g.4: programs that choose alike can still differ in form.
+            let mut forms: Vec<(&str, Vec<ProgramId>)> = Vec::new();
+            for &program in &plan.programs {
+                let form = match (plan.plain(program), plan.enters.contains(&program)) {
+                    (Some(_), false) => "plain",
+                    (Some(_), true) => "plain entering a round",
+                    (None, true) => "switch entering a round",
+                    (None, false) if plan.rounds.contains(&program) => "switch on a round",
+                    (None, false) => "switch",
+                };
+                match forms.iter().position(|(known, _)| *known == form) {
+                    Some(place) => forms[place].1.push(program),
+                    None => forms.push((form, vec![program])),
+                }
+            }
+            for (form, found) in &forms {
+                let _ = write!(text, " {form} in [{}]", programs(found));
             }
             for (number, arm) in plan.arms.iter().enumerate() {
                 let _ = write!(text, " arm {number} {}", self.callee(line, &arm.callee));
@@ -727,8 +740,8 @@ impl<'a> Printer<'a> {
                     .map(|input| format!("p{}: {}", input.parameter, self.ty(&input.ty)))
                     .collect();
                 let _ = write!(text, " ({})", inputs.join(", "));
-                if arm.built.on_activation() {
-                    text.push_str(" deferred");
+                if arm.built.on_activation() || !arm.built.only.is_empty() {
+                    let _ = write!(text, " {}", built(&arm.built));
                 }
             }
             let structs: Vec<_> = plan
@@ -1239,6 +1252,19 @@ fn built(built: &Built) -> String {
     }
     if let Some(location) = built.fallible {
         let _ = write!(text, " fallible {}", at(location));
+    }
+    for only in &built.only {
+        let (module, test) = only.program;
+        let _ = write!(text, " in {module}");
+        if let Some(test) = test {
+            let _ = write!(text, " test {test}");
+        }
+        if only.live_store {
+            text.push_str(" live_store");
+        }
+        if let Some(location) = only.fallible {
+            let _ = write!(text, " fallible {}", at(location));
+        }
     }
     text
 }

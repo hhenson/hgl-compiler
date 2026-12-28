@@ -27,7 +27,7 @@ use crate::{
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
-    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Collector},
+    wire::{self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
@@ -36,8 +36,8 @@ use hgl_diagnostics::Location;
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, composes_store, computed_while_built, configured, continued, may_return, named_in,
-    nested_return, parts, returning_temporal_if, taken, temporal_return,
+    block_arm, built_with, configured, continued, may_return, named_in, nested_return, parts,
+    returning_temporal_if, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -140,12 +140,32 @@ pub struct Built {
     pub live_store: bool,
     /// Where ordinary work can fail during composition, including called graphs.
     pub fallible: Option<Location>,
+    /// GEN-39e.7: what is so in some programs alone, through what a dispatch
+    /// call can choose there. The fields above are so in every program.
+    pub only: Vec<BuiltIn>,
+}
+
+/// What [`Built`] says beside, of one program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltIn {
+    /// The program.
+    pub program: ProgramId,
+    /// [`Built::live_store`] there.
+    pub live_store: bool,
+    /// [`Built::fallible`] there.
+    pub fallible: Option<Location>,
 }
 
 impl Built {
-    /// FN-9, ERR-5: whether composition must wait until this child is selected.
+    /// FN-9, ERR-5: whether composition must wait until this child is
+    /// selected, in every program.
     pub fn on_activation(&self) -> bool {
         self.live_store || self.fallible.is_some()
+    }
+
+    /// [`Built::on_activation`] where `program` wires the graph.
+    pub fn on_activation_in(&self, program: ProgramId) -> bool {
+        self.on_activation() || self.only.iter().any(|only| only.program == program)
     }
 }
 
@@ -176,9 +196,18 @@ pub struct Graph {
     /// makes a call that sends to a service or an adaptor, or holds a child or
     /// calls a graph for which `holds_sink` is true.
     pub holds_sink: bool,
+    /// GEN-39e, FN-3: the programs in which this graph holds a sink only
+    /// through what a dispatch call in it can choose there. Empty where
+    /// [`Graph::holds_sink`] is true.
+    pub holds_sink_in: Vec<ProgramId>,
 }
 
 impl Graph {
+    /// FN-3: whether this graph holds a sink where `program` wires it.
+    pub fn holds_sink_for(&self, program: ProgramId) -> bool {
+        self.holds_sink || self.holds_sink_in.contains(&program)
+    }
+
     /// The one call a child of a map, a reduction or a capture is, and the
     /// producers before it, whose temps it takes (MAP-1, RED-5, ERR-7).
     ///
@@ -1260,12 +1289,12 @@ fn selection(
                     tail.walk_nodes(&mut visit);
                 }
             }
-            let live_store = captures.stores.iter().any(|local| read.contains(local))
-                || composes_store(program, site.instances, locals, &branch.statements, &tails);
-            let built = Built {
-                live_store,
-                fallible: computed_while_built(program, site.instances, &branch.statements, &tails),
-            };
+            let built = built_with(
+                program,
+                site.instances,
+                (locals, branch.statements.as_slice(), tails.as_slice()),
+                captures.stores.iter().any(|local| read.contains(local)),
+            );
             // Even a first binding confined to this arm needs local storage.
             let mut declares: Vec<_> = writes
                 .into_iter()
@@ -1293,6 +1322,7 @@ fn selection(
                     body,
                     gives: gives.clone(),
                     holds_sink: false,
+                    holds_sink_in: Vec::new(),
                 },
             }
         })

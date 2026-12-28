@@ -709,7 +709,9 @@ analyser: partial
 lowering: partial
 
 - A call of a dispatch holds a plan for each set of programs that choose alike: a plain call for a concrete struct, else a switch over the number of the implementation. The selector's connection keeps its type and has no view. Without a block an unknown struct has no number and the plan names `impl.unmatched` (GEN-39e, GEN-39f). Tests: `tests/dispatch.rs`.
-- A call on a round is a switch and refers to one layout for each implementation, instance and set of `const` values, up to `wire::LAYOUTS` (`graph.instance_limit`, GEN-39g, items 4 and 6).
+- A call on a round is a switch (GEN-39g, item 4). The plan says in which programs a call leads into a round and in which it is on one. A function that is given counts as called there (GEN-39g, item 2).
+- The engine's `Layouts` is the table that a call into a round opens: one layout for each implementation and set of ordinary values, made once and referred to by number. The call past the bound, `wire::LAYOUTS`, fails with `graph.instance_limit` (GEN-39g, item 6, tests in `runtime/rust/src/layouts.rs`). No target writes such a call yet.
+- What only one program can choose holds a sink, or defers the branch around it, in that program alone (FN-3, FN-9).
 - See a service that only a candidate calls (SVC-11, #4005).
 
 hgraph: planned

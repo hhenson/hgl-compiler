@@ -9,13 +9,17 @@ use crate::calls::{
     LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
 };
 use crate::instances::Instances;
-use crate::selection::Built;
+use crate::selection::{Built, BuiltIn};
+use crate::wire::{ProgramId, programs};
 use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{
     Argument, Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node,
     Stmt, ValueCategory, walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Scalar, Type, dispatch_choices};
+use hgl_analyser::{
+    Detail, Injectable, LocalKind, Phase, Program, Scalar, Type, dispatch_choices,
+    dispatch_selector,
+};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -669,6 +673,7 @@ pub fn composes_store(
         locals,
         statements,
         tails,
+        None,
         &mut Vec::new(),
     )
 }
@@ -680,7 +685,7 @@ pub fn computed_while_built(
     statements: &[Stmt],
     tails: &[&Expr],
 ) -> Option<Location> {
-    computed_in(program, instances, statements, tails, &mut Vec::new())
+    computed_in(program, instances, statements, tails, None, &mut Vec::new())
 }
 
 /// CTRL-6: whether the resolved case labels cover both booleans or every
@@ -715,12 +720,14 @@ type ComposedGraph<'a> = (Option<GraphIdentity>, &'a Body);
 
 /// The lowered graph bodies that a call composes, each with its
 /// specialization identity, if it is named: one, or for a call of a dispatch
-/// each that a program can choose there (GEN-39e.7).
+/// each that the program `view` can choose there (GEN-39e.7), and none with no
+/// `view`, since what is chosen is not the same in every program.
 /// Anonymous graph bodies have no identity and cannot recursively name themselves.
 fn composed_graphs<'a>(
     program: &'a Program,
     instances: &'a Instances,
     value: &'a Expr,
+    view: Option<ProgramId>,
 ) -> Vec<ComposedGraph<'a>> {
     let ExprKind::Call {
         callee, arguments, ..
@@ -735,11 +742,12 @@ fn composed_graphs<'a>(
             vec![(None, &function.body)]
         };
     }
-    let choices = dispatch_choices(program, callee, arguments);
-    if choices.is_empty() {
+    if dispatch_selector(program, callee, arguments).is_none() {
         let named = named_graph(program, instances, callee, arguments);
         return named.into_iter().collect();
     }
+    let mut choices = dispatch_choices(program, callee, arguments);
+    choices.retain(|choice| view.is_some_and(|view| choice.programs.contains(&view)));
     let mut found = Vec::new();
     for arm in choices.iter().flat_map(|choice| &choice.arms) {
         let arguments = arm.arguments(arguments);
@@ -786,6 +794,7 @@ fn composes_store_in(
     locals: &[Local],
     statements: &[Stmt],
     tails: &[&Expr],
+    view: Option<ProgramId>,
     visited: &mut Vec<GraphIdentity>,
 ) -> bool {
     let mut found = false;
@@ -811,7 +820,7 @@ fn composes_store_in(
     }
     for (identity, body) in calls
         .iter()
-        .flat_map(|call| composed_graphs(program, instances, call))
+        .flat_map(|call| composed_graphs(program, instances, call, view))
     {
         if let Some(identity) = identity {
             if visited.contains(&identity) {
@@ -825,6 +834,7 @@ fn composes_store_in(
             &body.locals,
             &body.statements,
             &[],
+            view,
             visited,
         ) {
             return true;
@@ -875,6 +885,7 @@ fn computed_in(
     instances: &Instances,
     statements: &[Stmt],
     tails: &[&Expr],
+    view: Option<ProgramId>,
     composed: &mut Vec<GraphIdentity>,
 ) -> Option<Location> {
     let mut found = None;
@@ -905,7 +916,7 @@ fn computed_in(
             found = Some(value.at);
             return false;
         }
-        if !composed_graphs(program, instances, value).is_empty() {
+        if !composed_graphs(program, instances, value, view).is_empty() {
             graphs.push(value.clone());
             return true;
         }
@@ -952,8 +963,8 @@ fn computed_in(
         return found;
     }
     for call in &graphs {
-        for graph in composed_graphs(program, instances, call) {
-            if graph_may_fail(program, instances, graph, composed) {
+        for graph in composed_graphs(program, instances, call, view) {
+            if graph_may_fail(program, instances, graph, view, composed) {
                 return Some(call.at);
             }
         }
@@ -966,6 +977,7 @@ fn graph_may_fail(
     program: &Program,
     instances: &Instances,
     (identity, body): ComposedGraph,
+    view: Option<ProgramId>,
     composed: &mut Vec<GraphIdentity>,
 ) -> bool {
     if let Some(identity) = identity {
@@ -982,29 +994,88 @@ fn graph_may_fail(
         }
         composed.push(identity);
     }
-    computed_in(program, instances, &body.statements, &[], composed).is_some()
+    computed_in(program, instances, &body.statements, &[], view, composed).is_some()
+}
+
+/// Whether building a graph uses the run's store, and where it can fail.
+type BuiltFacts = (bool, Option<Location>);
+
+/// `facts` with no program, and beside them what each of `programs` adds.
+fn built_by_program(
+    programs: impl IntoIterator<Item = ProgramId>,
+    facts: impl Fn(Option<ProgramId>) -> BuiltFacts,
+) -> Built {
+    let (live_store, fallible) = facts(None);
+    let only = programs.into_iter().filter_map(|program| {
+        let (stores, fails) = facts(Some(program));
+        let only = BuiltIn {
+            program,
+            live_store: stores && !live_store,
+            fallible: fails.filter(|_| fallible.is_none()),
+        };
+        (only.live_store || only.fallible.is_some()).then_some(only)
+    });
+    Built {
+        live_store,
+        fallible,
+        only: only.collect(),
+    }
+}
+
+/// FN-9, ERR-5: what happens when the graph of a branch is built, which has
+/// `statements` and `tails` over `locals`. `reads_store` says that it reads a
+/// store it captures.
+pub(crate) fn built_with(
+    program: &Program,
+    instances: &Instances,
+    (locals, statements, tails): (&[Local], &[Stmt], &[&Expr]),
+    reads_store: bool,
+) -> Built {
+    built_by_program(programs(program), |view| {
+        let mut visited = Vec::new();
+        let stores = reads_store
+            || composes_store_in(
+                program,
+                instances,
+                locals,
+                statements,
+                tails,
+                view,
+                &mut visited,
+            );
+        let fails = computed_in(program, instances, statements, tails, view, &mut Vec::new());
+        (stores, fails)
+    })
 }
 
 /// GEN-39e.7, FN-9, ERR-5: what happens when the graph of `callee`, an
-/// implementation that the dispatch call at `at` can choose, is built. A
-/// node does its work when it runs.
+/// implementation that the dispatch call at `at` can choose in `programs`, is
+/// built. A node does its work when it runs.
 pub(crate) fn implementation_built(
     program: &Program,
     instances: &Instances,
-    callee: &Callee,
-    arguments: &[Argument],
+    (callee, arguments): (&Callee, &[Argument]),
     at: Location,
+    programs: &[ProgramId],
 ) -> Built {
     let graph = named_graph(program, instances, callee, arguments);
-    let live_store = graph.as_ref().is_some_and(|(_, body)| {
-        composes_store(program, instances, &body.locals, &body.statements, &[])
-    });
-    let fails =
-        graph.is_some_and(|graph| graph_may_fail(program, instances, graph, &mut Vec::new()));
-    Built {
-        live_store,
-        fallible: fails.then_some(at),
-    }
+    built_by_program(programs.iter().copied(), |view| {
+        let Some((identity, body)) = &graph else {
+            return (false, None);
+        };
+        let stores = composes_store_in(
+            program,
+            instances,
+            &body.locals,
+            &body.statements,
+            &[],
+            view,
+            &mut Vec::new(),
+        );
+        let graph = (identity.clone(), *body);
+        let fails = graph_may_fail(program, instances, graph, view, &mut Vec::new());
+        (stores, fails.then_some(at))
+    })
 }
 
 /// True where `value` is a call that leaves out a parameter, or a struct

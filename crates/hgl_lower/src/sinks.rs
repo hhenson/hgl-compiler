@@ -6,7 +6,9 @@
 //!
 //! Part of lowering (`hgl_lower`), between the analyser and the transpilers:
 //! both targets read the same per-graph-instance fact ([`Graphs::holds_sink`])
-//! and per-child-graph flag ([`Graph::holds_sink`]).
+//! and per-child-graph flag ([`Graph::holds_sink`]). What holds one only
+//! through a dispatch call does so in the programs that can choose such an
+//! implementation there ([`Graph::holds_sink_in`], GEN-39e).
 //!
 //! A graph holds a sink where its body:
 //! - calls a node with no result (a temporal node, native temporal node, or
@@ -35,50 +37,88 @@ use crate::runs::Runs;
 use crate::selection::{Graph, Step};
 use crate::services::BodyId;
 use crate::statement::{Inside, Statement};
-use crate::wire::{Call, MapSource, Operand, Parts, Position, Selector, Unwritten, Wired};
+use crate::wire::{
+    Call, MapSource, Operand, Parts, Plan, Position, ProgramId, Selector, Unwritten, Wired,
+    programs,
+};
+
+/// The graph instances that hold a sink.
+#[derive(Default)]
+pub(crate) struct Sinks {
+    /// Those that do in every program.
+    always: BTreeSet<BodyId>,
+    /// GEN-39e: those that do in each program that calls a dispatch, with
+    /// what it can choose there.
+    programs: BTreeMap<ProgramId, BTreeSet<BodyId>>,
+}
+
+impl Sinks {
+    pub(crate) fn always(&self, body: BodyId) -> bool {
+        self.always.contains(&body)
+    }
+
+    pub(crate) fn in_program(&self, body: BodyId, program: ProgramId) -> bool {
+        let found = self.programs.get(&program);
+        self.always(body) || found.is_some_and(|found| found.contains(&body))
+    }
+}
 
 /// Computes the fixed-point set of graph instances that hold a sink (FN-3)
-/// and sets [`Graph::holds_sink`] on every graph and child graph in `bodies`.
+/// and sets [`Graph::holds_sink`] and [`Graph::holds_sink_in`] on every graph
+/// and child graph in `bodies`.
 pub(crate) fn compute(
     program: &Program,
     instances: &Instances,
     bodies: &mut BTreeMap<BodyId, Lowering>,
-) -> BTreeSet<BodyId> {
-    settle(program, instances, bodies, BTreeSet::new(), None)
+) -> Sinks {
+    let mut settled = |found, view| settle(program, instances, bodies, found, (view, None));
+    let always = settled(BTreeSet::new(), None);
+    let programs = programs(program)
+        .into_iter()
+        .map(|view| (view, settled(always.clone(), Some(view))))
+        .collect();
+    Sinks { always, programs }
 }
 
 /// ERR-10: report discarded graph calls after the transitive effects settle.
+/// An effect in any program keeps a call, since the source is one.
 pub(crate) fn warn(
     program: &Program,
     instances: &Instances,
     bodies: &mut BTreeMap<BodyId, Lowering>,
-    sinks: &BTreeSet<BodyId>,
+    sinks: &Sinks,
     runs: &mut Runs,
     diagnostics: &mut Diagnostics,
 ) {
     let mut drops = HashMap::new();
-    let effects = settle(program, instances, bodies, sinks.clone(), Some(&mut drops));
+    let found = sinks.always.clone();
+    let effects = settle(program, instances, bodies, found, (None, Some(&mut drops)));
     let mut scan = Scan::new(program, instances, &effects, true);
     scan.drops = Some(&mut drops);
     scan.mark_runs(runs);
     crate::dropped_calls::report(program, drops, diagnostics);
 }
 
+/// The least fixed point over `bodies` from `found`, of one program's choices
+/// or of none. With `drops` it is ERR-10's.
 fn settle(
     program: &Program,
     instances: &Instances,
     bodies: &mut BTreeMap<BodyId, Lowering>,
     mut found: BTreeSet<BodyId>,
-    drops: Option<&mut HashMap<Location, bool>>,
+    (view, drops): (Option<ProgramId>, Option<&mut HashMap<Location, bool>>),
 ) -> BTreeSet<BodyId> {
     let wiring = drops.is_some();
     loop {
         let mut changed = false;
         for (&id, lowered) in bodies.iter_mut() {
-            if !found.contains(&id)
-                && let Ok(body) = lowered
-                && Scan::new(program, instances, &found, wiring).mark_graph(&mut body.graph)
-            {
+            if found.contains(&id) {
+                continue;
+            }
+            let Ok(body) = lowered else { continue };
+            let mut scan = Scan::new(program, instances, &found, wiring);
+            scan.view = view;
+            if scan.mark_graph(&mut body.graph) {
                 found.insert(id);
                 changed = true;
             }
@@ -89,6 +129,7 @@ fn settle(
     }
     // A final walk visits even the bodies that settled in an earlier round.
     let mut scan = Scan::new(program, instances, &found, wiring);
+    scan.view = view;
     scan.drops = drops;
     for body in bodies.values_mut().flatten() {
         scan.mark_graph(&mut body.graph);
@@ -98,13 +139,13 @@ fn settle(
 
 /// Propagates `sinks` onto every child or anonymous graph held inside the
 /// lowered run plans of `runs` (FN-3).
-pub(crate) fn mark_runs(
-    program: &Program,
-    instances: &Instances,
-    sinks: &BTreeSet<BodyId>,
-    runs: &mut Runs,
-) {
-    Scan::new(program, instances, sinks, false).mark_runs(runs);
+pub(crate) fn mark_runs(program: &Program, instances: &Instances, sinks: &Sinks, runs: &mut Runs) {
+    Scan::new(program, instances, &sinks.always, false).mark_runs(runs);
+    for (&view, found) in &sinks.programs {
+        let mut scan = Scan::new(program, instances, found, false);
+        scan.view = Some(view);
+        scan.mark_runs(runs);
+    }
 }
 
 /// Walks the same connections for FN-3 sinks and ERR-10 wiring effects.
@@ -114,6 +155,9 @@ struct Scan<'p, 'd> {
     found: &'p BTreeSet<BodyId>,
     wiring: bool,
     drops: Option<&'d mut HashMap<Location, bool>>,
+    /// The program whose choices a dispatch call has. With none it has no
+    /// implementation, and for ERR-10 those of every program.
+    view: Option<ProgramId>,
     /// Called with each call met ([`each_call`]).
     visit: Option<&'d mut dyn FnMut(&mut Call)>,
 }
@@ -132,6 +176,19 @@ pub(crate) fn each_call(
     scan.mark_graph(graph);
 }
 
+/// [`each_call`] of the calls that `runs` make.
+pub(crate) fn each_run_call(
+    program: &Program,
+    instances: &Instances,
+    runs: &mut Runs,
+    visit: &mut dyn FnMut(&mut Call),
+) {
+    let found = BTreeSet::new();
+    let mut scan = Scan::new(program, instances, &found, false);
+    scan.visit = Some(visit);
+    scan.mark_runs(runs);
+}
+
 impl<'p, 'd> Scan<'p, 'd> {
     fn new(
         program: &'p Program,
@@ -145,6 +202,7 @@ impl<'p, 'd> Scan<'p, 'd> {
             found,
             wiring,
             drops: None,
+            view: None,
             visit: None,
         }
     }
@@ -172,7 +230,16 @@ impl<'p, 'd> Scan<'p, 'd> {
             found |= self.mark_statement(statement);
         }
         if !self.wiring {
-            graph.holds_sink = found;
+            match self.view {
+                None => {
+                    graph.holds_sink = found;
+                    graph.holds_sink_in.clear();
+                }
+                Some(view) if found && !graph.holds_sink_for(view) => {
+                    graph.holds_sink_in.push(view);
+                }
+                Some(_) => {}
+            }
         }
         found
     }
@@ -411,10 +478,16 @@ impl<'p, 'd> Scan<'p, 'd> {
         if let Some(dispatched) = &call.dispatch {
             // GEN-39e, FN-3: as the branches of a `switch`. What a call that
             // no program makes would do is not known.
-            return dispatched.plans.is_empty() && self.wiring
-                || dispatched
-                    .arms()
-                    .any(|arm| self.holds(&arm.callee, arm.instance));
+            let holds = |plan: &Plan| {
+                let mut arms = plan.arms.iter();
+                arms.any(|arm| self.holds(&arm.callee, arm.instance))
+            };
+            let plans = &dispatched.plans;
+            return match self.view {
+                _ if self.wiring => plans.is_empty() || plans.iter().any(holds),
+                Some(view) => dispatched.plan(view).is_some_and(holds),
+                None => false,
+            };
         }
         self.holds(&call.callee, call.instance)
     }

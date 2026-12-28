@@ -7,7 +7,7 @@
 //! call that is made of it ([`Call::graph`](crate::wire::Call::graph)).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Body, ValueCategory};
@@ -15,9 +15,12 @@ use hgl_analyser::{Constant, DeclarationKind, Detail, LocalKind, Phase, Program,
 
 use crate::each::expand_returning_loops;
 use crate::instances::Instances;
+use crate::rounds::Rounds;
 use crate::selection::{Captures, Graph, Output, Site, Unwritten};
 use crate::services::{AdaptorBody, BodyId, Services};
+use crate::sinks::Sinks;
 use crate::statement;
+use crate::wire::ProgramId;
 use crate::wire::readers::{Collector, take_floats};
 
 /// A graph's body, whole, or the loop that the target's pass budget does
@@ -159,6 +162,7 @@ impl GraphBody {
                 .map(Output::Returned)
                 .collect(),
             holds_sink: false,
+            holds_sink_in: Vec::new(),
         };
         crate::check::debug_graph(&graph, &site);
         Ok(Self {
@@ -186,7 +190,9 @@ pub struct Graphs {
     /// Each adaptor's typed body as a graph, which `bodies` lowers (SVC-10).
     adaptors: BTreeMap<BodyId, AdaptorBody>,
     /// Graph instances that hold a sink (FN-3).
-    sinks: BTreeSet<BodyId>,
+    sinks: Sinks,
+    /// Where each graph leads (GEN-39g).
+    rounds: Rounds,
 }
 
 impl Graphs {
@@ -221,7 +227,7 @@ impl Graphs {
             };
             graphs.bodies.insert(id, lowered);
         }
-        crate::rounds::mark(program, instances, &mut graphs.bodies);
+        graphs.rounds = Rounds::mark(program, instances, &mut graphs.bodies);
         graphs.sinks = crate::sinks::compute(program, instances, &mut graphs.bodies);
         graphs
     }
@@ -248,7 +254,23 @@ impl Graphs {
     /// with no result, makes a call that sends to a service or an adaptor, or
     /// holds a child or calls a graph for which this holds.
     pub fn holds_sink(&self, body: BodyId) -> bool {
-        self.sinks.contains(&body)
+        self.sinks.always(body)
+    }
+
+    /// GEN-39e: [`Self::holds_sink`] where `program` wires the graph, with
+    /// what its dispatch calls can choose there.
+    pub fn holds_sink_in(&self, body: BodyId, program: ProgramId) -> bool {
+        self.sinks.in_program(body, program)
+    }
+
+    /// GEN-39g.6: marks the calls of `runs` that lead into a round.
+    pub(crate) fn enter_runs(
+        &mut self,
+        program: &Program,
+        instances: &Instances,
+        runs: &mut crate::runs::Runs,
+    ) {
+        self.rounds.mark_runs(program, instances, runs);
     }
 
     /// Propagates [`Self::holds_sink`] onto child and anonymous graphs inside

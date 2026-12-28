@@ -1,7 +1,8 @@
 //! ERR-7: lower the ordinary and temporal inputs outside a capture,
 //! then lower its call in a separate graph with its own temporary names.
 
-use super::calls::Order;
+use super::calls::{Order, Placed};
+use super::dispatch::Public;
 use super::{
     Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, anonymous_signature,
     reader_inner, reader_operand,
@@ -109,7 +110,11 @@ impl Builder<'_, '_> {
         let mapping = keyed_map_call(site.program, call)
             .transpose()
             .map_err(|_| unknown())?;
+        // GEN-39e: a dispatch is no instance, and with no block has no body
+        // to make one of. Its own signature says what crosses the boundary.
+        let public = Public::of(site.program, callee, arguments);
         let concrete = if mapping.is_none()
+            && public.is_none()
             && origin.is_some()
             && (callee.test_candidates().is_some()
                 && site.instances.instanced_call(site.program, callee)
@@ -129,7 +134,10 @@ impl Builder<'_, '_> {
         } else {
             None
         };
-        let signature = concrete.map_or(declared, |item| &item.signature);
+        let signature = match &public {
+            Some(public) => &public.signature,
+            None => concrete.map_or(declared, |item| &item.signature),
+        };
         // GEN-39e.4: the selector of a dispatch crosses as the struct that it
         // is known to be, by which the call inside chooses.
         let selector = dispatch_selector(site.program, callee, arguments)
@@ -172,10 +180,11 @@ impl Builder<'_, '_> {
                     true,
                 )
             } else {
-                let index = concrete.map_or_else(
-                    || argument.parameter.filter(|_| argument.pack.is_none()),
-                    |item| item.parameter(argument),
-                );
+                let placed = match &public {
+                    Some(public) => public.placed(),
+                    None => concrete.map_or(Placed::Declared, Placed::Instance),
+                };
+                let index = placed.parameter(argument);
                 let parameter = index
                     .and_then(|i| signature.parameters.get(i))
                     .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
@@ -312,6 +321,7 @@ impl Builder<'_, '_> {
             }],
             gives,
             holds_sink: false,
+            holds_sink_in: Vec::new(),
         };
         let capture = Box::new(Capture {
             restart,
