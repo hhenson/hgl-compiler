@@ -92,7 +92,7 @@ use crate::INSTANCES;
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
     for body in module.statement_bodies() {
-        made_in(program, None, body, given);
+        made_in(program, module, None, body, given);
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -222,7 +222,7 @@ pub(in crate::values) fn instances_hold(
                 } else {
                     body
                 };
-                made_in(program, Some((index, position)), roots, &mut made);
+                made_in(program, module, Some(position), roots, &mut made);
                 forwarding = values::has_forwarded_calls(body);
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
@@ -231,7 +231,7 @@ pub(in crate::values) fn instances_hold(
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
-                made_in(program, Some((index, position)), body, &mut calls);
+                made_in(program, module, Some(position), body, &mut calls);
                 calls
                     .iter()
                     .map(|call| source_call_key(program, call))
@@ -2424,18 +2424,18 @@ pub(super) fn given_in(
 /// The calls a body makes at any depth, with its lexical callback laws.
 fn made_in(
     program: &Program,
-    caller: Option<(usize, usize)>,
+    module: &crate::Module,
+    caller: Option<usize>,
     body: &hir::Body,
     made: &mut Vec<Made>,
 ) {
-    let caller = caller.and_then(|(module, declaration)| {
-        let unit = &program.modules[module];
-        let Detail::Callable(signature) = &unit.details[declaration] else {
+    let caller = caller.and_then(|position| {
+        let Detail::Callable(signature) = &module.details[position] else {
             return None;
         };
         Some(LexicalLaws {
-            module: unit,
-            declaration: &unit.declarations[declaration],
+            module,
+            declaration: &module.declarations[position],
             signature,
         })
     });
@@ -2460,10 +2460,8 @@ fn made_in(
     // FN-7, GEN-13d: a let-bound anonymous function has a checked
     // body but no callee in the HIR. Follow those bodies too, including
     // nested bindings, once per initializer in this enclosing body.
-    let Some(owner) = caller
-        .as_ref()
-        .filter(|c| !c.module.direct_anonymous.is_empty())
-    else {
+    // Tests have no lexical caller, but keep initializers in their module.
+    if module.direct_anonymous.is_empty() {
         crate::instance_set::walk_body_calls(body, &mut visit);
         return;
     };
@@ -2472,7 +2470,7 @@ fn made_in(
     while let Some(statements) = pending.pop() {
         crate::instance_set::walk_nested_calls(statements, &mut |expression| {
             if matches!(expression.kind, ExprKind::Unread) && seen.insert(expression.at) {
-                for kept in &owner.module.direct_anonymous {
+                for kept in &module.direct_anonymous {
                     if kept.at == expression.at {
                         pending.push(kept.statements.as_slice());
                     }

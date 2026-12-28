@@ -596,6 +596,26 @@ fn a_let_bound_function_cannot_hide_unbounded_instances() {
     assert_eq!(finite.summary(), NONE, "{}", finite.report);
 }
 
+/// FN-7, GEN-13d: a test has no lexical caller. The initializer is
+/// the only place that starts the unbounded chain of instances.
+#[test]
+fn a_test_reaches_a_generic_root_in_a_local_function() {
+    let checked = module(concat!(
+        "const fn climb<const N: i64>(x: i64) -> i64 =>\n",
+        "    if x <= 0 { N } else { climb<N + 1>(x - 1) }\n",
+        "test endless {\n",
+        "    let next = fn(y: i64) => climb<0>(y)\n",
+        "    assert next(3) == 3\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:30 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-13d: the argument doubles until substitution reaches its bound.
 /// An unknown type at that point cannot end the walk as a known instance.
 #[test]

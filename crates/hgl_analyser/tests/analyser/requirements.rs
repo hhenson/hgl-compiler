@@ -108,6 +108,21 @@ fn a_repeat_cannot_hide_an_ambiguous_requirement() {
     );
 }
 
+/// GEN-15b, GEN-16f: the tie is immaterial if the other arm settles
+/// the condition, whichever arm is read first.
+#[test]
+fn an_independent_alternative_settles_a_tied_repeat() {
+    let checked = module(concat!(
+        "operator p<A, B>(a: A, b: B) -> i64\n",
+        "impl const fn p<B>(a: i64, b: B) -> i64 => 1\n",
+        "impl const fn p<A>(a: A, b: i64) -> i64 requires p(i64, i64) -> i64 => 2\n",
+        "const fn before<A, B>(a: A, b: B) -> i64 requires A == i64 || p(A, B) -> i64 => 0\n",
+        "const fn after<A, B>(a: A, b: B) -> i64 requires (p(A, B) -> i64) || A == i64 => 0\n",
+        "const fn both() -> i64 => before(1, 2) + after(1, 2)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// OPS-2, GEN-16d: equality of a recursive field is a separate lookup.
 #[test]
 fn a_part_comparison_does_not_exclude_the_enclosing_candidate() {

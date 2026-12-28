@@ -503,8 +503,8 @@ impl<'a> Typer<'a> {
         (self.solver.cycle_mark(), self.results.diagnostics.len())
     }
 
-    /// GEN-15, GEN-16e: a requirement whose test comes back to itself
-    /// under a `!` is not told, and the `requires` that names it is read
+    /// GEN-15b, GEN-16e–f: a negated repeat or a direct repeat that
+    /// ties is untold, and the `requires` that names it is read
     /// on. One that `held` tells holds or does not hold whatever that
     /// requirement gives, in whichever order its terms are written:
     /// nothing turns on the repeat, and its `requires.cycle`, found since
@@ -1057,21 +1057,12 @@ impl<'a> Typer<'a> {
             if !record.flips(&left_out, &counted) {
                 continue;
             }
-            self.solver.count_cycle();
-            if !cycle_reported(self.results.diagnostics, at) {
-                let rule = if record.through_fields {
-                    "GEN-10"
-                } else {
-                    "GEN-16"
-                };
-                self.results.diagnostics.emit(cycle_flip(
-                    self.env.program,
-                    record.key.0,
-                    at,
-                    Some(record.site),
-                    rule,
-                ));
-            }
+            let rule = if record.through_fields {
+                "GEN-10"
+            } else {
+                "GEN-16"
+            };
+            self.report_flip(record.key.0, at, record.site, rule, true);
             // One repeat flipped is the rejection; the others' checks
             // report nothing more.
             break;
@@ -1084,15 +1075,25 @@ impl<'a> Typer<'a> {
         let Some(at) = self.solver.root() else {
             return;
         };
-        self.solver.count_cycle();
+        // GEN-15b: the enclosing condition may still settle independently.
+        // Recording evidence revisits even the arms it did not need.
+        if !self.solver.answering() {
+            self.report_flip(operator, at, site, "GEN-16", false);
+        }
+    }
+
+    fn report_flip(
+        &mut self,
+        operator: OperatorRef,
+        at: Location,
+        site: Location,
+        rule: &'static str,
+        replayed: bool,
+    ) {
+        self.solver.count_cycle(replayed);
         if !cycle_reported(self.results.diagnostics, at) {
-            self.results.diagnostics.emit(cycle_flip(
-                self.env.program,
-                operator,
-                at,
-                Some(site),
-                "GEN-16",
-            ));
+            let report = cycle_flip(self.env.program, operator, at, Some(site), rule);
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -1132,7 +1133,7 @@ impl<'a> Typer<'a> {
         );
         self.solver.pop_test();
         self.solver.record_verdict(
-            Some(vec![(root_key, None)]),
+            Some((0, vec![(root_key, None)])),
             answered
                 .as_ref()
                 .map(|answered| !matches!(answered, Answered::Unmet)),
