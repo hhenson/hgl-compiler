@@ -699,6 +699,33 @@ fn brackets_given_to_an_any_are_a_list_reading() {
     );
 }
 
+/// EXPR-9, GEN-5g: an any payload and a block tail that names a local
+/// keep the default list ahead of the competing set (#2526).
+#[test]
+fn a_default_list_survives_a_tag_or_a_local_binding() {
+    let checked = module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:any)->i64=>1\n",
+        "impl const fn pick(x:set<i64>)->i64=>2\n",
+        "operator tagged<T>(x:T)->i64\n",
+        "impl const fn tagged(x:result<any,error>)->i64=>1\n",
+        "impl const fn tagged(x:result<set<i64>,error>)->i64=>2\n",
+        "const fn payload()->i64=>tagged(ok([1]))\n",
+        "const fn local()->i64=>pick({ let n = 1\n",
+        "    [n,2] })\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:36 warning/operator.sequence_reading GEN-5",
+            "m.hgl:10:5 warning/operator.sequence_reading GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(common::selected(&checked, "local"), ["pick(any)"]);
+}
+
 /// EXPR-9, GEN-5g: brackets whose entries make no list are none at an `any`
 /// either, and a set that its place supplies is no choice (#2387).
 #[test]

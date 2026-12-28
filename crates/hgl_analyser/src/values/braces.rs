@@ -1,20 +1,21 @@
 //! How a braced operand obtains a known struct schema under TYPE-5,
 //! independently of the list/set choice of a nested bracket (EXPR-9).
 
-use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::{CallKeys, GivenTerms, Place, Wanted};
 use std::collections::HashMap;
 
 use super::Written;
 use crate::body::{terms::Aggregate, walk};
 
 use super::Typer;
-use super::candidates::Key;
+use super::candidates::{Given, GivenOperands, Key, bound};
 
 use super::fit::{not_null, open, whole};
 use crate::declared::{mentions, substitute_within};
 use crate::hir::{Expr, ExprKind, Node};
 
-use crate::types::{Argument, Signature, Type};
+use crate::program::OperatorRef;
+use crate::types::{Argument, Detail, Signature, Type};
 
 impl Typer<'_> {
     /// TYPE-5: a braced operand can receive a public schema from a written
@@ -22,7 +23,8 @@ impl Typer<'_> {
     /// never evidence for that schema, including inside an explicit collection.
     pub(super) fn operator_brace_schemas(
         &mut self,
-        public: &Signature,
+        (operator, public): (OperatorRef, &Signature),
+        expected: Option<&Type>,
         known: &[Option<Argument>],
         written: &[(&Key, Written<'_>, Option<&Expr>)],
     ) -> Vec<Option<Type>> {
@@ -83,9 +85,163 @@ impl Typer<'_> {
             let ty = substitute_within(&public.parameters[slot].ty, &bindings);
             if whole(&ty) && !open(&ty) && !mentions(&ty, &own) {
                 schemas[slot] = Some(ty);
+            } else {
+                schemas[slot] =
+                    self.argument_brace_schema((operator, public), slot, written, expected);
             }
         }
         schemas
+    }
+
+    /// GEN-5d: try the other arguments without using the target's field
+    /// names, or those of another untyped brace, as evidence.
+    fn argument_brace_schema(
+        &mut self,
+        (operator, public): (OperatorRef, &Signature),
+        slot: usize,
+        written: &[(&Key, Written<'_>, Option<&Expr>)],
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        let target = written
+            .iter()
+            .position(|(key, ..)| key.public_parameter(public) == Some(slot))?;
+        if written.len() < 2
+            || written.iter().enumerate().any(|(at, (_, node, ready))| {
+                at != target && ready.is_none() && contains_braced_literal(*node)
+            })
+            || !self.may_reread()
+        {
+            return None;
+        }
+        let mark = self.mark();
+        let mut given: Vec<_> = written
+            .iter()
+            .enumerate()
+            .map(|(at, (key, node, ready))| {
+                let key = (*key).clone();
+                let value = match ready {
+                    _ if at == target => {
+                        Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at())
+                    }
+                    Some(value) => (*value).clone(),
+                    None => return self.give(key, node.retain()),
+                };
+                Given {
+                    node: Some(node.retain()),
+                    ..Given::witness(key, value)
+                }
+            })
+            .collect();
+        if !self.take_back(mark, false) {
+            return None;
+        }
+        self.candidate_brace_schema(operator, &mut given, target, expected)
+    }
+
+    /// EXPR-19, TYPE-5: both spellings take a schema only when the other
+    /// arguments determine a common parameter type across viable candidates.
+    pub(super) fn candidate_brace_schema(
+        &mut self,
+        operator: OperatorRef,
+        given: &mut [Given],
+        target: usize,
+        result: Option<&Type>,
+    ) -> Option<Type> {
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return None;
+        };
+        let settled = |argument: &Given| whole(argument.ty()) && !open(argument.ty());
+        let mut known = false;
+        for (at, argument) in given.iter().enumerate() {
+            if at == target || argument.key.public_parameter(public).is_none() {
+                continue;
+            }
+            if settled(argument) {
+                known = true;
+            } else if !argument.by_place {
+                return None;
+            }
+        }
+        if !known {
+            return None;
+        }
+        let mut common = None;
+        let wanted = Wanted {
+            said: None,
+            place: result,
+            among: None,
+            explicit_result: false,
+            callback: None,
+        };
+        for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
+            let Some(places) = bound(candidate, public, given.iter(), None) else {
+                continue;
+            };
+            let Some(needed) = places[target].parameter() else {
+                continue;
+            };
+            // GEN-2b: infer from known arguments in declaration order.
+            let mut evidence: Vec<_> = given
+                .iter()
+                .zip(&places)
+                .enumerate()
+                .filter_map(|(at, (argument, place))| match place {
+                    Place::Parameter(slot) if at != target && settled(argument) => {
+                        Some((*slot, argument))
+                    }
+                    _ => None,
+                })
+                .collect();
+            evidence.sort_by_key(|(slot, _)| *slot);
+            let mut found = vec![None; candidate.generics.len()];
+            for (slot, argument) in &evidence {
+                let pattern = &candidate.parameters[*slot].ty;
+                super::unification::infer(pattern, argument.ty(), &candidate.generics, &mut found);
+            }
+            let bindings: Vec<_> = candidate
+                .generics
+                .iter()
+                .zip(&found)
+                .filter_map(|(slot, value)| Some((slot.at, value.as_ref()?)))
+                .collect();
+            let in_place =
+                |slot: usize| substitute_within(&candidate.parameters[slot].ty, &bindings);
+            if evidence.iter().any(|(slot, argument)| {
+                !argument.by_place && !self.admits(&in_place(*slot), argument.ty())
+            }) {
+                continue;
+            }
+            let ty = in_place(needed);
+            let missing: Vec<_> = candidate
+                .generics
+                .iter()
+                .zip(&found)
+                .filter_map(|(slot, v)| v.is_none().then_some(slot.at))
+                .collect();
+            if !whole(&ty) || open(&ty) {
+                return None;
+            }
+            if super::inference::mentions(&ty, &missing) {
+                continue;
+            }
+            // Test the shape without reading any field names. The ordinary
+            // matcher excludes unmet requirements and missing options.
+            given[target].value.ty = ty.clone();
+            let mark = self.mark();
+            let (admitted, _) = self.admitted(operator, &[candidate_info], given, &wanted, None);
+            self.take_back(mark, false);
+            if admitted.is_empty() {
+                continue;
+            }
+            if common.as_ref().is_some_and(|old| old != &ty) {
+                return None;
+            }
+            common = Some(ty);
+        }
+        common
     }
 }
 

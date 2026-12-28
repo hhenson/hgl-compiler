@@ -7,7 +7,7 @@ use crate::body::{
     Term,
     terms::{Aggregate, CollectionMode, Literal},
 };
-use crate::hir::TypePackArgument;
+use crate::hir::{Node, TypePackArgument};
 use crate::program::{OperatorRef, Program};
 use crate::types::{Detail, Scalar, Signature, Type};
 use crate::values::call_terms::{Place, Wanted};
@@ -237,6 +237,9 @@ fn readings(
 fn unexpected(node: Written<'_>, out: &mut Vec<SourceUse>) {
     let node = node.ungrouped();
     if node.aggregate().is_none() {
+        if let Some((_, payload)) = node.tagged_payload() {
+            unexpected(payload, out);
+        }
         for part in node.contextual_values() {
             unexpected(part, out);
         }
@@ -496,12 +499,25 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let mut sources = Vec::new();
+        let mut defaults = std::collections::HashMap::new();
         for arg in given.iter().filter(|arg| arg.by_place) {
             let Some(node) = arg.operand(self.env.program) else {
                 continue;
             };
             let first = sources.len();
             unexpected(node, &mut sources);
+            // CTRL-10, EXPR-17: a block tail or comprehension can name
+            // locals that are in scope only while reading the whole operand.
+            if sources.len() > first && arg.retried && arg.explicit.is_none() {
+                arg.value.walk_nodes(&mut |node| {
+                    if let Node::Expression(read) = node
+                        && matches!(read.ty, Type::List { .. })
+                        && whole(&read.ty)
+                    {
+                        defaults.insert(read.at, read.ty.clone());
+                    }
+                });
+            }
             // GEN-5g, condition 6: a set or a dictionary that the public
             // parameter's type supplies is no choice.
             if let Some(public) = &arg.explicit {
@@ -518,6 +534,10 @@ impl<'a> Typer<'a> {
         let any = Type::Scalar(Scalar::Any);
         let mut lists = Vec::new();
         for source in sources {
+            if let Some(ty) = defaults.remove(&source.at()) {
+                lists.push(Reading { source, ty });
+                continue;
+            }
             let mut list = None;
             self.fits_literal(&source, &any, true, |value| {
                 list = Some(value.ty.clone());

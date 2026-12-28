@@ -780,7 +780,12 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|(key, node, ready)| (key, node.view(), ready.as_ref()))
             .collect();
-        let brace_schemas = self.operator_brace_schemas(public, &request.found, &operands);
+        let brace_schemas = self.operator_brace_schemas(
+            (request.call.operator, public),
+            request.call.expected.filter(|ty| !open(ty)),
+            &request.found,
+            &operands,
+        );
         let (context, literal_only) = self.callback_context(request, &brace_schemas);
         let written = std::mem::take(&mut request.operands);
         let mut given = self.read_operator_arguments(
