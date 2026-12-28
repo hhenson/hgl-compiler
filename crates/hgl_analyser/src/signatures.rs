@@ -114,7 +114,7 @@ fn pack_declarations(program: &Program, diagnostics: &mut Diagnostics) {
             };
             let (mut positional, mut named) = (None, None);
             for parameter in &signature.parameters {
-                let dependent = program.dependent_packs.contains_key(&parameter.at);
+                let dependent = module.dependent_packs.contains_key(&parameter.at);
                 let (first, kind) = match parameter.pack {
                     Some(Pack::Positional) => (positional, "positional"),
                     Some(Pack::Named) if dependent && positional.is_some() => {
