@@ -208,11 +208,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_type_condition",
-        "GEN-5j: a condition on a size counts with the candidate's types (#2329)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_written_value",
         "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
     ),
