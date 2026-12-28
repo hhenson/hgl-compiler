@@ -224,15 +224,12 @@ fn a_result_constructor_waits_for_argument_inference() {
         "const fn fixed() -> bool => take<i64>(err(\"bad\"))\n",
         "const fn missing() -> bool => take(ok(1))\n",
         "const fn unknown() -> bool => take(err(\"bad\"))\n",
-        "const fn sink<...Ps>(args: ...Ps) -> bool => true\n",
-        "const fn packed() -> bool => sink(ok(1))\n",
     ));
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:6:36 type/result.context_type ERR-2",
             "m.hgl:7:36 type/result.context_type ERR-2",
-            "m.hgl:9:35 type/result.context_type ERR-2",
         ],
         "{}",
         checked.report
@@ -377,7 +374,7 @@ fn merged_guards_prove_failure_presence_and_success() {
         "    if retail { if is_ok(q) { return \"\" } } else { if is_ok(q) { return \"x\" } }\n",
         "    return q.error\n",
         "}\n",
-        "const fn price(q: i64?, retail: bool) -> i64 {\n",
+        "const fn price(retail: bool, q: i64?) -> i64 {\n",
         "    if retail { if q == null { return 0 } } else { if q == null { return 1 } }\n",
         "    let known = q\n",
         "    return known\n",

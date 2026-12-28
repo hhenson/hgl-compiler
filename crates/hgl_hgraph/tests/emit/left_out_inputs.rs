@@ -48,3 +48,20 @@ fn a_written_null_and_an_omission_are_one_wiring() {
     }
     assert!(!unit.contains("::hglrt::constant<"), "{unit}");
 }
+
+/// TYPE-14, TYPE-11, ERR-14, ERR-15: a valid window below its minimum
+/// gives null to the comparison, just as in a concrete hook.
+#[test]
+fn a_generic_null_test_checks_the_window_before_reading() {
+    let unit = super::module(
+        r#"module m
+fn win(value: i64) -> rolling_window<i64, 3, 2> { when { return value } }
+fn present<V>(window: V?) -> bool {
+    when valid([]) { return valid(window) && window != null }
+}
+fn seen(value: i64) -> bool => present<rolling_window<i64, 3, 2>>(win(value))
+"#,
+    );
+    assert!(unit.contains("::hglrt::window_value_checked("), "{unit}");
+    assert!(!unit.contains("::hglrt::window_value("), "{unit}");
+}

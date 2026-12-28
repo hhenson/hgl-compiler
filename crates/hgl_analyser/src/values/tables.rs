@@ -357,6 +357,14 @@ pub(super) fn project_instance(
                         Argument::Type(Type::Parameter { at, .. }) if absent.contains(at) => {
                             Argument::NoResult
                         }
+                        // GEN-10: a standalone pack in a generic argument
+                        // list is a splice. The call reader expands it
+                        // after identifying the receiving pack.
+                        Argument::Type(Type::Parameter { at, .. })
+                            if pack_types.bindings().iter().any(|(pack, _)| pack == at) =>
+                        {
+                            argument.clone()
+                        }
                         Argument::Type(ty) => {
                             if needs_absent_type(ty) {
                                 absent_type_uses.entry(at_key).or_insert(*at);
