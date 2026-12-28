@@ -657,6 +657,12 @@ const fn forward<const V: tuple<...Us>, ...Us>(tag: tuple<...Us>) -> bool {
     let rejected = both<V, ...Us>(tag) #! type/type.mismatch EXPR-5
     return true
 }
+const fn widened<N, ...Ts>(tag: tuple<...Ts>) -> tuple<Held<tuple<...Ts>, N>, Held<tuple<f64>, N>>? => null
+const fn literal<...Us>(tag: tuple<...Us>) -> bool {
+    let accepted = widened<(1,), ...Us>(tag)
+    return true
+}
+const fn concrete() -> bool => literal((1.0,))
 "#,
     )]);
 }

@@ -664,13 +664,18 @@ impl<'a> Typer<'a> {
                 }
             }
             if let Some(value) = symbolic {
-                if !fixed.is_empty()
-                    && let Ok(actual) = self.typed_value(node.view(), None)
-                    && let Some(ty) = actual.ty()
-                    && let Some(report) = fixed.iter().find_map(|expected| {
-                        self.conformance_fault(ty, expected, node.at(), &place)
-                    })
-                {
+                let mismatch = fixed.iter().find_map(|expected| {
+                    match self.typed_value(node.view(), Some(expected)) {
+                        Ok(actual) => {
+                            self.conformance_fault(actual.ty()?, expected, node.at(), &place)
+                        }
+                        Err(fault @ Fault::Mismatch(_)) => {
+                            fault.report(node.at(), &place, expected)
+                        }
+                        Err(_) => None,
+                    }
+                });
+                if let Some(report) = mismatch {
                     self.report_branch_admission(report);
                 }
                 found[*index] = Some(Argument::Constant(value));
