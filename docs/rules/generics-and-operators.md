@@ -22,6 +22,7 @@ parser: done
 
 analyser: partial
 
+- A default can index a list with arithmetic on another generic parameter. An out-of-range read rejects the call taking that default (GEN-2d, ERR-9).
 - A generic type in a type position or constructor is given all its arguments; a type pack is no single type; a value function's generics resolved at a call from what the call writes, then the type its place expects, then its arguments in declared parameter order; an abstract struct a later argument has widens what an earlier argument decided. A constructor's fields decide its generics in the same way, in the order the struct declares them, whatever order they are written in (GEN-2e)
 - A graph instance fills unresolved inferred struct type arguments from settled fields in the order the struct declares them and checks the concrete application (GEN-2e, GEN-3, GEN-7). An unsettled field defers the binding of a field declared after it, and of one declared before it whose struct it can still widen (GEN-1c); the other fields are read as the struct decided so far, and again in the instance, but for a block with statements, whose value the instance fits (CTRL-10). A call's arguments do so too, a `T?` or an `atomic<T>` included (GEN-2). Explicit and expected type arguments and types needed to read a contextual field or generic default keep their source treatment.
 - A graph instance can infer a named function's type arguments from settled operands and use the resulting parameter types to read context-dependent arguments (EXPR-9, ERR-2).
@@ -131,6 +132,7 @@ hgraph: done
 
 analyser: partial
 
+- A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
 - A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). Left: in a value function, a temporal function given to a lone value candidate reports `type.mismatch`, where GEN-6j has `operator.no_candidate` (#2627).
@@ -198,6 +200,7 @@ analyser: partial
 
 analyser: partial
 
+- When an instance selects an operator candidate, a failing generic option is reported at the call making the instance (GEN-7l, ERR-9).
 - A literal `null` can take a parameter's type under `P == i64?` or a finite membership when at least one choice remains and each admits null (GEN-3b, GEN-7d, TYPE-14, #2743). Two sets for one named pack member, `Ps[key]`, with no type in common leave no choice (GEN-3b.5, GEN-17, #3702). An equality with a type that still names another parameter, such as `P == T?`, does not yet supply this proof.
 - Where field-pass pack membership leaves arm selection to an instance,
   one declaration read per arm records value-test names and checks
@@ -265,6 +268,7 @@ parser: done
 
 analyser: partial
 
+- Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
 - An instance whose body or `expect` lines are read again keeps what the declaration settled for a call's bare result parameter, also where the instance's type is nullable (GEN-2, GEN-7)
 - A call's generic arguments, all or the first of them, for a value function and for the output requested of an operator's candidates; a call that leaves a parameter unresolved rejected
 - An `instantiate` request must name a callable (or a value/temporal pair, FN-4). Written generic argument kinds, arity (including bounded positional pack cardinalities and rejecting written named packs, GEN-10), and dependent value-parameter types (including nested `list<T>`, `list<T, N>`, `tuple<...>`, `T?`, and later-declared parameters, GEN-13, EXPR-5) are checked; `_`, and an omitted trailing slot with no default (including an omitted zero-minimum trailing pack), remain open. An omitted value parameter takes the default a call takes, the function's, the candidate's or the operator's, worked out from the resolved parameters in any declaration order, with equalities revisited after defaults (GEN-3c). A default that fails rejects the request with `generic.argument_constant`, and an operator's that is not of the type the request gives with `type.mismatch` (GEN-2d, GEN-6g, GEN-8c, GEN-13). What the operator's `requires` binds comes before a default, the output requested before the inputs, and that `requires` is judged with every argument of the operator, a default included (GEN-5, GEN-8d, GEN-15). Valid concrete requests materialize matching generic functions (without runtime parameter packs or static function parameters) and non-test operator candidates (without generic packs, runtime parameter packs, or static function parameters) in lowering and C++ without emitting calls or exports.

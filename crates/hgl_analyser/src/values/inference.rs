@@ -5311,7 +5311,7 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
 /// field selects the collection "whether or not its element types are bound
 /// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 /// What this says is held to the place when the value is read again there.
-fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
+pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
     // Entries or branches share one type. An empty sequence can select
     // a collection without supplying the shape of its nested entries.
     fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
