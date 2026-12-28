@@ -13,7 +13,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
-case "${1:-}" in --gate|--full) mode=$1; shift ;; esac
+case "${1:-}" in --gate|--gate-runtime|--gate-rest|--full) mode=$1; shift ;; esac
 gate=crates/hgl_cli/tests/hgraph/gate.txt
 results=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk.XXXXXXXX")
 trap 'rm -rf "$results"' EXIT
@@ -110,7 +110,7 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --gate ]]; then
+if [[ $mode != --full ]]; then
     # Exact filters do not order libtest. Run the independent runtime
     # builds as a separate batch, even with only one test thread (#3812).
     runtime=${gate%/*}/runtime.txt
@@ -123,7 +123,16 @@ if [[ $mode = --gate ]]; then
     [[ ! -s $results/unknown ]] || { echo 'runtime cases must belong to the SDK gate' >&2; exit 1; }
     LC_ALL=C comm -23 "$results/expected" "$results/first" > "$results/rest"
     status=0
-    for batch in first rest; do
+    # A packed retry can start either batch with just the two tracked lists.
+    batches=(first rest)
+    case "$mode" in
+        --gate-runtime) batches=(first) ;;
+        --gate-rest) batches=(rest) ;;
+    esac
+    if [[ $mode != --gate ]]; then
+        cp "$results/${batches[0]}" "$results/expected"
+    fi
+    for batch in "${batches[@]}"; do
         [[ -s $results/$batch ]] || continue
         names=()
         while IFS= read -r name; do names+=("$name"); done < "$results/$batch"
