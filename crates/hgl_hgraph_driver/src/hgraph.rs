@@ -480,7 +480,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Err(status) => return status,
     };
     let prepared =
-        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection).deny(&arguments.denied);
+        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };

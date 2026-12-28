@@ -368,23 +368,24 @@ and lists the names there are:
 
 | Name | What it rejects |
 | --- | --- |
-| `debug-print` | Each call of core's `debug_print`, and each place that gives it to a call as a function: `denied.debug_print`, at that place |
+| `debug-print` | Each call of core's `debug_print`: `denied.debug_print`, at the call |
 
 - The checks are the compiler's and no rule of the language. Without the option
   nothing changes. `denied.debug_print` is a local code, so no `# expect-error`
   names it.
 - Every call is reported, and the command rejects the program as for any error:
-  status 1, with nothing written, built or run. `check --json` lists each.
+  status 1, with nothing written, built or run. `check --json`, or
+  `check --format json`, lists each.
 - A call is found by what its name is bound to (UNIT-10): through an alias of
-  core, a selective import or a `let`, and in a generic function whether or not
-  it is used. A parameter named `debug_print` that holds a function of the
+  core or a selective import, in a function given to a call, and in a generic
+  function whether or not it is used. A parameter named `debug_print` that holds a function of the
   program's own is another one. No module or test may declare the name
   (UNIT-12, TST-2).
 - All sources of the program are asked, those of its libraries too, but not
   the core the compiler supplies. A rejection case is no part of the program
   (TST-13), and is not asked.
-- `test` and a test build report what the check finds once the source is
-  otherwise accepted.
+- What the check finds is reported beside the program's other errors. For `run`
+  and `build` it also reads the application with `--arg` and `--config` in it.
 - A build made without the option is not reused with it.
 
 ## Calls a program could redirect
@@ -425,7 +426,7 @@ in place of the summary. Exit status is 1 when the list contains an `open` or
 - Asked are the calls of bodies, defaults, enum numbers and law identities of
   every module but the core supplied with the compiler. Tests, documentation
   examples and applications select for themselves and are not asked.
-- It conflicts with `--json` and `--modules`. It analyses the program a second
+- It conflicts with `--json`, `--format` and `--modules`. It analyses the program a second
   time, so the ordinary check is unchanged and costs nothing more.
 
 ## Finding source files

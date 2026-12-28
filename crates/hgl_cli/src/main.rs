@@ -116,9 +116,9 @@ impl Command {
     /// standard output is JSON; `None` for one that shows none.
     fn progress_json(&self) -> Option<bool> {
         match self {
-            Command::Check(arguments) => Some(arguments.json || arguments.open_calls),
+            Command::Check(arguments) => Some(arguments.writes_json() || arguments.open_calls),
             Command::Test(arguments) => Some(arguments.debug_build.is_some()),
-            Command::Build(arguments) => Some(matches!(arguments.format, BuildFormat::Json)),
+            Command::Build(arguments) => Some(matches!(arguments.format, ReportFormat::Json)),
             Command::Run(arguments) => Some(arguments.debug_build.is_some()),
             _ => None,
         }
@@ -226,9 +226,13 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "modules")]
     json: bool,
 
+    /// How to report the diagnostics: `json` is `--json`.
+    #[arg(long, value_enum, conflicts_with_all = ["modules", "json"])]
+    format: Option<ReportFormat>,
+
     /// Write redirectable and undecided operator calls as JSON.
     /// Exit with status 1 if the list is nonempty.
-    #[arg(long, conflicts_with_all = ["modules", "json"])]
+    #[arg(long, conflicts_with_all = ["modules", "json", "format"])]
     open_calls: bool,
 
     #[command(flatten)]
@@ -236,6 +240,13 @@ struct CheckArgs {
 
     #[command(flatten)]
     limits: LimitArgs,
+}
+
+impl CheckArgs {
+    /// Whether the diagnostics are written as JSON.
+    fn writes_json(&self) -> bool {
+        self.json || matches!(self.format, Some(ReportFormat::Json))
+    }
 }
 
 /// Arguments of the hidden `hgl dump-typed-bodies`.
@@ -414,8 +425,8 @@ struct BuildArgs {
     debug: bool,
 
     /// How to report the build.
-    #[arg(long, value_enum, default_value_t = BuildFormat::Text)]
-    format: BuildFormat,
+    #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
+    format: ReportFormat,
 
     /// An application to describe or apply replacements to.
     #[arg(long, value_name = "PATH")]
@@ -436,8 +447,9 @@ struct BuildArgs {
     limits: LimitArgs,
 }
 
+/// The forms in which `check` and `build` report.
 #[derive(Clone, Copy, ValueEnum)]
-enum BuildFormat {
+enum ReportFormat {
     Text,
     Json,
 }
@@ -648,8 +660,8 @@ fn main() -> ExitCode {
                     out: arguments.out,
                     debug: arguments.debug,
                     format: match arguments.format {
-                        BuildFormat::Text => TargetBuildFormat::Text,
-                        BuildFormat::Json => TargetBuildFormat::Json,
+                        ReportFormat::Text => TargetBuildFormat::Text,
+                        ReportFormat::Json => TargetBuildFormat::Json,
                     },
                     application: arguments.application,
                     arguments: arguments.arguments,
@@ -931,7 +943,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     denied::check(&program, &arguments.deny.denied, &mut diagnostics);
     // Checking is over: its line comes before the result.
     hgl_driver::progress::end();
-    if arguments.json {
+    if arguments.writes_json() {
         diagnostics.sort_by_location();
         // The document holds the expected errors too, each flagged.
         hgl_driver::progress::diagnostics(diagnostics.len() + expected.len());
@@ -1326,9 +1338,14 @@ fn test(arguments: TestArgs) -> ExitCode {
         Err(status) => return status,
     };
     // No target was named, so no case is run.
-    let report = hgl_runner::prepare(&sources, &files, &diagnostics, &selection)
-        .deny(&arguments.deny.denied)
-        .report;
+    let report = hgl_runner::prepare(
+        &sources,
+        &files,
+        &diagnostics,
+        &selection,
+        &arguments.deny.denied,
+    )
+    .report;
     if selection.source_files.is_some() && report.cases.is_empty() && !report.prevented() {
         return print_empty_test_selection(true, arguments.results_json.as_deref());
     }

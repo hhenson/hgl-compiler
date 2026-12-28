@@ -40,7 +40,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `format{ticked: "!"}("{*} {*}", a, b)` | The mark `{*}` puts on what ticked | `"*"` | [FMT-9][fmt] |
 | `format{sample: 2}`, `format{trigger: beat}`, `format{sample: 1}("open {engine_time:%H:%M}")` | Each second line; one as `beat` ticks; with no inputs, one as the graph starts | `1`; when an argument ticks | [FMT-8][fmt] |
 | `format{print_delta: false}("{}", book)` | Whole, not the change; **not yet** ([core 423][c423]) | `true` | [FMT-8][fmt] |
-| `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked` | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
+| `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked`. `hgl check --deny debug-print` [rejects each call](architecture/cli.md#checks-a-project-can-switch-on) | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
 | `price{path: "venue.b"}(symbol)` | That instance of the service | the unnamed one | [SVC-3][svc] |
 | `approve{timeout: 5s}(cost)` | How long to wait for the reply | the declaration's | [SVC-7][svc] |
 | `burst{max_burst: 2}(wire("go"))` | At most so many arrivals in a cycle | all that wait | [SVC-16][svc] |
@@ -152,6 +152,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if c { a } else { b }` | In a graph, one branch runs, the other stops.<br>A change ticks with the value held | [CTRL-2][ctrl], [CTRL-13][ctrl] |
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
+| `let rate = if a { 1.5 } else if b { 2 } else { 3 }` | In value code, infers `f64` for the whole conditional and widens the integers in the nested arms | [CTRL-10][ctrl], [EXPR-5][expr] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
@@ -395,6 +396,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
+| `shape as Round` | Gives a `Round?`, null for another shape. Running the cast is **not yet** supported ([3967][i3967]) | [EXPR-34][expr] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
@@ -446,6 +448,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
+[i3967]: https://github.com/hhenson/hgl-compiler/issues/3967
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
 [i3848]: https://github.com/hhenson/hgl-compiler/issues/3848
 [p645]: https://github.com/hhenson/hgl_spec/issues/645

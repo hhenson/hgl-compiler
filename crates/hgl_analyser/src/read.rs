@@ -806,6 +806,7 @@ impl<'a> Reader<'a> {
                     Head::Primitive(Primitive::Predicate(
                         Predicate::Membership
                         | Predicate::Is
+                        | Predicate::Cast
                         | Predicate::Equal
                         | Predicate::NotEqual,
                     )),

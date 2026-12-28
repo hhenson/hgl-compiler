@@ -740,26 +740,155 @@ test prints { debug_print("test") }
     }
 }
 
-/// #435, FN-17: a `let` that holds the function, or a call it is given to,
-/// does not hide it. Whether the language admits each use is not asked here.
+/// #435, FN-17: a function given to a call is reported where its body calls
+/// `debug_print`, once, whether or not what receives it calls it. Nothing is
+/// reported where the function is handed over.
 #[test]
-fn deny_debug_print_finds_the_function_as_a_value() {
-    let root = scratch("deny-values");
+fn deny_debug_print_reports_the_call_in_a_callback() {
+    let root = scratch("deny-callbacks");
     let file = write(
         &root,
-        "held.hgl",
-        r#"module demo.held
-const fn apply(f: const fn(str)) { f("a") }
-const fn local() {
-    let p = debug_print
-    p("b")
-}
-const fn given() { apply(debug_print) }
+        "callbacks.hgl",
+        r#"module demo.callbacks
+const fn apply(f: const fn(i64), x: i64) { f(x) }
+const fn unused(f: const fn(i64)) -> i64 => 1
+const fn shown(x: i64) { debug_print("{}", x) }
+const fn named() { apply(shown, 1) }
+const fn anonymous() { apply(fn(x) { debug_print("{}", x) }, 1) }
+const fn uncalled() -> i64 => unused(shown)
+const fn uncalled_anonymous() -> i64 => unused(fn(x) { debug_print("{}", x) })
+const fn grouped() { (debug_print)("a") }
 "#,
     );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(0), "{report}");
     let (status, report) = json_check(&[&file, "--deny", "debug-print"]);
     assert_eq!(status, Some(1), "{report}");
-    assert_eq!(denied_at(&report), [(4, 4), (6, 25)], "{report}");
+    let wanted = [(3, 25), (5, 37), (7, 55), (8, 21)];
+    assert_eq!(denied_at(&report), wanted, "{report}");
+
+    // No function type has the `const` parameter of `debug_print`, so the
+    // language refuses it as an argument, and nothing calls it.
+    let given = write(
+        &root,
+        "given.hgl",
+        "module demo.given\nconst fn unused(f: const fn(str)) -> i64 => 1\nconst fn given() -> i64 => unused(debug_print)\n",
+    );
+    for deny in [&[][..], &["--deny", "debug-print"]] {
+        let (status, report) = json_check(&[&[given.as_str()], deny].concat());
+        assert_eq!(status, Some(1), "{report}");
+        let entries = report["diagnostics"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{report}");
+        assert_eq!(entries[0]["code"], "type.mismatch", "{report}");
+    }
+}
+
+/// #435: `--format json` is `--json`.
+#[test]
+fn check_writes_json_by_either_option() {
+    let root = scratch("deny-format");
+    let file = write(&root, "log.hgl", PRINTS);
+    let check = |form: &[&str]| {
+        let output = hgl(&[&["check", &file, "--deny", "debug-print"], form].concat());
+        assert_eq!(output.status.code(), Some(1));
+        text(&output.stdout)
+    };
+    let json = check(&["--format", "json"]);
+    assert_eq!(json, check(&["--json"]));
+    let report = serde_json::from_str(&json).expect("the report is JSON");
+    assert_eq!(denied_at(&report), [(3, 8), (4, 8)]);
+    assert_eq!(check(&["--format", "text"]), check(&[]));
+}
+
+/// #435, RUN-2: a call that a replacement writes is reported too, in the
+/// application as it is read with the replacement.
+#[test]
+fn deny_debug_print_reads_the_replacements() {
+    let root = scratch("deny-replacements");
+    let source = argument(&root.join("source"));
+    write(
+        &root,
+        "source/app.hgl",
+        r#"application demo.app
+const fn apply(f: const fn(i64), x: i64) -> i64 {
+    f(x)
+    return x
+}
+fn entry(const n: i64) -> i64 => n
+eval entry(n: 1)
+"#,
+    );
+    let out = argument(&root.join("out"));
+    for (command, said) in [
+        (
+            ["run", &source, "--keep", &out],
+            "not run: the program is rejected with the replacements given\n",
+        ),
+        (["build", &source, "--out", &out], ""),
+    ] {
+        let replaced = r#"n=apply(fn(x) { debug_print("{}", x) }, 3)"#;
+        let asked = ["--arg", replaced, "--deny", "debug-print"];
+        let output = hgl(&[&command[..], &asked[..]].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+        assert_eq!(text(&output.stdout), said, "{command:?}");
+        let headers = stderr.matches("error[").count();
+        assert_eq!(headers, 1, "{command:?}: {stderr}");
+        assert!(
+            stderr.contains("error[constraint/denied.debug_print]")
+                && stderr.contains("app.hgl:7:"),
+            "{command:?}: {stderr}"
+        );
+    }
+}
+
+/// #435, TST-14: `hgl test` reports each call beside what else stops the
+/// run: an error of the source, and a name no test has.
+#[test]
+fn deny_debug_print_is_reported_beside_what_stops_a_test_run() {
+    let root = scratch("deny-prevented");
+    let print = "const fn a() { debug_print(\"a\") }\ntest ok { assert true }\n";
+    let wrong = write(
+        &root,
+        "wrong.hgl",
+        &format!("module demo.wrong\n{print}const fn b() -> i64 => \"no\"\n"),
+    );
+    let sound = write(&root, "sound.hgl", &format!("module demo.sound\n{print}"));
+    for (arguments, other) in [
+        (vec!["test", &wrong], "error[type/type.mismatch]"),
+        (
+            vec!["test", &sound, "--test", "nope"],
+            "no test is named `nope`",
+        ),
+    ] {
+        let output = hgl(&[arguments.as_slice(), &["--deny", "debug-print"]].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+        assert_eq!(text(&output.stdout), "no case was run\n");
+        for wanted in ["error[constraint/denied.debug_print]", other] {
+            assert_eq!(stderr.matches(wanted).count(), 1, "{arguments:?}: {stderr}");
+        }
+    }
+}
+
+/// #435: the cheat sheet's row and the example's README say what the check
+/// does to their sources.
+#[test]
+fn deny_debug_print_on_the_documents_sources() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let options = root.join("docs/cheat-sheet/options.hgl");
+    let line = fs::read_to_string(&options)
+        .unwrap()
+        .lines()
+        .position(|line| line.trim_start().starts_with("debug_print{trigger: beat"))
+        .expect("the row's code is in its source") as u64;
+    let (status, report) = json_check(&[&argument(&options), "--deny", "debug-print"]);
+    assert_eq!(status, Some(1), "{report}");
+    assert_eq!(denied_at(&report), [(line, 4)], "{report}");
+
+    let example = argument(&root.join("examples/backtest-and-live"));
+    let (status, report) = json_check(&[&example, "--deny", "debug-print"]);
+    assert_eq!(status, Some(0), "{report}");
 }
 
 /// #435, UNIT-12: a function of the program's own that a parameter named

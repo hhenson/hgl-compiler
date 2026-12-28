@@ -347,8 +347,13 @@ impl<'a> BuildRequest<'a> {
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
         failure: TestFailure,
     ) -> Result<(Written, plan::Program, Option<String>), ExitCode> {
-        let checked = hgl_runner::prepare_all(&sources, files, front_end, &Selection::default())
-            .deny(self.denied);
+        let checked = hgl_runner::prepare_all(
+            &sources,
+            files,
+            front_end,
+            &Selection::default(),
+            self.denied,
+        );
         let Some(program) = checked.program else {
             return Err(crate::print_test_prevention(
                 &sources,

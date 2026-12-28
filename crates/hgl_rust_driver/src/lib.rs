@@ -185,7 +185,7 @@ fn test(
         ..
     } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
     let prepared =
-        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection).deny(&arguments.denied);
+        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };

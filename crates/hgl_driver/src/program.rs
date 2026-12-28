@@ -70,7 +70,8 @@ pub struct PreparedProgram {
 
 /// Checks a program and, for a run or a named application, applies
 /// the requested overrides before writing the program (RUN-2, RUN-6).
-/// The checks of `denied` reject it as its own errors do.
+/// The checks of `denied` reject it as its own errors do, with the
+/// overrides too.
 pub fn prepare_program(
     inputs: &ProgramSources,
     limits: Limits,
@@ -228,6 +229,8 @@ pub fn prepare_program(
             analysis,
             &mut found,
         );
+        // A replacement can write a call the application does not.
+        denied::check(&program, denied, &mut found);
         parsed = read_files;
         front_end = read_diagnostics;
         if debug {

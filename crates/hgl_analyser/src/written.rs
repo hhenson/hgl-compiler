@@ -374,11 +374,13 @@ fn item(
         _ => None,
     }
     .unwrap_or(origin.span.end);
+    let (header, names) = match constructs {
+        Some(constructs) => names::header(body, at, binding, end, constructs),
+        None => (names::span(body, at, end), Vec::new()),
+    };
     Item {
-        header: names::span(body, at, end),
-        names: constructs.map_or_else(Vec::new, |constructs| {
-            names::header(body, at, binding, end, constructs)
-        }),
+        header,
+        names,
         comment: body.comment(at).map(|token| token.span),
         initializer: initializer.and_then(|value| expression_span(body, value.at)),
     }

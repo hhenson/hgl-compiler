@@ -84,6 +84,7 @@ impl Checked {
             &parsed.files,
             &parsed.diagnostics,
             &Selection::default(),
+            &[],
         );
         (sources, prepared)
     }

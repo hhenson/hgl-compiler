@@ -317,7 +317,7 @@ pub fn run(
     let PreparedRun {
         mut report,
         program,
-    } = prepare(sources, files, front_end, selection);
+    } = prepare(sources, files, front_end, selection, &[]);
     if let (Some(executor), Some(program)) = (executor, program) {
         let chosen: Vec<_> = report
             .cases
@@ -345,32 +345,17 @@ pub struct PreparedRun {
     pub program: Option<Program>,
 }
 
-impl PreparedRun {
-    /// Runs the checks `--deny` asked for over the accepted program. What
-    /// they report rejects the surviving source, so no case is left to run
-    /// (TST-14).
-    pub fn deny(mut self, denied: &[Denied]) -> PreparedRun {
-        if let Some(program) = &self.program {
-            denied::check(program, denied, &mut self.report.surviving);
-            if self.report.prevented() {
-                self.report.surviving.sort_by_location();
-                self.report.cases.clear();
-                self.program = None;
-            }
-        }
-        self
-    }
-}
-
 /// Checks the surviving program and its selected rejections, and lists
-/// executable cases before running a target.
+/// executable cases before running a target. What the checks of `denied`
+/// report rejects the surviving source.
 pub fn prepare(
     sources: &SourceMap,
     files: &[ParsedFile],
     front_end: &Diagnostics,
     selection: &Selection,
+    denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, selection, false)
+    prepare_cases(sources, files, front_end, selection, denied, false)
 }
 
 /// Validates the requested names and prepares the complete test inventory
@@ -380,8 +365,9 @@ pub fn prepare_all(
     files: &[ParsedFile],
     front_end: &Diagnostics,
     selection: &Selection,
+    denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, selection, true)
+    prepare_cases(sources, files, front_end, selection, denied, true)
 }
 
 fn prepare_cases(
@@ -389,6 +375,7 @@ fn prepare_cases(
     files: &[ParsedFile],
     front_end: &Diagnostics,
     selection: &Selection,
+    denied: &[Denied],
     complete: bool,
 ) -> PreparedRun {
     // 1. The annotations, diagnostic match regions, and 2. what can own them.
@@ -405,6 +392,8 @@ fn prepare_cases(
     let mut surviving = Diagnostics::new();
     let surviving_files = discovery.without(files, None);
     let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
+    // Asked whatever else is wrong, so that every call is reported.
+    denied::check(&program, denied, &mut surviving);
     for diagnostic in errors(&surviving) {
         report.surviving.emit(diagnostic.clone());
     }

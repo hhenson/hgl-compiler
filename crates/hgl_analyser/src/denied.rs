@@ -1,18 +1,19 @@
 //! The checks a project can switch on with `--deny NAME`.
 //!
 //! ```text
-//! resolved bodies --[check]--> an error at each use a check asked for denies
+//! resolved bodies --[check]--> an error at each call a check asked for denies
 //! ```
 //!
 //! They are the compiler's and no rule of the language: the specification
 //! says nothing of them, and no entry point of the analyser runs one. A
 //! command that was asked for one runs it over the analysed program.
 //!
-//! A use is found by what its name is bound to (UNIT-10) and not by its
-//! spelling: through an alias of the module, by a selective import, by the
-//! prelude, or through a `let` that holds the function. The written body is
-//! read, so a call in a generic function is found once, whether or not
-//! anything makes an instance of it, and whichever candidate it selects.
+//! A call is found by what its name is bound to (UNIT-10) and not by its
+//! spelling: through an alias of the module, by a selective import or by the
+//! prelude. The written body is read, so a call in a generic function is
+//! found once, whether or not anything makes an instance of it, and whichever
+//! candidate it selects. No `let` holds a function (FN-17), and no function
+//! type has the `const` parameter of `debug_print`, so no other name calls it.
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
@@ -20,7 +21,7 @@ use crate::body::terms::{Head, Primitive, Term, Use};
 use crate::body::{OwnerBody, OwnerId, Slot, walk};
 use crate::program::{Binding, Program};
 
-/// The local code of a use of core's `debug_print` under
+/// The local code of a call of core's `debug_print` under
 /// [`Denied::DebugPrint`].
 pub const DEBUG_PRINT: &str = "denied.debug_print";
 
@@ -56,20 +57,15 @@ pub fn check(program: &Program, denied: &[Denied], diagnostics: &mut Diagnostics
     }
 }
 
-/// Reports each use of core's `debug_print`.
+/// Reports each call of core's `debug_print`.
 fn debug_print(program: &Program, diagnostics: &mut Diagnostics) {
-    for (at, called) in uses(program, "debug_print") {
-        let what = if called {
-            "this calls core's `debug_print`"
-        } else {
-            "this gives core's `debug_print` to a call"
-        };
+    for at in calls(program, "debug_print") {
         diagnostics.emit(
             Diagnostic::error(
                 Category::Constraint,
                 Code::Local(DEBUG_PRINT),
                 at,
-                format!("{what}, which `--deny debug-print` rejects"),
+                "this calls core's `debug_print`, which `--deny debug-print` rejects",
             )
             .with_note(
                 "the check was asked for on the command line; it is no rule of the language",
@@ -78,9 +74,8 @@ fn debug_print(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// Each place that calls core's function `name`, or gives it to a call as a
-/// function (FN-17), and whether it is a call.
-fn uses(program: &Program, name: &str) -> Vec<(Location, bool)> {
+/// Each call of core's function `name`.
+fn calls(program: &Program, name: &str) -> Vec<Location> {
     let store = &program.body_tree;
     let mut found = Vec::new();
     for (index, body) in store.owners.iter().enumerate() {
@@ -96,85 +91,44 @@ fn uses(program: &Program, name: &str) -> Vec<(Location, bool)> {
             .filter(|(slot, _)| *slot != Slot::Requires)
             .map(|(_, root)| *root);
         for reached in walk::reached(body, roots) {
-            let Term::Apply {
+            if let Term::Apply {
                 head: Head::Callable(callee),
-                inputs,
+                ..
             } = body.term(reached.term)
-            else {
-                continue;
-            };
-            let is_it = |used: Use| names_core(program, owner, body, used, name);
-            let at = |origin| Location::new(file, body.origin(origin).span);
-            if is_it(*callee) {
-                found.push((at(body.term_site(reached.term)), true));
+                && names_core(program, owner, body, *callee, name)
+            {
+                let site = body.term_site(reached.term);
+                found.push(Location::new(file, body.origin(site).span));
             }
-            found.extend(
-                inputs
-                    .iter()
-                    .filter(|input| is_it(input.value))
-                    .map(|input| (at(input.value.at), false)),
-            );
         }
     }
     found
 }
 
-/// Whether `used` is a name bound to core's function `name`, or to a `let`
-/// that holds it.
-fn names_core(
-    program: &Program,
-    owner: OwnerId,
-    body: &OwnerBody,
-    mut used: Use,
-    name: &str,
-) -> bool {
-    // An initializer reads only what is bound before it (UNIT-10). The bound
-    // is for a program that breaks that rule.
-    for _ in 0..=body.terms.len() {
-        used = walk::ungrouped(body, used);
-        // A name, or a name with its generic arguments.
-        if !matches!(
-            body.term(used.term),
-            Term::Ref(_)
-                | Term::Apply {
-                    head: Head::Primitive(Primitive::Specialize),
-                    ..
-                }
-        ) {
-            return false;
-        }
-        match program.binding_of(owner, used) {
-            Some(Binding::Declarations {
-                module,
-                declarations,
-            }) => {
-                let module = &program.modules[*module];
-                return module.path == Program::CORE
-                    && declarations
-                        .iter()
-                        .any(|&index| module.declarations[index].name == name);
+/// Whether `used` is a name bound to core's function `name`.
+fn names_core(program: &Program, owner: OwnerId, body: &OwnerBody, used: Use, name: &str) -> bool {
+    let used = walk::ungrouped(body, used);
+    // A name, or a name with its generic arguments.
+    if !matches!(
+        body.term(used.term),
+        Term::Ref(_)
+            | Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
             }
-            Some(Binding::Local { at, .. }) => match held(body, *at) {
-                Some(value) => used = value,
-                None => return false,
-            },
-            None => return false,
-        }
+    ) {
+        return false;
     }
-    false
-}
-
-/// What the `let` whose name is written at `at` is given.
-fn held(body: &OwnerBody, at: Location) -> Option<Use> {
-    body.terms.iter().find_map(|term| match term {
-        Term::Bind { binder }
-            if binder
-                .name
-                .as_ref()
-                .is_some_and(|name| name.span == at.span) =>
-        {
-            binder.default
-        }
-        _ => None,
-    })
+    let Some(Binding::Declarations {
+        module,
+        declarations,
+    }) = program.binding_of(owner, used)
+    else {
+        return false;
+    };
+    let module = &program.modules[*module];
+    module.path == Program::CORE
+        && declarations
+            .iter()
+            .any(|&index| module.declarations[index].name == name)
 }
