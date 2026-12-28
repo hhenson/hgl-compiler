@@ -2327,6 +2327,79 @@ fn a_written_struct_value_must_fit_its_generic_parameter() {
     );
 }
 
+/// TYPE-3, GEN-8: a struct constant can stand for its parent. The
+/// corresponding list types remain distinct.
+#[test]
+fn a_struct_argument_can_inherit_the_expected_type() {
+    let shared = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Child: Base { x: i64 }\n",
+        "const C: Child = Child(id: 1, x: 2)\n",
+        "const fn take<const V: Base>() -> i64 => V.id\n",
+        "const fn good() -> i64 => take<C>()\n",
+    );
+    expect(shared, &[]);
+    expect(
+        &format!(
+            "{shared}const CS: list<Child> = [C]\n\
+             const fn many<const VS: list<Base>>() -> i64 => 1\n\
+             const fn bad() -> i64 => many<CS>()\n"
+        ),
+        &["9 type.mismatch"],
+    );
+}
+
+/// GEN-8, EXPR-5, TYPE-3: applied struct arguments are invariant even
+/// when both constants name the same declaration.
+#[test]
+fn a_concrete_struct_argument_keeps_its_type_arguments() {
+    let shared = concat!(
+        "struct Box<T> { v: T }\n",
+        "struct Hold<const V: Box<i64>> { x: i64 }\n",
+        "const ONE: Box<i64> = Box<i64>(v: 1)\n",
+        "const TEXT: Box<str> = Box<str>(v: \"x\")\n",
+        "const fn take<const V: Box<i64>>() -> i64 => V.v\n",
+        "const fn good(x: Hold<ONE>) -> i64 => take<ONE>()\n",
+    );
+    expect(shared, &[]);
+    for argument in ["3", "TEXT", "null"] {
+        expect(
+            &format!("{shared}const fn bad(x: Hold<{argument}>) -> i64 => 1\n"),
+            &["8 type.mismatch"],
+        );
+        expect(
+            &format!("{shared}const fn bad() -> i64 => take<{argument}>()\n"),
+            &["8 type.mismatch"],
+        );
+    }
+    expect(
+        concat!(
+            "struct Tag<const N: i64> { v: i64 }\n",
+            "struct Hold<const V: Tag<2>> { x: i64 }\n",
+            "const TWO: Tag<1 + 1> = Tag<2>(v: 1)\n",
+            "const fn good(x: Hold<TWO>) -> i64 => x.x\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-2d.2–4: a positive equality can replace a default, break a
+/// dependency cycle, or bind a remaining slot after defaults are taken.
+#[test]
+fn bare_structs_bind_equalities_before_and_after_defaults() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = B, const B: i64 = 2> requires B == 3 { v: i64 }\n",
+            "struct Ring<const A: i64 = B, const B: i64 = A> requires 3 == A { v: i64 }\n",
+            "struct Late<const A: i64 = A, const B: i64 = 2> requires A == B + 1 { v: i64 }\n",
+            "const fn first(w: W) -> W<3, 3> => w\n",
+            "const fn second(w: Ring) -> Ring<3, 3> => w\n",
+            "const fn third(w: Late) -> Late<3, 2> => w\n",
+        ),
+        &[],
+    );
+}
+
 /// GEN-2d, GEN-8: defaults depend on bindings in either direction.
 /// A chain resolves to the same arguments in a bare type and a call.
 #[test]

@@ -7,6 +7,15 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+# GEN-2d: each default uses the value of the parameter it names.
+struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }
+
+const fn resolved_width(w: W) -> W<3, 2, 2> => w
+
+test forward_defaults {
+    assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
+}
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3

@@ -649,13 +649,6 @@ fn fits(ty: &Type, expected: &Type) -> bool {
         _ if unknown(ty) || unknown(expected) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits(left, right),
         (_, Type::Nullable(inner)) => fits(ty, inner),
-        // GEN-7a, TYPE-3: a forwarded set's element parameter can be
-        // fixed by the caller's requirements. Concrete elements are invariant.
-        (Type::Set(left), Type::Set(right)) => {
-            left == right
-                || matches!(left.as_ref(), Type::Parameter { .. })
-                || matches!(right.as_ref(), Type::Parameter { .. })
-        }
         // TYPE-10: "Size participates in identity": a size known to be
         // another is another list.
         (
@@ -723,6 +716,18 @@ fn non_null(ty: &Type) -> &Type {
         Type::Nullable(inner) => non_null(inner),
         other => other,
     }
+}
+
+/// TYPE-3, TYPE-14: a struct or its nullable form. Inheritance applies
+/// at this boundary, never inside a collection's element type.
+pub(crate) fn struct_place(ty: &Type) -> bool {
+    matches!(
+        non_null(ty),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
 }
 
 /// The enum `ty` is, under any `?`.
@@ -1850,7 +1855,7 @@ pub(crate) fn written_type(
                             // A bare application taking defaults still needs
                             // the full type reader for its arguments.
                             let body = body_of(program, declared.owner?)?;
-                            if !crate::constant_terms::generic_forms(body).is_empty() {
+                            if !body.declaration.generics.is_empty() {
                                 return None;
                             }
                             Some(Type::Named {

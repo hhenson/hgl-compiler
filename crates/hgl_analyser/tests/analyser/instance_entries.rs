@@ -800,6 +800,15 @@ fn a_forwarded_set_uses_the_callers_element_type_equality() {
     assert_eq!(
         findings(
             "\
+const fn take<const M: set<tuple<i64, str>>>() -> bool => true
+const fn relay<T, const N: set<tuple<T, str>>>() -> bool requires T == i64 => take<N>()
+"
+        ),
+        [] as [&str; 0]
+    );
+    assert_eq!(
+        findings(
+            "\
 const fn take<const M: set<i64>>() -> bool => true
 const fn relay<T, const N: set<T>>() -> bool requires T == i64 => take<N>()
 const fn bad<T, const N: set<T>>() -> bool => take<N>()

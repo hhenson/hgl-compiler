@@ -43,7 +43,7 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::type_facts::symbolic;
-use crate::types::{NamedKind, Scalar, Type};
+use crate::types::{Scalar, Type};
 
 /// How deep one part's reading may lead to another's through the
 /// defaults of structs. The parts a constant's own expression reads are
@@ -557,26 +557,11 @@ fn scalar(at: At) -> Option<Scalar> {
     }
 }
 
-/// The type the written type `place` is, as far as it can be read before
-/// the program's types are: what [`written_type`] reads, and a struct
-/// with no generic parameters.
+/// Resolve a field's parameter bindings before reading its written type.
 fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
     let Place {
         at: place, file, ..
     } = place.clone().resolved(scope);
-    if place.form() == WrittenForm::NamedType
-        && let Some((module, declaration)) = struct_of(place, scope.program)
-    {
-        let unit = &scope.program.modules[module];
-        let body = super::body_of(scope.program, unit.declarations[declaration].owner?)?;
-        return body.declaration.generics.is_empty().then(|| Type::Named {
-            name: unit.declarations[declaration].name.clone(),
-            module,
-            declaration,
-            arguments: Vec::new(),
-            kind: NamedKind::Struct,
-        });
-    }
     written_type(
         (place.owner, place.body, place.used),
         scope.program,

@@ -697,7 +697,7 @@ impl<'a> Typer<'a> {
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
     /// of an expression over one, `d * 2`, what its symbol gives (OPS-1).
-    fn inferred_value_type(&self, value: &ConstantValue) -> Option<Type> {
+    pub(super) fn inferred_value_type(&self, value: &ConstantValue) -> Option<Type> {
         match value {
             ConstantValue::Parameter { at, .. } => {
                 let generics = &self.env.signature.generics;

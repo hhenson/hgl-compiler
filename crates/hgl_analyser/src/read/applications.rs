@@ -3,9 +3,9 @@
 use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
-use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
+use crate::body::terms::{CollectionMode, Head, IterationKind, Predicate, Primitive, Term};
 use crate::body::walk;
-use crate::body::{TokenSite, Use, WrittenForm};
+use crate::body::{Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
@@ -16,6 +16,38 @@ use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
 use super::lengths::{Range as Beside, Stretch, Tries, Undecided, some_lengths_fit};
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
+
+/// TYPE-3, GEN-7a: full signatures decide struct inheritance. A caller's
+/// requirements can settle a set element at any depth, but a known
+/// difference must still reject before substitution.
+fn needs_signature(read: &Typed, expected: Option<&Type>) -> bool {
+    let (Some(actual), Some(expected)) = (read.ty(), expected) else {
+        return false;
+    };
+    match &read.value {
+        ConstantValue::Named { .. } => {
+            crate::constant::struct_place(actual) && crate::constant::struct_place(expected)
+        }
+        ConstantValue::Parameter { .. } => {
+            matches!((actual, expected), (Type::Set(_), Type::Set(_)))
+                && crate::declared::same_type(actual, expected).is_none()
+        }
+        _ => false,
+    }
+}
+
+/// A bare struct's value at `at`, once a requirement or default binds it.
+fn bare_value(
+    own: &[Location],
+    arguments: &[Option<Argument>],
+    at: Location,
+) -> Option<ConstantValue> {
+    let index = own.iter().position(|&place| place == at)?;
+    let Argument::Constant(value) = arguments[index].as_ref()? else {
+        return None;
+    };
+    Some(value.value.clone())
+}
 
 /// `1 argument`, `2 arguments`.
 fn arguments(count: u64) -> String {
@@ -564,11 +596,8 @@ impl Reader<'_> {
                     return Type::Unknown;
                 };
                 let declaration = &declared[index];
-                // GEN-2: "Where an application supplies none, a generic
-                // value parameter that nothing says anything of takes
-                // its default". A type position infers nothing, so a
-                // type named bare is the type with every default, where
-                // every parameter has one.
+                // GEN-2a, GEN-2d: a bare type needs a default for every
+                // slot, even those its requirements will bind.
                 let defaults = (list.is_none() && !position.bare)
                     .then(|| self.defaults_of((*module, index), name))
                     .flatten();
@@ -1832,7 +1861,12 @@ impl Reader<'_> {
             .and_then(|expected| self.misforwarded(read.as_ref().ok()?, expected));
         let value = match forwarded {
             Some(found) => Err(Fault::Mismatch(Some(Box::new(found)))),
-            None => read.and_then(|read| crate::constant::fit(read, expected, self.program)),
+            None => read.and_then(|read| {
+                if place.is_some() && needs_signature(&read, expected) {
+                    return Ok(read.value);
+                }
+                crate::constant::fit(read, expected, self.program)
+            }),
         };
         let value = match value {
             // TYPE-18, GEN-8: a constant depending on `type(e)` cannot be
@@ -1908,6 +1942,60 @@ impl Reader<'_> {
         unforwarded(read.ty(), stated, expected, &own).cloned()
     }
 
+    /// GEN-3c: a bare type has only value parameters. Collect the two
+    /// possible directions of each positive equality, leaving negations
+    /// and disjunctions for the ordinary requirement check.
+    fn bare_equalities(
+        &self,
+        target: Id,
+        own: &[Location],
+        types: &[Option<Type>],
+    ) -> Vec<(usize, Constant)> {
+        let Some((owner, body)) = self.body_of(target) else {
+            return Vec::new();
+        };
+        let mut pending: Vec<_> = body.root(Slot::Requires).into_iter().collect();
+        let mut offers = Vec::new();
+        let index = |at| own.iter().position(|&place| place == at);
+        let scope = Scope {
+            program: self.program,
+            file: own[0].file,
+            parameter: &|at| types[index(at)?].clone(),
+            arguments: &[],
+            type_packs: &[],
+            constants: &self.constants,
+        };
+        while let Some(node) = pending.pop() {
+            let Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(predicate)),
+                inputs,
+            } = body.term(walk::ungrouped(body, node).term)
+            else {
+                continue;
+            };
+            let [left, right] = inputs.as_slice() else {
+                continue;
+            };
+            let (left, right) = (left.value, right.value);
+            if *predicate == Predicate::And {
+                pending.extend([right, left]);
+            } else if *predicate == Predicate::Equal {
+                for (slot, other) in [(left, right), (right, left)] {
+                    let slot = walk::ungrouped(body, slot);
+                    if let Some(Binding::Local { at, .. }) = self.program.binding_of(owner, slot)
+                        && let Some(i) = index(*at)
+                        && let Ok(value) =
+                            crate::constant::read((owner, other), types[i].as_ref(), &scope)
+                    {
+                        let text = walk::text(body, other);
+                        offers.push((i, Constant { text, value }));
+                    }
+                }
+            }
+        }
+        offers
+    }
+
     /// The default of every generic parameter of `declaration` of
     /// `module`, as the arguments of an application that supplies none:
     /// `Some` only where it has generic parameters and each is a value
@@ -1974,18 +2062,43 @@ impl Reader<'_> {
         // GEN-2d, GEN-8: as at a call, a default may name a later
         // parameter. A cycle leaves the dependent slots unresolved.
         let mut arguments = vec![None; forms.len()];
+        // GEN-2d.2–4: close equalities before any defaults, then again
+        // after all reachable defaults have been taken together.
+        let offers = self.bare_equalities((module, index), &own, &types);
+        let bind = |found: &mut [Option<Argument>]| {
+            if offers.is_empty() {
+                return;
+            }
+            crate::constant_terms::take_defaults(
+                found,
+                |index, found| {
+                    let given = |at| bare_value(&own, found, at);
+                    offers.iter().find_map(|(slot, offer)| {
+                        if *slot != index {
+                            return None;
+                        }
+                        let value = offer.value.substituted(&given);
+                        (crate::constant::worked_out(&value)
+                            && !crate::constant::contains_unknown(&value)
+                            && !value.names_one_of(&own))
+                        .then(|| {
+                            Argument::Constant(Constant {
+                                text: offer.text.clone(),
+                                value,
+                            })
+                        })
+                    })
+                },
+                |_| {},
+            );
+        };
+        bind(&mut arguments);
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
             if dependencies.iter().any(|&index| arguments[index].is_none()) {
                 return None;
             }
-            let given = |at| {
-                let index = own.iter().position(|own| *own == at)?;
-                match arguments[index].as_ref()? {
-                    Argument::Constant(given) => Some(given.value.clone()),
-                    Argument::Type(_) | Argument::NoResult => None,
-                }
-            };
+            let given = |at| bare_value(&own, arguments, at);
             let value = if crate::constant::fails_when_given(value, &given) {
                 self.diagnostics.emit(error(
                     Category::Type,
@@ -2009,7 +2122,7 @@ impl Reader<'_> {
                 value,
             }))
         };
-        crate::constant_terms::take_defaults(&mut arguments, resolve, |_| {});
+        crate::constant_terms::take_defaults(&mut arguments, resolve, bind);
         if arguments.iter().any(Option::is_none) {
             self.diagnostics.emit(error(
                 Category::Type,
