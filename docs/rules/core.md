@@ -911,6 +911,11 @@ hgraph: partial
 - A growing list position holding a valid empty child can be dropped and
   restored by a whole write or delta in one evaluation without a child tick.
   A final drop or a gap clears it (TIME-7, TYPE-16, #3196).
+  An explicit removal followed by the same empty list stays quiet (#2586).
+  Fixed and growing lists report a composite position as removed when it
+  held a value before evaluation and ends without one (#2813, #2816, #2907).
+  A shrink still reports the loss if the writer first invalidated the
+  position or its last value (END-11).
   Tests: `list_endpoints_tests.cpp`.
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
@@ -2297,7 +2302,7 @@ hgraph: partial
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms, a delta of any result type as that change.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
-- Left: item 3, under `conflate`, of the results that CSVC-11 names (#2026, #2586).
+- Left: item 3, under `conflate`, of the results that CSVC-11 names (#2026).
 
 ## CSVC-4
 
@@ -2384,7 +2389,7 @@ hgraph: partial
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
-- Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026, #2586).
+- Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
 
 ## CSVC-12
 

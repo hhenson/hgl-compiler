@@ -368,7 +368,7 @@ define_syntax_kinds! {
         UnaryExpr,
         /// `a + b`: left operand, operator, any configuration, right operand
         BinaryExpr,
-        /// `x is Round`: left operand, `is`, a type (EXPR-34)
+        /// `x is Round` or `x as Round`: left operand, keyword, type (EXPR-34)
         IsExpr,
         /// `{zero: .error}` directly after an operator, and a run's
         /// configuration, `{length: 4s}` after `eval` or `run` and after
