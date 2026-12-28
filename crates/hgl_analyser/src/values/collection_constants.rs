@@ -9,6 +9,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use crate::types::{ConstantValue, Detail, Type};
+use crate::values::operands::SourceOperands;
 use crate::{codes, error};
 
 impl Typer<'_> {
