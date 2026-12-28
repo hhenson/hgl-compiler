@@ -1445,7 +1445,7 @@ struct InstanceChain<'a> {
     made: &'a Made,
     from: &'a [InstanceRoot],
     parent: Option<usize>,
-    parents: &'a [(MakingCall, Option<usize>)],
+    parents: &'a [Parent],
 }
 
 impl InstanceChain<'_> {
@@ -2534,6 +2534,10 @@ fn place_packs(
     }
 }
 
+/// An instance that a walk has followed, with the place among the walk's own
+/// of the one that makes it. `None` for the root.
+type Parent = (MakingCall, Option<usize>);
+
 /// GEN-13: limit growth along one path without limiting a single pack's
 /// width, independent calls, or recursion over an unchanged pack shape.
 pub(in crate::values) const PACK_GROWTH: usize = 64;
@@ -2594,7 +2598,7 @@ impl PackShape {
 fn stops_pack_growth(
     program: &Program,
     (next, made): (PackShape, PackShape),
-    (parent, parents, shapes): (Option<usize>, &[(MakingCall, Option<usize>)], &[PackShape]),
+    (parent, parents, shapes): (Option<usize>, &[Parent], &[PackShape]),
     from: &[Location],
     diagnostics: &mut Diagnostics,
 ) -> bool {
