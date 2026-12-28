@@ -924,7 +924,30 @@ impl<'a> Typer<'a> {
         let whole = ordinary_place(self.env.program, result).into_owned();
         let delta = Type::delta(result.clone());
         let mark = self.mark();
-        let value = self.expression(node, Some(&whole));
+        // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
+        // the declared children. It does not read a whole abstract value.
+        let source = node.ungrouped();
+        let value = if self.reads_children()
+            && let Some(local) = self.source_local(&source)
+            && self.is_temporal_input(local)
+            && !self.is_reference(local)
+            && self.flow.locals()[local].ty == *result
+            && super::held::has_abstract_child(self.env.program, result)
+        {
+            self.input_read(local, source.at(), false);
+            self.with_position(Modes::NAMING, Some(source.at()), |typer| {
+                typer.expression(node, Some(&whole))
+            })
+        } else {
+            self.expression(node, Some(&whole))
+        };
+        // TIME-9a.3: atomic publication requires the whole value.
+        if matches!(result.omission_removed(), Type::Atomic(_))
+            && self.results.diagnostics.len() == mark.results.diagnostics
+            && self.reject_abstract_read(&value)
+        {
+            return (value, Publication::Whole);
+        }
         let clean = self.results.diagnostics.len() == mark.results.diagnostics;
         if !clean
             && matches!(whole, Type::Nullable(_))
