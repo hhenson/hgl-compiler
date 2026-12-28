@@ -1,7 +1,7 @@
 module demo.live_list_index
 
-# eval-run: compiler, 11 tests: the hgraph selector of a growing list's child at a connected index #2171
-# EXPR-7, GEN-21, TIME-10, IDX-6: the index is resolved against the current
+# eval-run: compiler, 12 tests: the hgraph selector of a growing list's child at a connected index #2171
+# EXPR-7, GEN-21a, GEN-21b, TIME-10, IDX-6: the index is resolved against the current
 # length. One that is not valid, or is outside the list, selects nothing.
 
 fn at(xs: list<i64>, i: i64) -> i64 => xs[i]
@@ -16,6 +16,7 @@ fn status(step: i64, ref x: i64) -> tuple<bool, bool> {
 
 fn watch(step: i64, xs: list<i64>, route: dict<i64, i64>) -> tuple<bool, bool> =>
     status(step, xs[route[1]])
+fn watch_at(step: i64, xs: list<i64>, i: i64) -> tuple<bool, bool> => status(step, xs[i])
 
 # A new index can name the position already selected, which is no tick. An
 # equal value at another position is one.
@@ -48,11 +49,20 @@ test the_list_and_the_index_together {
     assert eval at([[7, 8], [1, 2]], [0, 1]) == [7, 2]
 }
 
+# GEN-21a: the index ticks and still selects the same child. The child's own
+# publication reaches the reader, and the designation does not tick.
+test the_same_position_publishes {
+    let other = delta<list<i64>>(updated: [1: 9])
+    assert eval at([[7, 8], [9, 8]], [0, -2]) == [7, 9]
+    assert eval at([[7, 8], other], [0, -2]) == [7, _]
+    assert eval watch_at([0, 1], [[7, 8], [9, 8]], [0, -2]) == [(true, true), (true, false)]
+}
+
 test the_index_after_the_list {
     assert eval at([[7], _], [_, 0]) == [_, 7]
 }
 
-# EXPR-3: outside a growing list there is no position yet, and no failure.
+# GEN-21a, GEN-21b: outside a growing list the read is not valid, and does not fail.
 test outside_the_list {
     assert eval at([[7], _, _, [7, 8, 9]], [0, 2, -3, _]) == [7, _, _, 7]
 }

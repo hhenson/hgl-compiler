@@ -1,7 +1,7 @@
 module demo.selected_map_lists
 
 # eval-run: compiler, 5 tests: the hgraph selection of a list that a keyed map's child returns #2163
-# EXPR-7, MAP-7, TIME-10: a keyed map's result is a dictionary of its
+# EXPR-7, MAP-10, TIME-10: a keyed map's result is a dictionary of its
 # children's results, and the entry of a key is a connection of its list.
 
 fn price(x: i64) -> list<i64, 1> {
