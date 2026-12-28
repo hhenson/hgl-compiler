@@ -28,13 +28,13 @@ namespace w_
 namespace w_
 {
 // same_twice(value: i64) -> bool (graph), module demo.activity, line 36
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> same_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> same_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // listening(data: i64) -> i64 (graph), module demo.activity, line 39
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> listening_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> listening_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 }  // namespace hgl::demo_hgl::activity_hgl::m_

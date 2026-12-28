@@ -120,6 +120,7 @@ impl Builder<'_, '_> {
             at,
             steps: last.steps,
             ends: false,
+            discarded_call: false,
         });
         let name = self.next();
         self.steps.push(Step::Each(Each {
