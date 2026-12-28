@@ -398,12 +398,12 @@ test the_bid_is_used_only_when_omitted {
     assert fallback_bid(quote, bid: 5) == null
 }
 
-operator priced<const rate: i64>(lots: i64) -> i64
-impl const fn priced<const rate: i64>(lots: i64) -> i64 => lots * rate
+operator priced<const rate: f64>(lots: f64) -> f64
+impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
 
 test a_value_after_the_name {
-    assert priced<3>(5) == 15
-    assert priced(5, rate: 3) == 15
+    assert priced<3>(5) == 15.0
+    assert priced(5, rate: 3) == 15.0
 }
 
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.

@@ -4057,6 +4057,13 @@ impl Given {
         }
     }
 
+    /// The written numeric type still supplies context when the selected
+    /// candidate takes the resulting value through a wider parameter.
+    pub(super) fn reread_place<'t>(&'t self, candidate: &'t Type) -> &'t Type {
+        let written = self.explicit.as_ref().filter(|_| !self.by_place);
+        written.unwrap_or(candidate)
+    }
+
     /// An argument that contributes a type when resolving a bare callback.
     pub(super) fn inference_type(&self) -> &Type {
         if self.type_evidence {
