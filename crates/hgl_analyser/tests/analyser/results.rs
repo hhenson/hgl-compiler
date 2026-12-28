@@ -787,9 +787,9 @@ fn a_capture_of_a_value_function_parameter_needs_a_connection() {
 fn a_capture_inside_an_anonymous_graph_is_checked_in_the_instance() {
     let source = concat!(
         "const fn ordinary(x: i64) -> i64 => x\n",
-        "fn run(step: fn() -> i64?) -> i64? => step()\n",
+        "fn invoke(step: fn() -> i64?) -> i64? => step()\n",
         "fn wired(step: const fn(i64) -> i64) -> i64? =>\n",
-        "    run(fn() => capture(step, 3).value)\n",
+        "    invoke(fn() => capture(step, 3).value)\n",
     );
     let checked = module(source);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

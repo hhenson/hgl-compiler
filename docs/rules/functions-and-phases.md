@@ -428,10 +428,11 @@ hgraph: partial
 - A keyed map preserves the selected split entry's designation for a `ref` reader
   of the entry, a nested dictionary entry or a path of tuple positions such as
   `items[0][1]` (MAP-2, EXPR-7, END-10, #2061). With explicit keys or an outer
-  join, a missing split leaves the tuple position invalid. A node that already
-  returned that position by reference withdraws its result while the entry is
-  absent. It follows the same path when the entry returns, without another
-  handler invocation (MAP-8, END-4, TIME-10).
+  join, a missing split leaves the tuple position invalid. A node that returns
+  that position by reference publishes a valid empty designation if the entry
+  is absent, and also publishes one when the selected entry disappears. It
+  follows the same path when the entry returns, without another handler
+  invocation (MAP-8, TIME-7, TIME-10, #2166).
   Dictionary entries of list or structural struct type remain unsupported (TYPE-9).
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
@@ -469,6 +470,7 @@ parser: partial
 
 analyser: partial
 
+- A written anonymous function takes its instance identity from its module or part and its order among anonymous functions in that file. Calls it specializes use source declaration identities, keeping generated names stable across unrelated Core edits.
 - The declaration rejects a non-function, a required configuration parameter or a fixed mismatch in phase, inputs, names or result. A written generic prefix fixes the corresponding types. The known parts of inputs and results must agree on one set of generic arguments. A parameter with no inference source needs a written argument or a usable default. The declaration and instance resolve defaults together after inference, in either declaration order. A cycle alone supplies no value. A default that fails for fixed arguments is reported at the reference (GEN-1b, GEN-2d, GEN-7a, GEN-8c, #3115).
 - An open pack preserves the shape of its enclosing collection. Repeated tuple captures must agree and fit the pack bounds. Each captured type constrains its position in a value pack. The analyser checks member lookups in inputs and results once the pack and key are known (FN-8, GEN-10c, GEN-10d, GEN-17b, #3115).
 - A graph instance expands settled tuple packs before selecting a callback, including a partially specialised operator. Callback results can supply an empty list’s element type or an earlier callback’s input. The instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17a, FN-17b, FN-17d, FN-18, EXPR-9, GEN-2, GEN-7, GEN-8, GEN-10, GEN-17b, #3115).
@@ -482,7 +484,7 @@ analyser: partial
 - Left: such an operator where the receiver asks a law of it or takes a reflected pack, and a stated requirement for a graph's `fn` type.
 - A function type written with no result accepts only a callback with no result. A result-only generic accepts that callback and binds its result to none (GEN-1). It does for an operator whose selected candidate gives none, bare or with its arguments written.
 - Where the call leaves an input of the function type open, an operator, an anonymous function and a generic function given bare each report `generic.unresolved` (FN-17d). A candidate's callbacks bind its parameters in declared order, whatever order the call names them in (GEN-2). The function type's inputs are solved to a fixed point, so a later one settles the tuple of packs an earlier one could not split (GEN-3, GEN-10).
-- A format pattern in callback configuration is checked where the callback is given, with the defaults of the supplied instance (FN-18, FMT-4).
+- A function given as an argument is checked as the instance its configuration's defaults make, where it is given: a format pattern among them (FN-18, FMT-4).
 - An anonymous callback is read against the result type its template already knows, including one a candidate supplies or a later argument resolves (GEN-2, GEN-6). With an unresolved result-only generic and no written result, its arrow or block body supplies a value type or no result.
 - Applies the proposed plain-parameter restriction to fixed inputs of plain functions and operator candidates. A candidate-only callback takes its template from that candidate's named or positional option. A braced option uses the parameter role in each candidate's signature (EXPR-10). Keeps the remaining callback slots in declared order with their modes, defaults and pack shape.
 - A reflected operator callback selects from the resolved parameter types, including the dependent arguments. With no resolved parameter type, it reports `generic.unresolved` even for a lone candidate (FN-17). An operator that declares no parameter leaves the reflected pack empty; its parameter types select nothing, and the receiver's requirement on the result selects the candidate alone, ambiguity among satisfying results included (GEN-3, GEN-5).
@@ -523,7 +525,7 @@ analyser: partial
 - Holds omitted operator configuration defaults to the selected candidate's parameter types in the operator's defining scope (GEN-6, UNIT-7, UNIT-8).
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
 - Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8). A name or a position written after the callback is the callback's own, also where the declaration has a parameter of that name or one still to fill. One still to fill that must be given is `argument.missing`, also where the call gives a pack on: no entry can reach it, so a function's call is rejected where it is written, before any instance (FN-19b, #2782); one of a pair called in composition only where neither definition is given it (FN-4). The braces give it.
-- A callback can have defaulted configuration. Its function type and reflected pack omit those slots. A named callback's invocation checks configuration defaults that depend on its bound generic arguments, including the instances those defaults call (UNIT-8, GEN-7, #2465).
+- A callback can have defaulted configuration. Its function type and reflected pack omit those slots.
 - Supplied configuration keeps its parameter slots in the written order (`call_inputs::runtime_arguments`). The hgraph target passes scalar configuration to value functions, hooks and value candidates, connected configuration to temporal declarations where their own parameter rules admit it (EXPR-14), and a static function parameter's callback defaults (FN-17). Only its test fixtures name FN-18, so it has no `hgraph` entry yet (#1988).
 
 ## FN-19

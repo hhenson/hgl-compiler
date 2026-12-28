@@ -155,45 +155,11 @@ struct DefaultUse {
     expected: Type,
 }
 
-/// FN-18: a named function whose configuration needs its generic bindings
-/// is checked when an invocation omits that configuration.
-pub(super) fn checks_callback_defaults(program: &Program, callee: &Callee) -> bool {
-    let Callee::Function {
-        module,
-        declaration,
-        generics,
-        ..
-    } = callee
-    else {
-        return false;
-    };
-    if generics.is_empty() {
-        return false;
-    }
-    let unit = &program.modules[*module];
-    let Detail::Callable(signature) = &unit.details[*declaration] else {
-        return false;
-    };
-    let Some(defaults) = unit.defaults.get(*declaration) else {
-        return false;
-    };
-    let own = generic_locations(program, (*module, *declaration));
-    let mut parameters = signature.parameters.iter().zip(defaults);
-    parameters.any(|(parameter, default)| {
-        let Some(default) = default else {
-            return false;
-        };
-        parameter.configuration && default.depends_on_generics(&parameter.ty, &own)
-    })
-}
-
-/// A call first resolved in a forwarded body can omit a pack-guarded
-/// default. A named function invoked through a callback also supplies
-/// the configuration omissions that its function type does not express.
+/// A call first resolved in a forwarded pack body can omit a pack-guarded
+/// default. Ordinary default checking retains its existing traversal.
 pub(super) fn check_forwarded_default(
     program: &Program,
     value: &Expr,
-    callback_caller: Option<Rc<MakingPath>>,
     made: &mut Vec<Made>,
     diagnostics: &mut Diagnostics,
 ) {
@@ -203,8 +169,7 @@ pub(super) fn check_forwarded_default(
         made,
         diagnostics,
         Defaults {
-            pack_conditions_only: callback_caller.is_none(),
-            containing_default: callback_caller,
+            pack_conditions_only: true,
             ..Defaults::default()
         },
     );
@@ -260,8 +225,7 @@ impl<'a> Defaults<'a> {
                     hir::walk_statements(&function.body.statements, &mut |value| {
                         self.visit(program, value, diagnostics);
                     });
-                } else if !checks_callback_defaults(program, callee)
-                    && let Some((module, index)) = callee.declaration()
+                } else if let Some((module, index)) = callee.declaration()
                     // GEN-7e: only the final candidate supplies defaults.
                     && !self.owner.is_some_and(|owner| {
                         let deferred = program.deferred_uses.borrow();
@@ -270,7 +234,8 @@ impl<'a> Defaults<'a> {
                     && let Some(Detail::Callable(signature)) =
                         program.modules[module].details.get(index)
                 {
-                    // FN-17, FN-18: a static callback omits configuration.
+                    // FN-17, FN-18: a named callback receives its ordinary
+                    // arguments from its caller and omits its configuration.
                     let supplied = |slot: usize| !signature.parameters[slot].configuration;
                     check_declared_defaults(
                         program,
