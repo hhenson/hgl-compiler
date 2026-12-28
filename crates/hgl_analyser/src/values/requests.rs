@@ -327,11 +327,8 @@ impl<'a> Typer<'a> {
         };
         match lists(expected) {
             Some(true) => PlaceBinding::Binds,
-            place if passed.iter().any(|ty| lists(ty) == Some(true)) => match place {
-                Some(false) => PlaceBinding::Open,
-                _ => PlaceBinding::Waits,
-            },
             _ if passed.iter().all(|ty| lists(ty) == Some(false)) => PlaceBinding::Binds,
+            Some(false) if passed.iter().any(|ty| lists(ty) == Some(true)) => PlaceBinding::Open,
             _ => PlaceBinding::Waits,
         }
     }
