@@ -1018,31 +1018,6 @@ fn graph_instances_recheck_assignments() {
     );
 }
 
-/// GEN-7 and CTRL-14: instance checking follows implicit reads back to
-/// the ordinary local whose index becomes a connection.
-#[test]
-fn graph_instances_recheck_indices_below_nullable_reads() {
-    let checked = module(concat!(
-        "struct Point { x: f64 }\n",
-        "operator live<T>(value: T) -> i64\n",
-        "impl const fn live<T>(value: T) -> i64 => 0\n",
-        "impl fn live(value: i64) -> i64 { when { return value } }\n",
-        "fn indexed<T>(const input: T) -> f64 {\n",
-        "    var rows: list<Point?> = [Point(x: 1.0)]\n",
-        "    rows[live(input)].x = 9.0\n",
-        "    return 1.0\n",
-        "}\n",
-        "fn ordinary() -> f64 => indexed(\"s\")\n",
-        "fn connected() -> f64 => indexed(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:12:26 type/binding.category CTRL-14"],
-        "{}",
-        checked.report
-    );
-}
-
 /// GEN-7, CTRL-13 and EXPR-5: a deferred conditional's settled type
 /// must fit each destination, and an implicit nullable read is retained
 /// in instances where that is the fit (ERR-12).

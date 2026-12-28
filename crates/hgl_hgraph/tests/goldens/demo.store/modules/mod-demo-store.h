@@ -46,13 +46,13 @@ namespace w_
 namespace w_
 {
 // seeded(x: i64) -> i64 (graph), module demo.store, line 69
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // read_at_build(const values: list<i64>) -> i64 (graph), module demo.store, line 78
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> read_at_build_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> read_at_build_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -70,7 +70,7 @@ namespace w_
 namespace w_
 {
 // quotes(const values: list<i64>) -> Quote (graph), module demo.store, line 99
-::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> quotes_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl);
+::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> quotes_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 }  // namespace hgl::demo_hgl::store_hgl::m_

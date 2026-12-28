@@ -272,7 +272,7 @@ feed limit() -> i64
 fn graph() -> i64 {
     limit = 3 #! local:type/adaptor.output SVC-10
     lib::ticks = 3 #! local:type/adaptor.output SVC-10
-    lib::one = 3 #! local:type/adaptor.output SVC-10
+    lib::one = 3 #! name/binding.immutable EXPR-3
     return 1
 }
 const fn value() -> i64 {
