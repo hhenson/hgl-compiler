@@ -518,32 +518,41 @@ fn run(mut command: Command, mut missing: Vec<&str>) -> Result<bool> {
 #[test]
 fn long_steps_need_the_list_checks() {
     let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let steps = tests["step"].as_array().unwrap();
+    let lists = steps
+        .iter()
+        .find(|s| s["name"].as_str() == Some("check-lists"));
+    let lists = lists.expect("the step check-lists");
+    // All that a step does before its last command: what it unpacks.
+    let unpacked = |step: &toml::Value| {
+        let (unpack, _) = step["run"].as_str().unwrap().rsplit_once(" && ").unwrap();
+        unpack.to_owned()
+    };
     let mut long = 0;
-    let mut lists = None;
-    for step in tests["step"].as_array().unwrap() {
+    for step in steps {
         let name = step["name"].as_str().unwrap();
         let minutes = step["time"].as_str().unwrap().strip_suffix('m');
         let minutes: u32 = minutes.expect("a limit in minutes").parse().unwrap();
         if name == "check-lists" {
             assert!(minutes <= 20, "{name} is a long step itself");
-            lists = Some(step);
-        } else if minutes > 20 {
+            continue;
+        }
+        let lists_passed = step["run"].as_str().unwrap().contains("--lists-passed");
+        if minutes > 20 || lists_passed {
             let needs = step["needs"].as_array().unwrap();
             assert!(
                 needs.iter().any(|n| n.as_str() == Some("step:check-lists")),
-                "{name} may run for {minutes} minutes and does not need step:check-lists"
+                "{name} does not need step:check-lists"
             );
-            long += 1;
         }
         // Only the same programs, built with the same features, have passed.
-        let run = step["run"].as_str().unwrap();
         assert!(
-            !run.contains("--lists-passed") || run.contains("artifacts/test-programs/"),
+            !lists_passed || unpacked(step) == unpacked(lists),
             "{name} leaves out list checks that `check-lists` did not run"
         );
+        long += u32::from(minutes > 20);
     }
     assert!(long > 0, "no long step");
-    let lists = lists.expect("the step check-lists");
     for filter in ["on", "paths", "platforms"] {
         assert!(lists.get(filter).is_none(), "check-lists has `{filter}`");
     }

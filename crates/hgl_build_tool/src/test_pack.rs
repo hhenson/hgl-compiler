@@ -289,17 +289,14 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
         .checked_sub(root.as_os_str().len() + 1)
         .filter(|fill| (1..=255).contains(fill))
         .ok_or("pack location does not leave 1 to 255 bytes for the relocated source directory")?;
-    // The tester gives a step the files of the step it needs, so the tree
-    // that `check-lists` relocated is here before this step's own (#3954).
-    // The manifest tells such a tree from another directory of that name.
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let relocated = entry.file_name().as_bytes().iter().all(|&b| b == b'x');
-        if relocated && entry.file_type()?.is_dir() && entry.path().join(MANIFEST).is_file() {
-            fs::remove_dir_all(entry.path())?;
-        }
-    }
-    let tree = root.join("x".repeat(fill));
+    // The tester gives a step the files of the step it needs, so the tree that
+    // `check-lists` relocated can be here already (#3954). Only the length of
+    // the name counts: take a free one and leave what is there.
+    let tree = ('a'..='z')
+        .rev()
+        .map(|letter| root.join(letter.to_string().repeat(fill)))
+        .find(|tree| fs::symlink_metadata(tree).is_err())
+        .ok_or("no free name for the relocated source directory")?;
     fs::rename(root.join("tree"), &tree)?;
     fs::create_dir_all(tree.join("target/tmp"))?;
     let before = pack.place.as_bytes();
@@ -663,10 +660,10 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     run_programs(&tree, programs, lists_passed)
 }
 
-/// #3954: a step starts with what the step it needs left, also where that
-/// one ran under a path of another length. Other directories stay.
+/// #3954: a step starts with what the step it needs left. Its own tree goes
+/// beside that, under a path of the same length, and nothing is removed.
 #[test]
-fn a_relocated_tree_of_an_earlier_step_is_replaced() -> Result<()> {
+fn a_tree_is_relocated_beside_that_of_an_earlier_step() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let pack = Pack {
@@ -674,24 +671,18 @@ fn a_relocated_tree_of_an_earlier_step_is_replaced() -> Result<()> {
         binaries: Vec::new(),
         programs: Vec::new(),
     };
-    let unpack = |name: &str| -> Result<()> {
-        fs::create_dir_all(root.join(name).join("target/debug"))?;
-        Ok(fs::write(root.join(name).join(MANIFEST), "")?)
-    };
-    fs::create_dir(root.join("sdk"))?;
-    fs::create_dir(root.join("xxx"))?;
-    unpack("xxxx")?;
+    // Rename would replace an empty directory.
+    fs::create_dir(root.join("zzzzzzzz"))?;
+    let mut trees = Vec::new();
     for step in ["first", "second"] {
-        unpack("tree")?;
+        fs::create_dir(root.join("tree"))?;
         fs::write(root.join("tree").join(step), "")?;
         let tree = relocate(root, &pack)?;
-        assert_eq!(tree, root.join("xxxxxxxx"));
-        assert!(tree.join(step).is_file());
+        assert_eq!(tree.as_os_str().len(), pack.place.len());
+        trees.push(tree.join(step));
     }
-    assert!(!root.join("xxxxxxxx/first").exists());
-    assert!(!root.join("xxxx").exists());
-    assert!(root.join("xxx").is_dir());
-    assert!(root.join("sdk").is_dir());
+    assert!(trees.iter().all(|file| file.is_file()));
+    assert_eq!(fs::read_dir(root.join("zzzzzzzz"))?.count(), 0);
     Ok(())
 }
 
