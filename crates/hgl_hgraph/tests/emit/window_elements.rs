@@ -81,3 +81,31 @@ fn tag(book: Book) -> i64 {{
         assert_eq!(reported, refused, "{field}: {:?}", emitted.reported);
     }
 }
+
+/// TYPE-11: a window of a `timezone` or a `zoned_time` is written, and one of
+/// the nullable of either is not yet.
+#[test]
+fn a_window_of_a_nullable_zone_is_refused() {
+    for (element, refused) in [
+        ("timezone", false),
+        ("timezone?", true),
+        ("zoned_time", false),
+        ("zoned_time?", true),
+    ] {
+        let emitted = emit(&[(
+            "m.hgl",
+            &format!(
+                "module m
+fn seen(window: rolling_window<{element}, 3>) -> i64 {{
+    when modified(window) {{ return 1 }}
+}}
+"
+            ),
+        )]);
+        let line = format!(
+            "the hgraph target does not write a temporal value of `rolling_window<{element}, 3>` yet"
+        );
+        let reported = emitted.reported.iter().any(|found| found.contains(&line));
+        assert_eq!(reported, refused, "{element}: {:?}", emitted.reported);
+    }
+}

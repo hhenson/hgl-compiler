@@ -487,7 +487,8 @@ hgraph: partial
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
   A window of a nullable scalar or enum, a list, a fixed list, a set, a dictionary or a
   tuple holds each value whole, as an `atomic<V>` does. A published null is an
-  arrival and counts, and the window's delta is the nullable's own (#4073).
+  arrival and counts, and the window's delta is the nullable's own (#4073). The nullable
+  scalars `timezone?` and `zoned_time?` are excepted: see Left.
   A lifted `len` on an optional window input waits for the minimum and
   gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
@@ -509,8 +510,10 @@ hgraph: partial
   A generic struct's window field whose value type or tick count is a
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
-- Left: Windows of nullable composites and native types, of `any` and of structs whose TYPE-9
-  bundle is declined (an atomic tuple position, say) are declined. So is a
+- Left: Windows of `timezone?` and `zoned_time?` are declined, though those of `timezone` and
+  `zoned_time` are written. Windows of nullable composites and nullable native
+  types, of `any`, of structs whose TYPE-9 bundle is declined (an atomic tuple
+  position, say) and of tuples and fixed lists that hold either are declined. So is a
   temporal struct with a field that holds a window of a nullable, a collection
   or a tuple: its bundle has another form of the samples (#4092). A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a

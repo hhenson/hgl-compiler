@@ -7,7 +7,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>`; `rolling_window<Side, 2>` of an enum, `rolling_window<Quote, 2>` of a struct TYPE-9 holds as a bundle | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
-//! | `rolling_window<f64?, 3>` of a nullable scalar or enum; `rolling_window<set<i64>, 3>` of a collection or a tuple | `::hgraph::TSW<::std::optional<::hgraph::Float>, 3, 3>`; `::hgraph::TSW<::hglrt::set<::hgraph::Int>, 3, 3>`: each value held whole, as an `atomic<V>` holds it (`wholes`). A null is a value that arrives (TYPE-11) |
+//! | `rolling_window<f64?, 3>` of a nullable enum or scalar other than `timezone?` and `zoned_time?`; `rolling_window<set<i64>, 3>` of a collection or a tuple | `::hgraph::TSW<::std::optional<::hgraph::Float>, 3, 3>`; `::hgraph::TSW<::hglrt::set<::hgraph::Int>, 3, 3>`: each value held whole, as an `atomic<V>` holds it (`wholes`). A null is a value that arrives (TYPE-11) |
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
 //! | A source's `yield` to a window (TIME-7) | `::hglrt::window_push(view, value);`: the V arrives |
 //! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::window_value(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::window_value_checked(view)` |
@@ -22,7 +22,8 @@
 //! `valid` of a node's own window asks its pending arrival directly. Reads of
 //! its window use a detached preview through `WindowArrival::observe` (TIME-7,
 //! END-9). What it publishes in the cycle is not read (TIME-9).
-//! The target reports windows of nullable composites, of `any` and of unbundled
+//! The target reports windows of `timezone?` and `zoned_time?`, of nullable
+//! composites and native types, of `any` and of unbundled
 //! structs, a struct field that holds a window of a nullable, a collection or a
 //! tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
 //! select on their own window result, a native call borrowing that window in a
@@ -190,7 +191,8 @@ fn mapped(program: &Program, value: &Type) -> bool {
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a
-/// scalar the scalars' family writes, of an enum, of a nullable of either,
+/// scalar the scalars' family writes, of an enum, of a nullable of either
+/// (other than `timezone?` and `zoned_time?`, which are declined),
 /// of a struct TYPE-9 holds as a bundle (`structs::bundled`), or of a
 /// collection or a tuple, with bounds known when the program is compiled.
 /// TYPE-11: "Omitted minimum equals maximum".
