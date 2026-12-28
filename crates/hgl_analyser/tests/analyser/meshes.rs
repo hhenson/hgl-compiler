@@ -95,6 +95,7 @@ test client {
 
 /// MESH-1.5, GEN-3, SDOC-1, SDOC-3: the callback's own type argument
 /// determines the option type. Both written parameters can be documented.
+/// FN-18, FN-8: the reference must supply fallback exactly once.
 #[test]
 fn generic_callback_options_use_the_specialized_type() {
     marked(&[(
@@ -108,6 +109,8 @@ Args:
 mesh lookup<T>{fallback: T}(id: T) -> result<T, error>
 fn found(ids: list<str>) -> list<result<str, error>> =>
     map(lookup<str>{fallback: "x"}, ids)
+fn unconfigured(ids: list<str>) -> list<result<str, error>> =>
+    map(lookup<str>, ids) #! type/type.mismatch FN-18
 "#,
     )]);
 }
