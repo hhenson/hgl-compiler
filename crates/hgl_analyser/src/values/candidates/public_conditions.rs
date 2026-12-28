@@ -5,7 +5,9 @@
 use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::unification::{infer_place_with_parts, infer_with_parts};
+use crate::values::unification::{
+    incomplete, infer_keeping_whole_packs, infer_place_with_parts, infer_with_parts, mentions_any,
+};
 
 /// What one candidate reading supplies to the public condition and
 /// which public parameters were open before solving it (GEN-4).
@@ -33,6 +35,32 @@ impl<'a> Typer<'a> {
             crate::values::inference::tuple_pack_bindings(&public.generics, &mut found, enclosing);
         self.add_call_packs(operator, public, (taken, places), given, &mut packs);
         (found, packs)
+    }
+
+    /// Adds the packs that the call gives the operator's variadic parameters,
+    /// and puts `packs` in the order of the generic parameters.
+    pub(super) fn add_call_packs(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        given: &[Given],
+        packs: &mut Vec<hir::TypePackArgument>,
+    ) {
+        // A call of an operator that reflects a pack is judged with its
+        // packs, and what they bind, before its candidates are read
+        // ([`Typer::reflected_operator_call`]).
+        if !reflects(&self.env.program.modules[operator.module], public) {
+            // GEN-10: how many types a pack has, where that is one number.
+            // One that holds a pack of the caller's has as many as it takes.
+            let width = |pack: &hir::TypePackArgument| {
+                let caller = &self.env.signature.generics;
+                let (low, high) = tuple_pack_cardinality(pack, caller, self.env.program);
+                (Some(low) == high).then_some(low)
+            };
+            add_value_packs(public, taken, given, &width, packs);
+        }
+        packs.sort_by_key(|pack| pack.parameter);
     }
 
     /// GEN-4: solve the operator's own requirements with the input
@@ -66,7 +94,19 @@ impl<'a> Typer<'a> {
             .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
             .map(|(g, a)| (g.at, a))
             .collect();
-        let taken = in_instance(signature, &map);
+        // GEN-31: the public condition reads the sequences the candidate
+        // captured, not the candidate's own names for them.
+        let sequences =
+            crate::values::quantifiers::trial_packs(&signature.generics, places.0, found);
+        let types = PackTypes::new(&signature.generics, &sequences);
+        let mut taken = in_instance(signature, &map);
+        for (own, parameter) in signature.parameters.iter().zip(&mut taken.parameters) {
+            if type_pack(own, &signature.generics).is_none()
+                && let Ok(ty) = types.project(&own.ty, &map)
+            {
+                parameter.ty = ty;
+            }
+        }
         let (mut bound, packs) = self.public_evidence(
             operator,
             public,
@@ -84,10 +124,26 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-3c, GEN-4: a public binding can unlock another equality of the
+    /// candidate, which `bind_own` solves. Repeat only when the public
+    /// pass filled an open slot.
+    pub(super) fn bind_with_operator(
+        &self,
+        (candidate, signature): (&Declaration, &Signature),
+        (places, given, wanted): (PackPlaces<'_>, &[Given], &Wanted),
+        found: &mut [Option<Argument>],
+        bind_own: &dyn Fn(&mut [Option<Argument>]),
+    ) {
+        bind_own(found);
+        while self.bind_by_operator(candidate, signature, places, (given, wanted), found) {
+            bind_own(found);
+        }
+    }
+
     /// GEN-3c, GEN-4: project what the public condition resolves back
     /// into this candidate's open slots by position, regardless of names.
     /// Use the candidate's reading of literals and its ordered pack entries.
-    pub(super) fn bind_by_operator(
+    fn bind_by_operator(
         &self,
         candidate: &Declaration,
         signature: &Signature,
@@ -143,51 +199,30 @@ impl<'a> Typer<'a> {
         let packs = crate::values::quantifiers::trial_packs(&public.generics, &packs, &bound);
         let types = PackTypes::new(&public.generics, &packs);
         let mut inferred = found.to_vec();
-        // A pack keeps its first capture, whole or not. Note the whole
-        // ones: they replace a first capture with open entries (GEN-2).
-        let mut whole_packs: Vec<(Location, Type)> = Vec::new();
-        let mut note = |at, ty: &Type| {
-            if !crate::values::unification::incomplete(ty) {
-                whole_packs.push((at, ty.clone()));
+        let whole = |ty: &Type| !incomplete(ty);
+        infer_keeping_whole_packs(&signature.generics, &mut inferred, &whole, |found, note| {
+            for (pattern, own) in parameters {
+                if mentions(pattern, &resolved)
+                    && let Ok(ty) = types.project(pattern, &map)
+                {
+                    infer_with_parts(own, &ty, &signature.generics, found, note);
+                }
             }
-        };
-        for (pattern, own) in parameters {
-            if mentions(pattern, &resolved)
+            if let Some((pattern, own)) = public.result.as_ref().zip(signature.result.as_ref())
+                && mentions(pattern, &resolved)
                 && let Ok(ty) = types.project(pattern, &map)
             {
-                infer_with_parts(own, &ty, &signature.generics, &mut inferred, &mut note);
+                // A fallible candidate can supply the requested success type.
+                let _ = infer_place_with_parts(own, &ty, true, &signature.generics, found, note);
             }
-        }
-        if let Some((pattern, own)) = public.result.as_ref().zip(signature.result.as_ref())
-            && mentions(pattern, &resolved)
-            && let Ok(ty) = types.project(pattern, &map)
-        {
-            // A fallible candidate can supply the requested success type.
-            let _ = infer_place_with_parts(
-                own,
-                &ty,
-                true,
-                &signature.generics,
-                &mut inferred,
-                &mut note,
-            );
-        }
-        for (generic, value) in signature.generics.iter().zip(&mut inferred) {
-            if matches!(generic.kind, GenericKind::Pack { .. })
-                && let Some(Argument::Type(ty)) = value
-                && crate::values::unification::incomplete(ty)
-                && let Some((_, whole)) = whole_packs.iter().find(|(at, _)| *at == generic.at)
-            {
-                *ty = whole.clone();
-            }
-        }
+        });
         let mut changed = false;
         for (slot, value) in found.iter_mut().zip(inferred) {
             if slot.is_none()
                 && let Some(value) = value
-                && !crate::values::unification::mentions_any(&value, &unresolved)
+                && !mentions_any(&value, &unresolved)
                 // Tuple captures can include placeholders for open types or sizes.
-                && !matches!(&value, Argument::Type(ty) if crate::values::unification::incomplete(ty))
+                && !matches!(&value, Argument::Type(ty) if incomplete(ty))
             {
                 *slot = Some(value);
                 changed = true;

@@ -3696,6 +3696,7 @@ pub(super) fn function_pair(
                 value.get_or_insert(index);
             }
             DeclarationKind::Function(Role::Temporal)
+            | DeclarationKind::Mesh
             | DeclarationKind::Dispatch
             | DeclarationKind::NativeFunction(Role::Temporal)
             | DeclarationKind::Interface(_) => {

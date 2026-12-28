@@ -65,11 +65,23 @@ pub(super) fn infer_whole_packs(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    infer_keeping_whole_packs(generics, found, &whole, |found, note| {
+        infer_with_parts(pattern, actual, generics, found, note);
+    });
+}
+
+/// GEN-2b, item 4: runs `infer`, which reports each tuple capture, then
+/// gives each pack still undecided the first of its captures that `whole`
+/// accepts, in place of a partial one. A pack with none stays undecided.
+pub(super) fn infer_keeping_whole_packs(
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    whole: &dyn Fn(&Type) -> bool,
+    infer: impl FnOnce(&mut [Option<Argument>], &mut dyn FnMut(Location, &Type)),
+) {
     let undecided: Vec<_> = found.iter().map(Option::is_none).collect();
     let mut captures = Vec::new();
-    infer_with_parts(pattern, actual, generics, found, &mut |at, ty| {
-        captures.push((at, ty.clone()));
-    });
+    infer(found, &mut |at, ty| captures.push((at, ty.clone())));
     for (index, generic) in generics.iter().enumerate() {
         if undecided[index]
             && matches!(generic.kind, GenericKind::Pack { .. })

@@ -1145,6 +1145,24 @@ fn a_partial_public_capture_does_not_decide_a_repeated_pack() {
     refused(&source("T, tuple<U, i64>", "X, tuple<...Xs>"), NO_CANDIDATE);
 }
 
+/// GEN-4, GEN-31: the public condition reads the entries that the
+/// candidate's tuple captured, not the candidate's own pack.
+#[test]
+fn a_public_condition_reads_the_pack_a_candidate_captured() {
+    let source = |pair: &str| {
+        format!(
+            "operator o<K, ...Ts>(x: tuple<...Ts>) -> list<K>\n    \
+             requires any X in types(Ts) {{ X == list<K> }}\n\
+             impl const fn o<Q, ...Us>(x: tuple<...Us>) -> list<Q> => []\n\
+             const fn t(pair: tuple<{pair}>) -> i64 {{\n    \
+             let made = o(pair)\n    return 1\n}}\n"
+        )
+    };
+    admitted(&source("i64, list<str>"));
+    admitted(&source("list<str>, i64"));
+    refused(&source("i64, str"), NO_CANDIDATE);
+}
+
 /// GEN-2b: an expression of an open size is as open as the size, so it
 /// neither decides a type nor keeps another occurrence from deciding it.
 #[test]

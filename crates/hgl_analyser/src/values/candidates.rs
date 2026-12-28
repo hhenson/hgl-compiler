@@ -1905,7 +1905,6 @@ impl<'a> Typer<'a> {
             packs.extend(captured);
             // GEN-32: a pack only an equality gives takes its keys here.
             self.add_call_packs(operator, public, taken, given, &mut packs);
-            packs.sort_by_key(|pack| pack.parameter);
         }
         (arguments, packs)
     }
@@ -1925,30 +1924,6 @@ impl<'a> Typer<'a> {
         );
         // Every slot was filled above; `flatten` only unwraps them.
         (found.into_iter().flatten().collect(), packs)
-    }
-
-    /// Adds the packs that the call gives the operator's variadic parameters.
-    fn add_call_packs(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        taken: (&Signature, PackPlaces<'_>),
-        given: &[Given],
-        packs: &mut Vec<hir::TypePackArgument>,
-    ) {
-        // A call of an operator that reflects a pack is judged with its
-        // packs, and what they bind, before its candidates are read
-        // ([`Typer::reflected_operator_call`]).
-        if !reflects(&self.env.program.modules[operator.module], public) {
-            // GEN-10: how many types a pack has, where that is one number.
-            // One that holds a pack of the caller's has as many as it takes.
-            let width = |pack: &hir::TypePackArgument| {
-                let caller = &self.env.signature.generics;
-                let (low, high) = tuple_pack_cardinality(pack, caller, self.env.program);
-                (Some(low) == high).then_some(low)
-            };
-            add_value_packs(public, taken, given, &width, packs);
-        }
     }
 
     /// The operator's generic arguments at a call that takes a candidate
@@ -1997,8 +1972,7 @@ impl<'a> Typer<'a> {
         found
     }
 
-    /// What [`Typer::public_inputs_at_call`] found, completed by the operator's
-    /// requirements and defaults. One that nothing decides is unknown.
+    /// Completes `found` by requirements and defaults, else as unknown.
     pub(super) fn public_arguments(
         &self,
         operator: OperatorRef,
@@ -3964,7 +3938,7 @@ fn stated_member_types(
 /// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
 /// keyed brace is a dictionary or a struct; parentheses are a tuple.
 /// Only what the form rules out is false.
-fn form_admits(node: &SourceUse, ty: &Type) -> bool {
+pub(super) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     let collection = matches!(
@@ -3973,8 +3947,13 @@ fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     );
     match node.view().aggregate() {
         Some(Aggregate::Sequence) => match ty {
-            Type::Dict { .. } => {
-                node.empty_collection() || node.view().entries().any(|entry| entry.pair())
+            Type::Dict { .. } | Type::Set(_) => {
+                // EXPR-9: the parser keeps entries uniform. Empty
+                // brackets take either kind from their place.
+                node.view()
+                    .entries()
+                    .next()
+                    .is_none_or(|entry| entry.pair() == matches!(ty, Type::Dict { .. }))
             }
             Type::Tuple(_) => false,
             Type::Scalar(scalar) if *scalar != Scalar::Any => false,
@@ -4741,8 +4720,7 @@ fn instance<'s>(
         defaults,
         &mut found,
     );
-    // GEN-2d, GEN-31: an equality may first capture a sequence after
-    // the defaults supply a size. Move it before projecting the signature.
+    // GEN-2d, GEN-31: with a default's size, an equality can capture a pack.
     capture_candidate_packs(typer, generics, &mut found, &mut type_packs)?;
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
@@ -5295,18 +5273,16 @@ fn candidate_bindings(
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
-    // GEN-3c, GEN-4: a public binding can unlock another candidate
-    // equality. Repeat only when the public pass filled an open slot.
-    let bind = |found: &mut [Option<Argument>]| loop {
+    let bind_own = |found: &mut [Option<Argument>]| {
         if !contextual.is_empty() && reflects(owner, signature) {
             typer.bind_before_literal_fit(declaration, generics, &type_packs, &contextual, found);
         } else {
             typer.bind_by_requirement(declaration, generics, &type_packs, found);
         }
-        let places = (&type_packs[..], bound);
-        if !typer.bind_by_operator(declaration, signature, places, (given, wanted), found) {
-            break;
-        }
+    };
+    let bind = |found: &mut [Option<Argument>]| {
+        let call = ((&type_packs[..], bound), given, wanted);
+        typer.bind_with_operator((declaration, signature), call, found, &bind_own);
     };
     // GEN-3: a positive equality can solve the result without the
     // nullable place's guess. Keep the original admission bindings
