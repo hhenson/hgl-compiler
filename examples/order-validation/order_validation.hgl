@@ -82,6 +82,14 @@ export const fn ticket(order: Order) -> str =>
 /** The ticket of each order, each evaluation checked by both instances of `at_least`. */
 export fn tickets(order: atomic<Order>) -> str => ticket(order)
 
+/** Both checks must pass, or one is enough where `lenient` is set. */
+impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
+    if lenient { lhs || rhs } else { lhs && rhs }
+
+/** Whether an order is worth the desk's time: its size and its price, by the desk's policy. */
+export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
+    order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
+
 /** The code of an error, or `"uncoded"` where none was set. */
 const fn code_of(refusal: error) -> str {
     let code = refusal.code
@@ -258,6 +266,14 @@ test each_instance_checks_its_line {
     assert raises("order.minimum") {
         eval tickets(order: [Order(id: "a7", instrument: "MSFT", quantity: 100, limit: 0.25)])
     }
+}
+
+test a_policy_combines_two_checks {
+    let small = Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)
+    let small_and_cheap = Order(id: "a8", instrument: "MSFT", quantity: 50, limit: 0.25)
+    assert !worthwhile(small)
+    assert worthwhile{lenient: true}(small)
+    assert !worthwhile{lenient: true}(small_and_cheap)
 }
 
 test a_capture_keeps_the_stream_alive {

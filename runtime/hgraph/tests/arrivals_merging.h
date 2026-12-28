@@ -21,6 +21,7 @@
 #include <random>
 #include <source_location>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -512,6 +513,28 @@ void run_sides() {
             hgraph::wire<ReadSide<Schema>>(wiring, hgraph::wire<Publish<Schema>>(wiring, which), which);
         }
     });
+}
+
+/// Publishes `initial` to both sides, then `offers` one a cycle to the first and
+/// their merged `changes` in the last of those cycles to the second. Both must
+/// then hold `held`.
+template <class Schema>
+void check_batch(const Change<Schema>& initial, const std::vector<Change<Schema>>& offers,
+                 const std::vector<Change<Schema>>& changes, std::string_view held) {
+    auto& [in_order, merged] = sides<Schema>;
+    in_order = merged = {};
+    in_order.given = {{initial}};
+    merged.given = {{initial}};
+    for (const auto& offer : offers) {
+        in_order.given.push_back({offer});
+        merged.given.emplace_back();
+    }
+    merged.given.back() = changes;
+    run_sides<Schema>();
+    REQUIRE(in_order.held.size() == in_order.given.size());
+    REQUIRE(merged.held.size() == in_order.given.size());
+    CHECK(in_order.held.back() == held);
+    CHECK(merged.held.back() == held);
 }
 
 /// Whether two deltas of the form are published as their net change. Those of a

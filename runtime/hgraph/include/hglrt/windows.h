@@ -63,19 +63,41 @@ inline bool window_has_arrival(const auto& view) {
     return !window_sampled(view) && view.delta_value().has_value();
 }
 
+/// What arrives at a window of `V`, as its delta (END-9: "`delta_value(x)` of a
+/// window is the value that arrived in the cycle (the language's TYPE-16)"):
+/// the V itself.
+template <class V>
+struct window_arrival {
+    using type = V;
+
+    static type of(const V& value) { return value; }
+    static const V& value(const type& delta) { return delta; }
+};
+
+/// TYPE-11: "For a nullable V the delta is `delta<atomic<V>>` ... It holds what
+/// arrived, a null among them, so that a null that arrives is told from no
+/// change". hgraph holds each value of such a window as the library's own
+/// optional (nullables.h), one present value whether or not it holds
+/// anything, so that a null is an arrival and counts as one.
+template <class W>
+struct window_arrival<std::optional<W>> {
+    using type = nullable_delta<W, W>;
+
+    static type of(const std::optional<W>& value) { return type::of(value); }
+    static const std::optional<W>& value(const type& delta) { return delta.value; }
+};
+
 /// What a window of `V` is read as, for its tick count's form and its
 /// duration's alike (END-3, END-9).
 template <class V>
 struct window_read {
-    /// END-9: "`delta_value(x)` of a window is the value that arrived in
-    /// the cycle (the language's TYPE-16)", a V.
-    using delta_type = V;
+    using delta_type = typename window_arrival<V>::type;
 
     /// The value that arrived in the cycle: hgraph's delta of a window is
     /// that value.
     template <class E>
-    static V delta(const E& window) {
-        return viewed(window).delta_value().template checked_as<V>();
+    static delta_type delta(const E& window) {
+        return window_arrival<V>::of(viewed(window).delta_value().template checked_as<V>());
     }
 
     /// TYPE-11: a window can tick without an arrival.
@@ -171,6 +193,14 @@ void window_push(const E& window, const window_value_t<E>& value) {
     window.push(value);
 }
 
+/// TIME-7: "One of a nullable V takes its delta as well, `delta<f64?>(value:
+/// 1.0)` or `delta<f64?>()`, as the arrival it holds".
+template <window_view E, class W>
+    requires std::is_same_v<window_value_t<E>, std::optional<W>>
+void window_push(const E& window, const nullable_delta<W, W>& delta) {
+    window.push(delta.value);
+}
+
 namespace detail {
 /// hgraph's value of the window form `S` that holds `samples`, oldest first:
 /// the list of them.
@@ -197,7 +227,14 @@ struct publisher<S> {
         hgraph::apply_current_value(window.base(), detail::window_samples<S>(samples).view());
     }
     template <class O>
-    static void change(const O& window, const typename S::value_type& value, std::source_location) {
+    static void change(const O& window, const typename endpoint_read<S>::delta_type& delta,
+                       std::source_location) {
+        window_push(window, delta);
+    }
+    /// A V written to a window that is a part of another value, where its
+    /// delta is another type: a T or a null for a `T?` (`publish_as_form`).
+    template <class O>
+    static void arrival(const O& window, const typename S::value_type& value) {
         window_push(window, value);
     }
 };
@@ -243,8 +280,16 @@ class WindowArrival {
     /// place of any written before it in the evaluation.
     void hold(const window_value_t<E>& value, std::source_location where = std::source_location::current()) {
         invalidation_.admit(window_, value, where);
-        held_ = value;
+        // A null of a nullable V is held as the arrival it is (TYPE-11).
+        held_.emplace(value);
         preview_.reset();
+    }
+
+    /// The same of a nullable V's delta (TIME-7).
+    template <class W>
+        requires std::is_same_v<window_value_t<E>, std::optional<W>>
+    void hold(const nullable_delta<W, W>& delta, std::source_location where = std::source_location::current()) {
+        hold(delta.value, where);
     }
 
     /// TIME-7 and END-9: observe the retained window with the last

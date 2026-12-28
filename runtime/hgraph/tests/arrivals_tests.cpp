@@ -273,19 +273,7 @@ TEST_CASE("CSVC-11, TYPE-16: a batch of partial offers to a published nullable s
     const auto changes = conflated<Schema>(offers);
     REQUIRE(changes == std::vector<D>{PairD{.a = 3}, PairD{.a = 100}});
 
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    in_order.given = {{initial}};
-    merged.given = {{initial}};
-    for (const D& offer : offers) {
-        in_order.given.push_back({offer});
-        merged.given.emplace_back();
-    }
-    merged.given.back() = changes;
-    run_sides<Schema>();
-    REQUIRE(merged.held.size() == in_order.given.size());
-    CHECK(merged.held.back() == "(100 2)");
-    CHECK(merged.held.back() == in_order.held.back());
+    check_batch<Schema>(initial, offers, changes, "(100 2)");
 }
 
 TEST_CASE("CSVC-11, TYPE-16: partial offers to a nested nullable stay bounded and still check for a payload") {
@@ -306,21 +294,9 @@ TEST_CASE("CSVC-11, TYPE-16: partial offers to a nested nullable stay bounded an
     const auto changes = conflated<Schema>(offers);
     REQUIRE(changes == std::vector<D>{partial(3), partial(100)});
 
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    const D present = initial(PairD{.a = 1, .b = 2});
-    in_order.given = {{present}};
-    merged.given = {{present}};
-    for (const D& offer : offers) {
-        in_order.given.push_back({offer});
-        merged.given.emplace_back();
-    }
-    merged.given.back() = changes;
-    run_sides<Schema>();
-    REQUIRE(merged.held.size() == in_order.given.size());
-    CHECK(merged.held.back() == "10 20 100 2 _");
-    CHECK(merged.held.back() == in_order.held.back());
+    check_batch<Schema>(initial(PairD{.a = 1, .b = 2}), offers, changes, "10 20 100 2 _");
 
+    auto& [in_order, merged] = sides<Schema>;
     in_order = merged = {};
     in_order.given = {{}};
     merged.given = {{initial(PairChange{})},
@@ -344,20 +320,9 @@ TEST_CASE("CSVC-11, TYPE-16: alternating partial offers retain the checks for bo
                            t::d_::Sides{.left = PairD{.a = 3}, .right = PairD{.a = 4}},
                            t::d_::Sides{.left = PairD{.a = 100}, .right = PairD{.a = 101}}});
 
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    in_order.given = {{initial}};
-    merged.given = {{initial}};
-    for (const D& offer : offers) {
-        in_order.given.push_back({offer});
-        merged.given.emplace_back();
-    }
-    merged.given.back() = changes;
-    run_sides<Schema>();
-    REQUIRE(merged.held.size() == in_order.given.size());
-    CHECK(merged.held.back() == "100 2 / 101 2");
-    CHECK(merged.held.back() == in_order.held.back());
+    check_batch<Schema>(initial, offers, changes, "100 2 / 101 2");
 
+    auto& [in_order, merged] = sides<Schema>;
     in_order = merged = {};
     in_order.given = {{}};
     merged.given = {{D{t::d_::Sides{.left = pair, .right = PairChange{}}}},
@@ -390,19 +355,7 @@ TEST_CASE("CSVC-11, TYPE-16: nulls between partial offers keep the checks and ad
                                       t::d_::Sides{.left = pair, .right = pair}});
 
     const D initial{t::d_::Sides{.left = pair, .right = pair}};
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    in_order.given = {{initial}};
-    merged.given = {{initial}};
-    for (const D& offer : offers) {
-        in_order.given.push_back({offer});
-        merged.given.emplace_back();
-    }
-    merged.given.back() = changes;
-    run_sides<Schema>();
-    REQUIRE(merged.held.size() == in_order.given.size());
-    CHECK(merged.held.back() == "5 6 / 5 6");
-    CHECK(merged.held.back() == in_order.held.back());
+    check_batch<Schema>(initial, offers, changes, "5 6 / 5 6");
 
     // A null of the enclosing value keeps the check of a nested field too.
     CHECK(conflated<Schema>({offers[0], offers[3], D{}}) ==

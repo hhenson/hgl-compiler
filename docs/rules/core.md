@@ -356,12 +356,12 @@ hgl-rust: partial
 analyser: partial
 
 - Boolean forms take bools. Composition selects `and_`, `or_` or `not_`, and an unparenthesized chain of three or more operands selects `all_` or `any_` over the whole chain.
-- Configured links still need eager operand checking in value code (EXPR-6, EXPR-20, #3886).
+- A configured link is the call of its candidate in value code too, and guards nothing (EXPR-6, EXPR-20).
 
 hgraph: partial
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
-- Eager value-code emission for configured links remains pending (#3886).
+- A configured link in value code is written as a call, which evaluates both operands (EXPR-20).
 
 hgl-rust: partial
 
@@ -626,8 +626,9 @@ hgraph: partial
   recovery, including a key selected from another dictionary (TIME-10, #2170).
   A forwarding entry is watched by key through slot reuse and released on
   deselection (TIME-10, #3225).
-- Left: invalid index handling for growing lists and the remaining candidate
-  and projection cases.
+- A growing list read follows its index connection in the same way. An index
+  that is not valid or is outside the list selects no child (TIME-10, #2171).
+- Left: the remaining candidate and projection cases.
 
 hgl-rust: partial
 
@@ -2391,7 +2392,7 @@ hgraph: partial
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
-- Left: a partial update to a nullable struct that has no value fails, but not where a later offer in the same batch removes the key, position or field that holds it. The removal alone is then published (#3227).
+- Left: a partial update to a nullable struct that has no value fails, but not where a later offer in the same batch removes the key, position or field that holds it. The removal alone is then published (#4117).
 
 ## CSVC-12
 
