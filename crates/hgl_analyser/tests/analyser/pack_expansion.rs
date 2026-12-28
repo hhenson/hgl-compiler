@@ -1542,7 +1542,7 @@ fn a_body_proves_the_requires_over_a_pack_of_known_width() {
 #[test]
 fn a_spread_that_fills_a_fixed_parameter_is_judged_in_the_instance() {
     let declared = concat!(
-        "struct First<A, ...Ps> requires any T in types(Ps) { T == str } { v: i64 }\n",
+        "struct First<A, ...Ps> requires A != bool && any T in types(Ps) { T == str } { v: i64 }\n",
         "const fn g<...Us{2}>(xs: tuple<...Us>) -> i64 => First<...Us>(v: 1).v\n",
     );
     assert_eq!(
@@ -1551,12 +1551,14 @@ fn a_spread_that_fills_a_fixed_parameter_is_judged_in_the_instance() {
         )),
         NONE
     );
-    assert_eq!(
-        codes_by_line(&format!(
-            "{declared}const fn bad() -> i64 => g((\"a\", 1))\n"
-        )),
-        ["4 constraint/requires.unmet"]
-    );
+    for given in ["\"a\", 1", "true, \"a\""] {
+        let source = format!("{declared}const fn bad() -> i64 => g(({given}))\n");
+        assert_eq!(
+            codes_by_line(&source),
+            ["4 constraint/requires.unmet"],
+            "{given}"
+        );
+    }
 }
 
 /// GEN-13: a wide pack that a field passes on unchanged does not grow, and one
