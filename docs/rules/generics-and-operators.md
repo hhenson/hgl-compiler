@@ -587,8 +587,10 @@ hgraph: partial
   Plain assignment reads the parents after the right operand. Compound
   assignment reuses the parents saved while reading the left operand,
   even if the right operand rebinds the root (EXPR-18).
-- Left: writes through growing-list, dictionary and live indices or atomic fields, live indices into
-  growing lists (`LIVE_LIST_INDEX`: the runtime follows a live index into a fixed list only).
+- A read of a growing list at a live index is a node that resolves the index against the current
+  length (`hglrt::select_element`, #2171).
+- Left: writes through growing-list, dictionary and live indices or atomic fields
+  (`LIVE_LIST_INDEX`: a nested write that reads a growing list at a live index).
 
 ## GEN-22
 
