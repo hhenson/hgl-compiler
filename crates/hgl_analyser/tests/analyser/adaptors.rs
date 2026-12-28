@@ -281,7 +281,7 @@ fn graph() -> i64 {
     lib::ticks = 3 #! local:type/adaptor.output SVC-10
     lib::one = 3 #! name/binding.immutable EXPR-3
     lib::choose = 3 #! name/binding.immutable EXPR-3
-    lib::source += 3 #! name/binding.immutable EXPR-3
+    lib::source = 3 #! name/binding.immutable EXPR-3
     return 1
 }
 const fn value() -> i64 {

@@ -853,6 +853,7 @@ fn a_compound_update_publishes_a_whole_atomic_output() {
         "    when { if valid(out) { out += x } else { out = x } }\n",
         "}\n",
     ));
+    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
     assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
 }
 
