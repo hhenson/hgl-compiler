@@ -510,7 +510,13 @@ impl<'a> Typer<'a> {
         let mut message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
         // GEN-39a.4, GEN-39g.7: an entry keeps its collection's element type.
         if let Type::Atomic(inner) = expected
-            && matches!(ty, Type::Named { kind: NamedKind::Struct, .. })
+            && matches!(
+                ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            )
             && self.admits(inner, ty)
         {
             message.push_str(&format!(
