@@ -601,10 +601,14 @@ impl AnswerKey {
     /// The written-out form a target names an instance with. `None`
     /// where it is not whole.
     pub fn text(&self) -> Option<String> {
+        self.text_with(None)
+    }
+
+    fn text_with(&self, program: Option<&Program>) -> Option<String> {
         match self {
             AnswerKey::Candidate {
                 operator,
-                declaration: (module, declaration),
+                declaration,
                 generics,
                 requirements,
             } => {
@@ -614,11 +618,19 @@ impl AnswerKey {
                     .collect::<Option<Vec<_>>>()?;
                 let requirements = requirements
                     .iter()
-                    .map(AnswerKey::text)
+                    .map(|answer| answer.text_with(program))
                     .collect::<Option<Vec<_>>>()?;
-                Some(format!(
-                    "{operator:?}:{module}:{declaration}:{generics:?}:{requirements:?}"
-                ))
+                let (operator, declaration) = match program {
+                    Some(program) => (
+                        stable_declaration(program, *operator)?,
+                        stable_declaration(program, *declaration)?,
+                    ),
+                    None => (
+                        format!("{operator:?}"),
+                        format!("{}:{}", declaration.0, declaration.1),
+                    ),
+                };
+                Some(format!("{operator}:{declaration}:{generics:?}:{requirements:?}"))
             }
             AnswerKey::Unread => Some("unread".to_string()),
             AnswerKey::Stated(_) => None,
@@ -693,6 +705,10 @@ impl FunctionKey {
     /// The written-out form a target names an instance with, and
     /// whether it holds a const input. `None` where it is not whole.
     pub fn text(&self) -> Option<(String, bool)> {
+        self.text_with(None)
+    }
+
+    fn text_with(&self, program: Option<&Program>) -> Option<(String, bool)> {
         match self {
             FunctionKey::Declared {
                 declaration,
@@ -707,11 +723,20 @@ impl FunctionKey {
                     .collect::<Option<Vec<_>>>()?;
                 let requirements = answers
                     .iter()
-                    .map(AnswerKey::text)
+                    .map(|answer| answer.text_with(program))
                     .collect::<Option<Vec<_>>>()?;
-                let mut key = format!("{declaration:?}:{arguments:?}:{requirements:?}");
+                let declaration = match program {
+                    Some(program) => stable_declaration(program, *declaration)?,
+                    None => format!("{declaration:?}"),
+                };
+                let mut key = format!("{declaration}:{arguments:?}:{requirements:?}");
                 if let Some(scope) = scope {
-                    key.push_str(&format!(":{}", scope.text()));
+                    let scope = match program {
+                        Some(program) => scope.source_text(program),
+                        None => scope.text(),
+                    };
+                    key.push(':');
+                    key.push_str(&scope);
                 }
                 if let Some(OptionsKey { path, timeout }) = options {
                     key.push_str(&format!(":options:{path:?}:{timeout}"));
@@ -767,6 +792,20 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
         scope: target.test_candidates(),
         options,
     }
+}
+
+/// A target called by an anonymous function. Unrelated declarations
+/// must not change its identity or the anonymous function's instance name.
+fn stable_declaration(program: &Program, (module, declaration): (usize, usize)) -> Option<String> {
+    let module = program.modules.get(module)?;
+    let declared = module.declarations.get(declaration)?;
+    let file = module.files.get(declared.file)?;
+    let file = program.file_name(file.file)?;
+    let ordinal = module.declarations[..declaration]
+        .iter()
+        .filter(|other| other.file == declared.file && other.name == declared.name)
+        .count();
+    Some(format!("{file}::{}:{ordinal}", declared.name))
 }
 
 /// An anonymous function's written-out key, and whether it holds a
@@ -828,7 +867,7 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
             if let Some(target) = called
                 && !matches!(target, Callee::Unread | Callee::UnreadWithConnection)
             {
-                targets.push(FunctionKey::of(program, target).text());
+                targets.push(FunctionKey::of(program, target).text_with(Some(program)));
             }
         });
         // A nested key is already encoded. Quoting it again would escape
@@ -848,10 +887,21 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
         if !pass_keys.is_empty() {
             encoded.push_str(&format!("pack passes:{pass_keys:?}"));
         }
+        let at = function.at;
+        let header = program
+            .body_tree
+            .files
+            .iter()
+            .find(|header| header.file == at.file)?;
+        let site = match header.anonymous_starts.binary_search(&at.span.start) {
+            Ok(ordinal) => ordinal.to_string(),
+            // Compiler-created adapters have no written FnExpr.
+            Err(_) => format!("synthetic-{}", at.span.start),
+        };
         let key = format!(
             "anonymous:{}:{}:{}:{types:?}:{result:?}:{generic_arguments:?}:{type_packs:?}:{pack_inputs:?}:{encoded}",
             program.file_name(function.at.file)?,
-            function.at.span.start,
+            site,
             function.template.value,
         );
         Some((key, has_const))

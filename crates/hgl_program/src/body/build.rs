@@ -124,11 +124,28 @@ impl Builder {
                     .expect("parsed syntax tree text fits in u32"),
             )
         });
+        // Count even omitted declarations so a surviving test keeps its
+        // callback names when other declarations are restored (TST-13).
+        let mut anonymous_starts: Vec<_> = parsed
+            .root
+            .descendants()
+            .chain(
+                parsed
+                    .examples
+                    .iter()
+                    .flat_map(|example| example.test.descendants()),
+            )
+            .filter(|node| node.kind() == SyntaxKind::FnExpr)
+            .map(|node| node.span().start)
+            .collect();
+        anonymous_starts.sort_unstable();
+        anonymous_starts.dedup();
         let header = FileHeader {
             file: parsed.file,
             source,
             supplied_configuration: parsed.supplied_configuration,
             compiler_supplied: parsed.compiler_supplied,
+            anonymous_starts,
             root: OriginId(0),
             module: None,
             imports: Vec::new(),
