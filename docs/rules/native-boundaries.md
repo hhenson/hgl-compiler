@@ -21,6 +21,7 @@ analyser: partial
 - An implementation completes one declaration of its name and role; duplicates rejected. A signature that matches no native declaration of its name and role is `native.signature`; an implementation with no such declaration is `native.missing_declaration` only where the name is free, and `name.duplicate` where a function of its role, a struct, a constant or an import has it.
 - A native implementation's known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match one declaration of its name and role. For a native candidate, other candidates of that operator are alternatives.
 - A finite membership of a generic type parameter must be present on both the declaration and its implementation part and admit the same types. The parameter matches by position and membership order is irrelevant (GEN-3, GEN-8).
+- Repeated candidate signatures with known equivalent constraints and two implementations of the same candidate in one part report `name.duplicate`. Distinct parts may implement the same candidate.
 - Left: general equivalence of written constraints, unresolved type arguments, reflected pack types, and provider selection (#517).
 
 ## NATIVE-3
@@ -35,7 +36,7 @@ analyser: done
 - Native temporal function and candidate implementations retain graph or node phase
   in `Module::phases`, selected by their contract's `when;` marker. Declarations
   without a body and native const implementations have no temporal phase.
-- Native contracts keep their own hook/inject validation rather than HGL node-body checks.
+- A native graph can inject `global_state`. A node capability in a contract without `when;` reports local `native.inject_without_when`. An outputless implementation injecting `out` reports `inject.out_without_result` (TIME-7).
 
 ## NATIVE-4
 

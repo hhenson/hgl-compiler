@@ -1150,8 +1150,13 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
             .iter()
             .map(|&other| &module.declarations[other])
             .find(|other| clashes(other.kind, wanted));
-        let diagnostic = match other {
-            Some(first) => error(
+        let imported = module
+            .files
+            .iter()
+            .flat_map(|file| &file.imports)
+            .find(|import| import.name == *name);
+        let diagnostic = match (other, imported) {
+            (Some(first), _) => error(
                 Category::Name,
                 codes::NAME_DUPLICATE,
                 implementation.at,
@@ -1162,7 +1167,15 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
                 "NATIVE-2",
             )
             .with_related(first.at, "declared here"),
-            None => error(
+            (None, Some(import)) => error(
+                Category::Name,
+                codes::NAME_DUPLICATE,
+                implementation.at,
+                format!("native implementation `{name}` takes an imported name"),
+                "NATIVE-2",
+            )
+            .with_related(import.at, "imported here"),
+            (None, None) => error(
                 Category::Name,
                 codes::NATIVE_MISSING_DECLARATION,
                 implementation.at,

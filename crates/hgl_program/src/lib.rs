@@ -641,6 +641,11 @@ pub mod codes {
     /// Codes local to this compiler for implementation limits and
     /// rejections without a corresponding catalogue row.
     pub mod local {
+        /// One type pack captures both positional and named parameters.
+        pub const PACK_SHARED_CAPTURE: &str = "pack.shared_capture";
+        /// A native graph requests a capability that belongs to a node.
+        pub const NATIVE_INJECT_WITHOUT_WHEN: &str = "native.inject_without_when";
+
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
@@ -742,7 +747,9 @@ pub mod codes {
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 25] = [
+        pub const ALL: [&str; 27] = [
+            PACK_SHARED_CAPTURE,
+            NATIVE_INJECT_WITHOUT_WHEN,
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,

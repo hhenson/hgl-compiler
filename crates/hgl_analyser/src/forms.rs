@@ -51,7 +51,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             if let DeclarationKind::NativeImplementation(role)
             | DeclarationKind::NativeCandidateImplementation(role) = declaration.kind
             {
-                hooks(body, file, role, diagnostics);
+                hooks(body, file, role, &declaration.name, diagnostics);
             }
             integer_range(body, roots(body), file, diagnostics);
             cardinalities(body, file, diagnostics);
@@ -472,10 +472,16 @@ fn bare_type_name(body: &OwnerBody, ty: Use) -> Option<&str> {
 /// NATIVE-3: "Start/stop hooks require when and are unique. A native
 /// const implementation stays value-level and admits no temporal
 /// lifecycle hooks."
-fn hooks(body: &OwnerBody, file: FileId, role: CallableRole, diagnostics: &mut Diagnostics) {
-    if body.root(Slot::Contract).is_none() {
+fn hooks(
+    body: &OwnerBody,
+    file: FileId,
+    role: CallableRole,
+    name: &str,
+    diagnostics: &mut Diagnostics,
+) {
+    let Some(contract) = body.root(Slot::Contract) else {
         return;
-    }
+    };
     // Each hook's keyword: `start`, `when` or `stop`.
     let hooks = native_hooks(body);
     let at = |token: &TokenSite| Location::new(file, token.span);
@@ -494,6 +500,43 @@ fn hooks(body: &OwnerBody, file: FileId, role: CallableRole, diagnostics: &mut D
     }
 
     let has_when = hooks.iter().any(|(kind, _)| *kind == Hook::When);
+    for statement in written(body, Some(contract)) {
+        if !matches!(
+            body.term(statement.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                ..
+            }
+        ) {
+            continue;
+        }
+        let mut tokens = body
+            .origin(statement.site)
+            .tokens
+            .iter()
+            .map(|(_, token)| token);
+        let Some(inject) = tokens.next() else {
+            continue;
+        };
+        let mut needs_when = false;
+        for capability in tokens.filter(|token| token.is_identifier()) {
+            // TIME-7: a native node has the same result contract as an HGL node.
+            if &*capability.text == "out" && body.root(Slot::Result).is_none() {
+                crate::phases::out_without_result(at(capability), name, diagnostics);
+            }
+            needs_when |= !matches!(&*capability.text, "global_state" | "run_config");
+        }
+        // NATIVE-3, FN-2: without `when` the contract denotes a graph.
+        if !has_when && needs_when {
+            diagnostics.emit(crate::local_error(
+                Category::Phase,
+                codes::local::NATIVE_INJECT_WITHOUT_WHEN,
+                at(inject),
+                "this injection needs a `when` hook".to_string(),
+                "NATIVE-3",
+            ));
+        }
+    }
     for kind in [Hook::Start, Hook::Stop] {
         let mut of_kind = hooks
             .iter()

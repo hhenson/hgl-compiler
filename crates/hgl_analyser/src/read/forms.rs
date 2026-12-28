@@ -567,7 +567,17 @@ impl Reader<'_> {
             _ => false,
         };
         let native = parameter && self.body().declaration.role == OwnerRole::NativeFunction;
-        if native && self.value_function {
+        let constant = match self.around(used) {
+            Around::Root(Slot::ParamType(index)) => {
+                self.body().declaration.parameters.get(index as usize)
+            }
+            Around::Root(Slot::ConfigType(index)) => {
+                self.body().declaration.configuration.get(index as usize)
+            }
+            _ => None,
+        }
+        .is_some_and(|parameter| parameter.passing == Passing::Const);
+        if native && self.value_function && !constant {
             return;
         }
         self.diagnostics.emit(
@@ -575,9 +585,13 @@ impl Reader<'_> {
                 Category::Type,
                 codes::ENDPOINT_POSITION,
                 self.location(used),
-                "`endpoint<T>` is the whole type of a parameter of a native value function, \
-                 and nothing else"
-                    .to_string(),
+                if constant && native && self.value_function {
+                    "a `const` parameter cannot borrow a temporal endpoint".to_string()
+                } else {
+                    "`endpoint<T>` is the whole type of a parameter of a native value function, \
+                     and nothing else"
+                        .to_string()
+                },
                 "TYPE-12",
             )
             .with_note("any other function takes the value: write the type `T`"),

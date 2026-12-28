@@ -213,8 +213,8 @@ fn analyse_store(
     values::check_requirement_operands(&program, diagnostics);
     laws::check_properties(&program, store, diagnostics);
     signatures::check_shapes(&program, diagnostics, tests);
-    values::check_candidate_contracts(&program, diagnostics, tests);
     signatures::check_parameters(&program, store, diagnostics);
+    values::check_candidate_contracts(&program, diagnostics, tests);
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);

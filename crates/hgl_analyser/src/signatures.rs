@@ -114,12 +114,16 @@ fn pack_declarations(program: &Program, diagnostics: &mut Diagnostics) {
             };
             let (mut positional, mut named) = (None, None);
             for parameter in &signature.parameters {
+                let dependent = program.dependent_packs.contains_key(&parameter.at);
                 let (first, kind) = match parameter.pack {
-                    Some(Pack::Positional) => (&mut positional, "positional"),
-                    Some(Pack::Named) => (&mut named, "named"),
+                    Some(Pack::Positional) => (positional, "positional"),
+                    Some(Pack::Named) if dependent && positional.is_some() => {
+                        (positional, "positional")
+                    }
+                    Some(Pack::Named) => (named, "named"),
                     None => continue,
                 };
-                if let Some(at) = *first {
+                if let Some(at) = first {
                     diagnostics.emit(
                         error(
                             Category::Type,
@@ -130,8 +134,40 @@ fn pack_declarations(program: &Program, diagnostics: &mut Diagnostics) {
                         )
                         .with_related(at, "the first pack of this kind"),
                     );
-                } else {
-                    *first = Some(parameter.at);
+                } else if let Some(index) = parameter.type_pack(&signature.generics)
+                    && !signature.parameters.iter().any(|parameter| {
+                        matches!(&parameter.ty, Type::Function(template)
+                        if template.named_pack.as_ref().is_some_and(|pack| {
+                            pack.at == signature.generics[index].at
+                        }))
+                    })
+                    && let Some(earlier) = signature.parameters.iter().find(|earlier| {
+                        Some(earlier.at) == positional.or(named)
+                            && earlier.type_pack(&signature.generics) == Some(index)
+                    })
+                {
+                    // GEN-1, FN-8: a reflected callback relates both captures
+                    // to one sequence. Without it the two captures would
+                    // independently bind the same generic.
+                    diagnostics.emit(
+                        crate::local_error(
+                            Category::Type,
+                            codes::local::PACK_SHARED_CAPTURE,
+                            parameter.at,
+                            format!(
+                                "type pack `{}` captures both positional and named arguments",
+                                signature.generics[index].name
+                            ),
+                            "GEN-1",
+                        )
+                        .with_related(earlier.at, "the first capturing parameter"),
+                    );
+                }
+                if parameter.pack == Some(Pack::Positional) || dependent {
+                    positional.get_or_insert(parameter.at);
+                }
+                if parameter.pack == Some(Pack::Named) {
+                    named.get_or_insert(parameter.at);
                 }
             }
 

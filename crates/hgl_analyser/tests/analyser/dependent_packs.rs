@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::module;
+use common::{check, module};
 use hgl_analyser::{Argument, Binding, ConstantValue, Detail, LocalKind, Type};
 
 #[test]
@@ -1030,4 +1030,39 @@ impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for 
             assert_eq!(checked.findings[0].code, code, "{}", checked.report);
         }
     }
+}
+
+/// FN-8: a pack declared for a function takes both positions and names.
+#[test]
+fn a_pack_for_a_function_conflicts_with_a_positional_pack_in_either_order() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m
+const fn first<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, args: ...{As for f}) -> i64 => 1
+const fn second<R, ...Ps, ...As, ...Ts>(f: const fn(...{Ps}) -> R, args: ...{As for f}, xs: ...Ts) -> i64 => 1
+const fn dependent<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64 => 1
+const fn ordinary<...Ts, ...Ks>(xs: ...Ts, args: ...{Ks}) -> i64 => 1
+",
+    )]);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.code.as_str(),
+                finding.primary.as_str(),
+                finding.rule,
+            )
+        })
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("type/pack.duplicate", "args", "FN-8"),
+            ("type/pack.duplicate", "xs", "FN-8"),
+        ],
+        "{}",
+        checked.report
+    );
 }

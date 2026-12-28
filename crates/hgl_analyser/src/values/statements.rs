@@ -1484,21 +1484,35 @@ impl<'a> Typer<'a> {
         let Some(local) = base.is_name().then(|| self.source_local(&base)).flatten() else {
             return false;
         };
+        let Some(property) = place.tokens().last() else {
+            return false;
+        };
         let native = match &self.flow.locals()[local].ty {
             Type::Named {
                 module,
                 declaration,
                 ..
-            } => {
-                self.env.program.modules[*module].declarations[*declaration].kind
-                    == DeclarationKind::NativeType
-            }
-            _ => false,
+            } => match self.env.program.modules[*module].details.get(*declaration) {
+                Some(crate::types::Detail::Native(native)) => Some(native),
+                _ => None,
+            },
+            _ => None,
         };
-        if !native && !self.is_capability(local) {
-            return false;
+        match native {
+            Some(native)
+                if !native
+                    .properties
+                    .iter()
+                    .any(|member| member.name == *property.text) =>
+            {
+                // Use the same lookup as a read, and suppress assignment
+                // diagnostics for a place that does not exist (ERR-9).
+                self.expression(place, None);
+                return true;
+            }
+            None if !self.is_capability(local) => return false,
+            _ => {}
         }
-        let property = place.tokens().last();
         self.results.diagnostics.emit(
             error(
                 Category::Name,
@@ -1508,7 +1522,7 @@ impl<'a> Typer<'a> {
                     "`{}.{}` is a property of a native type, and a property is read and \
                      not assigned",
                     self.flow.locals()[local].name,
-                    property.as_ref().map_or("", |name| name.text.as_ref())
+                    property.text
                 ),
                 "NATIVE-6",
             )

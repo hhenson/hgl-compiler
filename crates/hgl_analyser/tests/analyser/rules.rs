@@ -1562,3 +1562,142 @@ fn an_omitted_item_is_not_declared() {
     assert_eq!(module.tests.len(), 1);
     assert!(module.files[0].imports.is_empty());
 }
+
+/// NATIVE-2: repeated declarations and repeated bodies in one part reject.
+#[test]
+fn native_candidate_duplicates_are_rejected_per_declaration_and_part() {
+    let interface = (
+        "m.hgl",
+        "module m
+operator total(x: i64) -> i64
+native impl const fn total(x: i64) -> i64
+native impl fn total(x: i64) -> i64
+",
+    );
+    let first = (
+        "first.hgl",
+        "module m part first
+native impl const fn total(x: i64) -> i64 {}
+",
+    );
+    let other = (
+        "other.hgl",
+        "module m part other
+native impl const fn total(x: i64) -> i64 {}
+",
+    );
+    let checked = check(&[interface, first, other]);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| { finding.code == "operator/operator.candidates_tie" }),
+        "{}",
+        checked.report
+    );
+
+    let checked = check(&[
+        interface,
+        (
+            "first.hgl",
+            "module m part first
+native impl const fn total(x: i64) -> i64 {}
+native impl const fn total(x: i64) -> i64 {}
+native impl fn total(x: i64) -> i64 {}
+native impl fn total(x: i64) -> i64 { when; }
+",
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "first.hgl:3:22 name/name.duplicate NATIVE-2",
+            "first.hgl:5:16 name/name.duplicate NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+
+    let checked = check(&[(
+        "m.hgl",
+        "module m
+operator total<T>(x: T) -> T
+native impl const fn total<T>(x: T) -> T
+native impl const fn total<U>(x: U) -> U
+",
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:22 name/name.duplicate NATIVE-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2: an imported name is already taken by another binding.
+#[test]
+fn a_native_implementation_cannot_take_an_imported_name() {
+    let checked = check(&[
+        (
+            "lib.hgl",
+            "module lib\nexport const fn describe(x: i64) -> i64 => x\n",
+        ),
+        (
+            "m.hgl",
+            "module m\nuse lib::{describe}\nnative const fn describe(x: i64) -> i64 {}\n",
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:17 name/name.duplicate NATIVE-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-3, FN-2 and TIME-7: validate the injections the contract requires.
+#[test]
+fn native_contract_injections_require_a_node_and_result_where_applicable() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m
+native fn graph() -> i64
+native fn graph() -> i64 { inject clock, scheduler }
+native fn store_graph() -> i64
+native fn store_graph() -> i64 { inject global_state }
+native fn node() -> i64
+native fn node() -> i64 { inject clock, out; when; }
+native fn outputless()
+native fn outputless() { inject out; when; }
+operator outputless_candidate(x: i64)
+native impl fn outputless_candidate(x: i64)
+native impl fn outputless_candidate(x: i64) { inject out; when; }
+",
+    )]);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.code.as_str(),
+                finding.primary.as_str(),
+                finding.rule,
+            )
+        })
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            (
+                "local:phase/native.inject_without_when",
+                "inject",
+                "NATIVE-3"
+            ),
+            ("injectable/inject.out_without_result", "out", "TIME-7"),
+            ("injectable/inject.out_without_result", "out", "TIME-7"),
+        ],
+        "{}",
+        checked.report
+    );
+}

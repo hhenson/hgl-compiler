@@ -2687,3 +2687,16 @@ test t { assert relay(("entry",)) == 1 }
 "#,
     );
 }
+
+/// GEN-1, FN-8: two independent captures cannot give the same F two meanings.
+#[test]
+fn independent_positional_and_named_captures_cannot_share_a_type_pack() {
+    rejects(
+        r#"module m
+const fn f<...F>(i: ...F, n: ...{F}) -> i64
+    requires each k in arg_keys(F) { F[k] == i64 } => 1
+test differing { assert f(1, a: "s") == 1 }
+"#,
+        "local:type/pack.shared_capture",
+    );
+}

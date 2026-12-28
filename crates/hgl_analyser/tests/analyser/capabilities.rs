@@ -1879,3 +1879,39 @@ fn a_recovered_capability_is_still_retained() {
         ["m.hgl:2:46 injectable/capability.as_value TIME-8"]
     );
 }
+
+/// TYPE-12, FN-1: a compile-time parameter cannot borrow a temporal endpoint.
+#[test]
+fn a_const_mark_rejects_a_native_endpoint_parameter() {
+    let checked = module(concat!(
+        "native const fn impossible(const input: endpoint<i64>) -> bool\n",
+        "native const fn accepts(input: endpoint<i64>) -> bool\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/endpoint.position");
+    assert_eq!(finding.rule, "TYPE-12");
+}
+
+/// NATIVE-6: assigning an undeclared property reports the failed lookup.
+#[test]
+fn assigning_an_unknown_native_property_reports_member_unknown() {
+    let checked = module(
+        "native type Handle { size: i64 }
+const fn direct(var handle: Handle) { handle.other = 1 }
+const fn through(var handles: list<Handle>) { handles[0].other = 1 }
+fn node(value: i64) -> i64 {
+    inject clock
+    when {
+        clock.nope = 1
+        return value
+    }
+}
+",
+    );
+    assert_eq!(checked.findings.len(), 3, "{}", checked.report);
+    for finding in &checked.findings {
+        assert_eq!(finding.code, "name/member.unknown", "{}", checked.report);
+        assert_eq!(finding.rule, "NATIVE-6");
+    }
+}
