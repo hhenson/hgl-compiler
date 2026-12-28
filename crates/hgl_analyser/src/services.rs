@@ -231,7 +231,8 @@ fn signature_placed_value_types(
         program,
         first_only,
         cache: RefCell::new(HashMap::new()),
-        cycles: Cell::new(0),
+        depth: Cell::new(0),
+        cycle_start: Cell::new(usize::MAX),
     }
     .placed_types(&mut types, at)
 }
@@ -241,25 +242,42 @@ fn signature_placed_value_types(
 struct PlacementLookup<'a> {
     program: &'a Program,
     first_only: bool,
-    cache: RefCell<HashMap<Location, Option<Vec<Type>>>>,
-    cycles: Cell<usize>,
+    cache: RefCell<HashMap<Location, PlacementEntry>>,
+    depth: Cell<usize>,
+    cycle_start: Cell<usize>,
+}
+
+enum PlacementEntry {
+    Visiting(usize),
+    Complete(Vec<Type>),
 }
 
 impl PlacementLookup<'_> {
-    /// Expand one unmarked struct parameter. A cycle cuts off part of
-    /// the search, so its partial results are only valid on this path.
+    /// Cache a lookup when every cycle it encountered started below it.
     fn struct_placements(&self, types: &mut dyn Iterator<Item = &Type>, at: Location) -> Vec<Type> {
         if let Some(cached) = self.cache.borrow().get(&at) {
-            return cached.clone().unwrap_or_else(|| {
-                self.cycles.set(self.cycles.get() + 1);
-                Vec::new()
-            });
+            return match cached {
+                PlacementEntry::Complete(types) => types.clone(),
+                PlacementEntry::Visiting(depth) => {
+                    self.cycle_start.set(self.cycle_start.get().min(*depth));
+                    Vec::new()
+                }
+            };
         }
-        let cycles = self.cycles.get();
-        self.cache.borrow_mut().insert(at, None);
+        let depth = self.depth.get();
+        self.depth.set(depth + 1);
+        let outer_cycle = self.cycle_start.replace(usize::MAX);
+        self.cache
+            .borrow_mut()
+            .insert(at, PlacementEntry::Visiting(depth));
         let types = self.placed_types(types, at);
-        if cycles == self.cycles.get() {
-            self.cache.borrow_mut().insert(at, Some(types.clone()));
+        let cycle = self.cycle_start.get();
+        self.depth.set(depth);
+        self.cycle_start.set(outer_cycle.min(cycle));
+        if depth < cycle {
+            self.cache
+                .borrow_mut()
+                .insert(at, PlacementEntry::Complete(types.clone()));
         } else {
             self.cache.borrow_mut().remove(&at);
         }

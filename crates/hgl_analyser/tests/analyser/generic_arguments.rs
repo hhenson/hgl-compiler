@@ -622,3 +622,23 @@ const fn scan(row: Row) {
 "#,
     )]);
 }
+
+/// GEN-13a, EXPR-5: repeated paths through a recursive struct retain its slot type.
+#[test]
+fn shared_paths_to_recursive_structs_keep_the_value_placement() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<const n: i64> { v: i64 }
+struct Leaf<N> { tail: Leaf<N>? = null
+    held: Held<N> }
+struct Fork<N> { left: Leaf<N>
+    right: Leaf<N> }
+struct Branch<N> { left: Fork<N>
+    right: Fork<N> }
+feed sample<N>() -> Branch<N>
+fn read() -> i64 => sample<1>().left.left.held.v
+fn bad() -> i64 => sample<"bad">().left.left.held.v #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}
