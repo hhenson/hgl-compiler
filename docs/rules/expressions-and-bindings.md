@@ -396,7 +396,7 @@ parser: done
 
 analyser: partial
 
-- A loop passed to a function or operator with a `list<T, N>` input supplies `N` from its constant pass count. A runtime bound supplies no count (GEN-5d, #2466).
+- A loop passed to a function or operator with a `list<T, N>` input supplies `N` from its constant pass count. A fixed iterable can forward its generic size. A runtime bound supplies no count. Written lists inside a loop entry or a connected list supply their own counts independently (GEN-2, GEN-5d, #2466, #2087).
 - Types each entry in the iteration scope. A fixed result gets the range's constant length or its fixed iterable's extent, which must agree with the destination after selection.
 - When the iterable is missing, the body tree keeps the entry after the colon in the iterator's scope for name resolution. When the entry is missing, the iterable is read in the enclosing scope, so `[for item in item: ]` has no `item` there.
 - In an operator's public input pattern, a comprehension entry can keep a fixed list extent where the pattern omits it. The candidate still checks its own extent (TYPE-10, GEN-8).

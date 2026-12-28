@@ -929,15 +929,14 @@ fn fault_in(
                     Argument::Type(_) | Argument::NoResult => None,
                 })
         };
-        crate::constant::fails_when_given(&size.value, &given)
+        // GEN-8c: after substitution a field or entry can still
+        // refer to its module constant by name. Read that part before
+        // judging the operation, leaving pending reads alone.
+        let known = (program, &crate::constant::Constants::default());
+        crate::constant::unvalued_when_given(&size.value, &given, known) == Some(true)
     };
-    let failure = |what: &str, size: &Constant| {
-        format!(
-            "evaluating {what}, `{}`, fails: an operation in it is out of its type's range, \
-             or divides by zero",
-            size.text
-        )
-    };
+    let failure =
+        |what: &str, size: &Constant| format!("evaluating {what}, `{}`, fails", size.text);
     match declared {
         Type::List {
             size: Some(size), ..

@@ -7,7 +7,7 @@ use crate::common;
 use common::{Checked, body, module, selected};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, walk_statement_nodes};
 
-/// The resolved generic arguments of each call of `candidate` in `function`.
+/// The resolved generic arguments of each function or candidate called by name.
 fn resolved_generics(checked: &Checked, function: &str, candidate: &str) -> Vec<String> {
     let mut found = Vec::new();
     walk_statement_nodes(&body(checked, function).statements, &mut |node| {
@@ -15,7 +15,13 @@ fn resolved_generics(checked: &Checked, function: &str, candidate: &str) -> Vec<
             kind:
                 ExprKind::Call {
                     callee:
-                        Callee::Candidate {
+                        Callee::Function {
+                            module,
+                            declaration,
+                            generics,
+                            ..
+                        }
+                        | Callee::Candidate {
                             module,
                             declaration,
                             generics,
@@ -927,4 +933,42 @@ const fn ordinary(a: i64) -> i64 {{
             checked.report
         );
     }
+}
+
+/// EXPR-9, EXPR-17, GEN-2: an outer count already known in composition
+/// does not hide a written inner count. A loop's entry likewise supplies
+/// its own sizes independently of the count of passes (#2087, #2466).
+#[test]
+fn written_entries_give_sizes_inside_connected_lists_and_loops() {
+    let checked = module(
+        "fn nested<const N: i64>(items: list<tuple<i64, list<i64, N>>, 1>) -> i64 => items[0][0]
+fn graph(x: i64) -> i64 => nested([(x, [1, 2])])
+const fn deep<T, const N: i64, const M: i64>(items: list<list<T, N>, M>) -> i64 => N * 10 + M
+const fn inner<const N: i64>(items: list<list<i64, N>>) -> i64 => N
+const fn both() -> i64 => deep([for i in 0..<3: [i, i]])
+const fn rows(n: i64) -> i64 => inner([for i in 0..<n: [i, i]])
+",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(resolved_generics(&checked, "graph", "nested"), ["2"]);
+    assert_eq!(
+        resolved_generics(&checked, "both", "deep"),
+        ["i64", "2", "3"]
+    );
+    assert_eq!(resolved_generics(&checked, "rows", "inner"), ["2"]);
+}
+
+/// EXPR-17, GEN-2: a fixed iterable carries the caller's generic
+/// size into the callee without needing a concrete integer yet (#2466).
+#[test]
+fn a_loop_forwards_the_fixed_size_of_its_iterable() {
+    let checked = module(
+        "const fn width<const N: i64>(items: list<i64, N>) -> i64 => N
+const fn forward<const M: i64>(xs: list<i64, M>) -> i64 => width([for x in xs: x])
+const fn used() -> i64 => forward([1, 2, 3])
+",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(resolved_generics(&checked, "forward", "width"), ["M"]);
+    assert_eq!(resolved_generics(&checked, "used", "forward"), ["3"]);
 }

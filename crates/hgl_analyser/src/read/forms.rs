@@ -731,10 +731,7 @@ impl Reader<'_> {
             Category::Type,
             codes::CONSTANT_FAILURE,
             self.location(used),
-            format!(
-                "evaluating {what} fails: an operation in it is out of its type's range, or \
-                 divides by zero"
-            ),
+            format!("evaluating {what} fails"),
             rule,
         ));
         true

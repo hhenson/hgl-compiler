@@ -5261,20 +5261,32 @@ pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Typ
 pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
     match (pattern, &value.kind, actual) {
         (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
-        // EXPR-17: the iterable gives the count only where the
-        // parameter asks for one. A runtime bound gives no evidence.
+        // EXPR-17: a fixed iterable can pass on a generic count. An
+        // unknown count awaiting selection supplies no evidence. The
+        // entry can give inner sizes even for an unsized outer place.
         (
-            Type::List { size: Some(_), .. },
+            Type::List {
+                element: pattern,
+                size,
+            },
             hir::ExprKind::ListComprehension {
-                collection_size: Some(count),
+                entry,
+                collection_size,
                 ..
             },
-            Type::List {
-                element,
-                size: None,
-            },
-        ) if matches!(count.value, ConstantValue::Int(_)) => {
-            Type::list(*element, Some((**count).clone()))
+            Type::List { element, size: own },
+        ) => {
+            let extent = own.or_else(|| {
+                size.as_ref()?;
+                collection_size
+                    .as_deref()
+                    .filter(|count| {
+                        crate::constant::worked_out(&count.value)
+                            && !matches!(count.value, ConstantValue::Unknown)
+                    })
+                    .cloned()
+            });
+            Type::list(counted(pattern, entry, *element), extent)
         }
         (
             Type::List {
@@ -5282,10 +5294,7 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
                 size,
             },
             hir::ExprKind::Sequence(entries),
-            Type::List {
-                element,
-                size: None,
-            },
+            Type::List { element, size: own },
         ) => {
             // The entries are of one type, which the first that is itself
             // written out gives its sizes. The others are held to it when
@@ -5303,7 +5312,7 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
             };
             Type::list(
                 element,
-                size.as_ref().and_then(|_| entry_count(entries.len())),
+                own.or_else(|| size.as_ref().and_then(|_| entry_count(entries.len()))),
             )
         }
         // Entries that give no one type of their own, `[]` or two structs

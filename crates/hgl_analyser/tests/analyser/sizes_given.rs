@@ -792,7 +792,7 @@ fn a_given_size_whose_evaluation_fails_is_a_constant_failure() {
     assert_eq!(
         messages(&checked)[0],
         "this instance of `sized` makes this type a `list<i64, 10 // N>`: evaluating a list's \
-         size, `10 // N`, fails: an operation in it is out of its type's range, or divides by zero"
+         size, `10 // N`, fails"
     );
 }
 
@@ -812,4 +812,44 @@ fn a_field_default_counts_entries_at_the_omission() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-7l, GEN-8c: substituting a named constant leaves its field
+/// to be read before judging a list or window size (#2213).
+#[test]
+fn sizes_read_the_fields_of_named_generic_arguments() {
+    let checked = module(
+        "struct Settings { n: i64 }
+const zero: Settings = Settings(n: 0)
+const two: Settings = Settings(n: 2)
+struct Rows<const S: Settings> { xs: list<i64, 10 // S.n> }
+struct Recent<const S: Settings> { w: rolling_window<f64, 10, 10 // S.n> }
+fn a(x: Rows<zero>) {}
+fn b(x: Recent<zero>) {}
+fn good(x: Rows<two>, y: Recent<two>) {}
+",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:9 type/constant.failure TYPE-10",
+            "m.hgl:8:9 type/constant.failure TYPE-11",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-7, ERR-9: a failing entry read in a size is not an arithmetic
+/// error. The size report must also cover this failure (#2213).
+#[test]
+fn a_missing_entry_can_fail_a_size() {
+    let checked = module("const XS: list<i64> = [1]\nfn f(x: list<i64, XS[2]>) {}\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:19 type/constant.failure TYPE-10"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(messages(&checked), ["evaluating a list's size fails"]);
 }
