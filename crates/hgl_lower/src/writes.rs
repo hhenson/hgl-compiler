@@ -112,6 +112,7 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         }
         ExprKind::Unary { operand: inner, .. }
         | ExprKind::Widen(inner)
+        | ExprKind::NullableValue(inner)
         | ExprKind::ParentList(inner)
         | ExprKind::EnumFrom { value: inner, .. }
         | ExprKind::DeferredEnumFrom(inner)

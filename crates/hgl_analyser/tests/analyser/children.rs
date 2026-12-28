@@ -2072,6 +2072,27 @@ fn indexed<T>(book: T) -> i64 requires T == Book {
     }
 }
 
+fn indexed_ref<T>(ref book: T) -> ref Quote requires T == Book {
+    when { return book.quotes[0] }
+}
+fn named<T>(quote: T) -> i64 requires T == Quote {
+    when valid(quote.bid) && valid([]) { return getattr_(quote, "bid") }
+}
+fn ancestor<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid(w.item.bid) && valid([]) {
+        let change = delta_value(w.item)
+        return 1
+    }
+}
+
+fn read_index(book: Book) -> i64 => indexed<Book>(book)
+fn read_reference(book: Book) -> Quote => indexed_ref<Book>(book)
+fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
+fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
+"#,
+    )]);
+}
+
 /// ERR-14, GEN-7, TIME-1, TIME-9: the alias guard admits known ancestors
 /// even when the instance still has to supply the field's position.
 #[test]
@@ -2148,24 +2169,4 @@ fn by_name<T, const f: str>(q: T) -> i64 requires T in {Quote} {
         "{}",
         rejected.report
     );
-}
-fn indexed_ref<T>(ref book: T) -> ref Quote requires T == Book {
-    when { return book.quotes[0] }
-}
-fn named<T>(quote: T) -> i64 requires T == Quote {
-    when valid(quote.bid) && valid([]) { return getattr_(quote, "bid") }
-}
-fn ancestor<T>(w: Wrap<T>) -> i64 requires T == Quote {
-    when valid(w.item.bid) && valid([]) {
-        let change = delta_value(w.item)
-        return 1
-    }
-}
-
-fn read_index(book: Book) -> i64 => indexed<Book>(book)
-fn read_reference(book: Book) -> Quote => indexed_ref<Book>(book)
-fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
-fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
-"#,
-    )]);
 }

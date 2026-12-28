@@ -1236,6 +1236,7 @@ impl<'a> Typer<'a> {
                 value: ConstantValue::Unknown,
             },
             by_position: false,
+            sequence: None,
         };
         (ExprKind::DeferredPackRead, member)
     }
