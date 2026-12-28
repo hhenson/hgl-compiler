@@ -1642,14 +1642,16 @@ impl<'a> Typer<'a> {
     ) -> Option<bool> {
         let ((_, signature), _) = implementation;
         defaulted.iter().find_map(|&index| {
-            let default = self.candidate_default(implementation, &signature.generics[index])?;
-            if crate::laws::default_parameter(signature, default.body(), default.used).is_some() {
+            let generic = &signature.generics[index];
+            let default = self.candidate_default(implementation, generic)?;
+            let law = crate::laws::default_parameter(signature, default.body(), default.used);
+            if law.is_some() {
                 return None;
             }
-            let (GenericKind::Value(resolved), GenericKind::Value(declared)) = (
-                &taken.generics[index].kind,
-                &signature.generics[index].kind,
-            ) else {
+            let GenericKind::Value(resolved) = &taken.generics[index].kind else {
+                return None;
+            };
+            let GenericKind::Value(declared) = &generic.kind else {
                 return None;
             };
             // Read as a value of each type, as it would be read
@@ -1689,7 +1691,8 @@ impl<'a> Typer<'a> {
             (&reading.operator_declaration.name, tried.candidate.at),
             &|name| {
                 let declared = signature.generics.iter().chain(&reading.public.generics);
-                if admitted && defaults::fitted_type_reads(signature, &tried.bound, wanted.place, name)
+                if admitted
+                    && defaults::fitted_type_reads(signature, &tried.bound, wanted.place, name)
                 {
                     return defaults::Read::Yes;
                 }

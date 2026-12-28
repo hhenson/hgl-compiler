@@ -3457,11 +3457,8 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
     );
     // GEN-7p: name the concrete struct and each call that made it.
     for instance in ["Sum<bool>", "bare<bool>", "forward<bool>"] {
-        assert!(
-            checked.report.contains(&format!("this call makes the instance `{instance}`")),
-            "{}",
-            checked.report
-        );
+        let label = format!("this call makes the instance `{instance}`");
+        assert!(checked.report.contains(&label), "{}", checked.report);
     }
 }
 
@@ -6360,15 +6357,10 @@ fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
     let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
     let checked = module(&source(each, "tuple<i64>"));
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(
-        checked.findings[0].code,
-        "type/pack.name",
-        "{}",
-        checked.report
-    );
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
     assert!(
-        checked.findings[0].at.starts_with("m.hgl:7:")
-            && checked.report.contains("pack `Ts` has no member"),
+        finding.at.starts_with("m.hgl:7:") && checked.report.contains("pack `Ts` has no member"),
         "{}",
         checked.report
     );
