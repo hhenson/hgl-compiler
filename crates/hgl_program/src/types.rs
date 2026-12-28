@@ -843,11 +843,12 @@ pub enum ConstantValue {
     /// A `tuple<...>`, its elements in order.
     Tuple(Vec<ConstantValue>),
     /// A `set<T>` that is no resolved `set<str>`, its members in the order
-    /// [`ConstantValue::set`] gives them.
-    Set(Vec<ConstantValue>),
+    /// [`ConstantValue::set`] gives them, and where each is written.
+    Set(Vec<ConstantValue>, Vec<Location>),
     /// A `dict<K, V>`: each entry a tuple of its key and its value, in the
-    /// order [`ConstantValue::dictionary`] gives them.
-    Dict(Vec<ConstantValue>),
+    /// order [`ConstantValue::dictionary`] gives them, and where each is
+    /// written.
+    Dict(Vec<ConstantValue>, Vec<Location>),
     /// `unbounded`, the size sentinel of a list (TYPE-10).
     Unbounded,
     /// A generic value parameter of the declaration it is written in:

@@ -191,8 +191,9 @@ fn constant_expr(
         value,
         ConstantValue::List(_)
             | ConstantValue::Tuple(_)
-            | ConstantValue::Set(_)
-            | ConstantValue::Dict(_)
+            | ConstantValue::StringSet(_)
+            | ConstantValue::Set(_, _)
+            | ConstantValue::Dict(_, _)
     ) && let Type::Nullable(payload) = ty
     {
         ty = *payload;
@@ -248,28 +249,10 @@ fn constant_expr_kind(
                 .collect::<Option<Vec<_>>>()?;
             Some(ExprKind::Sequence(entries))
         }
-        ConstantValue::Set(items) => {
-            let element = match ty {
-                Type::Set(element) => element.as_ref(),
-                _ => &Type::Unknown,
-            };
-            let member = |item| constant_expr(program, item, element.clone(), at);
-            let members = items.iter().map(member).collect::<Option<_>>()?;
-            Some(ExprKind::Sequence(members))
-        }
-        ConstantValue::Dict(_) => {
-            let (key, of) = match ty {
-                Type::Dict { key, value } => (key.as_ref(), value.as_ref()),
-                _ => (&Type::Unknown, &Type::Unknown),
-            };
-            let entry = |(name, item)| {
-                Some((
-                    constant_expr(program, name, key.clone(), at)?,
-                    constant_expr(program, item, of.clone(), at)?,
-                ))
-            };
-            let entries = value.entries().map(entry).collect::<Option<_>>()?;
-            Some(ExprKind::Pairs(entries))
+        ConstantValue::StringSet(_) | ConstantValue::Set(..) | ConstantValue::Dict(..) => {
+            let part =
+                |value: &ConstantValue, ty: &Type| constant_expr(program, value, ty.clone(), at);
+            value.collection(ty, Some(&Type::Unknown), &part)
         }
         ConstantValue::Tuple(items) => {
             let parts = match ty {
@@ -365,6 +348,62 @@ mod tests {
                 generics.resolve_constant(&forwarded),
                 Some(V::Bool(true))
             ));
+        }
+    }
+
+    /// EXPR-9, FN-8: a set of strings is an expression too, the empty one
+    /// among them, as any other set and a dictionary are.
+    #[test]
+    fn a_set_or_a_dictionary_is_an_expression_of_its_parts() {
+        use ConstantValue as V;
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "S").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let program = Program::default();
+        let string = || Type::Scalar(Scalar::Str);
+        let whole = || Type::Scalar(Scalar::I64);
+        let set = |element| Type::Set(Box::new(element));
+        let names =
+            |names: &[&str]| V::StringSet(names.iter().map(|name| (*name).into()).collect());
+        let entry = V::Tuple(vec![V::Str("a".into()), V::Int(1)]);
+        let dictionary = Type::Dict {
+            key: Box::new(string()),
+            value: Box::new(whole()),
+        };
+        for (value, ty, parts) in [
+            (names(&["a", "b"]), set(string()), vec![string(), string()]),
+            (names(&[]), set(string()), vec![]),
+            (names(&["a"]), Type::Unknown, vec![string()]),
+            (
+                names(&["a"]),
+                Type::Nullable(Box::new(set(string()))),
+                vec![string()],
+            ),
+            (
+                V::set(vec![V::Int(1)], vec![at]),
+                set(whole()),
+                vec![whole()],
+            ),
+            (
+                V::dictionary(vec![entry], vec![at]),
+                dictionary,
+                vec![string(), whole()],
+            ),
+        ] {
+            let made = constant_expr(&program, &value, ty, at).expect("an expression");
+            assert!(
+                !matches!(made.ty, Type::Unknown | Type::Nullable(_)),
+                "{made:?}"
+            );
+            let held: Vec<Type> = match made.kind {
+                ExprKind::Sequence(members) => members.into_iter().map(|part| part.ty).collect(),
+                ExprKind::Pairs(entries) => entries
+                    .into_iter()
+                    .flat_map(|(key, value)| [key.ty, value.ty])
+                    .collect(),
+                other => panic!("no collection: {other:?}"),
+            };
+            assert_eq!(held, parts, "{value:?}");
         }
     }
 

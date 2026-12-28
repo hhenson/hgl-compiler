@@ -310,11 +310,12 @@ pub(super) fn read_out(
         ConstantValue::Tuple(values) => {
             return ConstantValue::Tuple(values.iter().map(part).collect());
         }
-        ConstantValue::Set(values) => {
-            return ConstantValue::set(values.iter().map(part).collect());
+        ConstantValue::Set(values, written) => {
+            return ConstantValue::set(values.iter().map(part).collect(), written.clone());
         }
-        ConstantValue::Dict(values) => {
-            return ConstantValue::dictionary(values.iter().map(part).collect());
+        ConstantValue::Dict(values, written) => {
+            let entries = values.iter().map(part).collect();
+            return ConstantValue::dictionary(entries, written.clone());
         }
         value => return value.clone(),
     };
@@ -1138,7 +1139,7 @@ impl ConstantValue {
                     None => Selected::Outside,
                 }
             }
-            (ConstantValue::Dict(_), key) => {
+            (ConstantValue::Dict(_, _), key) => {
                 let mut told = true;
                 for (name, value) in self.entries() {
                     match name.equals(key) {
@@ -1173,7 +1174,7 @@ impl ConstantValue {
                 ConstantValue::Str(_)
                 | ConstantValue::List(_)
                 | ConstantValue::Tuple(_)
-                | ConstantValue::Dict(_),
+                | ConstantValue::Dict(_, _),
                 _,
             ) if key.unsettled() || of.unsettled() => read(),
             (of, _) if of.unsettled() => read(),

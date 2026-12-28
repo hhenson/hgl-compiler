@@ -1,6 +1,6 @@
 //! Counts of the signature work a documentation run requests, so a test
-//! can show that the JSON path skips the HTML-only projection (#1521). It
-//! is part of the documentation stage and compiles to nothing unless the
+//! can show that the JSON path skips the HTML-only classification and
+//! projection (#1521, #2004). It is part of the documentation stage and compiles to nothing unless the
 //! `probe` feature is on, which only this crate's tests turn on.
 
 #[cfg(feature = "probe")]
@@ -10,8 +10,8 @@ use std::cell::Cell;
 #[cfg(feature = "probe")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Written views read from the analyser, which classify each header's
-    /// name sites.
+    /// Written views read from the analyser with each header's name sites
+    /// classified.
     pub classified: usize,
     /// Signatures split into display text and reference sites.
     pub projected: usize,
@@ -29,7 +29,7 @@ pub fn take() -> Counts {
     COUNTS.take()
 }
 
-/// Notes one written view read from the analyser.
+/// Notes one written view read with its names classified.
 pub(crate) fn classified() {
     #[cfg(feature = "probe")]
     COUNTS.with(|counts| {

@@ -731,33 +731,19 @@ impl<'a> Typer<'a> {
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
     /// of an expression over one, `d * 2`, what its symbol gives (OPS-1).
-    fn inferred_value_type(&self, value: &ConstantValue) -> Option<Type> {
+    pub(super) fn inferred_value_type(
+        &self,
+        value: &ConstantValue,
+        parameter: &dyn Fn(Location) -> Option<Type>,
+    ) -> Option<Type> {
+        let infer = |value: &ConstantValue| self.inferred_value_type(value, parameter);
         match value {
-            ConstantValue::Parameter { at, .. } => {
-                let generics = &self.env.signature.generics;
-                generics.iter().find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == *at => Some(ty.clone()),
-                    _ => None,
-                })
-            }
-            ConstantValue::Octets { .. } => Some(Type::Scalar(Scalar::Bytes)),
-            ConstantValue::Named {
-                module,
-                declaration,
-                ..
-            } => match &self.env.program.modules[*module].details[*declaration] {
-                Detail::Constant(ty) => Some(ty.clone()),
-                _ => None,
-            },
-            ConstantValue::Unary(UnaryOperator::Negate, operand) => {
-                self.inferred_value_type(operand)
-            }
+            ConstantValue::Parameter { at, .. } => parameter(*at),
+            ConstantValue::Unary(UnaryOperator::Negate, operand) => infer(operand),
             ConstantValue::Unary(UnaryOperator::Not, _) => Some(Type::Scalar(Scalar::Bool)),
-            ConstantValue::Binary(operator, left, right) => crate::constant::binary_type(
-                *operator,
-                self.inferred_value_type(left).as_ref(),
-                self.inferred_value_type(right).as_ref(),
-            ),
+            ConstantValue::Binary(operator, left, right) => {
+                crate::constant::binary_type(*operator, infer(left).as_ref(), infer(right).as_ref())
+            }
             ConstantValue::RangeLength(..) => Some(Type::Scalar(Scalar::I64)),
             ConstantValue::Constructed { of, .. } => {
                 Some(crate::constant::enum_type(self.env.program, of.declared))
@@ -766,7 +752,7 @@ impl<'a> Typer<'a> {
                 let mut element = Type::Unknown;
                 let mut null = false;
                 for value in values {
-                    match self.inferred_value_type(value) {
+                    match infer(value) {
                         _ if matches!(value, ConstantValue::Null) => null = true,
                         Some(ty) => element = ty,
                         None => {}
@@ -783,13 +769,10 @@ impl<'a> Typer<'a> {
             ConstantValue::Tuple(values) => Some(Type::Tuple(
                 values
                     .iter()
-                    .map(|value| self.inferred_value_type(value).unwrap_or(Type::Unknown))
+                    .map(|value| infer(value).unwrap_or(Type::Unknown))
                     .collect(),
             )),
-            ConstantValue::Set(_) | ConstantValue::StringSet(_) | ConstantValue::Dict(_) => {
-                crate::constant::given_type(self.env.program, value)
-            }
-            value => crate::constant::ordinary_type(self.env.program, value),
+            value => crate::constant::given_type(self.env.program, value),
         }
     }
 
@@ -899,9 +882,19 @@ impl<'a> Typer<'a> {
         slot: Option<Type>,
         expected: &Type,
     ) -> Option<String> {
+        let declared = |at| {
+            self.env
+                .signature
+                .generics
+                .iter()
+                .find_map(|generic| match &generic.kind {
+                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
+                    _ => None,
+                })
+        };
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value)),
+            slot.or_else(|| self.inferred_value_type(value, &declared)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
@@ -1064,6 +1057,7 @@ impl<'a> Typer<'a> {
                             changed = true;
                             continue;
                         }
+                        let written = constant.value.clone();
                         if let Some(Argument::Constant(mut constant)) =
                             defaulted_argument(self.env.program, constant, index, &own, found)
                         {
@@ -1073,17 +1067,15 @@ impl<'a> Typer<'a> {
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
-                                self.results.diagnostics.emit(error(
-                                    Category::Type,
-                                    codes::GENERIC_ARGUMENT_CONSTANT,
-                                    at,
-                                    format!(
-                                        "this leaves `{}` to its default, `{}`, which gives no \
-                                         compile-time constant for this call",
-                                        generic.name, constant.text
-                                    ),
-                                    "GEN-8",
-                                ));
+                                let known = (self.env.program, &self.constants);
+                                self.results
+                                    .diagnostics
+                                    .emit(crate::constant::unworked_default(
+                                        (&generic.name, &constant.text, &written),
+                                        at,
+                                        &crate::constant::given_to(&own, found),
+                                        known,
+                                    ));
                                 constant.value = ConstantValue::Unknown;
                             }
                             found[index] = Some(Argument::Constant(constant));
@@ -1588,8 +1580,14 @@ impl<'a> Typer<'a> {
                                 .program
                                 .is_field_name_argument(node.owner, node.used)
                         });
+                    // GEN-8, GEN-17: the declaration reader keeps a pack
+                    // key as its name. Each pass gives its own constant.
+                    let loop_argument = field_argument
+                        || sources[position].is_some()
+                            && matches!(argument, Argument::Constant(constant)
+                                if self.names_pass_key(&constant.value));
                     if let Argument::Constant(constant) = argument
-                        && (field_argument
+                        && (loop_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
                     {
                         let unknown = Argument::Type(Type::Unknown);
@@ -1607,7 +1605,7 @@ impl<'a> Typer<'a> {
                             }
                             _ => None,
                         };
-                        let place = if field_argument {
+                        let place = if loop_argument {
                             format!("`{}` of `{callee}`", generic.name)
                         } else {
                             format!("the generic parameter `{}`", generic.name)
@@ -1615,7 +1613,7 @@ impl<'a> Typer<'a> {
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
-                        let value = if field_argument
+                        let value = if loop_argument
                             || matches!(constant.value, ConstantValue::DeferredTypeQuery(query) if query == *at)
                         {
                             self.resolve_deferred_constant(
@@ -1681,6 +1679,24 @@ impl<'a> Typer<'a> {
             }
         }
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
+    /// read. What a `requires` binds is a parameter of the declaration, and
+    /// is no such key.
+    fn names_pass_key(&self, value: &ConstantValue) -> bool {
+        if self.flow.pack_passes().is_empty() {
+            return false;
+        }
+        let own = self.env.generic_locations();
+        let keys: Vec<Location> = self
+            .flow
+            .bound()
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| !own.contains(at))
+            .collect();
+        value.names_one_of(&keys)
     }
 
     /// An unwritten type pack takes each trace's type from its own
@@ -3519,6 +3535,13 @@ impl<'a> Typer<'a> {
             pack: None,
             value,
         };
+        // GEN-7l: a retained input will bypass argument() below.
+        if let Some(value) = &value
+            && !unfitted
+            && forwarded.is_none()
+        {
+            self.check_constant_input(node, value, slot, takes);
+        }
         match value {
             Some(value) if forwarded.is_some() => {
                 given(self.fit_argument(value, slot, traced, takes))
@@ -3718,7 +3741,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }
@@ -5451,13 +5474,7 @@ pub(super) fn default_fails(
     own: &[Location],
     found: &[Option<Argument>],
 ) -> bool {
-    crate::constant::fails_when_given(&default.value, &|at| {
-        let index = own.iter().position(|own| *own == at)?;
-        match found.get(index)?.as_ref()? {
-            Argument::Constant(constant) => Some(constant.value.clone()),
-            Argument::Type(_) | Argument::NoResult => None,
-        }
-    })
+    crate::constant::fails_when_given(&default.value, &crate::constant::given_to(own, found))
 }
 
 /// The rejection of the call at `at`, which leaves the generic value

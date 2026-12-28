@@ -12,7 +12,7 @@
 
 use hgl_diagnostics::Location;
 
-use crate::hir::{CalendarDate, ClockTime, Temporal, Tenor};
+use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, Type};
 
 // ---- Temporal values ----
@@ -78,8 +78,8 @@ pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) ->
         | ConstantValue::RangeLength(left, right) => nested(left) || nested(right),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().any(nested),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(nested),
         _ => matches(value),
     }
 }
@@ -261,6 +261,10 @@ impl ConstantValue {
             (V::Bool(left), V::Bool(right)) => Some(left == right),
             (V::Str(left), V::Str(right)) => Some(left == right),
             (V::StringSet(left), V::StringSet(right)) => Some(left == right),
+            // An empty set written where its type was not known yet.
+            (V::StringSet(names), V::Set(values, _)) | (V::Set(values, _), V::StringSet(names)) => {
+                Some(names.is_empty() && values.is_empty())
+            }
             (V::Null, V::Null) | (V::Unbounded, V::Unbounded) => Some(true),
             (V::Duration(left), V::Duration(right)) => Some(left == right),
             // TYPE-17: "Two tenors are equal when they are of the same
@@ -279,9 +283,11 @@ impl ConstantValue {
                     },
             ),
             (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => all(left, right),
-            (V::Set(left), V::Set(right)) | (V::Dict(left), V::Dict(right)) => all(left, right)
-                .filter(|same| *same)
-                .or_else(|| unordered(left, right, floats)),
+            (V::Set(left, _), V::Set(right, _)) | (V::Dict(left, _), V::Dict(right, _)) => {
+                all(left, right)
+                    .filter(|same| *same)
+                    .or_else(|| unordered(left, right, floats))
+            }
             // Values of two types: no one place holds both.
             _ => Some(false),
         }
@@ -345,8 +351,8 @@ pub fn symbolic(value: &ConstantValue) -> bool {
         }
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().any(symbolic),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(symbolic),
         _ => false,
     }
 }
@@ -433,29 +439,72 @@ fn days_from_civil(date: CalendarDate) -> i128 {
 // ---- Keys ----
 
 impl ConstantValue {
-    /// The set of `members`, no two of them the same constant. A set of
-    /// known strings is a [`ConstantValue::StringSet`].
-    pub fn set(members: Vec<ConstantValue>) -> ConstantValue {
+    /// The set of `members`, no two of them the same constant, each written
+    /// at the place in `written` beside it. A set of known strings is a
+    /// [`ConstantValue::StringSet`].
+    pub fn set(members: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
         let name = |member: &ConstantValue| match member {
             ConstantValue::Str(name) => Some(name.clone()),
             _ => None,
         };
         match members.iter().map(name).collect() {
             Some(names) if !members.is_empty() => ConstantValue::StringSet(names),
-            _ => ConstantValue::Set(ordered(members)),
+            _ => {
+                let (members, written) = ordered(members, written);
+                ConstantValue::Set(members, written)
+            }
         }
     }
 
     /// The dictionary of `entries`, each a tuple of a key and a value, no
-    /// two of the keys the same constant.
-    pub fn dictionary(entries: Vec<ConstantValue>) -> ConstantValue {
-        ConstantValue::Dict(ordered(entries))
+    /// two of the keys the same constant, each key written at the place in
+    /// `written` beside its entry.
+    pub fn dictionary(entries: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        let (entries, written) = ordered(entries, written);
+        ConstantValue::Dict(entries, written)
+    }
+
+    /// The members of a set, or the entries of a dictionary, of type `of`,
+    /// as an expression holds them (EXPR-9), each made by `part` from its
+    /// value and its type. That type is `other` where `of` says none; with
+    /// neither there is no expression, nor for any other constant.
+    pub fn collection(
+        &self,
+        of: &Type,
+        other: Option<&Type>,
+        part: &dyn Fn(&ConstantValue, &Type) -> Option<Expr>,
+    ) -> Option<ExprKind> {
+        let member = match of {
+            Type::Set(element) => Some(element.as_ref()),
+            _ => other,
+        };
+        match self {
+            ConstantValue::StringSet(names) => {
+                let names = names.iter().cloned().map(ConstantValue::Str);
+                let members = names.map(|name| part(&name, member?));
+                members.collect::<Option<_>>().map(ExprKind::Sequence)
+            }
+            ConstantValue::Set(values, _) => {
+                let members = values.iter().map(|value| part(value, member?));
+                members.collect::<Option<_>>().map(ExprKind::Sequence)
+            }
+            ConstantValue::Dict(..) => {
+                let (key, value) = match of {
+                    Type::Dict { key, value } => (key.as_ref(), value.as_ref()),
+                    _ => (other?, other?),
+                };
+                let entry = |(name, held)| Some((part(name, key)?, part(held, value)?));
+                let entries = self.entries().map(entry);
+                entries.collect::<Option<_>>().map(ExprKind::Pairs)
+            }
+            _ => None,
+        }
     }
 
     /// The key and the value of each entry of a dictionary.
     pub fn entries(&self) -> impl Iterator<Item = (&ConstantValue, &ConstantValue)> {
         let entries = match self {
-            ConstantValue::Dict(entries) => entries.as_slice(),
+            ConstantValue::Dict(entries, _) => entries.as_slice(),
             _ => &[],
         };
         entries.iter().filter_map(|entry| match entry {
@@ -509,13 +558,14 @@ impl ConstantValue {
                 None => format!(".{}", member.name),
             },
             V::List(values) => format!("[{}]", all(values)?),
+            V::StringSet(values) if values.is_empty() => "set[]".to_string(),
             V::StringSet(values) => {
                 let names: Vec<String> = values.iter().map(|name| format!("{name:?}")).collect();
                 format!("set<str>[{}]", names.join(", "))
             }
             V::Tuple(values) => format!("({})", all(values)?),
-            V::Set(values) => format!("set[{}]", all(values)?),
-            V::Dict(values) => format!("dict[{}]", all(values)?),
+            V::Set(values, _) => format!("set[{}]", all(values)?),
+            V::Dict(values, _) => format!("dict[{}]", all(values)?),
             V::Unbounded => "unbounded".to_string(),
             V::Parameter { .. }
             | V::Named { .. }
@@ -536,14 +586,21 @@ impl ConstantValue {
 }
 
 /// `parts` in one order, however they were written (UNIT-13, EXPR-9): by
-/// what each is written as, and those with no such text first.
-fn ordered(mut parts: Vec<ConstantValue>) -> Vec<ConstantValue> {
-    parts.sort_by_cached_key(|part| match part {
+/// what each is written as, and those with no such text first. The places in
+/// `written` keep to their parts.
+fn ordered(
+    parts: Vec<ConstantValue>,
+    written: Vec<Location>,
+) -> (Vec<ConstantValue>, Vec<Location>) {
+    let places = written.into_iter().map(Some).chain(std::iter::repeat(None));
+    let mut parts: Vec<_> = parts.into_iter().zip(places).collect();
+    parts.sort_by_cached_key(|(part, _)| match part {
         // An entry stands by its key, whose value may have no text.
         ConstantValue::Tuple(sides) => (sides.first().and_then(ConstantValue::key), part.key()),
         part => (part.key(), None),
     });
-    parts
+    let (parts, written): (_, Vec<Option<Location>>) = parts.into_iter().unzip();
+    (parts, written.into_iter().flatten().collect())
 }
 
 /// A temporal constant's key: a `datetime` as the instant it is, in
@@ -682,8 +739,8 @@ impl ConstantValue {
             }
             ConstantValue::List(values)
             | ConstantValue::Tuple(values)
-            | ConstantValue::Set(values)
-            | ConstantValue::Dict(values) => values.iter().any(|value| value.names_where(named)),
+            | ConstantValue::Set(values, _)
+            | ConstantValue::Dict(values, _) => values.iter().any(|value| value.names_where(named)),
             _ => false,
         }
     }
@@ -793,13 +850,13 @@ fn value_spelling(value: &ConstantValue) -> Option<String> {
                 format!("({text})")
             }
         }
-        ConstantValue::Set(values) => {
+        ConstantValue::Set(values, _) => {
             let members = values.iter().map(value_spelling);
             // `{,}` is the empty set, and `{1,}` a set of one (EXPR-9).
             let text = members.collect::<Option<Vec<_>>>()?.join(", ");
             format!("{{{text}{}}}", if values.len() < 2 { "," } else { "" })
         }
-        ConstantValue::Dict(_) => {
+        ConstantValue::Dict(_, _) => {
             let entry =
                 |(key, of)| Some(format!("{}: {}", value_spelling(key)?, value_spelling(of)?));
             match value.entries().map(entry).collect::<Option<Vec<_>>>()? {

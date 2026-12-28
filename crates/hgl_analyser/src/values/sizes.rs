@@ -1029,8 +1029,8 @@ fn kind_words(value: &ConstantValue) -> Option<&'static str> {
         ConstantValue::Member(_) => "a member of an enum",
         ConstantValue::List(_) => "a list",
         ConstantValue::Tuple(_) => "a tuple",
-        ConstantValue::Set(_) | ConstantValue::StringSet(_) => "a set",
-        ConstantValue::Dict(_) => "a dictionary",
+        ConstantValue::Set(_, _) | ConstantValue::StringSet(_) => "a set",
+        ConstantValue::Dict(_, _) => "a dictionary",
         _ => return None,
     })
 }

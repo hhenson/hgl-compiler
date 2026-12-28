@@ -3719,13 +3719,13 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let known = (program, &self.constants);
-            let Some(fails) = crate::constant::unvalued_when_given(&value, &given, known) else {
+            let Some(unvalued) = crate::constant::unvalued_when_given(&value, &given, known) else {
                 continue;
             };
-            let (code, why) = crate::constant::Refused::for_a_call(fails);
+            let (code, why) = unvalued.for_a_call();
             let operator_name =
                 &program.modules[operator.module].declarations[operator.declaration].name;
-            return Some(error(
+            return Some(unvalued.placed_in(error(
                 Category::Type,
                 code,
                 Location::new(self.env.file, node.span()),
@@ -3735,7 +3735,7 @@ impl<'a> Typer<'a> {
                     constant_text(node)
                 ),
                 "GEN-8",
-            ));
+            )));
         }
         None
     }
@@ -3933,7 +3933,7 @@ fn stated_member_types(
 /// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
 /// keyed brace is a dictionary or a struct; parentheses are a tuple.
 /// Only what the form rules out is false.
-fn form_admits(node: &SourceUse, ty: &Type) -> bool {
+pub(super) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     let collection = matches!(
@@ -3942,8 +3942,13 @@ fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     );
     match node.view().aggregate() {
         Some(Aggregate::Sequence) => match ty {
-            Type::Dict { .. } => {
-                node.empty_collection() || node.view().entries().any(|entry| entry.pair())
+            Type::Dict { .. } | Type::Set(_) => {
+                // EXPR-9: the parser keeps entries uniform. Empty
+                // brackets take either kind from their place.
+                node.view()
+                    .entries()
+                    .next()
+                    .is_none_or(|entry| entry.pair() == matches!(ty, Type::Dict { .. }))
             }
             Type::Tuple(_) => false,
             Type::Scalar(scalar) if *scalar != Scalar::Any => false,
@@ -4110,8 +4115,8 @@ fn widens_default_literals(public: &ConstantValue, fitted: &ConstantValue) -> bo
         (ConstantValue::Int(_), ConstantValue::Float(_)) => true,
         (ConstantValue::List(public), ConstantValue::List(fitted))
         | (ConstantValue::Tuple(public), ConstantValue::Tuple(fitted))
-        | (ConstantValue::Set(public), ConstantValue::Set(fitted))
-        | (ConstantValue::Dict(public), ConstantValue::Dict(fitted)) => {
+        | (ConstantValue::Set(public, _), ConstantValue::Set(fitted, _))
+        | (ConstantValue::Dict(public, _), ConstantValue::Dict(fitted, _)) => {
             public.len() == fitted.len()
                 && public
                     .iter()

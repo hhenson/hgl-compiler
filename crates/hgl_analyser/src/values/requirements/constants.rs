@@ -10,8 +10,8 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
         ConstantValue::Member(member) => member.of.is_some(),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().all(resolved_default_constant),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().all(resolved_default_constant),
         ConstantValue::Parameter { .. }
         | ConstantValue::Named { .. }
         | ConstantValue::Octets { .. }
@@ -74,8 +74,8 @@ pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
         ConstantValue::Type(ty) => known_type(ty),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().all(known_constant),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().all(known_constant),
         ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
         ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_)
@@ -100,8 +100,8 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
         }
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().any(unworked),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(unworked),
         _ => false,
     }
 }

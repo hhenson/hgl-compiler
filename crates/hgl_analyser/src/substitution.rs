@@ -493,8 +493,8 @@ fn constant_weight(value: &ConstantValue) -> usize {
             .map(|(_, argument)| argument_weight(argument))),
         ConstantValue::List(parts)
         | ConstantValue::Tuple(parts)
-        | ConstantValue::Set(parts)
-        | ConstantValue::Dict(parts) => sum(&mut parts.iter().map(constant_weight)),
+        | ConstantValue::Set(parts, _)
+        | ConstantValue::Dict(parts, _) => sum(&mut parts.iter().map(constant_weight)),
         ConstantValue::Constructed { from: part, .. }
         | ConstantValue::Field(part, _)
         | ConstantValue::Octets { read: part, .. }

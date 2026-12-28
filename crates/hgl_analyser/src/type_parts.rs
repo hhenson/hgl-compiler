@@ -49,8 +49,8 @@ fn value_parts(value: &ConstantValue) -> usize {
         }
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values
             .iter()
             .map(value_parts)
             .fold(0, usize::saturating_add),

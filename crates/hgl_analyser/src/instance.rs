@@ -1155,7 +1155,7 @@ impl Program {
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Sequence)
             }
-            ConstantValue::StringSet(_) | ConstantValue::Set(_) | ConstantValue::Dict(_) => {
+            ConstantValue::StringSet(_) | ConstantValue::Set(_, _) | ConstantValue::Dict(_, _) => {
                 self.keyed_constant(value, of, at)
             }
             ConstantValue::Tuple(values) => {
@@ -1201,33 +1201,8 @@ impl Program {
             })
         };
         // Under `any`, each part says its own type.
-        let any = matches!(of, Type::Scalar(Scalar::Any));
-        let member = match of {
-            Type::Set(element) => Some(element.as_ref()),
-            _ => any.then_some(of),
-        };
-        match value {
-            ConstantValue::StringSet(names) => {
-                let names = names.iter().cloned().map(ConstantValue::Str);
-                let members = names.map(|name| part(&name, member?));
-                members.collect::<Option<_>>().map(ExprKind::Sequence)
-            }
-            ConstantValue::Set(values) => {
-                let members = values.iter().map(|value| part(value, member?));
-                members.collect::<Option<_>>().map(ExprKind::Sequence)
-            }
-            _ => {
-                let (key, of) = match of {
-                    Type::Dict { key, value } => (key.as_ref(), value.as_ref()),
-                    _ if any => (of, of),
-                    _ => return None,
-                };
-                let entries = value.entries();
-                let entries =
-                    entries.map(|(name, value)| Some((part(name, key)?, part(value, of)?)));
-                entries.collect::<Option<_>>().map(ExprKind::Pairs)
-            }
-        }
+        let other = matches!(of, Type::Scalar(Scalar::Any)).then_some(of);
+        value.collection(of, other, &part)
     }
 
     /// The expression, at `at`, that reads a constant held by its name

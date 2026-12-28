@@ -257,8 +257,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("signatures/native.rs", 1),
     // Slice 4 (#1440).
     ("read.rs", 1),
-    // EXPR-9: brackets, and no braces, for a dictionary argument (#4064).
-    ("read/applications.rs", 5),
+    ("read/applications.rs", 3),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
     ("read/lengths.rs", 0),

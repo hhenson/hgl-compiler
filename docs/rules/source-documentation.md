@@ -9,10 +9,10 @@ parser: partial
 - A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
 - A code in a module's `errors` block (ERR-16) takes the comment before it
+- A mesh takes a comment on its declaration (MESH-1).
 - An interface, an adaptor and a native adaptor (SVC-2, SVC-10, SVC-30) take the comment before them
 - A dispatch takes the comment before it (`examples.documented_choice`, GEN-39a).
 - Left: a comment before an `application` line is `doc.unattached` (#2373).
-- Mesh declarations and their attached comments are pending (#3899).
 
 docs: done
 
@@ -33,9 +33,9 @@ parser: done
 
 analyser: partial
 
+- A mesh accepts its key and written options in `Args:`.
 - A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation (SDOC-1)
 - Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
-- The key and options in a mesh declaration's `Args:` are pending (#3899).
 
 docs: partial
 
@@ -51,7 +51,7 @@ docs: done
 
 - Projects written signatures, reference sites, interface annotations and attached comments from the analysed declarations
 - JSON and HTML keep interfaces, candidates and members distinct, with their own signatures, comments and source parts
-- The JSON path does not split signatures into display parts, the one thing it saved (#1521); the analyser still classifies each header's name sites for it, which is left to #2004
+- The JSON path neither splits signatures into display parts (#1521) nor classifies the name sites of a header (#2004); HTML does both
 - HTML signatures include block initializers of constants and fields
 - HTML parameter tables show argument modes and pack marks
 - HTML shows a candidate's implementing module and lists its contribution on that module's page; the full article stays with the owning operator

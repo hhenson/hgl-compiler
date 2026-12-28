@@ -234,6 +234,9 @@ pub(crate) struct Typed {
     /// Of a list or a tuple read with no type expected of its elements:
     /// each element as it was read, for its place to give a type later.
     pub(crate) parts: Vec<Typed>,
+    /// Of a member or an entry of braces: where it, or its key, is
+    /// written, for the report of one that repeats it (EXPR-9).
+    place: Option<Location>,
     /// True where its evaluation fails ([`fails`]): it has no value, and
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).
@@ -254,6 +257,10 @@ enum Open {
     Integer,
     /// `.member`: a member of the enum its place expects (TYPE-7).
     Member,
+    /// Brackets where a dictionary is expected, which the reading of a
+    /// declaration holds as they read until EXPR-9 leaves brackets to
+    /// lists (#4064).
+    Brackets,
 }
 
 impl Typed {
@@ -289,6 +296,7 @@ impl Typed {
             ty,
             open: Open::No,
             parts: Vec::new(),
+            place: None,
             failed: false,
             invalid_operands: false,
         }
@@ -385,22 +393,65 @@ impl Keyed {
         crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
             .with_related(first, "first written here")
     }
+
+    /// What no two of the collection are the same in: the whole of a
+    /// member, and the key of an entry, a tuple of its key and its value.
+    fn of(self, part: &ConstantValue) -> &ConstantValue {
+        match (self, part) {
+            (Self::Key, ConstantValue::Tuple(sides)) => sides.first().unwrap_or(part),
+            _ => part,
+        }
+    }
+
+    /// The first of `parts` that repeats one before it, after that one.
+    fn repeated(self, parts: &[ConstantValue]) -> Option<(usize, usize)> {
+        let mut written = Written::default();
+        let mut parts = parts.iter().enumerate();
+        parts.find_map(|(at, part)| Some((written.repeats(self.of(part), at)?, at)))
+    }
+
+    /// The collection of `parts`, no two the same in what [`Self::of`]
+    /// gives, each written at the place in `written` beside it. A set whose
+    /// members are of type `of`, `str`, is one of strings if it is empty too.
+    fn collection(
+        self,
+        parts: Vec<ConstantValue>,
+        written: Vec<Location>,
+        of: Option<&Type>,
+    ) -> ConstantValue {
+        match self {
+            Self::Key => ConstantValue::dictionary(parts, written),
+            Self::Member if parts.is_empty() && of == Some(&Type::Scalar(Scalar::Str)) => {
+                ConstantValue::StringSet(BTreeSet::new())
+            }
+            Self::Member => ConstantValue::set(parts, written),
+        }
+    }
 }
 
 /// The members or keys of one written collection read so far, and where
-/// each is first written (EXPR-9, EXPR-22).
-#[derive(Default)]
-pub(crate) struct Written {
+/// each is first written (EXPR-9, EXPR-22): its place in the source, or
+/// among them.
+pub(crate) struct Written<At> {
     /// By its text ([`ConstantValue::key`]).
-    known: HashMap<String, Location>,
+    known: HashMap<String, At>,
     /// Those that name a generic parameter, which have none.
-    symbolic: Vec<(ConstantValue, Location)>,
+    symbolic: Vec<(ConstantValue, At)>,
 }
 
-impl Written {
+impl<At> Default for Written<At> {
+    fn default() -> Self {
+        Self {
+            known: HashMap::new(),
+            symbolic: Vec::new(),
+        }
+    }
+}
+
+impl<At: Copy> Written<At> {
     /// Adds `value`, written at `at`: where the same constant was first
     /// written, if it was.
-    pub(crate) fn repeats(&mut self, value: &ConstantValue, at: Location) -> Option<Location> {
+    pub(crate) fn repeats(&mut self, value: &ConstantValue, at: At) -> Option<At> {
         if let Some(key) = value.key() {
             return match self.known.entry(key) {
                 Entry::Occupied(entry) => Some(*entry.get()),
@@ -410,7 +461,7 @@ impl Written {
                 }
             };
         }
-        let same = |(old, _): &&(ConstantValue, Location)| old.same(value) == Some(true);
+        let same = |(old, _): &&(ConstantValue, At)| old.same(value) == Some(true);
         let first = self.symbolic.iter().find(same).map(|(_, first)| *first);
         // One not even known to equal itself can repeat nothing.
         if first.is_none() && value.same(value) == Some(true) {
@@ -667,29 +718,34 @@ pub(crate) fn fit(
                 .collect::<Result<Vec<ConstantValue>, Fault>>()?;
             return Ok(ConstantValue::Tuple(values));
         }
+        (ConstantValue::List(_), Type::Dict { .. }) if read.open == Open::Brackets => {
+            return Ok(read.value);
+        }
         // A sequence read without a set or dictionary type cannot give
         // a value of that type afterwards (`sequence`).
-        // A constant that is a list by its own type is none of either.
-        (ConstantValue::List(values), Type::Set(_) | Type::Dict { .. })
-            if values.is_empty() || !read.parts.is_empty() || read.ty.is_none() =>
+        // A constant that is a list by its own type is none of either, an
+        // empty one too: `[]` alone says no type of its elements.
+        (ConstantValue::List(_), Type::Set(_) | Type::Dict { .. })
+            if !read.parts.is_empty()
+                || !matches!(&read.ty, Some(Type::List { element, .. }) if **element != Type::Unknown) =>
         {
             return Ok(ConstantValue::Unevaluated);
         }
         // Braces read before their place's type was known, as a list is.
-        (ConstantValue::Set(_) | ConstantValue::StringSet(_), Type::Set(element))
+        (ConstantValue::Set(_, _) | ConstantValue::StringSet(_), Type::Set(element))
             if !read.parts.is_empty() =>
         {
-            let members = read.parts.into_iter();
-            let members = members.map(|part| fit(part, Some(element), program));
-            let members = members.collect::<Result<_, Fault>>()?;
-            Typed::of(ConstantValue::set(members), Some(expected.clone()))
+            let value = refitted(read.parts, Keyed::Member, element, program)?;
+            Typed::of(value, Some(expected.clone()))
         }
-        (ConstantValue::Dict(_), Type::Dict { key, value }) if !read.parts.is_empty() => {
+        (ConstantValue::Set(values, _), Type::Set(element)) if values.is_empty() => {
+            let value = Keyed::Member.collection(Vec::new(), Vec::new(), Some(element));
+            Typed::of(value, Some(expected.clone()))
+        }
+        (ConstantValue::Dict(_, _), Type::Dict { key, value }) if !read.parts.is_empty() => {
             let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
-            let entries = read.parts.into_iter();
-            let entries = entries.map(|part| fit(part, Some(&entry), program));
-            let entries = entries.collect::<Result<_, Fault>>()?;
-            Typed::of(ConstantValue::dictionary(entries), Some(expected.clone()))
+            let value = refitted(read.parts, Keyed::Key, &entry, program)?;
+            Typed::of(value, Some(expected.clone()))
         }
         _ => read,
     };
@@ -698,6 +754,26 @@ pub(crate) fn fit(
         Some(ty) if !fits(ty, expected) => Err(Fault::Mismatch(Some(Box::new(ty.clone())))),
         _ => Ok(read.value),
     }
+}
+
+/// The set or the dictionary of `parts`, each given the type `of` now. Two
+/// that were read as different constants can be the same one in it: `1` and
+/// `1.0` are one `f64` (EXPR-5, EXPR-9).
+fn refitted(
+    parts: Vec<Typed>,
+    kind: Keyed,
+    of: &Type,
+    program: &Program,
+) -> Result<ConstantValue, Fault> {
+    let places: Vec<Location> = parts.iter().filter_map(|part| part.place).collect();
+    let parts = parts.into_iter().map(|part| fit(part, Some(of), program));
+    let parts = parts.collect::<Result<Vec<_>, Fault>>()?;
+    if let Some((first, again)) = kind.repeated(&parts)
+        && let (Some(&first), Some(&again)) = (places.get(first), places.get(again))
+    {
+        return Err(Fault::Duplicate { kind, first, again });
+    }
+    Ok(kind.collection(parts, places, Some(of)))
 }
 
 /// TYPE-10: "Size participates in identity": a list of another length
@@ -731,10 +807,10 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
                 .zip(elements)
                 .try_for_each(|(value, element)| sizes_hold(value, element))
         }
-        (ConstantValue::Set(values), Type::Set(element)) => {
+        (ConstantValue::Set(values, _), Type::Set(element)) => {
             (values.iter()).try_for_each(|value| sizes_hold(value, element))
         }
-        (ConstantValue::Dict(_), Type::Dict { key, value: of }) => {
+        (ConstantValue::Dict(_, _), Type::Dict { key, value: of }) => {
             value.entries().try_for_each(|(name, value)| {
                 sizes_hold(name, key)?;
                 sizes_hold(value, of)
@@ -2054,8 +2130,10 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
         ),
         ConstantValue::List(values) => Type::list(one_given_type(program, values.iter())?, None),
         ConstantValue::StringSet(_) => Type::Set(Box::new(Type::Scalar(Scalar::Str))),
-        ConstantValue::Set(values) => Type::Set(Box::new(one_given_type(program, values.iter())?)),
-        ConstantValue::Dict(_) => Type::Dict {
+        ConstantValue::Set(values, _) => {
+            Type::Set(Box::new(one_given_type(program, values.iter())?))
+        }
+        ConstantValue::Dict(_, _) => Type::Dict {
             key: Box::new(one_given_type(
                 program,
                 value.entries().map(|entry| entry.0),
@@ -2294,13 +2372,18 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
 
 /// `[a, b]`: a list of constants, or a string set in a place for one.
 fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    // #4064: a declaration's own brackets, and not those of a constant it
+    // names, are held for a dictionary as they read.
+    let held = matches!(expected, Some(Type::Dict { .. }))
+        && scope.constants.defer_type_queries
+        && scope.constants.following.borrow().is_empty();
     let element = match expected {
         Some(Type::List { element, .. }) => Some(&**element),
         Some(ty @ Type::Set(element)) if **element == Type::Scalar(Scalar::Str) => {
             return string_set(at, ty, scope);
         }
         // Other sets and dictionaries are not worked out in brackets.
-        Some(Type::Set(_) | Type::Dict { .. }) => return Ok(Typed::unevaluated(None)),
+        Some(Type::Set(_) | Type::Dict { .. }) if !held => return Ok(Typed::unevaluated(None)),
         _ => None,
     };
     let mut values = Vec::new();
@@ -2331,6 +2414,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     Ok(Typed {
         parts,
         failed,
+        open: if held { Open::Brackets } else { Open::No },
         ..Typed::of(
             ConstantValue::List(values),
             Some(Type::List {
@@ -2388,7 +2472,10 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                     {
                         fault.get_or_insert(Fault::Duplicate { kind, first, again });
                     }
-                    read.push(side);
+                    read.push(Typed {
+                        place: Some(again),
+                        ..side
+                    });
                 }
                 Err(why) => {
                     fault.get_or_insert(why);
@@ -2420,15 +2507,8 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
         Keyed::Key => entries.into_iter().map(pair).collect(),
     };
     let values = parts.iter().map(|part| part.value.clone()).collect();
-    let value = match (kind, &ty) {
-        (Keyed::Key, _) => ConstantValue::dictionary(values),
-        (Keyed::Member, Type::Set(element))
-            if parts.is_empty() && **element == Type::Scalar(Scalar::Str) =>
-        {
-            ConstantValue::StringSet(BTreeSet::new())
-        }
-        (Keyed::Member, _) => ConstantValue::set(values),
-    };
+    let places = parts.iter().filter_map(|part| part.place).collect();
+    let value = kind.collection(values, places, sides[0]);
     Ok(Typed {
         parts: if expected.is_none() {
             parts
@@ -2448,6 +2528,7 @@ fn pair(sides: Vec<Typed>) -> Typed {
     let ty = Type::Tuple(types.collect());
     let value = ConstantValue::Tuple(sides.iter().map(|side| side.value.clone()).collect());
     Typed {
+        place: sides.first().and_then(|key| key.place),
         parts: sides,
         ..Typed::of(value, Some(ty))
     }
@@ -2703,6 +2784,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             _ => Open::No,
         },
         parts: Vec::new(),
+        place: None,
         failed: read.failed || fails,
         invalid_operands,
     })
@@ -2960,6 +3042,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         ty,
         open,
         parts: Vec::new(),
+        place: None,
         failed,
         invalid_operands,
     }
@@ -3107,8 +3190,8 @@ fn implies(value: &ConstantValue) -> bool {
         ConstantValue::Member(member) => member.of.is_none(),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().any(implies),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(implies),
         _ => false,
     }
 }
@@ -3306,7 +3389,7 @@ pub(crate) fn combined(
             | V::Binary(..)
             | V::Field(..)
             | V::Entry(..) => true,
-            V::List(values) | V::Tuple(values) | V::Set(values) | V::Dict(values) => {
+            V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
                 values.iter().any(needs_evaluation)
             }
             _ => false,
@@ -3629,7 +3712,7 @@ fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
                     .zip(right)
                     .all(|(left, right)| one_type(left, right))
         }
-        (V::Set(_), V::StringSet(_)) | (V::StringSet(_), V::Set(_)) => true,
+        (V::Set(_, _), V::StringSet(_)) | (V::StringSet(_), V::Set(_, _)) => true,
         _ => std::mem::discriminant(left) == std::mem::discriminant(right),
     }
 }
@@ -3723,8 +3806,8 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         | ConstantValue::RangeLength(left, right) => worked_out(left) && worked_out(right),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().all(worked_out),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().all(worked_out),
         _ => true,
     }
 }
@@ -3735,8 +3818,8 @@ pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
         ConstantValue::Unknown => true,
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().any(contains_unknown),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(contains_unknown),
         _ => false,
     }
 }
@@ -3784,19 +3867,79 @@ impl Refused {
         let message = format!("{place} is a generic value parameter, and {why}");
         crate::error(Category::Type, code, at, message, "GEN-8")
     }
+}
 
-    /// The code of a report of an argument that is not one for the call that
-    /// gives its parameters their values, and why.
-    pub(crate) fn for_a_call(fails: bool) -> (&'static str, String) {
-        if fails {
-            let why = format!("evaluated for this call, {FAILS}");
-            return (codes::CONSTANT_FAILURE, why);
+/// Why an argument has no value for the call that gives its parameters
+/// theirs ([`unvalued_when_given`]).
+pub(crate) enum Unvalued {
+    /// Its evaluation fails (ERR-9).
+    Fails,
+    /// A set or a dictionary in it repeats a member or a key.
+    Repeats(Repeated),
+    /// This compiler does not work it out.
+    Unworked,
+}
+
+impl Unvalued {
+    /// The code of the report, and why, after what is given.
+    pub(crate) fn for_a_call(&self) -> (&'static str, String) {
+        match self {
+            Self::Fails => (
+                codes::CONSTANT_FAILURE,
+                format!("evaluated for this call, {FAILS}"),
+            ),
+            Self::Repeats(repeated) => repeated.for_a_call(),
+            Self::Unworked => (
+                codes::GENERIC_ARGUMENT_CONSTANT,
+                "is no compile-time constant for this call: this compiler does not work out its \
+                 value"
+                    .to_string(),
+            ),
         }
-        (
-            codes::GENERIC_ARGUMENT_CONSTANT,
-            "is no compile-time constant for this call: this compiler does not work out its value"
-                .to_string(),
-        )
+    }
+
+    /// `report`, with the places of a repeated member or key.
+    pub(crate) fn placed_in(&self, report: Diagnostic) -> Diagnostic {
+        match self {
+            Self::Repeats(repeated) => repeated.placed_in(report),
+            Self::Fails | Self::Unworked => report,
+        }
+    }
+}
+
+/// EXPR-9, GEN-7l: a member or a key which is the same constant as one
+/// before it with what a call gives a generic value parameter.
+pub(crate) struct Repeated {
+    kind: Keyed,
+    /// Where the first and the second are written.
+    places: (Location, Location),
+}
+
+impl Repeated {
+    /// The code of the report, and why, after what is given.
+    pub(crate) fn for_a_call(&self) -> (&'static str, String) {
+        let (code, what) = match self.kind {
+            Keyed::Member => (codes::SET_DUPLICATE_MEMBER, "a member of the set"),
+            Keyed::Key => (codes::DICT_DUPLICATE_KEY, "a key of the dictionary"),
+        };
+        let why = format!("for this call repeats {what}, which EXPR-9 rejects");
+        (code, why)
+    }
+
+    /// The rejection at `at` of what leaves the generic value parameter
+    /// `name` to its default, `text`, which repeats one so (GEN-2d).
+    pub(crate) fn default_report(&self, name: &str, text: &str, at: Location) -> Diagnostic {
+        let (code, why) = self.for_a_call();
+        let message = format!("this leaves `{name}` to its default, and `{text}` {why}");
+        self.placed_in(crate::error(Category::Type, code, at, message, "GEN-8"))
+    }
+
+    /// `report`, with both places.
+    pub(crate) fn placed_in(&self, report: Diagnostic) -> Diagnostic {
+        let (first, again) = self.places;
+        report
+            .with_related(again, "this is the same constant as an earlier one")
+            .with_related(first, "first written here")
     }
 }
 
@@ -3849,21 +3992,106 @@ pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -
     read.substituted(&|_| None)
 }
 
-/// Whether `value`, with what `given` gives each generic value parameter in
-/// it, has no value: `Some(true)` where evaluating it fails (ERR-9), and
-/// `Some(false)` where this compiler does not work it out. A part it reads of
-/// a constant is looked for in what declares that ([`parts::read_out`]).
+/// Why `value`, with what `given` gives each generic value parameter in it,
+/// has no value, where it has none. A part it reads of a constant is looked
+/// for in what declares that ([`parts::read_out`]).
 pub(crate) fn unvalued_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
-    (program, constants): (&Program, &Constants),
-) -> Option<bool> {
+    known: (&Program, &Constants),
+) -> Option<Unvalued> {
     let placed = value.substituted(given);
+    let repeated = || repeated_when_given(value, given, known).map(Unvalued::Repeats);
     if !worked_out(&placed) {
-        return Some(fails_when_given(value, given));
+        return Some(if fails_when_given(value, given) {
+            Unvalued::Fails
+        } else {
+            repeated().unwrap_or(Unvalued::Unworked)
+        });
     }
-    let read = parts::read_out(&placed, program, constants);
-    fails_when_given(&read, &|_| None).then_some(true)
+    let read = parts::read_out(&placed, known.0, known.1);
+    if fails_when_given(&read, &|_| None) {
+        return Some(Unvalued::Fails);
+    }
+    repeated()
+}
+
+/// What a call has `found` for the generic value parameter declared at a
+/// place, of those at `own`.
+pub(crate) fn given_to(
+    own: &[Location],
+    found: &[Option<Argument>],
+) -> impl Fn(Location) -> Option<ConstantValue> {
+    move |at| {
+        let index = own.iter().position(|own| *own == at)?;
+        match found.get(index)?.as_ref()? {
+            Argument::Constant(constant) => Some(constant.value.clone()),
+            Argument::Type(_) | Argument::NoResult => None,
+        }
+    }
+}
+
+/// The rejection of the call at `at`, which leaves the generic value parameter
+/// `name` to a default, `value` written as `text`, that with what it gives is
+/// no compile-time constant (GEN-2d, condition 7), or repeats a member or a
+/// key (EXPR-9).
+pub(crate) fn unworked_default(
+    (name, text, value): (&str, &str, &ConstantValue),
+    at: Location,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    known: (&Program, &Constants),
+) -> Diagnostic {
+    if let Some(repeated) = repeated_when_given(value, given, known) {
+        return repeated.default_report(name, text, at);
+    }
+    crate::error(
+        Category::Type,
+        codes::GENERIC_ARGUMENT_CONSTANT,
+        at,
+        format!(
+            "this leaves `{name}` to its default, `{text}`, which gives no compile-time constant \
+             for this call"
+        ),
+        "GEN-8",
+    )
+}
+
+/// The member or key that a set or a dictionary in `value` repeats, with
+/// what `given` gives each generic value parameter in it (EXPR-9, GEN-7l).
+pub(crate) fn repeated_when_given(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    known: (&Program, &Constants),
+) -> Option<Repeated> {
+    let within = |value: &ConstantValue| repeated_when_given(value, given, known);
+    let (kind, parts, places) = match value {
+        ConstantValue::Set(parts, places) => (Keyed::Member, parts, places),
+        ConstantValue::Dict(parts, places) => (Keyed::Key, parts, places),
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            return parts.iter().find_map(within);
+        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Constructed { from: operand, .. } => return within(operand),
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+            return within(left).or_else(|| within(right));
+        }
+        _ => return None,
+    };
+    if let Some(repeated) = parts.iter().find_map(within) {
+        return Some(repeated);
+    }
+    let placed = |part: &ConstantValue| parts::read_out(&part.substituted(given), known.0, known.1);
+    let placed: Vec<ConstantValue> = parts.iter().map(placed).collect();
+    let (one, other) = kind.repeated(&placed)?;
+    let (one, other) = (*places.get(one)?, *places.get(other)?);
+    // The parts stand in one order however they are written.
+    let places = if one.span.start <= other.span.start {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    Some(Repeated { kind, places })
 }
 
 /// True where working `value` out with what `given` gives each generic
@@ -3931,8 +4159,10 @@ pub(crate) fn fails_when_given(
         }
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values)
-        | ConstantValue::Dict(values) => values.iter().any(|value| fails_when_given(value, given)),
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => {
+            values.iter().any(|value| fails_when_given(value, given))
+        }
         _ => false,
     }
 }
@@ -3968,8 +4198,8 @@ impl ConstantValue {
                 | ConstantValue::Member(_) => true,
                 ConstantValue::List(items)
                 | ConstantValue::Tuple(items)
-                | ConstantValue::Set(items)
-                | ConstantValue::Dict(items) => items.iter().all(known),
+                | ConstantValue::Set(items, _)
+                | ConstantValue::Dict(items, _) => items.iter().all(known),
                 _ => false,
             }
         }
@@ -3979,25 +4209,14 @@ impl ConstantValue {
     }
 }
 
-/// The set or dictionary `made` of `parts`, once parameters among them are
-/// given values. EXPR-9: one in which two members or keys then are the same
-/// constant has no value.
-fn distinct(
-    parts: Vec<ConstantValue>,
-    made: fn(Vec<ConstantValue>) -> ConstantValue,
-) -> ConstantValue {
-    let mut seen = HashSet::new();
-    let repeats = parts.iter().any(|part| {
-        let key = match part {
-            ConstantValue::Tuple(sides) if sides.len() == 2 => sides[0].key(),
-            part => part.key(),
-        };
-        key.is_some_and(|key| !seen.insert(key))
-    });
-    if repeats {
+/// The set or dictionary of `parts`, once parameters among them are given
+/// values. EXPR-9: one in which two members or keys then are the same
+/// constant has no value ([`repeated_when_given`]).
+fn distinct(kind: Keyed, parts: Vec<ConstantValue>, written: &[Location]) -> ConstantValue {
+    if kind.repeated(&parts).is_some() {
         return ConstantValue::Unevaluated;
     }
-    made(parts)
+    kind.collection(parts, written.to_vec(), None)
 }
 
 /// A constant with arguments in the place of parameters.
@@ -4115,11 +4334,11 @@ impl ConstantValue {
             // `[N, 1]`: each element given its value.
             ConstantValue::List(values) => ConstantValue::List(values.iter().map(part).collect()),
             ConstantValue::Tuple(values) => ConstantValue::Tuple(values.iter().map(part).collect()),
-            ConstantValue::Set(values) => {
-                distinct(values.iter().map(part).collect(), ConstantValue::set)
+            ConstantValue::Set(values, written) => {
+                distinct(Keyed::Member, values.iter().map(part).collect(), written)
             }
-            ConstantValue::Dict(values) => {
-                distinct(values.iter().map(part).collect(), ConstantValue::dictionary)
+            ConstantValue::Dict(values, written) => {
+                distinct(Keyed::Key, values.iter().map(part).collect(), written)
             }
             _ => self.clone(),
         }

@@ -464,8 +464,8 @@ impl Typer<'_> {
                 ConstantValue::Float(value) => *value == 0.0,
                 ConstantValue::List(values)
                 | ConstantValue::Tuple(values)
-                | ConstantValue::Set(values)
-                | ConstantValue::Dict(values) => values.iter().any(zero),
+                | ConstantValue::Set(values, _)
+                | ConstantValue::Dict(values, _) => values.iter().any(zero),
                 _ => false,
             }
         }
