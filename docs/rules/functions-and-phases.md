@@ -427,10 +427,11 @@ hgraph: partial
 - A keyed map preserves the selected split entry's designation for a `ref` reader
   of the entry, a nested dictionary entry or a path of tuple positions such as
   `items[0][1]` (MAP-2, EXPR-7, END-10, #2061). With explicit keys or an outer
-  join, a missing split leaves the tuple position invalid. A node that already
-  returned that position by reference withdraws its result while the entry is
-  absent. It follows the same path when the entry returns, without another
-  handler invocation (MAP-8, END-4, TIME-10).
+  join, a missing split leaves the tuple position invalid. A node that returns
+  that position by reference publishes a valid empty designation if the entry
+  is absent, and also publishes one when the selected entry disappears. It
+  follows the same path when the entry returns, without another handler
+  invocation (MAP-8, TIME-7, TIME-10, #2166).
   Dictionary entries of list or structural struct type remain unsupported (TYPE-9).
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
@@ -468,6 +469,7 @@ parser: partial
 
 analyser: partial
 
+- A written anonymous function takes its instance identity from its module or part and its order among anonymous functions in that file. Calls it specializes use source declaration identities, keeping generated names stable across unrelated Core edits.
 - The declaration rejects a non-function, a required configuration parameter or a fixed mismatch in phase, inputs, names or result. A written generic prefix fixes the corresponding types. The known parts of inputs and results must agree on one set of generic arguments. A parameter with no inference source needs a written argument or a usable default. The declaration and instance resolve defaults together after inference, in either declaration order. A cycle alone supplies no value. A default that fails for fixed arguments is reported at the reference (GEN-1b, GEN-2d, GEN-7a, GEN-8c, #3115).
 - An open pack preserves the shape of its enclosing collection. Repeated tuple captures must agree and fit the pack bounds. Each captured type constrains its position in a value pack. The analyser checks member lookups in inputs and results once the pack and key are known (FN-8, GEN-10c, GEN-10d, GEN-17b, #3115).
 - A graph instance expands settled tuple packs before selecting a callback, including a partially specialised operator. Callback results can supply an empty list’s element type or an earlier callback’s input. The instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17a, FN-17b, FN-17d, FN-18, EXPR-9, GEN-2, GEN-7, GEN-8, GEN-10, GEN-17b, #3115).

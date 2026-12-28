@@ -1489,7 +1489,11 @@ fn an_enum_number_whose_evaluation_fails_rejects() {
         "1 // Z",
         // NUM-1, NUM-12: the explicit default still fails at zero.
         "6 //{zero: .fail} 0",
+        "6 //{zero: ZeroPolicy.fail} 0",
         "6 %{zero: .fail} Z",
+        // ERR-9: the outer policy cannot recover a failed operand.
+        "(1 // 0) //{zero: .error} 2",
+        "6 //{zero: ZeroPolicy.error} (1 // Z)",
         "-9223372036854775807 - 2",
     ] {
         let checked = of(number);
@@ -1504,6 +1508,7 @@ fn an_enum_number_whose_evaluation_fails_rejects() {
     for (number, numbers) in [
         ("(2 + 1)", ["a=3", "b=4", "c=5"]),
         ("6 //{zero: .fail} 2", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: ZeroPolicy.fail} 2", ["a=3", "b=4", "c=5"]),
         ("6 //{zero: (.fail)} 2", ["a=3", "b=4", "c=5"]),
         ("(7 %{zero: .fail} 3) + 1", ["a=2", "b=3", "c=4"]),
         ("Z", ["a=0", "b=1", "c=2"]),
@@ -1534,6 +1539,27 @@ fn an_enum_number_whose_evaluation_fails_rejects() {
     );
 }
 
+/// NUM-12, OPS-1: these policies require a floating result. Report
+/// the symbol once, with no follow-on error for implicit numbering.
+#[test]
+fn an_enum_integer_division_rejects_floating_zero_policies() {
+    for number in [
+        "6 //{zero: .nan} 2",
+        "6 //{zero: .ieee} 0",
+        "6 %{zero: ZeroPolicy.nan} 2",
+        "6 //{zero: ZeroPolicy.ieee} 2",
+    ] {
+        let checked = module(&format!("enum E {{ a = {number}, b }}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:16 operator/operator.no_candidate OPS-1"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?"]);
+    }
+}
+
 /// TYPE-7, ERR-9: a bare member, null and an ill-typed operation
 /// cannot give an integer to an enum member. EXPR-6 requires a bool
 /// operand for `!`, even where an integer is expected.
@@ -1543,6 +1569,7 @@ fn an_invalid_enum_number_rejects_at_the_expression() {
         "null",
         "null + 1",
         ".x",
+        "{1, 2}",
         "1 + \"x\"",
         "!1",
         "(!1) + 2",

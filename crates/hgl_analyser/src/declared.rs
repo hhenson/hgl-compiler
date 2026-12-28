@@ -21,7 +21,7 @@ use crate::substitution::Specialization;
 use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
-use crate::body::terms::{Aggregate, Head, Primitive};
+use crate::body::terms::{Aggregate, CoreName, Head, Primitive};
 use crate::body::{OwnerId, Slot, Term, WrittenForm, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
@@ -265,10 +265,19 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
                             not_an_integer(at, "`null`", diagnostics);
                             None
                         }
-                        // A deferred operator has no result type yet. Its
-                        // missing type alone does not establish a fault.
-                        (_, None) if !read.defers_to_expected_operator(Some(&integer)) => {
-                            not_an_integer(at, "an invalid expression", diagnostics);
+                        // Only an operator can await operator selection.
+                        // A set literal also has no type in an integer place.
+                        (_, None) => {
+                            let operator = matches!(
+                                body.term(number.term),
+                                Term::Apply {
+                                    head: Head::Identity(CoreName::Unary(_) | CoreName::Binary(_)),
+                                    ..
+                                }
+                            );
+                            if !operator || !read.defers_to_expected_operator(Some(&integer)) {
+                                not_an_integer(at, "an invalid expression", diagnostics);
+                            }
                             None
                         }
                         // A constant whose value is not worked out.
@@ -277,6 +286,12 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
                     // ERR-9: a failed module constant is reported at its
                     // declaration. Calls can still await evaluation.
                     Err(Fault::Reported | Fault::Failed | Fault::NotConstant) => None,
+                    Err(fault @ Fault::IntegerZeroPolicy(_)) => {
+                        if let Some(report) = fault.report(at, "an enum number", &integer) {
+                            diagnostics.emit(report);
+                        }
+                        None
+                    }
                     Err(Fault::NoEnum) => {
                         not_an_integer(at, "a bare enum member", diagnostics);
                         None

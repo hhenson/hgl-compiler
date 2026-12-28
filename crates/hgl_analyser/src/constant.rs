@@ -202,6 +202,9 @@ pub(crate) enum Fault {
     /// It is `.member` where no enum is expected (TYPE-7: "With no enum
     /// type expected, `.member` rejects").
     NoEnum,
+    /// NUM-12: an integer division has a floating-only zero policy.
+    /// The location is the operator symbol (GEN-5).
+    IntegerZeroPolicy(Location),
     /// A member of a written string set is the same constant as one
     /// before it (EXPR-9).
     DuplicateSetMember { first: Location, again: Location },
@@ -337,6 +340,13 @@ impl Fault {
                     "`.member` names a member of the enum its place expects, and {place} is `{expected}`"
                 ),
                 "TYPE-7",
+            ),
+            Fault::IntegerZeroPolicy(symbol) => crate::error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                *symbol,
+                "integer division admits only `.fail` or `.error` for `zero`".to_string(),
+                "OPS-1",
             ),
             Fault::DuplicateSetMember { .. } => return self.set_duplicate_report(),
             Fault::NotConstant | Fault::Reported | Fault::Failed => return None,
@@ -971,6 +981,15 @@ fn operand<'b>(at: At<'b>, slot: Operand) -> Option<&'b Input> {
     }
 }
 
+/// The symbol of an operation, for configuration and diagnostics (EXPR-10).
+fn operator_token(at: At<'_>) -> Option<&TokenSite> {
+    at.origin()
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Operator)
+        .map(|(_, token)| token)
+}
+
 /// True when the unary or binary operation `at` is given configuration,
 /// `-{twice: true} x`: an option may change what it computes.
 /// An empty `{}` is configuration too: its written
@@ -987,12 +1006,7 @@ fn configured(at: At) -> bool {
     }
     // The configuration stands after the operator and before the
     // operand it comes before.
-    let Some((_, operator)) = at
-        .origin()
-        .tokens
-        .iter()
-        .find(|(role, _)| *role == TokenRole::Operator)
-    else {
+    let Some(operator) = operator_token(at) else {
         return false;
     };
     let Some(after) = inputs.last() else {
@@ -2284,6 +2298,7 @@ fn integer_zero_policy<'b>(
     operator: BinaryOperator,
     left: &Typed,
     right: &Typed,
+    scope: &Scope,
 ) -> Option<&'b str> {
     use BinaryOperator as Op;
     let division = matches!(operator, Op::FloorDivide | Op::Modulo);
@@ -2301,8 +2316,9 @@ fn integer_zero_policy<'b>(
     if !matches!(&option.role, Role::Configuration(label) if label.text.as_ref() == "zero") {
         return None;
     }
-    // TYPE-7, EXPR-1: an implied member is a projection with a key
-    // and no base, even when parentheses surround it.
+    // TYPE-7, EXPR-1: both spellings project the same member, even
+    // through parentheses. The base, if written, must bind to Core's
+    // enum (UNIT-11). Its member numbers are not yet available here.
     let policy = at.to(option.value);
     let Term::Apply {
         head: Head::Identity(CoreName::GetAttr),
@@ -2311,8 +2327,14 @@ fn integer_zero_policy<'b>(
     else {
         return None;
     };
-    if operand(policy, Operand::Base).is_some() {
-        return None;
+    if let Some(base) = operand(policy, Operand::Base) {
+        let base = policy.to(walk::ungrouped(policy.body, base.value));
+        let (module, declaration) = names_enum(base, scope)?;
+        if Some(module) != scope.program.core()
+            || scope.program.modules[module].declarations[declaration].name != "ZeroPolicy"
+        {
+            return None;
+        }
     }
     let key = operand(policy, Operand::Key)?;
     match policy.to(key.value).term() {
@@ -2540,15 +2562,27 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right.failed = false;
     }
     if configured(at) {
-        match integer_zero_policy(at, operator, &left, &right) {
+        match integer_zero_policy(at, operator, &left, &right, scope) {
             // NUM-12: the explicit default uses the same checked
             // arithmetic below. The other policy gives a tagged result.
             Some("fail") => {}
             Some("error") => {
-                return Ok(Typed::unevaluated(Some(Type::Result {
+                let result = Type::Result {
                     value: Box::new(Type::Scalar(Scalar::I64)),
                     error: Box::new(Type::Error),
-                })));
+                };
+                // ERR-9: the policy handles only this division. Both
+                // operands must already have evaluated successfully.
+                return Ok(Typed {
+                    failed: left.failed || right.failed,
+                    invalid_operands: left.invalid_operands || right.invalid_operands,
+                    ..Typed::unevaluated(Some(result))
+                });
+            }
+            Some("nan" | "ieee") => {
+                let symbol = operator_token(at).ok_or(Fault::Reported)?;
+                let location = Location::new(scope.file, symbol.span);
+                return Err(Fault::IntegerZeroPolicy(location));
             }
             _ => return configured_value(at, scope, None),
         }
