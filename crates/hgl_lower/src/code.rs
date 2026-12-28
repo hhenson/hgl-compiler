@@ -14,7 +14,7 @@ pub use call::{
 pub use function::{Check, Function, FunctionId, Functions, Raises};
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
-    question,
+    question, struct_operand,
 };
 
 use crate::copies::Copies;
