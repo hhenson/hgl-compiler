@@ -28,7 +28,7 @@ use crate::body::walk::{extras, own, reached, roots, written};
 use crate::body::{
     BodyStore, ForbiddenWord, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
 };
-use crate::program::{DeclarationKind, Program, Role as CallableRole};
+use crate::program::{DeclarationKind, Injectable, Program, Role as CallableRole};
 use crate::{codes, error};
 
 /// Checks every declaration of the program.
@@ -522,10 +522,14 @@ fn hooks(
             });
         for capability in capabilities {
             // TIME-7: a native node has the same result contract as an HGL node.
-            if &*capability.text == "out" && body.root(Slot::Result).is_none() {
+            let kind = Injectable::of(&capability.text);
+            if kind == Injectable::Out && body.root(Slot::Result).is_none() {
                 crate::phases::out_without_result(at(capability), name, diagnostics);
             }
-            needs_when |= !matches!(&*capability.text, "global_state" | "run_config");
+            needs_when |= !matches!(
+                kind,
+                Injectable::GlobalState | Injectable::RunConfig | Injectable::Unknown
+            );
         }
         // NATIVE-3, FN-2: without `when` the contract denotes a graph.
         if !has_when && needs_when {

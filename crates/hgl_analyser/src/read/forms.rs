@@ -580,12 +580,13 @@ impl Reader<'_> {
         if native && self.value_function && !constant {
             return;
         }
+        let const_endpoint = constant && native && self.value_function;
         self.diagnostics.emit(
             error(
                 Category::Type,
                 codes::ENDPOINT_POSITION,
                 self.location(used),
-                if constant && native && self.value_function {
+                if const_endpoint {
                     "a `const` parameter cannot borrow a temporal endpoint".to_string()
                 } else {
                     "`endpoint<T>` is the whole type of a parameter of a native value function, \
@@ -594,7 +595,11 @@ impl Reader<'_> {
                 },
                 "TYPE-12",
             )
-            .with_note("any other function takes the value: write the type `T`"),
+            .with_note(if const_endpoint {
+                "remove `const` to borrow the endpoint, or take `T` as a const value"
+            } else {
+                "any other function takes the value: write the type `T`"
+            }),
         );
     }
 

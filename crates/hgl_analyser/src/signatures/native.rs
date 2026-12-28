@@ -1,13 +1,12 @@
 //! NATIVE-2 checks that need the completed types of native signatures.
 //! Declaration collection has already checked name and role.
 
-use std::collections::{HashMap, hash_map::Entry};
-
 use hgl_diagnostics::{Category, Diagnostics};
 
 use crate::body::terms::{Head, Predicate, Primitive};
 use crate::body::walk::own;
 use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
+use crate::declare::NativeCompletions;
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::{Declaration, DeclarationKind, Module, Program, Served};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
@@ -16,7 +15,7 @@ use crate::{codes, error};
 /// A completing part must match one of the signatures of its name and role.
 pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
-        let mut implemented = HashMap::new();
+        let mut implemented = NativeCompletions::default();
         for (own, (part, detail)) in module.declarations.iter().zip(&module.details).enumerate() {
             let Detail::Callable(written) = detail else {
                 continue;
@@ -35,7 +34,8 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             }
             let declarations = module.declarations.iter().zip(&module.details).enumerate();
             let mut mismatch = None;
-            let mut matched = None;
+            let mut compatible = 0;
+            let mut confirmed = None;
             for (index, (public, detail)) in declarations {
                 if part.name != public.name {
                     continue;
@@ -87,38 +87,23 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     mismatch.get_or_insert((public.at, reason));
                     continue;
                 }
-                // Prefer a known match to one whose dependent types
-                // the current signature comparison cannot settle.
-                matched.get_or_insert(index);
-                if difference(contract, written, true).is_none() {
-                    matched = Some(index);
-                    break;
+                compatible += 1;
+                if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_))
+                    && difference(contract, written, true).is_none()
+                    && known_same_constraints(store, program, (public, contract), (part, written))
+                {
+                    confirmed = Some(index);
                 }
             }
-            if let Some(index) = matched {
-                if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_)) {
-                    // NATIVE-2: parts are alternatives, each with at most
-                    // one implementation of this candidate.
-                    match implemented.entry((index, part.file)) {
-                        Entry::Occupied(first) => diagnostics.emit(
-                            error(
-                                Category::Name,
-                                codes::NAME_DUPLICATE,
-                                part.at,
-                                format!(
-                                    "native candidate `{}` is implemented twice in one part",
-                                    part.name
-                                ),
-                                "NATIVE-2",
-                            )
-                            .with_related(*first.get(), "first implemented here"),
-                        ),
-                        Entry::Vacant(entry) => {
-                            entry.insert(part.at);
-                        }
-                    }
-                }
-            } else if let Some((at, reason)) = mismatch {
+            // A deferred comparison cannot establish which candidate this
+            // part implements. Record only a unique, confirmed completion.
+            if compatible == 1
+                && let Some(index) = confirmed
+            {
+                implemented.record(index, part, diagnostics);
+            } else if compatible == 0
+                && let Some((at, reason)) = mismatch
+            {
                 // NATIVE-2: a native declaration of the name and role
                 // exists, and the signature matches none of them.
                 diagnostics.emit(

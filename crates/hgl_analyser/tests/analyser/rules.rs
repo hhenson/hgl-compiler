@@ -1667,6 +1667,8 @@ native fn store_graph() -> i64
 native fn store_graph() -> i64 { inject global_state }
 native fn node() -> i64
 native fn node() -> i64 { inject clock, out; when; }
+native fn unknown() -> i64
+native fn unknown() -> i64 { inject bogus }
 native fn outputless()
 native fn outputless() { inject out; when; }
 operator outputless_candidate(x: i64)
@@ -1675,28 +1677,43 @@ native impl fn outputless_candidate(x: i64) { inject out; when; }
 ",
     )]);
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-    let findings: Vec<_> = checked
-        .findings
-        .iter()
-        .map(|finding| {
-            (
-                finding.code.as_str(),
-                finding.primary.as_str(),
-                finding.rule,
-            )
-        })
-        .collect();
     assert_eq!(
-        findings,
+        checked.summary(),
         [
-            (
-                "local:phase/native.inject_without_when",
-                "inject",
-                "NATIVE-3"
-            ),
-            ("injectable/inject.out_without_result", "out", "TIME-7"),
-            ("injectable/inject.out_without_result", "out", "TIME-7"),
+            "m.hgl:3:28 local:phase/native.inject_without_when NATIVE-3",
+            "m.hgl:9:37 injectable/inject.unknown_capability TIME-8",
+            "m.hgl:11:33 injectable/inject.out_without_result TIME-7",
+            "m.hgl:14:54 injectable/inject.out_without_result TIME-7",
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2: deferred comparisons cannot make two bodies duplicates.
+#[test]
+fn native_candidate_bodies_with_symbolic_callbacks_do_not_share_a_completion() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            "module m
+operator apply<F>(f: F) -> i64
+native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64
+native impl const fn apply<const N: i64>(f: const fn(list<i64, N + 1>) -> i64) -> i64
+",
+        ),
+        (
+            "provider.hgl",
+            "module m part provider
+native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64 {}
+native impl const fn apply<const N: i64>(f: const fn(list<i64, N + 1>) -> i64) -> i64 {}
+",
+        ),
+    ]);
+    assert!(
+        checked.findings.iter().all(|finding| {
+            finding.code != "name/name.duplicate" && finding.code != "name/native.signature"
+        }),
         "{}",
         checked.report
     );

@@ -1045,22 +1045,11 @@ const fn ordinary<...Ts, ...Ks>(xs: ...Ts, args: ...{Ks}) -> i64 => 1
 ",
     )]);
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-    let findings: Vec<_> = checked
-        .findings
-        .iter()
-        .map(|finding| {
-            (
-                finding.code.as_str(),
-                finding.primary.as_str(),
-                finding.rule,
-            )
-        })
-        .collect();
     assert_eq!(
-        findings,
+        checked.summary(),
         [
-            ("type/pack.duplicate", "args", "FN-8"),
-            ("type/pack.duplicate", "xs", "FN-8"),
+            "m.hgl:2:72 type/pack.duplicate FN-8",
+            "m.hgl:3:89 type/pack.duplicate FN-8",
         ],
         "{}",
         checked.report

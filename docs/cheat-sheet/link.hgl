@@ -37,6 +37,9 @@ integration_test live {
 
 native fn paced(price: f64) -> f64
 native const fn age<T>(input: endpoint<T>) -> duration
+# TYPE-12: a compile-time argument cannot borrow a temporal input.
+# expect-error(type, "endpoint.position")
+native const fn fixed_age(const input: endpoint<i64>) -> duration
 
 # FN-14, TIME-9, TIME-1: the callback can ask about an unticked input.
 fn price_age(price: f64, trigger: bool) -> duration {

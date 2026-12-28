@@ -267,6 +267,8 @@ impl Emitter<'_> {
                 let fields = hgl_analyser::call_inputs::fields_of(self.program, ty)?;
                 let mut each = Vec::new();
                 for (member, field) in fields {
+                    // OPS-2, TYPE-9: use the type the analyser selected equality for.
+                    let field = self.program.equality_field_type(&field);
                     let name = names::identifier(&member.name);
                     let (left, right) = (format!("lhs.{name}"), format!("rhs.{name}"));
                     each.push(self.part_equal(&field, (&left, &right), comparison)?);
