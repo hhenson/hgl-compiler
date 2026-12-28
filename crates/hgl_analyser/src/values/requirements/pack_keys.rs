@@ -31,6 +31,13 @@ pub(super) struct StatedPack {
     keys: Vec<(PackKey, bool)>,
 }
 
+impl StatedPack {
+    /// The fewest types an instance gives it, and the most.
+    pub(super) fn lengths(&self) -> (u64, Option<u64>) {
+        (self.fewest, self.most)
+    }
+}
+
 /// The key that a constant is: a `str`, or an `i64` that is no less than 0
 /// (GEN-17a).
 fn pack_key(value: &ConstantValue) -> Option<PackKey> {

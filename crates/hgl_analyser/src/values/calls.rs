@@ -327,6 +327,11 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == reported {
             self.check_unreached_parameters(name, list, (module, declaration));
         }
+        // GEN-7c: the body is judged where it is declared, not in an instance.
+        if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
+            let place = (given, expected);
+            self.pending_call_requires(list.at(), (module, declaration), list, place);
+        }
         Some(call)
     }
 

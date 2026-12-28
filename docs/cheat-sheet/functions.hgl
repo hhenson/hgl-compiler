@@ -56,6 +56,15 @@ const fn use_fixed_origin<const Saved: tuple<i64, str>>() -> bool => fixed_origi
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 
+# GEN-7c, GEN-18b: a body that gives its pack on states what the callee requires.
+const fn folded<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) => f(...args)
+
+const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) => folded(f, ...args)
+
+test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
+
 const fn forward_named<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
 

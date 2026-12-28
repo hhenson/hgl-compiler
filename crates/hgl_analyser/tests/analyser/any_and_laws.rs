@@ -1410,6 +1410,183 @@ fn a_law_stays_known_or_missing_where_a_pack_is_given_on() {
     }
 }
 
+/// A `need` that asks `asked` and a `relay` that states `stated`, each a
+/// `kind` of function, where `relay` gives its function and its pack on.
+fn pack_relay(kind: &str, asked: &str, stated: &str) -> String {
+    let shape = format!("<R, ...Ps, ...As>(f: {kind}(...{{Ps}}) -> R, args: ...{{As for f}}) -> R");
+    let stated = if stated.is_empty() {
+        String::new()
+    } else {
+        format!(" requires {stated}")
+    };
+    format!(
+        "{LAWS}{kind} need{shape} requires {asked} => f(...args)\n\
+         {kind} relay{shape}{stated} => need(f, ...args)\n"
+    )
+}
+
+#[test]
+fn a_call_that_gives_a_pack_on_is_judged_where_it_is_declared() {
+    // GEN-7c, GEN-18b condition 3 (#2367): no call of `relay` is needed.
+    // Only the binding and the fit of an entry wait for one (FN-19b).
+    let line = LAWS.lines().count() + 2;
+    let each = "each k in arg_keys(As) { As[k] == Ps[k] }";
+    let other = "each j in arg_keys(As) { As[j] == Ps[j] }";
+    let law = "associative(f)";
+    let both = format!("{law} && {each}");
+    let both = both.as_str();
+    let either = "associative(f) || R == i64";
+    let some = "any k in arg_keys(As) { k == k }";
+    for (kind, asked, stated) in [
+        ("const fn", law, ""),
+        ("fn", law, ""),
+        ("const fn", "!associative(f)", ""),
+        ("const fn", law, each),
+        ("const fn", law, "!associative(f)"),
+        ("const fn", law, "commutative(f)"),
+        // GEN-7c condition 2: `relay` admits a plain function of a `str`.
+        ("const fn", either, ""),
+        ("const fn", either, "R == str"),
+        ("const fn", "R == i64", ""),
+        ("const fn", each, ""),
+        ("fn", each, ""),
+        ("const fn", each, law),
+        ("const fn", both, law),
+        ("const fn", both, each),
+        // The keys of another pack, another condition, and an empty pack.
+        (
+            "const fn",
+            each,
+            "each k in arg_keys(Ps) { As[k] == Ps[k] }",
+        ),
+        ("const fn", each, "each k in arg_keys(As) { As[k] == i64 }"),
+        ("const fn", some, ""),
+        // GEN-17a: which names the pack has is the caller's to say.
+        ("const fn", "each k in arg_keys(As) { k != \"a\" }", ""),
+    ] {
+        let source = pack_relay(kind, asked, stated);
+        let rejected = check(&[("m.hgl", &source)]);
+        let summary = rejected.summary();
+        assert!(
+            matches!(&summary[..], [report] if report.starts_with(&format!("m.hgl:{line}:"))
+                && report.contains("constraint/requires.unmet")),
+            "{source}: {}",
+            rejected.report
+        );
+    }
+    for (kind, asked, stated) in [
+        ("const fn", law, law),
+        ("fn", law, law),
+        ("const fn", "!associative(f)", "!associative(f)"),
+        (
+            "const fn",
+            "associative(f) || commutative(f)",
+            "commutative(f)",
+        ),
+        ("const fn", either, law),
+        ("const fn", either, "R == i64"),
+        ("const fn", "R in {i64, f64}", "R == i64"),
+        ("const fn", each, each),
+        ("const fn", each, other),
+        ("fn", each, each),
+        ("const fn", both, both),
+        ("const fn", some, "any j in arg_keys(As) { j == j }"),
+    ] {
+        let source = pack_relay(kind, asked, stated);
+        let accepted = check(&[("m.hgl", &source)]);
+        assert!(!accepted.rejected, "{source}: {}", accepted.report);
+    }
+}
+
+#[test]
+fn a_call_rejected_where_declared_is_not_reported_again_in_an_instance() {
+    // ERR-9: both calls of `relay` make an instance of its body.
+    let relay = pack_relay("const fn", "associative(f)", "");
+    let source = format!(
+        "{relay}const fn sub(a: i64, b: i64) -> i64 => a - b\n\
+         const fn c() -> i64 => relay(sub, 2, 3)\n\
+         const fn d() -> i64 => relay(add_<i64>, 2, 3)\n"
+    );
+    let rejected = check(&[("m.hgl", &source)]);
+    assert_eq!(rejected.summary().len(), 1, "{}", rejected.report);
+}
+
+#[test]
+fn an_entry_given_to_a_fixed_parameter_is_judged_by_its_key() {
+    // GEN-7c, FN-19b, GEN-17: `price` gives `T` the type `Ps[price]`.
+    for (stated, holds) in [
+        ("", false),
+        (" requires Ps[price] in {i64, f64, str}", false),
+        (" requires Ps[price] in {i64, f64}", true),
+        (" requires each k in arg_keys(Ps) { Ps[k] == f64 }", true),
+    ] {
+        let source = format!(
+            "module m\nconst price: str = \"price\"\n\
+             const fn scaled<T>(price: T, factor: f64) -> f64 requires T in {{i64, f64}} => factor\n\
+             const fn relay<...Ps>(named: ...{{Ps}}) -> f64{stated} => scaled(...named, factor: 3.0)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+#[test]
+fn a_set_of_a_type_with_a_boolean_parameter_settles_a_law_default() {
+    // GEN-7c condition 2, GEN-8d, GEN-18b condition 5 (#3588): `t` is `true`
+    // or `false` without a condition that says so.
+    for (admitted, holds) in [
+        ("A in {Box<t>}", true),
+        ("A in {Box<t>} && t in {true, false}", true),
+        ("A in {Box<t>} && t == true", true),
+        ("A in {Box<t>, i64}", false),
+        ("A in {Box<t>, i64} && t in {true, false}", false),
+    ] {
+        let source = format!(
+            "module m\nstruct Box<const b: bool> {{ x: i64 }}\n\
+             operator wrap<T, R>(x: T) -> R\n\
+             impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: 1)\n\
+             impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n\
+             const fn g<S, const law: bool = associative(op), const k: bool>(op: const fn(i64, i64) -> i64, b: Box<k>, y: S) -> bool \
+             requires S == Box<law> => law\n\
+             const fn outer<T, A, const t: bool>(op: const fn(i64, i64) -> i64, x: T, z: A) -> bool \
+             requires T in {{i64, str}} && {admitted} => g(op, wrap(x), z)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        let expected: &[&str] = if holds {
+            &[]
+        } else {
+            &["type/generic.unresolved"]
+        };
+        assert_eq!(codes(&read), expected, "{admitted}: {}", read.report);
+    }
+}
+
+#[test]
+fn an_any_binds_the_first_key_of_a_named_and_of_a_positional_pack() {
+    // GEN-10b condition 1, GEN-17a (#3588): the result's type has the key.
+    let source = |label: &str, position: &str| {
+        format!(
+            "module m\nstruct Tag<const s: str> {{ x: i64 }}\nstruct At<const n: i64> {{ x: i64 }}\n\
+             const fn label<const s: str, ...Ts>(xs: ...{{Ts}}) -> Tag<s> \
+             requires any p in arg_keys(Ts) {{ s == p }} => Tag<s>(x: 1)\n\
+             const fn first<const n: i64, ...Ts>(xs: ...Ts) -> At<n> \
+             requires any p in arg_keys(Ts) {{ n == p }} => At<n>(x: 1)\n\
+             const fn a() -> Tag<{label}> {{\n let t = label(currency: \"GBP\", minor: 500)\n return t\n}}\n\
+             const fn b() -> At<{position}> {{\n let t = first(7)\n return t\n}}\n"
+        )
+    };
+    let accepted = check(&[("m.hgl", &source("\"currency\"", "0"))]);
+    assert_eq!(codes(&accepted), NONE, "{}", accepted.report);
+    let rejected = check(&[("m.hgl", &source("\"minor\"", "1"))]);
+    let mismatch = "type/type.mismatch";
+    assert_eq!(
+        codes(&rejected),
+        [mismatch, mismatch],
+        "{}",
+        rejected.report
+    );
+}
+
 #[test]
 fn a_false_condition_rejects_where_a_pack_is_given_on() {
     // GEN-3, GEN-7c, GEN-18b: beside a law the body states, what is false
@@ -1427,18 +1604,35 @@ fn a_false_condition_rejects_where_a_pack_is_given_on() {
     let law = "requires associative(f)";
     for (asked, stated) in [
         ("associative(f) && T == i64", law),
-        ("associative(f) && R == i64", law),
-        ("associative(f) && Ps[\"lhs\"] == i64", law),
+        (
+            "associative(f) && R == i64",
+            "requires associative(f) && R == i64",
+        ),
         (
             "associative(f) && T == i64 && (each P in types(Ps) { P == i64 })",
-            law,
+            "requires associative(f) && (each P in types(Ps) { P == i64 })",
         ),
         ("T == i64", ""),
     ] {
         let accepted = check(&[("m.hgl", &source(asked, stated))]);
         assert!(!accepted.rejected, "{asked}: {}", accepted.report);
     }
+    // GEN-7c condition 1: what the body does not state is not known (#2367).
+    for asked in [
+        "associative(f) && R == i64",
+        "associative(f) && Ps[\"lhs\"] == i64",
+        "associative(f) && T == i64 && (each P in types(Ps) { P == i64 })",
+    ] {
+        let rejected = check(&[("m.hgl", &source(asked, law))]);
+        assert_eq!(
+            codes(&rejected),
+            ["constraint/requires.unmet"],
+            "{asked}: {}",
+            rejected.report
+        );
+    }
     for (asked, stated) in [
+        ("T == str", ""),
         ("associative(f) && T == str", law),
         ("associative(f) && R == str", law),
         ("associative(f) && !(add_(T, T) -> T)", law),
@@ -1447,10 +1641,12 @@ fn a_false_condition_rejects_where_a_pack_is_given_on() {
             law,
         ),
     ] {
+        // It rejects at `need`, and not again at the call of `relay` (ERR-9).
         let rejected = check(&[("m.hgl", &source(asked, stated))]);
-        assert_eq!(
-            rejected.summary(),
-            ["m.hgl:4:27 constraint/requires.unmet GEN-3"],
+        let summary = rejected.summary();
+        assert!(
+            matches!(&summary[..], [report] if report.starts_with("m.hgl:3:")
+                && report.contains("constraint/requires.unmet")),
             "{asked}: {}",
             rejected.report
         );

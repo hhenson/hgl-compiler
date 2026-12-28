@@ -1,6 +1,9 @@
 //! The calls of a body that forward a pack (FN-19): which of them wait for
 //! an instance, and their check there. `pack_entries` expands the spreads
-//! into entries; `arguments` and `operators` place them.
+//! into entries; `arguments` and `operators` place them. What a callee requires
+//! of a call that waits is judged by [`pending_requires`].
+
+mod pending_requires;
 
 use super::pack_entries::{ForwardedInput, pack_operand, spread_operands};
 use crate::body::{
@@ -23,7 +26,7 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::Typer;
 use super::read_state::BoundPack;
-use super::requirements::IndependentSourceBodies;
+use super::requirements::{IndependentSourceBodies, unmet_reported};
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
@@ -1492,8 +1495,11 @@ pub(super) fn check_instances(
             for report in graph_reports.as_slice() {
                 // A missing member in the written signature rejects the
                 // making call already. Its body supplies no second pack
-                // diagnostic at the same call (ERR-9).
+                // diagnostic at the same call (ERR-9). Nor does a call that
+                // the declaration rejects for what the body states (GEN-7c).
                 if diagnostics.as_slice().contains(report)
+                    || (report.code == Code::Catalogued(codes::REQUIRES_UNMET)
+                        && unmet_reported(diagnostics, report.primary))
                     || (report.code == Code::Catalogued(codes::PACK_NAME)
                         && rejected_pack_calls.contains(&at))
                 {

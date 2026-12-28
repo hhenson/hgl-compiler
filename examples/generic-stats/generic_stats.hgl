@@ -456,3 +456,16 @@ test audits_only_the_chosen_amount_field {
     assert amount_field_changed<"minor">(before, after)
     assert !amount_field_changed<"currency">(before, after)
 }
+
+/** The leading label of an audit row: the name of its first value. */
+export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
+    requires any key in arg_keys(Ts) { label == key } => label
+
+/** The position of the first value given without a name. */
+const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
+    requires any key in arg_keys(Ts) { position == key } => position
+
+test an_audit_row_is_led_by_its_first_name {
+    assert audit_label(currency: "GBP", minor: 500) == "currency"
+    assert first_position(7) == 0
+}

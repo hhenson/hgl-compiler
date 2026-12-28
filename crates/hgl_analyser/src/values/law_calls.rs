@@ -498,7 +498,7 @@ impl Typer<'_> {
     }
 
     /// What this declaration's `requires` states of its function `parameter`.
-    fn stated_law(&self, law: Law, parameter: usize) -> Option<bool> {
+    pub(super) fn stated_law(&self, law: Law, parameter: usize) -> Option<bool> {
         self.lexical_laws().stated(self.env.program, parameter, law)
     }
 

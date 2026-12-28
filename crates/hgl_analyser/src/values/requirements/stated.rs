@@ -128,6 +128,10 @@ impl Given<'_> {
         let source = self.pack_given(pack)?;
         let slot = self.parameters.iter().position(|slot| slot.at == pack)?;
         let given = (self.type_packs.iter()).find(|given| given.parameter == slot)?;
+        // The names of its entries are given on with it (GEN-17a).
+        if given.keys_forwarded {
+            return Some(source);
+        }
         let positional = (given.keys.iter()).all(|key| matches!(key, PackKey::Position(_)))
             && !keyed_by_name(self.program, pack)
             && !keyed_by_name(self.program, source);

@@ -28,6 +28,7 @@ pub(super) fn type_pass(
             key: None,
         }),
         exact: true,
+        named: false,
     });
     let type_of = |name: &str| {
         if name == bound.text.as_ref() {

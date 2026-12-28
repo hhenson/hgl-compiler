@@ -214,11 +214,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_requires_of_callee",
-        "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_value_given",
         "GEN-8c, UNIT-13: a call on constants given to a generic value parameter (#2414)",
     ),

@@ -179,11 +179,14 @@ const fn some_tail_struct<...Ts>(value: tuple<i64, ...Ts>) -> bool
 # expect-error(constraint, "requires.unmet")
 const fn missing_tail_witness<...Us>(value: tuple<i64, ...Us>) -> bool requires each U in types(Us) { U in struct } => some_tail_struct(value)
 
-# GEN-7: ordinary pack forwarding is checked in its instance.
+# GEN-7c: a call that gives a pack on needs its callee's condition stated.
+# An `each` also holds for no argument, where an `any` does not (GEN-10).
 const fn some_value_struct<...Ts>(args: ...Ts) -> bool
     requires any T in types(Ts) { T in struct } => true
 const fn forwarded_value_structs<...Us>(args: ...Us) -> bool
-    requires each U in types(Us) { U in struct } => some_value_struct(...args)
+    requires any U in types(Us) { U in struct } => some_value_struct(...args)
+# expect-error(constraint, "requires.unmet")
+const fn missing_value_witness<...Us>(args: ...Us) -> bool requires each U in types(Us) { U in struct } => some_value_struct(...args)
 test forwarded_value_witness {
     assert forwarded_value_structs(Label(text: "a"), Point(x: 1.0, y: 2.0))
 }

@@ -163,8 +163,38 @@ impl Typer<'_> {
         if !present.is_empty() {
             self.apply_present_member_bounds(&mut domains, &present, &own);
         }
+        self.bound_booleans(&mut domains, &dependent);
         domains.add_dependent_memberships(dependent);
         domains
+    }
+
+    /// GEN-3, GEN-7c, condition 2: a `const t: bool` that an alternative names,
+    /// as `A in {Box<t>}` does, is `true` or `false` without a condition that
+    /// says so.
+    fn bound_booleans(
+        &self,
+        domains: &mut FiniteDomains,
+        dependent: &[(Location, Vec<TypeAlternative>)],
+    ) {
+        for generic in &self.env.signature.generics {
+            let named = || {
+                let mut alternatives = dependent.iter().flat_map(|(_, one)| one);
+                alternatives.any(|one| one.parameters().contains(&generic.at))
+            };
+            if generic.kind != GenericKind::Value(Type::Scalar(Scalar::Bool))
+                || !named()
+                || domains.parameter_choices(generic.at).is_some()
+            {
+                continue;
+            }
+            let values = [true, false].map(|value| {
+                Argument::Constant(Constant {
+                    text: value.to_string(),
+                    value: ConstantValue::Bool(value),
+                })
+            });
+            domains.restrict(FiniteSlot::Parameter(generic.at), values.to_vec());
+        }
     }
 
     /// A positive named key in arg_keys(Ps) guarantees that Ps[key] exists

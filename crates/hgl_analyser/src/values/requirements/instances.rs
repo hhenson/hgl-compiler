@@ -1806,7 +1806,7 @@ pub(super) fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
 }
 
 /// True where a `requires.unmet` has been reported at `at` already.
-pub(super) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+pub(in crate::values) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
         earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
             && earlier.primary.file == at.file

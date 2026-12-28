@@ -29,6 +29,7 @@ mod of_callee;
 mod omitted;
 mod omitted_arguments;
 mod options;
+mod pack_instances;
 mod pack_keys;
 mod rejections;
 mod solving;
@@ -63,10 +64,10 @@ pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
 use finite::{FiniteDomains, combinations};
+pub(in crate::values) use instances::unmet_reported;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
     limit_reported, made_by, pack_types, packs_pass_on, passes_on, plain_forwarding, reflects,
-    unmet_reported,
 };
 pub(in crate::values) use instances::{
     IndependentSourceBodies, Made, MakingPath, check_bind_instances, contains_location, cycle,
@@ -953,6 +954,31 @@ impl<'a> Typer<'a> {
         } else {
             self.results.diagnostics.emit(report);
         }
+    }
+
+    /// Rejects the call at `at`, whose `requires`, `condition`, is false.
+    pub(super) fn reject_unmet(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        condition: &SourceUse,
+    ) {
+        let report = unmet(self.env.program, callee, at, condition);
+        self.reject(report, callee, generics, type_packs);
+    }
+
+    /// Rejects the call at `at`, whose `requires`, `condition`, asks a law
+    /// that the body does not state of the function it gives (GEN-18b).
+    pub(super) fn reject_unstated_law(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        condition: &SourceUse,
+    ) {
+        let report = untold_with_reason(self.env.program, callee, at, condition, LAW_UNKNOWN);
+        self.reject(report, callee, generics, type_packs);
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -3626,6 +3652,32 @@ pub(super) fn result_sets(
 /// abstract. An unresolved parameter can use facts stated by its own
 /// declaration's requirement.
 pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categories) -> Option<bool> {
+    match ty {
+        // GEN-3d: `strip_null(U)` is a U that has no `?`, and is in no
+        // category that is known where U has one or is not known.
+        Type::StripNull(inner) => {
+            return category_holds(program, inner, categories).filter(|held| *held);
+        }
+        // TYPE-9: the `atomic<U>` of an enum is that enum, and of a struct
+        // a type of its own.
+        Type::Atomic(inner) if names_parameter(inner) => {
+            return if categories.intersection(Categories::ENUM).is_empty() {
+                Some(false)
+            } else {
+                category_holds(program, inner, Categories::ENUM)
+            };
+        }
+        // TYPE-16: a `delta<U>` can be a type of any category.
+        Type::Delta(inner)
+            if matches!(
+                **inner,
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)
+            ) =>
+        {
+            return None;
+        }
+        _ => {}
+    }
     if let Some(known) = Categories::of(program, ty) {
         return Some(known.is_some_and(|category| category.within(categories)));
     }
@@ -4064,6 +4116,14 @@ fn typed_alike(left: &Type, right: &Type, of: &Condition) -> Option<bool> {
     // agreement cannot prove a requirement; a known mismatch still can.
     let told = match same_type(left, right) {
         Some(true) if !whole(left) || !whole(right) => None,
+        // GEN-7c, TYPE-9, TYPE-16: an `atomic<U>` of the caller's is an `i64`
+        // where U is, and two members of its packs can be one type.
+        Some(false)
+            if (names_parameter(left) || names_parameter(right))
+                && identity::types_may_meet(left, right, &|at| of.program.is_type_pack(at)) =>
+        {
+            None
+        }
         answer => answer,
     };
     let unworked_in = |ty: &Type| ty.any_part(&|_| false, &|constant| unworked(&constant.value));
@@ -4197,7 +4257,8 @@ fn requires_holds(
     condition: &SourceUse,
     place: &Told,
 ) -> Option<bool> {
-    let (parameters, _) = required(program, (module, declaration))?;
+    let target = (module, declaration);
+    let (parameters, _) = required(program, target)?;
     let declared_in = &program.modules[module];
     let declared = &declared_in.declarations[declaration];
     // GEN-10d: a struct's application writes its pack's types among the
@@ -4375,6 +4436,17 @@ fn requires_holds(
     // read below, all of it.
     let packs = (pack_types.bindings(), &pack as &_);
     if let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map) {
+        return held;
+    }
+    // Any other is read for each length the caller's packs can have.
+    let signature = match declared_in.details.get(declaration) {
+        Some(Detail::Callable(signature)) => Some(signature),
+        _ => None,
+    };
+    let slots = (parameters, generics);
+    let judge = |place: &Told| requires_holds(program, target, generics, condition, place);
+    if let Some(held) = pack_instances::judged(program, condition, slots, signature, place, &judge)
+    {
         return held;
     }
     holds_with_packs(
@@ -4756,6 +4828,9 @@ struct ConstraintKey<'a> {
     /// Whether the pack of the pass has no entry that stands for a pack of
     /// the caller's, so that its keys are known.
     exact: bool,
+    /// Whether it stands for each name in a named pack of the caller's: which
+    /// name that is only an instance says (GEN-17a).
+    named: bool,
 }
 
 impl ConstraintKey<'_> {
@@ -4987,6 +5062,16 @@ fn holds_subtree(
                     .find(|key| key.name == name)
                     .and_then(ConstraintKey::value)
             };
+            // One key is itself, and another constant may be it or not.
+            let untold = |left: &SourceUse, right: &SourceUse| {
+                let bound = |operand: &SourceUse| {
+                    let name = option(operand)?;
+                    keys.iter().rev().find(|key| key.name == name)
+                };
+                let (left, right) = (bound(left), bound(right));
+                let one = left.zip(right).is_some_and(|(a, b)| a.at == b.at);
+                !one && [left, right].into_iter().flatten().any(|key| key.named)
+            };
             // GEN-17: a name a quantifier binds, a value parameter, or the
             // constant written, as a value of its own type.
             let constant = |operand: &SourceUse| {
@@ -5020,6 +5105,9 @@ fn holds_subtree(
                 Some(Predicate::Equal | Predicate::NotEqual)
             ) {
                 let equal = node.predicate() == Some(Predicate::Equal);
+                if untold(left, right) {
+                    return None;
+                }
                 if let Some((known, operand)) = key(left)
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
@@ -5033,7 +5121,10 @@ fn holds_subtree(
             // parameter is read as the type it stands for below.
             if within && right.constraint_set() && right.parts().any(|part| key(&part).is_some()) {
                 let value = constant(left)?;
-                return one_of((right.parts()).map(|part| compared(&value, &constant(&part)?, of)));
+                return one_of((right.parts()).map(|part| {
+                    let told = !untold(left, &part.ungrouped());
+                    told.then(|| compared(&value, &constant(&part)?, of))?
+                }));
             }
             // TYPE-18: the type that a generic value parameter of `Type`
             // describes at the call.
@@ -5301,6 +5392,8 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let exact = pack_keys::exact(pack);
+        // GEN-32: the call may give each of the types its key.
+        let named = !exact && !pack.keys_from_arguments && (scope.takes_names)(pack);
         let mut nested = keys.to_vec();
         for (position, key) in pack.keys.iter().enumerate() {
             let value = match key {
@@ -5325,6 +5418,7 @@ fn each_holds(
                     key: Some(key.clone()),
                 }),
                 exact,
+                named,
             });
             // GEN-17: written operands such as Field<key> take this
             // pass's key before falling back to an enclosing type binding.
