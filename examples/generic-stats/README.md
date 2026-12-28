@@ -718,7 +718,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:250 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:254 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -737,8 +737,8 @@ passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_d
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
-rejection cases: 1 passed, 0 failed
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
+rejection cases: 1 passed, 0 failed
 executable cases: 19 passed, 0 failed, 0 not run
 ```
 

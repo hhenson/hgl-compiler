@@ -1484,10 +1484,7 @@ impl<'a> Typer<'a> {
             .operand_use(node.owner, node.used)
             .ungrouped();
         let root = self.named_root(named)?;
-        let local = match self.sliced_pack(root) {
-            Some(slice) => slice.origin,
-            None => self.local_use(root)?,
-        };
+        let local = self.pack_entries_of(root)?;
         let projection = self.read_base(named).is_some();
         if !self.flow.bound_children().contains_key(&local)
             && !(projection && self.is_temporal_input(local))
