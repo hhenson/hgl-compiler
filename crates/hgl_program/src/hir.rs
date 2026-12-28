@@ -1294,6 +1294,10 @@ pub enum ExprKind {
         name: String,
         /// GEN-8c: the field name awaits generic fitting.
         instance_name: Option<crate::types::Constant>,
+        /// GEN-5: the output requested of a program candidate.
+        expected: Option<Box<Type>>,
+        /// GEN-20e: the outer projection of a plain assignment.
+        writing: bool,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base
@@ -1343,6 +1347,22 @@ pub enum ExprKind {
         of: Type,
         /// True where a test that holds proves the binding tested an S.
         proves: bool,
+    },
+    /// EXPR-34: retain the operand once, returning null if it is no S.
+    StructCast {
+        /// The value or connection, before any nullable read.
+        value: Box<Expr>,
+        /// The target S, before wrapping the result.
+        of: Type,
+        /// EXPR-34.9: evaluate per tick even if TYPE-9 erases the atomic.
+        lifted: bool,
+    },
+    /// EXPR-34.9: a plain connection cast compared with null at graph build.
+    CastPresence {
+        /// The cast itself or the immutable binding that holds it.
+        value: Box<Expr>,
+        /// True for `!= null`, false for `== null`.
+        present: bool,
     },
     /// `binding.value` or `binding.error`: the payload of a result that
     /// a guard has proved a success, or a failure (ERR-3).
@@ -1674,8 +1694,10 @@ pub struct ContextualArgument {
 
 /// A fact about a binding, recorded by declaration location so it can be
 /// recovered if an instance inserts hidden parameters before its locals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgumentFact {
+    /// An immutable connection proved to have this struct (EXPR-34).
+    Struct(Location, Type),
     /// A nullable local is present (ERR-12).
     Present(Location),
     /// An input is valid (TIME-4).
@@ -2640,6 +2662,8 @@ impl Expr {
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
             | ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
@@ -2840,6 +2864,8 @@ impl Expr {
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
             | ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }

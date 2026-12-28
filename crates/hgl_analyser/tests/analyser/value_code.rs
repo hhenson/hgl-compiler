@@ -1047,6 +1047,37 @@ fn instance() -> i64 => read(1) #! name/member.unknown EXPR-7
     )]);
 }
 
+/// GEN-5, GEN-7, GEN-20e: a deferred read keeps its output request,
+/// while a plain assignment asks for a setter without selecting a getter.
+#[test]
+fn member_overloads_respect_the_read_or_write_place() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn getattr_(value: i64, const name: str) -> i64 => value
+impl const fn getattr_(value: i64, const name: str) -> str => name
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn read<T>(const input: T) -> str {
+    let held = if predicate(input) { 5 }
+    return held.foo
+}
+fn read_call<T>(const input: T) -> str {
+    let held = if predicate(input) { 5 }
+    return getattr_(held, "foo")
+}
+fn instance() -> str => read(1)
+fn call_instance() -> str => read_call(1)
+const fn write(input: i64) -> i64 {
+    var n = input
+    n.foo = "x" #! name/member.unknown EXPR-7
+    return n
+}
+"#,
+    )]);
+}
+
 /// GEN-19b/e, GEN-5f: a result owns value and error. Other names follow
 /// the success type, including a constrained parameter, or use candidates.
 #[test]
@@ -1068,6 +1099,7 @@ const fn generic<S>(r: result<S, error>) -> result<i64, error> => ok(getattr_(r,
 enum Side { buy, sell }
 impl const fn getattr_<C>(value: C, const name: str) -> i64 => 100
 const fn buy(r: result<Side, error>) -> i64 => getattr_(r, "buy")
+const fn buy_dot(r: result<Side, error>) -> i64 => r.buy
 struct Quote { bid: i64 }
 const fn open<S>(r: result<S, error>) -> result<i64, error> => ok(getattr_(r, "mid"))
 const fn missing(r: result<Quote, error>) -> result<i64, error> => open(r) #! name/member.unknown EXPR-7

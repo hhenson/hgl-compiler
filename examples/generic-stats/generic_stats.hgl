@@ -421,3 +421,15 @@ fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample
 test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
+
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}

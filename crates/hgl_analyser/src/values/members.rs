@@ -468,6 +468,11 @@ impl<'a> Typer<'a> {
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
+        let writing = self.modes.writing_member().is_some_and(|target| {
+            origin.is_some_and(|(owner, used)| {
+                self.env.program.operand_use(owner, used).at() == target
+            })
+        });
         let variant_proven = self.payload_proven(&base, name);
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
@@ -504,13 +509,15 @@ impl<'a> Typer<'a> {
                     base: Box::new(base),
                     name: name.to_owned(),
                     instance_name: None,
+                    expected: expected.cloned().map(Box::new),
+                    writing,
                     at,
                     variant_proven,
                 },
                 Type::Unknown,
             );
         }
-        self.member_value(base, name, at, variant_proven, origin, expected)
+        self.member_value(base, name, at, variant_proven, origin, (expected, writing))
     }
 
     /// Replay a projection when its input becomes concrete. A saved
@@ -521,6 +528,7 @@ impl<'a> Typer<'a> {
         name: &str,
         at: Location,
         mut variant_proven: bool,
+        request: (Option<&Type>, bool),
     ) -> Option<(ExprKind, Type)> {
         if !whole(&base.ty) {
             return None;
@@ -543,7 +551,7 @@ impl<'a> Typer<'a> {
         let origin = self
             .retained_operand(Read::Member, at)
             .map(|source| (source.owner, source.used));
-        let resolved = self.member_value(base.clone(), name, at, variant_proven, origin, None);
+        let resolved = self.member_value(base.clone(), name, at, variant_proven, origin, request);
         // A type parameter is whole but may still need a fitted instance.
         (!matches!(resolved.0, ExprKind::DeferredMember { .. })).then_some(resolved)
     }
@@ -607,8 +615,17 @@ impl<'a> Typer<'a> {
         at: Location,
         variant_proven: bool,
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
-        expected: Option<&Type>,
+        request: (Option<&Type>, bool),
     ) -> (ExprKind, Type) {
+        let (expected, writing) = request;
+        // GEN-19e unwraps built-in projections. Other names on a
+        // wrapped memberless type can select a candidate on the whole.
+        if matches!(base.ty, Type::Result { .. } | Type::Nullable(_))
+            && !matches!(name, "value" | "error")
+            && super::places::missing_member(&base.ty, name, at).is_some()
+        {
+            return self.candidate_member(base, name, at, origin, request);
+        }
         let program = self.env.program;
         // What the member is read from, in the form that place takes it:
         // each form taken is read again for its member.
@@ -628,9 +645,6 @@ impl<'a> Typer<'a> {
                 Type::Result { .. } => {
                     let read = self.received(base, |_| false);
                     if matches!(read.ty, Type::Result { .. }) {
-                        if let Some(report) = super::places::missing_member(&read.ty, name, at) {
-                            self.results.diagnostics.emit(report);
-                        }
                         return (ExprKind::Unread, Type::Unknown);
                     }
                     base = read;
@@ -691,16 +705,18 @@ impl<'a> Typer<'a> {
                         base: Box::new(base),
                         name: name.to_owned(),
                         instance_name: None,
+                        expected: expected.cloned().map(Box::new),
+                        writing,
                         at,
                         variant_proven,
                     },
                     Type::Unknown,
                 );
             }
-            return self.candidate_member(base, name, at, origin, expected);
+            return self.candidate_member(base, name, at, origin, request);
         };
         if *kind == NamedKind::Enum {
-            return self.candidate_member(base, name, at, origin, expected);
+            return self.candidate_member(base, name, at, origin, request);
         }
         if atomic && *kind != NamedKind::Struct {
             return (ExprKind::Unread, Type::Unknown);
@@ -817,12 +833,17 @@ impl<'a> Typer<'a> {
         name: &str,
         at: Location,
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
-        expected: Option<&Type>,
+        (expected, writing): (Option<&Type>, bool),
     ) -> (ExprKind, Type) {
         let unread = (ExprKind::Unread, Type::Unknown);
         let Some(report) = super::places::missing_member(&base.ty, name, at) else {
             return unread;
         };
+        // GEN-20e: a direct write selects no getter. Core declares no setter.
+        if writing {
+            self.results.diagnostics.emit(report);
+            return unread;
+        }
         let Some(operator) = self
             .selection
             .identity(self.env.program, CoreName::GetAttr.identity())

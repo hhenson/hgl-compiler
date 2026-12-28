@@ -40,6 +40,7 @@ impl<'a> Typer<'a> {
         callee: &TokenSite,
         found: (usize, &[usize]),
         generics: Option<&CallArguments>,
+        expected: Option<&Type>,
     ) -> Option<(ExprKind, Type)> {
         let public = self.projection_operator(CoreName::GetAttr, found)?;
         let (value, name) = self.projection_inputs(call, public)?;
@@ -77,7 +78,7 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-            return Some(self.projected_member(call, base, name, read, types));
+            return Some(self.projected_member(call, base, name, read, types, expected));
         }
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
@@ -114,6 +115,7 @@ impl<'a> Typer<'a> {
         name: Written<'_>,
         read: MemberName,
         types: Option<[Option<Type>; 2]>,
+        expected: Option<&Type>,
     ) -> (ExprKind, Type) {
         let at = name.at();
         // GEN-7: each instance reads the body again, where the name is
@@ -132,7 +134,8 @@ impl<'a> Typer<'a> {
             MemberName::Field(field) => field,
             MemberName::Instance(selector) => return self.awaited_member(base, name, selector),
         };
-        let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)), None);
+        let origin = Some((call.owner, call.used));
+        let (kind, ty) = self.member_of(base, &field, at, origin, expected);
         // GEN-8: V is the type of the field. The read stays as the dot
         // gives it, for its own checks in a hook (TIME-1, FN-16).
         self.written_result(field_type, kind, ty, call.at())
@@ -226,7 +229,7 @@ impl<'a> Typer<'a> {
                 return None;
             }
             let types = self.written_types(call, callee, public, generics);
-            return Some(self.projected_member(call, base.clone(), name, member, types));
+            return Some(self.projected_member(call, base.clone(), name, member, types, None));
         }
         let (public, container, key) = self.projection_operands(call, CoreName::GetItem, found)?;
         let base = read(container)?.0.value.clone();
@@ -557,6 +560,8 @@ impl<'a> Typer<'a> {
                     value: selector,
                 }),
                 at,
+                expected: None,
+                writing: false,
                 variant_proven: false,
             },
             Type::Unknown,

@@ -721,6 +721,24 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A fill side can expose `is_buy` through a program-defined member
+candidate. Dot syntax and the constant-name call select the same
+candidate ([GEN-19][generics]).
+
+```hgl
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -747,8 +765,9 @@ passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 passed   executable  examples.generic_stats::publishes_the_named_field
+passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 19 passed, 0 failed, 0 not run
+executable cases: 20 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

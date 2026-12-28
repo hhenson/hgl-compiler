@@ -800,8 +800,9 @@ impl<'a> Typer<'a> {
             (Outcome::Value(ty), None) if self.modes.graph() => {
                 Outcome::Value(no_else_type(ty, selects, self.category(&then.value)))
             }
-            // "With no `else` it is as if its `else` were null: its
-            // value is a `T?`".
+            // CTRL-10: with no `else` the conditional keeps its `T?`
+            // even when its place guides the branch's literal type.
+            // ERR-12: the enclosing fit takes the payload where needed.
             (Outcome::Value(ty), None) => Outcome::Value(nullable(ty)),
             // The same holds where the branch written returns: the `if`
             // is then null and nothing else.
@@ -1168,8 +1169,14 @@ impl<'a> Typer<'a> {
             }];
             if let (Some(value), Some(base)) = (names.get(1), &base) {
                 let value_at = Location::new(self.env.file, value.span);
-                let (kind, ty) =
-                    self.member_value(base.clone(), &field.name, value_at, false, None, None);
+                let (kind, ty) = self.member_value(
+                    base.clone(),
+                    &field.name,
+                    value_at,
+                    false,
+                    None,
+                    (None, false),
+                );
                 let local = self.declare(
                     &value.text,
                     value_at,

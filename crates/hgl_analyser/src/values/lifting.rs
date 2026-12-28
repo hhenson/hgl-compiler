@@ -783,7 +783,12 @@ fn category_with_functions(
         // function's call is (FN-6, ERR-3): what it gives is what it
         // is given.
         ExprKind::Tagged { payload, .. } => category(payload),
-        ExprKind::TagTest { value, .. } | ExprKind::StructTest { value, .. } => category(value),
+        ExprKind::CastPresence { .. } => Value,
+        // EXPR-34.8: the graph can ask the struct without reading a tick.
+        ExprKind::StructTest { value, .. } if super::held::plain_struct(&value.ty) => Value,
+        ExprKind::TagTest { value, .. }
+        | ExprKind::StructCast { value, .. }
+        | ExprKind::StructTest { value, .. } => category(value),
         ExprKind::Payload { result, .. } => category(result),
         ExprKind::ErrorPart { base, .. } => category(base),
         // ERR-15, ERR-12: a result's form and a `T?` read are what the
@@ -1098,11 +1103,19 @@ pub(super) fn record_with(
                         at,
                         variant_proven,
                         instance_name: None,
+                        expected,
+                        writing,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {
                         let member = typer.with_graph_locals(locals, |typer| {
-                            typer.settle_member(base, name, *at, *variant_proven)
+                            typer.settle_member(
+                                base,
+                                name,
+                                *at,
+                                *variant_proven,
+                                (expected.as_deref(), *writing),
+                            )
                         });
                         if let Some((kind, ty)) = member {
                             value.kind = kind;

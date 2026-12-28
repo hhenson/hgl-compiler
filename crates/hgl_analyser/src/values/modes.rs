@@ -61,6 +61,8 @@ pub(super) struct Modes {
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
     designating: Option<Location>,
+    /// The outer projection of a plain assignment (GEN-20e).
+    writing_member: Option<Location>,
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     binding_child: Option<Location>,
     /// Where an anonymous function stands that is not reported as a value:
@@ -128,6 +130,9 @@ impl Modes {
     /// A value given to a `ref` result (FN-16).
     pub(super) const DESIGNATING: Position<Option<Location>> =
         Position(|modes| &mut modes.designating);
+    /// The outer projection of a plain assignment (GEN-20e).
+    pub(super) const WRITING_MEMBER: Position<Option<Location>> =
+        Position(|modes| &mut modes.writing_member);
     /// An initializer that holds a child (ERR-14).
     pub(super) const BINDING_CHILD: Position<Option<Location>> =
         Position(|modes| &mut modes.binding_child);
@@ -204,6 +209,11 @@ impl Modes {
     /// The place given to a `ref` result (FN-16).
     pub(super) fn designating(&self) -> Option<Location> {
         self.designating
+    }
+
+    /// The outer projection of a plain assignment (GEN-20e).
+    pub(super) fn writing_member(&self) -> Option<Location> {
+        self.writing_member
     }
 
     /// The initializer that holds a child (ERR-14).

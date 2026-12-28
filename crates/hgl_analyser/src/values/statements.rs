@@ -707,6 +707,24 @@ impl<'a> Typer<'a> {
         Type::Unknown
     }
 
+    /// TIME-8, ERR-7: retain the capability or capture behind a binding.
+    fn record_bound_source(
+        &mut self,
+        local: LocalId,
+        kind: LocalKind,
+        value: Option<&Expr>,
+        binds_capture: bool,
+    ) {
+        // TIME-8: a local a capability is bound to is that capability.
+        if let Some(capability) = value.and_then(|value| self.capability_of(value)) {
+            self.flow.record_alias(local, capability);
+        }
+        if binds_capture && let Some(call) = value.and_then(|value| captured_binding(kind, value)) {
+            let output = captured_output(self.env.program, self.flow.locals(), call);
+            self.flow.record_capture(local, output);
+        }
+    }
+
     /// EXPR-3: "Initialization fixes a binding's value/connection
     /// category and type; an annotation checks that category rather
     /// than changing it ... An uninitialized typed var supplies no value
@@ -776,6 +794,13 @@ impl<'a> Typer<'a> {
                     .or_else(|| self.deferred_binding_origin(value, written.as_ref()?.view()))
             })
             .flatten();
+        // TIME-9a.3: only an inferred child binding aliases the endpoint.
+        if child.is_none()
+            && self.results.diagnostics.len() == reports_before
+            && let Some(read) = &value
+        {
+            self.reject_abstract_read(read);
+        }
         let value = value.map(|value| {
             if child.is_some() {
                 let (ty, at) = (Type::Endpoint(Box::new(value.ty.clone())), value.at);
@@ -836,22 +861,14 @@ impl<'a> Typer<'a> {
         if let Some(origin) = child.or(whole) {
             self.flow.record_child(local, origin);
         }
-        // TIME-8: a local a capability is bound to is that capability.
-        if let Some(capability) = value.as_ref().and_then(|value| self.capability_of(value)) {
-            self.flow.record_alias(local, capability);
-        }
-        if binds_capture
-            && let Some(call) = value
-                .as_ref()
-                .and_then(|value| captured_binding(kind, value))
-        {
-            let output = captured_output(self.env.program, self.flow.locals(), call);
-            self.flow.record_capture(local, output);
-        }
+        self.record_bound_source(local, kind, value.as_ref(), binds_capture);
         self.settle_local_category(local, value.as_ref());
         if kind == LocalKind::Let
             && let Some(value) = &value
         {
+            if self.build_time_cast(value) && self.composes(value) {
+                self.flow.record_cast(local);
+            }
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }
@@ -1115,6 +1132,7 @@ impl<'a> Typer<'a> {
                     _ => &target,
                 };
                 let value = self.expression(&value, Some(expected));
+                self.reject_abstract_read(&value);
                 self.fit(value, &target, "the type of the `var`")
             }
             Some(operator) => {
@@ -1167,6 +1185,14 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-20e: the outer member of a plain assignment needs only a setter.
+    fn read_assignment_place(&mut self, place: &SourceUse, plain: bool) -> Expr {
+        let writing = plain.then(|| place.at());
+        self.with_position(Modes::WRITING_MEMBER, writing, |typer| {
+            typer.expression(place, None)
+        })
+    }
+
     /// `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: an assignment to
     /// a place inside a value.
     ///
@@ -1217,7 +1243,7 @@ impl<'a> Typer<'a> {
             // constant, which is no `var` either.
             if let Some((declaration, _)) = self.module_constant(&root) {
                 let reported = self.results.diagnostics.len();
-                let target = self.expression(place, None);
+                let target = self.read_assignment_place(place, operator.is_none());
                 self.retract_unproven_reads(reported, &target);
                 self.results.diagnostics.emit(
                     error(
@@ -1276,8 +1302,9 @@ impl<'a> Typer<'a> {
                 .with_note("`out = items[idx]` or `return items[idx]` designates an endpoint"),
             );
             let naming = Some(root.at());
-            let target =
-                self.with_position(Modes::NAMING, naming, |typer| typer.expression(place, None));
+            let target = self.with_position(Modes::NAMING, naming, |typer| {
+                typer.read_assignment_place(place, operator.is_none())
+            });
             // The value is still read, for what it reports itself.
             let value = self.expression(value, Some(&target.ty));
             return Stmt::AssignPlace {
@@ -1297,10 +1324,10 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut target = if is_out && operator.is_none() {
             self.with_position(Modes::NAMING, Some(place.at()), |typer| {
-                typer.expression(place, None)
+                typer.read_assignment_place(place, true)
             })
         } else {
-            self.expression(place, None)
+            self.read_assignment_place(place, operator.is_none())
         };
         if let Some(report) = self.candidate_member_place(&target) {
             self.results.diagnostics.emit(report);
@@ -1404,6 +1431,7 @@ impl<'a> Typer<'a> {
             }
             None => {
                 let value = self.expression(value, Some(&target.ty));
+                self.reject_abstract_read(&value);
                 self.fit(value, &target.ty, "the type of the place")
             }
             Some(operator) => {
