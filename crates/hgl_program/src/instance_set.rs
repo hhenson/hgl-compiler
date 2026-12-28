@@ -328,7 +328,7 @@ pub fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bool {
 /// parameter whose category waits for the function it is given (FN-6).
 pub fn captures_function_parameter(body: &Body) -> bool {
     let mut found = false;
-    walk_statements(&body.statements, &mut |value| {
+    walk_nested_calls(&body.statements, &mut |value| {
         found |= matches!(
             &value.kind,
             ExprKind::Capture { call, .. } if call.category == crate::hir::ValueCategory::Unsettled

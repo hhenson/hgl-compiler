@@ -133,6 +133,7 @@ analyser: partial
 - `capture(callable, args...)` in a graph reads the call it names, from the same arguments less the name, as that call is read; in a value function or a hook, of what names no callable, and of a call that composes nothing it is `capture.phase`
 - Bound with `let`, `.value` is the call's output and `.error` an `error`, both connections; `.value` of an outputless call is `capture.output_field`
 - A function parameter is a callable it names (FN-17, #2391): the call is checked against the parameter's function type, and a `const fn` parameter given no connection is `capture.phase` at the call that makes the instance
+- An instance also rechecks captures in nested anonymous graph bodies once the captured callable is known (#2460). Test: `results::a_capture_inside_an_anonymous_graph_is_checked_in_the_instance`.
 - Checks a direct `.value` or `.error` read as well as projection from a `let` binding.
 - Core's captured `slice` rejects a constant zero step at the argument (EXPR-35). A live zero step fails inside the boundary. Tests: `slices`, `child_sinks`.
 - Any other use of a whole `capture`, bound with `var` among them, is `type.mismatch` at it: the name a `let` gives it is read only as `.value` or `.error`, and a second `let` takes neither.

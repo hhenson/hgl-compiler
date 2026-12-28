@@ -396,10 +396,12 @@ impl<'a> Typer<'a> {
         } else {
             ValueUse::Required
         };
+        let reported = self.results.diagnostics.len();
         let (value, outcome) = self.flow(node, Some(result), value_use);
         let null_end = matches!(outcome, Outcome::Null);
         let last = match outcome {
             Outcome::Value(_) => {
+                self.check_return_context(node, &value, result, reported);
                 let value = self.fit_return(value, result);
                 self.flow.record_return();
                 Stmt::Return {
@@ -674,12 +676,35 @@ impl<'a> Typer<'a> {
             return self.published(node, result, "the function's result").0;
         }
         if let Some(result) = &result {
+            let reported = self.results.diagnostics.len();
             let value = self.expression(node, Some(result));
+            self.check_return_context(node, &value, result, reported);
             self.fit_return(value, result)
         } else {
             // The return statement itself reports a value written in
             // a function with no result (FN-7).
             self.expression_in_flow(node, None, ValueUse::Discarded)
+        }
+    }
+
+    /// FN-17c, GEN-2b: an incomplete callback result supplies no type
+    /// evidence. Recover the missing context at the expression that needs
+    /// it, while the locals of this return are still in scope. A bare null
+    /// can take its type from another return and is checked at the join.
+    fn check_return_context(
+        &mut self,
+        node: &SourceUse,
+        value: &Expr,
+        result: &Type,
+        reported: usize,
+    ) {
+        if self.env.anonymous.is_some()
+            && !whole(result)
+            && !whole(&value.ty)
+            && !null_alone(value)
+            && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
+        {
+            self.report_missing_context(node, result, (&[], &[]), (reported, false));
         }
     }
 

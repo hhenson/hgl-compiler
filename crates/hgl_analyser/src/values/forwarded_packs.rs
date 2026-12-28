@@ -1242,21 +1242,9 @@ struct ForwardingParent {
     shape: PackShape,
 }
 
-/// Check pack spreads and reads under the concrete shapes that reach them
-/// (FN-19). A pack error belongs to the call that supplies its shape.
-/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
-pub(super) fn check_instances(
-    program: &crate::Program,
-    discovered: &mut Vec<super::requirements::Made>,
-    source: &IndependentSourceBodies,
-    store_keys: &mut crate::store_keys::KeyUses,
-    diagnostics: &mut hgl_diagnostics::Diagnostics,
-) {
-    use super::requirements::{
-        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
-        past_the_limit, rejected_instance,
-    };
-    use std::collections::{HashMap, HashSet, VecDeque};
+/// Find declarations that can reach pack or capture checks (FN-19, ERR-7).
+fn forwarding_sites(program: &crate::Program) -> HashSet<(usize, usize)> {
+    use std::collections::VecDeque;
 
     let mut forwarding = program.callback_phase_bodies.clone();
     forwarding.extend(&program.deferred_list_sizes);
@@ -1304,9 +1292,6 @@ pub(super) fn check_instances(
             }
         }
     }
-    if forwarding.is_empty() {
-        return;
-    }
     let mut waiting: VecDeque<_> = forwarding.iter().copied().collect();
     while let Some(called) = waiting.pop_front() {
         for &owner in callers.get(&called).into_iter().flatten() {
@@ -1314,6 +1299,29 @@ pub(super) fn check_instances(
                 waiting.push_back(owner);
             }
         }
+    }
+    forwarding
+}
+
+/// Check pack spreads and reads under the concrete shapes that reach them
+/// (FN-19). A pack error belongs to the call that supplies its shape.
+/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
+pub(super) fn check_instances(
+    program: &crate::Program,
+    discovered: &mut Vec<super::requirements::Made>,
+    source: &IndependentSourceBodies,
+    store_keys: &mut crate::store_keys::KeyUses,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    use super::requirements::{
+        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
+        past_the_limit, rejected_instance,
+    };
+    use std::collections::VecDeque;
+
+    let forwarding = forwarding_sites(program);
+    if forwarding.is_empty() {
+        return;
     }
     let mut roots = Vec::new();
     let mut independent = HashMap::<Location, Vec<ForwardingInstance>>::new();
