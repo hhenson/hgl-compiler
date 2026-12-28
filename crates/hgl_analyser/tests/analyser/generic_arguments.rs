@@ -547,3 +547,42 @@ fn a_constant_key_selects_a_pack_member_in_an_ordinary_position() {
         checked.report
     );
 }
+
+/// GEN-13a, EXPR-5: the signature's place controls compile-time arithmetic.
+#[test]
+fn a_signature_placement_contextualizes_constant_arithmetic() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: T }\n",
+        "feed real<N>() -> Held<f64, N>\n",
+        "fn large() -> f64 => real<9223372036854775807 + 1>().v\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-2, GEN-13a: a named value can give an empty list its element type.
+#[test]
+fn a_signature_placement_infers_the_type_of_an_empty_input() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: T }\n",
+        "const fn pick<T, N>(x: list<T>) -> Held<T, N> => Held<T, N>(v: x[0])\n",
+        "const fn read() -> i64 => pick(N: 1, x: []).v\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13a, EXPR-5: one written value must fit every signature placement.
+#[test]
+fn all_signature_placements_are_checked() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<T, const n: T> { v: T }
+feed both<T, U, N>() -> tuple<Held<T, N>, Held<U, N>>
+fn good() -> tuple<Held<i64, 1>, Held<i64, 1>> => both<i64, i64, 1>()
+fn bad() -> i64 {
+    let pair = both<i64, str, 1>() #! type/type.mismatch EXPR-5
+    return 1
+}
+"#,
+    )]);
+}

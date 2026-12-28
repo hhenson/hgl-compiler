@@ -19,7 +19,6 @@
 //! `channels`'s, and a `bind` is typed by `values::binds`.
 
 use crate::key_types::UnstableFloats;
-use std::borrow::Cow;
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -172,35 +171,55 @@ fn generic_value_type(program: &Program, signature: &Signature, place: usize) ->
     if generic.inferred_list_size {
         return Some(Type::Scalar(Scalar::I64));
     }
-    signature_placed_value_type(program, signature, generic.at)
+    signature_placed_value_types(program, signature, generic.at)
+        .into_iter()
+        .next()
 }
 
 /// GEN-13a: a callable's signature can give a bare value parameter
 /// its type through a struct argument.
-pub(crate) fn callable_value_pattern<'s>(
+pub(crate) fn callable_value_pattern(
     program: &Program,
-    signature: &'s Signature,
+    signature: &Signature,
     index: usize,
-) -> Option<Cow<'s, Type>> {
+) -> Option<Type> {
+    callable_value_patterns(program, signature, index)
+        .into_iter()
+        .next()
+}
+
+/// Whether this pattern was inferred from a struct placement.
+pub(crate) fn inferred_value_place(signature: &Signature, index: usize, pattern: &Type) -> bool {
+    *pattern != Type::Unknown && signature.generics[index].kind == GenericKind::Value(Type::Unknown)
+}
+
+/// GEN-13a: every struct placement of an unmarked value parameter constrains it.
+pub(crate) fn callable_value_patterns(
+    program: &Program,
+    signature: &Signature,
+    index: usize,
+) -> Vec<Type> {
     let generic = &signature.generics[index];
-    let GenericKind::Value(ty) = &generic.kind else {
-        return None;
-    };
-    if *ty == Type::Unknown
-        && let Some(inferred) = signature_placed_value_type(program, signature, generic.at)
-    {
-        return Some(Cow::Owned(inferred));
+    match &generic.kind {
+        GenericKind::Value(Type::Unknown) => {
+            let mut types = signature_placed_value_types(program, signature, generic.at);
+            if types.is_empty() {
+                types.push(Type::Unknown);
+            }
+            types
+        }
+        GenericKind::Value(ty) => vec![ty.clone()],
+        _ => Vec::new(),
     }
-    Some(Cow::Borrowed(ty))
 }
 
 /// GEN-13a: the type a generic struct in the callable's signature gives
 /// the value parameter declared at `at`.
-fn signature_placed_value_type(
+fn signature_placed_value_types(
     program: &Program,
     signature: &Signature,
     at: Location,
-) -> Option<Type> {
+) -> Vec<Type> {
     let mut types = signature
         .parameters
         .iter()
@@ -220,9 +239,9 @@ fn placed_type(
     types: &mut dyn Iterator<Item = &Type>,
     at: Location,
     followed: &RefCell<Vec<Location>>,
-) -> Option<Type> {
+) -> Vec<Type> {
     // A cell, so that the walk's shared closure can write the answer.
-    let found = RefCell::new(None);
+    let found = RefCell::new(Vec::new());
     let placed = |part: &Type| {
         let Type::Named {
             module,
@@ -242,33 +261,38 @@ fn placed_type(
                 continue;
             }
             let ty = match &generic.kind {
-                _ if generic.inferred_list_size => Some(Type::Scalar(Scalar::I64)),
+                _ if generic.inferred_list_size => vec![Type::Scalar(Scalar::I64)],
                 GenericKind::Value(Type::Unknown) => {
                     followed.borrow_mut().push(generic.at);
                     let fields = read.fields.iter().filter_map(|field| field.ty.as_ref());
-                    placed_type(
+                    let types = placed_type(
                         program,
                         &mut fields.chain(&read.parents),
                         generic.at,
                         followed,
-                    )
+                    );
+                    followed.borrow_mut().pop();
+                    types
                 }
-                GenericKind::Value(ty) => Some(ty.clone()),
-                _ => None,
+                GenericKind::Value(ty) => vec![ty.clone()],
+                _ => Vec::new(),
             };
-            if let Some(ty) = ty {
+            if !ty.is_empty() {
                 let given = read.generics.iter().map(|generic| generic.at);
                 let map: Vec<(Location, &Argument)> = given.zip(arguments).collect();
-                *found.borrow_mut() = Some(substitute_within(&ty, &map));
-                return true;
+                let mut found = found.borrow_mut();
+                for ty in ty {
+                    let ty = substitute_within(&ty, &map);
+                    if !found.contains(&ty) {
+                        found.push(ty);
+                    }
+                }
             }
         }
         false
     };
     for ty in types {
-        if ty.any_part(&placed, &|_| false) {
-            break;
-        }
+        ty.any_part(&placed, &|_| false);
     }
     found.into_inner()
 }

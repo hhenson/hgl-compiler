@@ -43,7 +43,7 @@ use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::services::callable_value_pattern;
+use crate::services::{callable_value_pattern, callable_value_patterns};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -924,13 +924,14 @@ impl<'a> Typer<'a> {
             && !self.env.signature.generics.is_empty()
             && !packs.known.is_empty()
             && values.iter().any(|(slot, _)| {
-                let Some(ty) = callable_value_pattern(program, signature, *slot) else {
-                    return false;
-                };
-                generics
+                callable_value_patterns(program, signature, *slot)
                     .iter()
-                    .zip(&*found)
-                    .any(|(generic, value)| value.is_none() && mentions(&ty, &[generic.at]))
+                    .any(|ty| {
+                        generics
+                            .iter()
+                            .zip(&*found)
+                            .any(|(generic, value)| value.is_none() && mentions(ty, &[generic.at]))
+                    })
             });
         if wait_for_pack || wait_for_values {
             // GEN-2d: contextual defaults and values derived from them
@@ -1293,9 +1294,11 @@ impl<'a> Typer<'a> {
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
         if self.modes.graph()
-            && generics.iter().any(
-                |generic| matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &own)),
-            )
+            && (0..generics.len()).any(|index| {
+                callable_value_patterns(self.env.program, signature, index)
+                    .iter()
+                    .any(|ty| mentions(ty, &own))
+            })
         {
             self.retain_read(Read::Defaults, list.at(), list.view());
         }
@@ -1659,14 +1662,12 @@ impl<'a> Typer<'a> {
         // GEN-13: retain the written value or recover the default
         // whose type is still provisional. Slots left open for a pack
         // are handled by complete_function_bindings below.
-        let dependent: Vec<_> = signature
-            .generics
-            .iter()
-            .enumerate()
-            .filter_map(|(index, generic)| {
-                (found[index].is_some()
-                    && matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &unfound)))
-                .then_some(index)
+        let dependent: Vec<_> = (0..signature.generics.len())
+            .filter(|&index| {
+                found[index].is_some()
+                    && callable_value_patterns(self.env.program, signature, index)
+                        .iter()
+                        .any(|ty| mentions(ty, &unfound))
             })
             .collect();
         let values = if dependent.is_empty() {
@@ -3438,8 +3439,11 @@ fn ready_values(
         .collect();
     supplied
         .extract_if(.., |(index, _)| {
-            callable_value_pattern(program, signature, *index)
-                .is_some_and(|ty| whole(&generic_value_place(&ty, &own, found)))
+            let patterns = callable_value_patterns(program, signature, *index);
+            !patterns.is_empty()
+                && patterns
+                    .iter()
+                    .all(|ty| whole(&generic_value_place(ty, &own, found)))
         })
         .collect()
 }

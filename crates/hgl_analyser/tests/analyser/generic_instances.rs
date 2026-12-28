@@ -5230,6 +5230,23 @@ fn settled_pack_gives_a_late_ordinary_input_priority_over_a_written_value() {
     );
 }
 
+/// GEN-2b, GEN-13a: replay fits a generic value placed in a result struct.
+#[test]
+fn settled_pack_refits_a_value_placed_in_a_struct() {
+    let checked = late_written_call(
+        "struct Held<T, const n: T> { v: T }\nconst fn f<U, x, ...Ps>(tag: tuple<...Ps>, a: U) -> Held<U, x> => Held<U, x>(v: a)",
+        "2.5",
+        "f((1,), chosen, x: 1)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(1.0))),
+        "{arguments:?}"
+    );
+}
+
 /// GEN-10b, GEN-13: a variadic witness decides the type of the
 /// written constant and the default that copies it.
 #[test]
