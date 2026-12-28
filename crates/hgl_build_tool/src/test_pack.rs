@@ -16,7 +16,7 @@ use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Result, packed::children};
+use crate::{Result, list_checks, packed::children};
 
 const MANIFEST: &str = "target/debug/programs.json";
 
@@ -31,6 +31,9 @@ pub(crate) enum PackCommand {
         /// The number of shards that will run this pack.
         #[arg(long, default_value_t = 1)]
         shards: usize,
+        /// Leave out the tests that `check-lists --no-pins` has passed on this pack.
+        #[arg(long)]
+        lists_passed: bool,
     },
     /// Run the test programs for one crate.
     Crate { name: String },
@@ -288,10 +291,11 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
         .ok_or("pack location does not leave 1 to 255 bytes for the relocated source directory")?;
     // The tester gives a step the files of the step it needs, so the tree
     // that `check-lists` relocated is here before this step's own (#3954).
+    // The manifest tells such a tree from another directory of that name.
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let relocated = entry.file_name().as_bytes().iter().all(|&b| b == b'x');
-        if relocated && entry.file_type()?.is_dir() {
+        if relocated && entry.file_type()?.is_dir() && entry.path().join(MANIFEST).is_file() {
             fs::remove_dir_all(entry.path())?;
         }
     }
@@ -339,7 +343,7 @@ fn exit_code(status: ExitStatus) -> u8 {
     u8::try_from(code).expect("Unix exit status")
 }
 
-fn test(tree: &Path, program: &Program, threads: usize) -> HarnessResult<u8> {
+fn test(tree: &Path, program: &Program, threads: usize, lists_passed: bool) -> HarnessResult<u8> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command
@@ -352,6 +356,14 @@ fn test(tree: &Path, program: &Program, threads: usize) -> HarnessResult<u8> {
     } else {
         format!("     Running {} ({})", program.label, path.display())
     };
+    if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
+        let passed = list_checks::static_tests(name);
+        if !passed.is_empty() {
+            // `--exact` holds for what is skipped too.
+            command.arg("--exact");
+            command.args(passed.iter().flat_map(|test| ["--skip", *test]));
+        }
+    }
     // Keep each Cargo record together.
     let mut log = tempfile::tempfile()?;
     command.stdout(log.try_clone()?).stderr(log.try_clone()?);
@@ -385,7 +397,7 @@ fn test(tree: &Path, program: &Program, threads: usize) -> HarnessResult<u8> {
     Ok(exit_code(status))
 }
 
-fn run_programs(tree: &Path, programs: Vec<&Program>) -> Result<u8> {
+fn run_programs(tree: &Path, programs: Vec<&Program>, lists_passed: bool) -> Result<u8> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
@@ -402,7 +414,7 @@ fn run_programs(tree: &Path, programs: Vec<&Program>) -> Result<u8> {
         return Err("test thread count must be positive".into());
     }
     groups(programs, jobs, |program, threads| {
-        test(tree, program, threads)
+        test(tree, program, threads, lists_passed)
     })
     .map_err(|error| error as Box<dyn std::error::Error>)
 }
@@ -473,7 +485,7 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let code = run_programs(&source, programs.iter().collect())?;
+    let code = run_programs(&source, programs.iter().collect(), false)?;
     workspace_status(code, cargo_doctests(args))
 }
 
@@ -577,8 +589,15 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     let pack = read_pack(&root.join("tree"))?;
     let tree = relocate(root, &pack)?;
+    let lists_passed = matches!(
+        mode,
+        PackCommand::All {
+            lists_passed: true,
+            ..
+        }
+    );
     let programs = match mode {
-        PackCommand::All { shard, shards } => {
+        PackCommand::All { shard, shards, .. } => {
             if shard == 0 || shard > shards {
                 return Err("expected 1 <= shard <= shards".into());
             }
@@ -641,11 +660,11 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
                 .into());
         }
     };
-    run_programs(&tree, programs)
+    run_programs(&tree, programs, lists_passed)
 }
 
 /// #3954: a step starts with what the step it needs left, also where that
-/// one ran under a path of another length.
+/// one ran under a path of another length. Other directories stay.
 #[test]
 fn a_relocated_tree_of_an_earlier_step_is_replaced() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -655,17 +674,23 @@ fn a_relocated_tree_of_an_earlier_step_is_replaced() -> Result<()> {
         binaries: Vec::new(),
         programs: Vec::new(),
     };
+    let unpack = |name: &str| -> Result<()> {
+        fs::create_dir_all(root.join(name).join("target/debug"))?;
+        Ok(fs::write(root.join(name).join(MANIFEST), "")?)
+    };
     fs::create_dir(root.join("sdk"))?;
     fs::create_dir(root.join("xxx"))?;
+    unpack("xxxx")?;
     for step in ["first", "second"] {
-        fs::create_dir(root.join("tree"))?;
+        unpack("tree")?;
         fs::write(root.join("tree").join(step), "")?;
         let tree = relocate(root, &pack)?;
         assert_eq!(tree, root.join("xxxxxxxx"));
         assert!(tree.join(step).is_file());
     }
     assert!(!root.join("xxxxxxxx/first").exists());
-    assert!(!root.join("xxx").exists());
+    assert!(!root.join("xxxx").exists());
+    assert!(root.join("xxx").is_dir());
     assert!(root.join("sdk").is_dir());
     Ok(())
 }

@@ -42,7 +42,8 @@ struct Check {
 /// The checks that read only the sources and the pins, run on every change.
 /// Those of Core's conformance packs take seconds and hold the findings that
 /// the sources give on them, so a change that adds or removes a warning
-/// there fails here (#2764).
+/// there fails here (#2764). They come last, so that a wrong list is reported
+/// before them (#3954).
 const STATIC: &[Check] = &[
     Check {
         krate: "hgl_engine",
@@ -75,9 +76,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_analyser",
         program: Program::Test("analyser_declarations"),
         tests: &[
-            "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
-            "corpus::each_conformance_pack_module_assembles_from_its_parts",
-            "corpus::the_conformance_rejections_are_rejected_as_annotated",
             "core::the_core_supplied_is_every_file_of_the_pinned_core",
             "resolution::the_capability_names_are_the_chapters_list",
         ],
@@ -267,6 +265,15 @@ const STATIC: &[Check] = &[
         program: Program::Lib,
         tests: &["tests::every_target_has_the_same_limits"],
     },
+    Check {
+        krate: "hgl_analyser",
+        program: Program::Test("analyser_declarations"),
+        tests: &[
+            "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
+            "corpus::each_conformance_pack_module_assembles_from_its_parts",
+            "corpus::the_conformance_rejections_are_rejected_as_annotated",
+        ],
+    },
 ];
 
 /// The checks selected by the `check-lists-pins` paths in `tests.toml`.
@@ -405,6 +412,43 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     }
 }
 
+/// The name under which a pack holds a check's program.
+fn packed_name(check: &Check) -> String {
+    let (kind, target) = match check.program {
+        Program::Lib => ("lib", check.krate),
+        Program::Bin => ("bin", check.krate),
+        Program::Test(name) => ("test", name),
+    };
+    let crate_dir = crate_dir(Path::new(""), check.krate);
+    let directory = crate_dir.file_name().unwrap().to_string_lossy();
+    format!("{directory}-{kind}-{target}")
+}
+
+/// The tests of the packed `program` that `check-lists --no-pins` runs.
+#[cfg(unix)]
+pub(crate) fn static_tests(program: &str) -> Vec<&'static str> {
+    STATIC
+        .iter()
+        .filter(|check| packed_name(check) == program)
+        .flat_map(|check| check.tests)
+        .copied()
+        .collect()
+}
+
+/// One program can hold two groups of checks, and two crates can each have a
+/// program of one name.
+#[cfg(unix)]
+#[test]
+fn static_tests_are_those_of_the_one_program() {
+    let analyser = static_tests("hgl_analyser-test-analyser_declarations");
+    assert!(analyser.contains(&"resolution::the_capability_names_are_the_chapters_list"));
+    assert!(analyser.contains(&"corpus::the_conformance_rejections_are_rejected_as_annotated"));
+    let parser = static_tests("hgl_parser-test-corpus");
+    assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
+    assert!(static_tests("rust-lib-hgl_engine").len() > 1);
+    assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
+}
+
 #[test]
 fn harness_output_names_only_the_passing_tests() {
     let log = "test shared ... ok
@@ -428,17 +472,10 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
     let mut passed = true;
     for check in checks {
-        let (kind, target) = match check.program {
-            Program::Lib => ("lib", check.krate),
-            Program::Bin => ("bin", check.krate),
-            Program::Test(name) => ("test", name),
-        };
-        let crate_dir = crate_dir(root, check.krate);
-        let packed_name = crate_dir.file_name().unwrap().to_string_lossy();
-        let program = format!("{packed_name}-{kind}-{target}");
+        let program = packed_name(check);
         println!("     Running check-lists ({program})");
         let mut command = Command::new(directory.join(&program));
-        command.current_dir(crate_dir);
+        command.current_dir(crate_dir(root, check.krate));
         passed &= run(command, check.tests.to_vec())?;
     }
     Ok(passed)
@@ -498,6 +535,12 @@ fn long_steps_need_the_list_checks() {
             );
             long += 1;
         }
+        // Only the same programs, built with the same features, have passed.
+        let run = step["run"].as_str().unwrap();
+        assert!(
+            !run.contains("--lists-passed") || run.contains("artifacts/test-programs/"),
+            "{name} leaves out list checks that `check-lists` did not run"
+        );
     }
     assert!(long > 0, "no long step");
     let lists = lists.expect("the step check-lists");

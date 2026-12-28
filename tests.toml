@@ -60,12 +60,14 @@ parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # --- The workspace's tests ---
+# `check-lists` has passed the static list checks on this same pack, so `test` leaves them
+# out. `test-full` runs them again: its programs have other features.
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
 [[step]]
 name = "test"
 on = ["main", "pull-request", "workflow-dispatch"]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed all"
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed all --lists-passed"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 5376
