@@ -104,6 +104,52 @@ fn outside_a_delta(
     })
 }
 
+/// EXPR-34.8: only a bare struct connection carries a build-time shape.
+pub(super) fn plain_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
+/// TIME-9a.3: follow only endpoint children. A set member, a dictionary
+/// key, an atomic payload and a window entry are already whole values.
+pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
+    let mut pending = vec![ty.clone()];
+    let mut visited = Vec::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::Nullable(inner)
+            | Type::List { element: inner, .. }
+            | Type::Dict { value: inner, .. } => pending.push(*inner),
+            Type::Tuple(parts) => pending.extend(parts),
+            Type::Named {
+                module,
+                declaration,
+                ref arguments,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let owner = program.modules[module].declarations[declaration].typing_owner();
+                if program.body_tree.owner(owner).declaration.abstract_struct {
+                    return true;
+                }
+                if !visited.contains(&ty)
+                    && bounded_instance_key((module, declaration), arguments, &[], &[]).is_some()
+                {
+                    pending.extend(program.field_types(&ty).unwrap_or_default());
+                    visited.push(ty);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The first struct inside `ty` with a window in a field, at any depth but
 /// inside the argument of a `delta`. TYPE-12: a struct is an ordinary value
 /// type by its fields, "those it has from its parents and those of the

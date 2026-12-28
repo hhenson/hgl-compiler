@@ -843,3 +843,83 @@ fn atomic_child_connection_widens_to_abstract_parent() {
         "{run:#?}"
     );
 }
+
+/// EXPR-34.9: the cast of a plain connection retains its input. The cast
+/// of an atomic input instead asks for a new whole value on every tick.
+#[test]
+fn struct_cast_distinguishes_a_graph_leaf_from_an_atomic_publication() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn plain(shape: Shape) -> Round? => shape as Round
+fn atomic_input(shape: atomic<Shape>) -> atomic<Round?> => shape as Round
+"#,
+    )]);
+    for (name, expected) in [
+        ("plain", wire::StructOp::Cast),
+        ("atomic_input", wire::StructOp::LiftedCast),
+    ] {
+        let run = steps(&program, name);
+        assert!(
+            matches!(run.as_slice(), [Step::Wire(Wire {
+            what: Wired::Struct {
+                of: Ok(Operand::Local { local: 0 }),
+                ty: Type::Named { name, .. },
+                operation,
+            }, ..
+        })] if *operation == expected && name == "Round"),
+            "{run:#?}"
+        );
+    }
+}
+
+/// TIME-9a.1–2: a growing list has no fixed last position. An ordinary
+/// negative index of a fixed list still denotes one child (GEN-21a).
+#[test]
+fn the_declared_list_type_decides_whether_the_end_moves() {
+    use crate::wire::shape::{Shape, UnknownStruct, moving_offset, write_shapes};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+fn by_graph(shape: Shape) -> Shape => shape
+fn moved_end(xs: list<Shape>) -> Round? => xs[-1] as Round
+fn fixed_end(xs: list<Shape, 2>) -> Round? => xs[-1] as Round
+fn other(square: Square) -> Shape => square
+fn passed(round: Round) -> Shape => by_graph(round)
+"#,
+    )]);
+    let input = |name| &crate::tests::signature(&program, "m", name).parameters[0].ty;
+    let declared = input("by_graph");
+    let round = Shape::Struct(input("passed"));
+    let square = Shape::Struct(input("other"));
+    let moved = input("moved_end");
+    let fixed = input("fixed_end");
+    assert!(moving_offset(moved, Some(-1)));
+    assert!(!moving_offset(moved, Some(0)));
+    assert!(!moving_offset(fixed, Some(-1)));
+    assert_eq!(
+        Shape::selected(declared, [round, Shape::Null, round]),
+        round
+    );
+    let mut parts = [round, square];
+    let selected = Shape::selected(declared, parts);
+    assert_eq!(selected.cast(&program, input("passed")), Err(UnknownStruct));
+    assert_eq!(selected.concrete(&program), Err(UnknownStruct));
+    assert_eq!(parts[1].cast(&program, input("passed")), Ok(Shape::Null));
+    assert_eq!(round.cast(&program, declared), Ok(round));
+    write_shapes(declared, &mut parts, None, square);
+    assert_eq!(parts, [Shape::Struct(declared), square]);
+    write_shapes(declared, &mut parts, Some(0), round);
+    assert_eq!(parts, [round, square]);
+    for (name, moves) in [("fixed_end", false), ("moved_end", true)] {
+        let run = steps(&program, name);
+        assert!(run.iter().any(|step| matches!(step, Step::Wire(Wire {
+            what: Wired::Child { by, .. }, ..
+        }) if matches!(&**by, wire::Selector::Followed { by: wire::Follow::Offset(_), .. }) == moves)), "{run:#?}");
+    }
+}

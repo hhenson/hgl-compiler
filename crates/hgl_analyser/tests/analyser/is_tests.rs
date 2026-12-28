@@ -25,8 +25,8 @@ fn a_test_that_never_holds_or_proves_nothing_is_refused() {
     );
 }
 
-/// EXPR-34, conditions 2 and 5: a connection and an endpoint of a struct are
-/// tested, and not proved. A `let` that reads one whole is.
+/// EXPR-34, TIME-9a: a node reads an atomic value, while a plain
+/// abstract endpoint has no whole value to test or bind.
 #[test]
 fn a_connection_is_tested_and_not_proved() {
     as_annotated(

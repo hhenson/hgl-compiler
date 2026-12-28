@@ -302,9 +302,11 @@ impl Builder<'_, '_> {
             let follow = match base.ty.omission_removed() {
                 Type::Dict { .. } => Some(Follow::Key),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
-                Type::List { size, .. }
-                    if fixed_list_size(size.as_ref()).is_none()
-                        && !matches!(constant_index(self.site.program, index), Some(n) if n >= 0) =>
+                list @ Type::List { .. }
+                    if super::shape::moving_offset(
+                        list,
+                        constant_index(self.site.program, index),
+                    ) =>
                 {
                     Some(Follow::Offset(index.ty.clone()))
                 }

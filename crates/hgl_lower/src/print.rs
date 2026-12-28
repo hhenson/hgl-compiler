@@ -648,6 +648,10 @@ impl<'a> Printer<'a> {
                 format!("constant {value}: {}", self.ty(ty))
             }
             Wired::Silent { ty } => format!("silent {}", self.ty(ty)),
+            Wired::Struct { of, ty, operation } => {
+                let of = self.result(line, of);
+                format!("struct {operation:?} {of} as {}", self.ty(ty))
+            }
             Wired::View { of, ty } => {
                 let of = self.result(line, of);
                 format!("view {of} as {}", self.ty(ty))

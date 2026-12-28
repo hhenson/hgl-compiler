@@ -327,6 +327,31 @@ impl<'a> Typer<'a> {
             let left = self.fit(left, &expected, "the trace it is compared with");
             (left, right)
         };
+        // TST-5, TIME-9a.3: a test can replay a concrete input through
+        // an abstract parameter, but can only observe the declared delta.
+        for (expected, trace) in [(&left, &right), (&right, &left)] {
+            if let ExprKind::Trace(cells) = &expected.kind
+                && let Some(payload) = trace.ty.trace_payload()
+                && super::held::has_abstract_child(self.env.program, &payload)
+            {
+                for cell in cells {
+                    if !cell.publication.is_delta()
+                        && let Some(value) = &cell.value
+                        && !matches!(value.kind, ExprKind::Literal(Value::Null))
+                    {
+                        self.results.diagnostics.emit(error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            value.at,
+                            format!(
+                                "a trace of `{payload}` has no whole value to compare, use a delta"
+                            ),
+                            "TST-5",
+                        ));
+                    }
+                }
+            }
+        }
         // TST-7: "Within one eval all inputs and expectation use the
         // same dense/timed style", reported at the later trace.
         if let (

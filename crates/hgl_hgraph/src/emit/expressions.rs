@@ -546,7 +546,10 @@ impl Emitter<'_> {
                 }
             }
             // EXPR-34: not written yet (hgl-compiler#2779, part 4).
-            ExprKind::StructTest { value: inner, .. } | ExprKind::ProvedStruct(inner) => {
+            ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
+            | ExprKind::ProvedStruct(inner) => {
                 self.expression(scope, inner);
                 self.missing_reason(value.at, &reasons::STRUCT_TEST)
             }

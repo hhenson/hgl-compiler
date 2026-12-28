@@ -706,8 +706,29 @@ impl Program {
             **ty = instance.project(ty);
         }
         // EXPR-34: "S ... may name a generic parameter".
-        if let ExprKind::StructTest { of, .. } = &mut expression.kind {
+        if let ExprKind::StructTest { of, .. } | ExprKind::StructCast { of, .. } =
+            &mut expression.kind
+        {
             *of = instance.project(of);
+        }
+        // EXPR-34: contextual arguments may rely on an enclosing proof.
+        let contextual = match &mut expression.kind {
+            ExprKind::Call {
+                callee: Callee::Function { contextual, .. },
+                ..
+            } => Some(contextual),
+            ExprKind::Construct { pending, .. } => Some(&mut pending.contextual),
+            _ => None,
+        };
+        if let Some(arguments) = contextual {
+            for fact in arguments
+                .iter_mut()
+                .flat_map(|argument| &mut argument.facts)
+            {
+                if let crate::hir::ArgumentFact::Struct(_, ty) = fact {
+                    *ty = instance.project(ty);
+                }
+            }
         }
         // ERR-14 and ERR-15: the generic child can look nonnullable
         // before placement. A nullable child compares its own payload

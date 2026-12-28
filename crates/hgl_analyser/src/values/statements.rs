@@ -776,6 +776,13 @@ impl<'a> Typer<'a> {
                     .or_else(|| self.deferred_binding_origin(value, written.as_ref()?.view()))
             })
             .flatten();
+        // TIME-9a.3: only an inferred child binding aliases the endpoint.
+        if child.is_none()
+            && self.results.diagnostics.len() == reports_before
+            && let Some(read) = &value
+        {
+            self.reject_abstract_read(read);
+        }
         let value = value.map(|value| {
             if child.is_some() {
                 let (ty, at) = (Type::Endpoint(Box::new(value.ty.clone())), value.at);
@@ -852,6 +859,9 @@ impl<'a> Typer<'a> {
         if kind == LocalKind::Let
             && let Some(value) = &value
         {
+            if self.build_time_cast(value) && self.composes(value) {
+                self.flow.record_cast(local);
+            }
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }

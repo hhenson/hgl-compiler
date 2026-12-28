@@ -1055,6 +1055,7 @@ impl<'a> Printer<'a> {
                     runtime::NAMESPACE
                 ))
             }
+            Wired::Struct { .. } => Some(emitter.missing_reason(at, &reasons::STRUCT_TEST)),
             Wired::View { of, ty, .. } => {
                 if let Type::Nullable(inner) = ty.omission_removed()
                     && emitter.struct_widening(inner, ty, at)

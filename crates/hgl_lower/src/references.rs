@@ -1758,6 +1758,17 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.both_edge(src, dst);
                 }
             }
+            Wired::Struct { of, operation, .. } => {
+                if let Some(src) = self.result_node(of, run, locals, demand) {
+                    if *operation == crate::wire::StructOp::Proved {
+                        if let Some(dst) = target {
+                            demand.both_edge(src, dst);
+                        }
+                    } else {
+                        demand.seed_proj(src);
+                    }
+                }
+            }
             Wired::View { of: Ok(op), ty, .. } => {
                 let node = self.operand_node(op, run, locals, demand);
                 // TYPE-14, TYPE-3: widening to nullable or to a parent atomic
@@ -2571,6 +2582,8 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
             | ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }

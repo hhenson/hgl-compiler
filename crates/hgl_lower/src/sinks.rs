@@ -324,7 +324,9 @@ fn mark_wired(
             found
         }
         Wired::Captured { capture, .. } => mark_operand(program, instances, sinks, capture),
-        Wired::Alias { of } | Wired::View { of, .. } => mark_result(program, instances, sinks, of),
+        Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
+            mark_result(program, instances, sinks, of)
+        }
         Wired::Constant { value, .. } => mark_operand(program, instances, sinks, value),
         Wired::Silent { .. } => false,
     }

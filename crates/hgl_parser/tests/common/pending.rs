@@ -29,8 +29,6 @@ const MESHES: &str = "hgl_spec/spec/language/meshes.md";
 
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
-const TEMPORAL: &str = "hgl_spec/spec/language/temporal-model.md";
-
 const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
 
 /// Each fragment that the parser and analyser expect to fail parsing.
@@ -51,19 +49,9 @@ pub const PENDING: &[Pending] = &[
         reason: "MESH-1: mesh declaration and asks (#3899)",
     },
     Pending {
-        file: EXPRESSIONS,
-        opening: "module examples.is_test",
-        reason: "EXPR-34: the `as` cast (#3868)",
-    },
-    Pending {
         file: GENERICS,
         opening: "const fn first_by<T>(a: T, b: T) -> i64 {",
         reason: "GEN-7s, TYPE-25: `with key` on a generic parameter (#3884)",
-    },
-    Pending {
-        file: TEMPORAL,
-        opening: "module examples.shape_held",
-        reason: "EXPR-34, TIME-9a: the `as` cast and leaf rule (#3868)",
     },
     Pending {
         file: TYPES,

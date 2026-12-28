@@ -29,6 +29,7 @@ fn radii(shape: atomic<Shape>) -> f64 {
 
 fn whole(shape: Shape) -> f64 {
     when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
         let held: Shape = shape
         if held is Round { return held.radius }
     }
@@ -36,6 +37,7 @@ fn whole(shape: Shape) -> f64 {
 
 fn children(shape: Shape) -> f64 {
     when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
         if shape is Round {
             # expect-error(name, "member.unknown")
             return shape.radius
@@ -43,10 +45,11 @@ fn children(shape: Shape) -> f64 {
     }
 }
 
-# a let that holds a child of an input is that endpoint; one that writes the type reads it whole
+# TIME-9a: a child alias names the endpoint. An annotation asks for a whole value.
 fn entry_radius(shapes: list<Shape, 2>) -> f64 {
     when all_valid(shapes[0]) {
         let entry = shapes[0]
+        # expect-error(type, "type.mismatch")
         if entry is Round {
             # expect-error(name, "member.unknown")
             return entry.radius
@@ -56,6 +59,7 @@ fn entry_radius(shapes: list<Shape, 2>) -> f64 {
 
 fn entry_whole(shapes: list<Shape, 2>) -> f64 {
     when all_valid(shapes[0]) {
+        # expect-error(type, "type.mismatch")
         let entry: Shape = shapes[0]
         if entry is Round { return entry.radius }
     }
@@ -98,11 +102,38 @@ fn omitted_nullable_payload(shape: atomic<Shape?>? = null) -> bool {
     }
 }
 
-# eval-run: compiler, 1 test: a test of a connection and of a hook's input (#2779)
+# eval-run: compiler, 2 tests: connections and their declared traces (#2779, #3868)
 test is_connections {
     let round = Round(name: "round", radius: 2.0)
     let square = Square(name: "square", side: 3.0)
     assert eval rounds(shape: [round, square]) == [true, false]
     assert eval radii(shape: [square, round]) == [_, 2.0]
     assert eval held_entries(shapes: [{"a": round}]) == [true]
+}
+
+# TIME-9a, EXPR-34: a graph can use the leaf to prove a plain connection.
+fn graph_radius(shape: Shape) -> f64 {
+    if shape is Round { return shape.radius }
+    return 0.0
+}
+
+fn graph_cast(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round != null { return round.radius }
+    return 0.0
+}
+
+fn wrong_wrapper(shape: atomic<Shape>) -> Round? {
+    # expect-error(type, "type.mismatch")
+    return shape as Round
+}
+
+fn by_graph(shape: Shape) -> Shape => shape
+
+# TST-5: replay may give a concrete input but a trace expects a delta.
+test declared_shape {
+    let round = Round(name: "a", radius: 2.0)
+    assert eval by_graph(shape: [round]) == [delta<Shape>(name: "a")]
+    # expect-error(type, "type.mismatch")
+    assert eval by_graph(shape: [round]) == [round]
 }

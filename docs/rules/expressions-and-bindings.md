@@ -562,15 +562,19 @@ hgraph: done
 
 ## EXPR-34
 
-parser: partial
+parser: done
 
 - Parses `x is S` at comparison precedence, checked by `a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type`.
-- The cast `x as S` at the same precedence remains pending (#3868).
+- Parses `x as S` at the same precedence, including a generic target.
 
 analyser: partial
 
 - Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
-- In the pending cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections, including an atomic struct connection, give a connection of `atomic<S?>` (condition 9, TIME-9a, #3868).
+- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections, including an atomic struct connection, give a connection of `atomic<S?>` (condition 9, TIME-9a, #3868).
+
+lowering: partial
+
+- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. The target implementations remain pending (#3967, #3968).
 
 ## EXPR-35
 

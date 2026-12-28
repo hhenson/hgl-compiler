@@ -40,7 +40,9 @@ use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
     is_integer_literal, not_null, nullable, open, whole,
 };
-use super::held::{held_type, ordinary_place};
+use super::held::{
+    connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
+};
 use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
 use super::{Fact, Typer};
@@ -387,7 +389,7 @@ impl<'a> Typer<'a> {
                 ..
             } => self.pack_key_membership(node),
             Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                head: Head::Primitive(Primitive::Predicate(Predicate::Is | Predicate::Cast)),
                 ..
             } => self.is_test(node),
             Term::Apply {
@@ -521,6 +523,11 @@ impl<'a> Typer<'a> {
             }
             _ => (ExprKind::Unread, Type::Unknown),
         };
+        let kind = if self.in_composition() {
+            self.cast_presence(kind)
+        } else {
+            kind
+        };
         if matches!(kind, ExprKind::Unread) && !node.lambda() {
             self.forget();
         }
@@ -546,12 +553,46 @@ impl<'a> Typer<'a> {
         (value, node.used)
     }
 
+    /// EXPR-34.9: a mutable binding can later hold another connection.
+    pub(super) fn build_time_cast(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::StructCast { value, .. } => plain_struct(&value.ty),
+            ExprKind::Local(local) => self.flow.holds_cast(*local),
+            _ => false,
+        }
+    }
+
+    /// EXPR-34.9: ask the connection once, without reading its payload.
+    fn cast_presence(&self, kind: ExprKind) -> ExprKind {
+        if let ExprKind::Binary {
+            operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
+            left,
+            right,
+            ..
+        } = &kind
+        {
+            let tested = match (&left.kind, &right.kind) {
+                (_, ExprKind::Literal(Value::Null)) => left,
+                (ExprKind::Literal(Value::Null), _) => right,
+                _ => return kind,
+            };
+            if self.build_time_cast(tested) && self.composes(tested) {
+                return ExprKind::CastPresence {
+                    value: tested.clone(),
+                    present: *operator == BinaryOperator::NotEqual,
+                };
+            }
+        }
+        kind
+    }
+
     /// EXPR-34: `T is S` is "a compile-time `bool`", which an instance knows
     /// where it names a generic parameter. `x is S` asks the value that `x`
     /// holds, "and takes it as it is": no `T?` is read for its T.
     fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+        let cast = node.predicate() == Some(Predicate::Cast);
         let boolean = Type::Scalar(Scalar::Bool);
-        if self.tests_type(node) {
+        if !cast && self.tests_type(node) {
             self.resolve_tested_types(node);
             let kind = match self.type_condition(node).flatten() {
                 Some(holds) => ExprKind::Literal(Value::Bool(holds)),
@@ -559,24 +600,43 @@ impl<'a> Typer<'a> {
             };
             return (kind, boolean);
         }
+        let failed = if cast { Type::Unknown } else { boolean.clone() };
         let (Some(tested), Some(asked)) =
             (node.operand(Operand::Left), node.operand(Operand::Right))
         else {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         };
+        let before = self.results.diagnostics.len();
         let value = self.expression(&tested, None);
+        if self.results.diagnostics.len() == before && self.reject_abstract_read(&value) {
+            return (ExprKind::Unread, failed);
+        }
         if self.reject_given_value(&asked) {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         }
         let Some(of) = self.written_type_at(asked.owner, asked.used) else {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         };
         let of = self.project_pack_pass_type(&of, asked.at());
         let program = self.env.program;
         let held = &tested_type(program, &value.ty);
         let naming = self.test_naming(node.at(), held, &of);
         if !whole(held) || !whole(&of) {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
+        }
+        // EXPR-34.9: even a successful cast must have an ordinary payload.
+        if cast
+            && (connection_in_ordinary(program, &of)
+                || struct_with_a_window(program, &of).is_some())
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_NOT_ORDINARY,
+                asked.at(),
+                format!("a cast requires an ordinary value type, found `{of}`"),
+                "EXPR-34",
+            ));
+            return (ExprKind::Unread, failed);
         }
         // Condition 3: "Where V or S names a generic parameter nothing
         // rejects, and in an instance in which it can never hold the test
@@ -589,7 +649,7 @@ impl<'a> Typer<'a> {
                 format!("this is `{held}`, which is never a `{of}`"),
                 "EXPR-34",
             ));
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         }
         // GEN-13a, condition 4: the call says whether an S whose kind nothing
         // determines is a type, and its instance judges that.
@@ -604,6 +664,24 @@ impl<'a> Typer<'a> {
                 asked.at(),
             );
         }
+        if cast {
+            // EXPR-34.9: a plain struct is known at composition. A lifted
+            // cast instead publishes a single nullable value on each tick.
+            let lifted = self.composes(&value) && !plain_struct(&value.ty);
+            let result = nullable(of.clone());
+            let result = if lifted {
+                Type::Atomic(Box::new(result))
+            } else {
+                result
+            };
+            return (
+                ExprKind::StructCast {
+                    value: Box::new(value),
+                    of,
+                },
+                result,
+            );
+        }
         // Condition 5: not "a binding whose type is a type parameter".
         let proves = naming != Naming::Itself && self.proves_struct(&value, held, &of);
         let kind = ExprKind::StructTest {
@@ -612,6 +690,38 @@ impl<'a> Typer<'a> {
             proves,
         };
         (kind, boolean)
+    }
+
+    /// TIME-9a.3: a node can forward the declared fields of a plain
+    /// abstract endpoint, but cannot take an ordinary value from it.
+    pub(super) fn reject_abstract_read(&mut self, value: &Expr) -> bool {
+        if !self.reads_children() {
+            return false;
+        }
+        let read = match &value.kind {
+            ExprKind::CheckedChild { read, .. } => read.as_ref(),
+            _ => value,
+        };
+        let ty = if let Some(local) = read.named_local()
+            && self.is_temporal_input(local)
+        {
+            self.flow.locals()[local].ty.clone()
+        } else if self.child_origin(read).is_some() {
+            self.child_type(read).unwrap_or_else(|| read.ty.clone())
+        } else {
+            return false;
+        };
+        if !super::held::has_abstract_child(self.env.program, &ty) {
+            return false;
+        }
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            value.at,
+            format!("this endpoint of type `{ty}` has no whole value to read"),
+            "TIME-9a",
+        ));
+        true
     }
 
     /// EXPR-34, conditions 4 and 5: whether a test proves the binding that
@@ -633,8 +743,10 @@ impl<'a> Typer<'a> {
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(local)
                 && !matches!(binding.ty.omission_removed(), Type::Atomic(_));
-        // Nor "a connection in composition".
-        let connection = self.modes.graph() && binding.category != ValueCategory::Value;
+        // EXPR-34.8: only the plain struct test composes a branch.
+        let connection = self.modes.graph()
+            && binding.category != ValueCategory::Value
+            && !plain_struct(&binding.ty);
         // "That is so where S is V or inherits from V; of an S that is a type
         // parameter the `requires` states that".
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
