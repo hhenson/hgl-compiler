@@ -36,6 +36,15 @@ fn failure(d: dict<str, f64>) -> str? {
         return "held"
     }
 }
+# ERR-14, ERR-15 (#2294): a nullable result holds an absent entry's error.
+fn nullable_result(d: dict<str, f64>, key: str) -> str {
+    when all_valid(d) && valid(key) {
+        let r: result<f64, error>? = d[key]
+        if r == null { return "no result" }
+        if is_err(r) { return r.error.code }
+        return "held"
+    }
+}
 fn generic<T>(d: dict<str, T>) -> T? { when all_valid(d) { return d["a"] } }
 fn plain(d: dict<str, f64>) -> f64 { when all_valid(d) { return d["a"] } }
 fn guarded(d: dict<str, f64>) -> f64 { when valid(d["a"]) { return d["a"] } }
@@ -74,6 +83,7 @@ test a_generic_hook {
 }
 test a_result_place_gives_the_error {
     assert eval failure(d: [["b": 1.0], ["a": 2.0]]) == ["value.unset_read", "held"]
+    assert eval nullable_result(d: [["b": 1.0, "a": 2.0]], key: ["missing", "a"]) == ["value.unset_read", "held"]
 }
 test a_held_or_guarded_child {
     assert eval plain(d: [["a": 1.0]]) == [1.0]

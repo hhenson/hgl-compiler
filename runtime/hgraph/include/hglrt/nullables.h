@@ -25,7 +25,7 @@
 
 namespace hglrt {
 
-/// TYPE-14 and TYPE-15: compare each publication of a nullable scalar
+/// TYPE-9, TYPE-14 and TYPE-15: compare each publication of a nullable
 /// connection with null. An input that is not valid reads as null, as a
 /// lifted call's parameter does (FN-11), so one that loses its value gives
 /// `true` for `== null`. Before its first publication nothing has notified
@@ -36,12 +36,20 @@ struct CompareNull {
 
     static void eval(hgraph::In<"value", S, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
-        const bool present = fn_valid(input) && input.value().as_optional().has_value();
+        bool present = false;
+        if (fn_valid(input)) {
+            if constexpr (detail::nullable_schema<S>::value) {
+                present = input.value().as_optional().has_value();
+            } else {
+                // TYPE-9: atomic<T?> stores a std::optional<T> as one value.
+                present = endpoint_read<S>::value(input).has_value();
+            }
+        }
         out.set(Equal ? !present : present);
     }
 };
 
-/// The payload of the nullable endpoint `input`, `TS<Optional<T>>`, read in
+/// The payload of the nullable endpoint `input`, read in
 /// a hook (TIME-1): the `std::optional<T>` it holds, which holds nothing for
 /// a published null (TYPE-15: "A present null is ordinary data, distinct
 /// from an invalid temporal input or silence"). The read is checked when it
@@ -87,7 +95,8 @@ struct CompareNullable {
 /// ERR-12: project the payload of a connection the analyser has refined
 /// in a graph. The original port may lose its value as the branch changes.
 /// The payload is published as its form takes a whole value: a scalar's
-/// set, a tuple's position by position (TYPE-9, `publisher`).
+/// set, a tuple's position by position, or an atomic's whole value
+/// (TYPE-9, `publisher`).
 template <class Input, class Output>
 struct ProjectNullablePayload {
     static constexpr auto name = "hgl.project_nullable_payload";

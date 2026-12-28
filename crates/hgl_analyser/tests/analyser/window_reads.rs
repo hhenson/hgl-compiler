@@ -324,7 +324,7 @@ fn removed_value_is_read_where_a_result_is_taken() {
     assert!(nullable.summary().is_empty(), "{}", nullable.report);
     let value = returned(&nullable, "departure");
     assert!(matches!(value.kind, ExprKind::CheckedDelta(_)));
-    assert!(value.widened);
+    assert_eq!(value.ty.to_string(), "result<i64, error>");
     assert_eq!(
         locals(&checked, "pushed_out")[1],
         "left: result<f64, error>"

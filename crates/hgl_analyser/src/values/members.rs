@@ -353,6 +353,31 @@ fn member_base_shape(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// GEN-19b, TIME-1: a struct requirement can identify a projection
+    /// while its receiver type and field name both await fitting.
+    pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
+        self.continues_child_chain(node, ty, || {
+            super::requirements::category_holds(
+                self.env.program,
+                ty,
+                super::requirements::Categories::ANY_STRUCT,
+            ) == Some(true)
+        })
+    }
+
+    /// TIME-1: check the child when the projection ends.
+    pub(super) fn child_read(
+        &mut self,
+        node: Written<'_>,
+        value: Expr,
+        fit: ExpressionFit,
+    ) -> Expr {
+        if !self.reads_children() || self.continues_chain(node, &value.ty) {
+            return value;
+        }
+        self.read_child_leaf(node, value, fit)
+    }
+
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
     pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {
@@ -466,6 +491,7 @@ impl<'a> Typer<'a> {
                 ExprKind::DeferredMember {
                     base: Box::new(base),
                     name: name.to_owned(),
+                    instance_name: None,
                     at,
                     variant_proven,
                 },
@@ -645,6 +671,7 @@ impl<'a> Typer<'a> {
                     ExprKind::DeferredMember {
                         base: Box::new(base),
                         name: name.to_owned(),
+                        instance_name: None,
                         at,
                         variant_proven,
                     },
