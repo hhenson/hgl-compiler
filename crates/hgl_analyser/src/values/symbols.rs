@@ -5,6 +5,7 @@
 //! (TST-4). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::braces::AsWritten;
 use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
 use super::modes::Modes;
 use super::written::Written;
@@ -508,18 +509,16 @@ impl<'a> Typer<'a> {
             && !super::braces::contains_braced_literal(right.view())
             && let Some(identity) = identity
         {
-            // The right operand and the configuration are evidence alone here.
-            // Their effects are taken back before a candidate can ask for the
-            // left one's reading, which is then made where it is written, with
-            // nothing after it read yet (EXPR-13).
-            let mark = self.mark();
-            let entries = config
-                .as_ref()
-                .map(|config| self.configuration(operator.symbol(), config, identity).0)
-                .unwrap_or_default();
-            let other = self.operand(1, right.clone());
-            self.take_back(mark, false);
-            Some(self.braced_operand(identity, (left.clone(), 0), &other, &entries, place))
+            // The configuration and the right operand are evidence alone here,
+            // read again below where they are written (EXPR-13).
+            let evidence = |typer: &mut Self| {
+                let entries = config
+                    .as_ref()
+                    .map(|config| typer.configuration(operator.symbol(), config, identity).0)
+                    .unwrap_or_default();
+                (entries, typer.operand(1, right.clone()))
+            };
+            Some(self.braced_operand(identity, (left.clone(), 0), evidence, place))
         } else {
             None
         };
@@ -602,13 +601,15 @@ impl<'a> Typer<'a> {
         if super::braces::contains_braced_literal(right.view())
             && let (Some(identity), Some(left)) = (identity, left)
         {
-            return self.braced_operand(identity, (right, 1), left, entries, place);
+            let evidence = |_: &mut Self| (entries.to_vec(), left.clone());
+            return self.braced_operand(identity, (right, 1), evidence, place);
         }
         self.operand(1, right)
     }
 
-    /// The operand `node`, which holds a brace literal, beside `other`: read
-    /// as the type the candidates give it, else as any operand is. It is read
+    /// The operand `node`, which holds a brace literal, read as the type the
+    /// candidates give it, else as any operand is. `evidence` gives the
+    /// configuration's entries and the other operand. The operand is read
     /// with nothing expected of it only where a candidate asks for that or
     /// none gives a type, and that reading then stands: it is not made, or
     /// paid for, a second time (EXPR-5).
@@ -616,51 +617,57 @@ impl<'a> Typer<'a> {
         &mut self,
         identity: OperatorRef,
         (node, position): (SourceUse, usize),
-        other: &Given,
-        entries: &[Given],
+        evidence: impl Fn(&mut Self) -> (Vec<Given>, Given),
         place: Option<&Type>,
     ) -> Given {
         let mark = self.mark();
-        let mut written = None;
-        let schema = self.braced_symbol_place(
-            identity,
-            (&node, position),
-            other,
-            (entries, place),
-            &mut written,
-        );
+        let at = (&node, position);
+        let mut written = AsWritten::Unasked;
+        let mut schema = self.braced_symbol_place(identity, at, &evidence, place, &mut written);
+        if matches!(written, AsWritten::Asked) {
+            // Made with nothing after it read, and before the evidence is
+            // read again, so that each has its own locals (EXPR-13).
+            written = AsWritten::Read(Box::new(self.operand(position, node.clone())));
+            schema = self.braced_symbol_place(identity, at, &evidence, place, &mut written);
+        }
         if let Some(ty) = schema {
             self.take_back(mark, false);
             let value = self.read_source(&node, Some(&ty));
             return Given::read(position, node, value);
         }
-        written.unwrap_or_else(|| self.operand(position, node))
+        match written {
+            AsWritten::Read(given) => *given,
+            _ => self.operand(position, node),
+        }
     }
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
     /// the other operand alone determines the same place across signatures.
     /// A candidate whose place remains generic supplies no schema; one that
     /// takes the brace as `written`, or a differing concrete candidate,
-    /// leaves the brace to its ordinary reading.
+    /// leaves the brace to its ordinary reading. What `evidence` reads stands
+    /// while the candidates are asked, and is then taken back.
     fn braced_symbol_place(
         &mut self,
         operator: OperatorRef,
         (node, position): (&SourceUse, usize),
-        other: &Given,
-        (entries, result): (&[Given], Option<&Type>),
-        written: &mut Option<Given>,
+        evidence: impl Fn(&mut Self) -> (Vec<Given>, Given),
+        result: Option<&Type>,
+        written: &mut AsWritten,
     ) -> Option<Type> {
-        if !whole(other.ty()) || open(other.ty()) {
-            return None;
-        }
-        let mut given = entries.to_vec();
-        given.push(other.clone());
-        let target = entries.len() + position;
-        let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
-        given.insert(target, Given::read(position, node.clone(), unread));
-        self.candidate_brace_schema(operator, &mut given, target, result, written, |typer| {
-            typer.operand(position, node.clone())
-        })
+        let mark = self.mark();
+        let (mut given, other) = evidence(self);
+        let schema = if whole(other.ty()) && !open(other.ty()) {
+            let target = given.len() + position;
+            given.push(other);
+            let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+            given.insert(target, Given::read(position, node.clone(), unread));
+            self.candidate_brace_schema(operator, &mut given, target, result, written)
+        } else {
+            None
+        };
+        self.take_back(mark, false);
+        schema
     }
 
     /// EXPR-6: read the right operand with the facts that hold on the
@@ -758,7 +765,8 @@ impl<'a> Typer<'a> {
 
     /// EXPR-10, EXPR-13: `left &&{option: value} right`: the left operand,
     /// the configuration's entries and then the right operand. `read` is the
-    /// left operand where it has been read.
+    /// left operand where it has been read. EXPR-20: the call evaluates both
+    /// operands, so what the left one tests is not proved in the right one.
     fn configured_logic(
         &mut self,
         (operator, at): (BinaryOperator, Location),
@@ -785,11 +793,8 @@ impl<'a> Typer<'a> {
         };
         let first = self.fit(first, &BOOL, &what);
         let (entries, faulty) = self.configuration(operator.symbol(), config, identity);
-        let second = if self.modes.graph() {
-            self.configured_operand(operator, &first, &right, &what)
-        } else {
-            self.guarded_operand(operator, &first, &right, &what)
-        };
+        let second = self.read_source(&right, Some(&BOOL));
+        let second = self.fit(second, &BOOL, &what);
         let given = vec![Given::read(0, left, first), Given::read(1, right, second)];
         let faulty = faulty || self.results.diagnostics.len() != reported;
         self.configured_call(
@@ -797,47 +802,6 @@ impl<'a> Typer<'a> {
             (identity, at),
             (given, entries, faulty),
         )
-    }
-
-    /// The right operand of a configured connective in a graph. EXPR-6:
-    /// only a link of two values skips it, so `left` guards it only where
-    /// both are values. The call of a link with a connection evaluates
-    /// both. As in [`Typer::graph_logic`], a probe learns the category,
-    /// and a tree of links is read again once, not once for each level.
-    /// The guarded reading must be a value too, or it is taken back.
-    fn configured_operand(
-        &mut self,
-        operator: BinaryOperator,
-        left: &Expr,
-        right: &SourceUse,
-        what: &str,
-    ) -> Expr {
-        let probing = self.modes.probing_logic();
-        if !probing && self.category(left) == ValueCategory::Value {
-            let mark = self.mark();
-            let probe = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
-                typer.read_source(right, Some(&BOOL))
-            });
-            let guarded = self.category(&probe) == ValueCategory::Value;
-            if !self.may_reread() {
-                return self.fit(probe, &BOOL, what);
-            }
-            self.take_back(mark, false);
-            if guarded {
-                let mark = self.mark();
-                let second = self.guarded_operand(operator, left, right, what);
-                // GEN-5: a narrowed operand may select another candidate,
-                // one that gives a connection. The link then evaluates both
-                // operands, so the guard's reading does not stand. With the
-                // allowance spent the construct is rejected already.
-                if self.category(&second) == ValueCategory::Value || !self.may_reread() {
-                    return second;
-                }
-                self.take_back(mark, false);
-            }
-        }
-        let second = self.read_source(right, Some(&BOOL));
-        self.fit(second, &BOOL, what)
     }
 
     /// EXPR-13: `!{option: value} operand`, the configuration first.
@@ -873,25 +837,16 @@ impl<'a> Typer<'a> {
     }
 
     /// The call of `identity` that a configured Boolean symbol is, its
-    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20).
-    ///
-    /// Among connections it is the call by name with the same options. A
-    /// link of values short-circuits (EXPR-6), and only a candidate a
-    /// program declares has an option to configure: nothing says yet what
-    /// that one gives where the left operand decides, so once it is
-    /// selected the form is left unread, which no target writes.
+    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20). In value
+    /// code as in a graph it is the call by name with the same options,
+    /// which evaluates every operand.
     fn configured_call(
         &mut self,
         form: Form,
         (identity, at): (OperatorRef, Location),
         (mut operands, entries, faulty): (Vec<Given>, Vec<Given>, bool),
     ) -> (ExprKind, Type) {
-        let values = !self.modes.graph()
-            || operands
-                .iter()
-                .all(|given| self.category(&given.value) == ValueCategory::Value);
-        let reported = self.results.diagnostics.len();
-        let (kind, ty) = match form {
+        match form {
             Form::Unary(operator) => self.negation(
                 (operator, at),
                 Some(identity),
@@ -912,18 +867,7 @@ impl<'a> Typer<'a> {
             Form::Named | Form::Slice => {
                 unreachable!("a Boolean symbol has an operator token")
             }
-        };
-        let selected = matches!(
-            kind,
-            ExprKind::Call {
-                callee: Callee::Candidate { .. },
-                ..
-            }
-        );
-        if values && selected && !faulty && self.results.diagnostics.len() == reported {
-            return (ExprKind::Unread, BOOL);
         }
-        (kind, ty)
     }
 
     /// EXPR-6 and OPS-5: a graph gives every operand to the selected

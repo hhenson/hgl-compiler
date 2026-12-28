@@ -4,7 +4,8 @@
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
 use super::braces::{
-    bracket_evidence, contains_braced_literal, contains_field_literal, supplies_field_schema,
+    AsWritten, bracket_evidence, contains_braced_literal, contains_field_literal,
+    supplies_field_schema,
 };
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
@@ -884,13 +885,18 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect();
-        if !self.take_back(mark, false) {
+        if self.results.diagnostics.len() != mark.results.diagnostics {
+            self.take_back(mark, false);
             return None;
         }
-        let mark = self.mark();
-        let read = |typer: &mut Self| typer.give((*key).clone(), literal.retain());
-        let schema =
-            self.candidate_brace_schema(operator, &mut given, target, expected, &mut None, read);
+        let mut written = AsWritten::Unasked;
+        let mut schema =
+            self.candidate_brace_schema(operator, &mut given, target, expected, &mut written);
+        if matches!(written, AsWritten::Asked) {
+            written = AsWritten::Read(Box::new(self.give((*key).clone(), literal.retain())));
+            schema =
+                self.candidate_brace_schema(operator, &mut given, target, expected, &mut written);
+        }
         self.take_back(mark, false);
         let schema = schema?;
         supplies_field_schema(*literal, &schema).then_some(schema)

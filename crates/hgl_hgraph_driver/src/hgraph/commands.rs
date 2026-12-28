@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
+use hgl_analyser::denied::Denied;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_driver::cases::Action;
 use hgl_driver::tree::{SourcePath, SourceTrees};
@@ -36,6 +37,7 @@ pub(super) struct BuildRequest<'a> {
     clean: bool,
     running: bool,
     limits: LimitArgs,
+    denied: &'a [Denied],
     jobs: Option<NonZeroUsize>,
     no_pch: bool,
     replacements: Replacements<'a>,
@@ -68,6 +70,7 @@ impl<'a> BuildRequest<'a> {
             clean,
             running: false,
             limits: arguments.limits,
+            denied: &arguments.denied,
             jobs: arguments.jobs,
             no_pch: arguments.no_pch,
             replacements: Replacements {
@@ -89,6 +92,7 @@ impl<'a> BuildRequest<'a> {
             clean: false,
             running: false,
             limits: arguments.limits,
+            denied: &arguments.denied,
             jobs: arguments.jobs,
             no_pch: arguments.no_pch,
             replacements: Replacements {
@@ -184,7 +188,7 @@ impl<'a> BuildRequest<'a> {
         mut session: BuildSession,
         inputs: &ProgramSources,
     ) -> Result<(BuildSession, String), String> {
-        let key = session.key(inputs, self.limits, &self.replacements)?;
+        let key = session.key(inputs, self.limits, self.denied, &self.replacements)?;
         Ok((session, key))
     }
 
@@ -304,6 +308,7 @@ impl<'a> BuildRequest<'a> {
         let checked = crate::prepare_program(
             inputs,
             limits,
+            self.denied,
             &self.replacements,
             self.running,
             self.debug,
@@ -342,7 +347,13 @@ impl<'a> BuildRequest<'a> {
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
         failure: TestFailure,
     ) -> Result<(Written, plan::Program, Option<String>), ExitCode> {
-        let checked = hgl_runner::prepare_all(&sources, files, front_end, &Selection::default());
+        let checked = hgl_runner::prepare_all(
+            &sources,
+            files,
+            front_end,
+            &Selection::default(),
+            self.denied,
+        );
         let Some(program) = checked.program else {
             return Err(crate::print_test_prevention(
                 &sources,
@@ -513,6 +524,7 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
         clean: false,
         running: true,
         limits: arguments.limits,
+        denied: &arguments.denied,
         jobs: arguments.jobs,
         no_pch: arguments.no_pch,
         replacements: Replacements {
@@ -593,7 +605,12 @@ fn legacy_debug(
     )
     .map_err(build_error)?;
     let key = session
-        .key(&inputs, request.limits, &request.replacements)
+        .key(
+            &inputs,
+            request.limits,
+            request.denied,
+            &request.replacements,
+        )
         .map_err(build_error)?;
     session.begin().map_err(build_error)?;
     let description = session
@@ -812,6 +829,7 @@ mod tests {
                 arguments: vec![],
                 config: vec![],
                 limits,
+                denied: vec![],
                 jobs: None,
                 no_pch,
             };
@@ -822,6 +840,7 @@ mod tests {
                 record: None,
                 results_json: None,
                 limits,
+                denied: vec![],
                 jobs: None,
                 no_pch,
             };

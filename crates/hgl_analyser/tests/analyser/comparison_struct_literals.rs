@@ -309,3 +309,33 @@ const fn members() -> bool => joined(rhs: {p: 1}, lhs: {1, 2})
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// FN-3, FN-12, TYPE-5: the other operand's block keeps its locals while the
+/// candidates of a brace literal are asked. Its atomic connection gives `T`
+/// the payload that `requires` names, as the connection's own name does. A
+/// local taken for a value would give the atomic, and the literal no struct
+/// (#4083).
+#[test]
+fn a_brace_operand_beside_a_block_keeps_the_blocks_connection() {
+    for operand in [
+        "quote",
+        "({\n        let alias = quote\n        alias\n    })",
+    ] {
+        for expression in [
+            format!("({{n: 1}}) * {operand}"),
+            format!("mul_({{n: 1}}, {operand})"),
+        ] {
+            let checked = module(&format!(
+                r#"
+struct Pair {{ p: i64 }}
+struct Left {{ n: i64 }}
+impl const fn mul_<T>(lhs: Left, rhs: T) -> i64 requires T == Pair => 1
+fn wired(quote: atomic<Pair>) -> i64 {{
+    return {expression}
+}}
+"#
+            ));
+            assert_eq!(checked.summary(), NONE, "{expression}: {}", checked.report);
+        }
+    }
+}
