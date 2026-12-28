@@ -270,11 +270,18 @@ fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
     for requires in [
         format!("K == f64 && {f64s}"),
         format!("{f64s} && K == f64"),
+        // GEN-5j: negation preserves a decisive type check (#2527).
+        "!(K == i64 || each T in types(Ts) { T == i64 })".to_string(),
+        format!("!!(K == f64 && {f64s})"),
         "marked(tuple<K, ...Ts>)".to_string(),
     ] {
         admitted(&beside(&requires));
     }
-    for requires in [format!("K != str && {f64s}"), format!("K == f64 || {f64s}")] {
+    for requires in [
+        format!("K != str && {f64s}"),
+        format!("K == f64 || {f64s}"),
+        "!(K == i64 && each T in types(Ts) { T == i64 })".to_string(),
+    ] {
         refused(&beside(&requires), NO_CANDIDATE);
     }
 }
@@ -906,4 +913,66 @@ fn a_candidate_of_a_length_the_operator_refuses_is_outside_its_requires() {
         ["m.hgl:3:15 operator/impl.requires GEN-6"]
     );
     assert!(written(2).findings.is_empty(), "{}", written(2).report);
+}
+
+/// GEN-3 and GEN-8: an undecidable reflected requirement must not hide
+/// the result parameter the call leaves unresolved.
+#[test]
+fn an_unbound_reflected_result_is_reported_before_an_undecidable_requirement() {
+    let checked = module(
+        r#"operator ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] || As[arg] == dict<K, Ps[arg]> }
+native impl fn ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
+fn handled(order: f64) -> f64 => order
+fn probe(orders: dict<str, f64>) -> i64 {
+    let p = ek(handled, orders)
+    return 1
+}"#,
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/generic.unresolved");
+    assert_eq!(finding.primary, "ek");
+    assert!(finding.message.contains("`K`"), "{}", checked.report);
+}
+
+/// GEN-3: reflected callback packs and ordinary calls report the same
+/// selection failure when the operator's public requirement is false.
+#[test]
+fn a_false_public_requirement_reports_only_the_operator_name() {
+    let declarations = r#"operator app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] }
+native impl fn app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+fn scaled(price: f64, factor: f64) -> f64 => price * factor
+operator same<A, B>(a: A, b: B) -> i64 requires A == B
+impl const fn same<A, B>(a: A, b: B) -> i64 => 1
+"#;
+    for (source, primary) in [
+        (
+            "fn probe(prices: dict<str, f64>, two: f64) -> f64 => app(scaled, prices, two)",
+            "app",
+        ),
+        ("const fn probe() -> i64 => same(1, true)", "same"),
+    ] {
+        let checked = module(&format!("{declarations}{source}"));
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, primary);
+        assert!(finding.message.contains("takes"), "{}", checked.report);
+        if primary == "app" {
+            assert!(
+                finding.message.contains("dict<str, f64>"),
+                "{}",
+                checked.report
+            );
+            assert!(
+                checked.report.contains("the condition that does not hold"),
+                "{}",
+                checked.report
+            );
+        }
+    }
 }

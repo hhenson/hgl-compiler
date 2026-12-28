@@ -6087,28 +6087,6 @@ fn a_false_reflected_public_requirement_excludes_all_candidates() {
     }
 }
 
-/// GEN-3 and GEN-8: an undecidable reflected requirement must not hide
-/// the result parameter the call leaves unresolved.
-#[test]
-fn an_unbound_reflected_result_is_reported_before_an_undecidable_requirement() {
-    let checked = module(
-        r#"operator ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
-    requires each arg in arg_keys(As) { As[arg] == Ps[arg] || As[arg] == dict<K, Ps[arg]> }
-native impl fn ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
-fn handled(order: f64) -> f64 => order
-fn probe(orders: dict<str, f64>) -> i64 {
-    let p = ek(handled, orders)
-    return 1
-}"#,
-    );
-    let [finding] = checked.findings.as_slice() else {
-        panic!("{}", checked.report);
-    };
-    assert_eq!(finding.code, "type/generic.unresolved");
-    assert_eq!(finding.primary, "ek");
-    assert!(finding.message.contains("`K`"), "{}", checked.report);
-}
-
 /// GEN-10: the operator declaration's `any` binds without a candidate
 /// restating the `requires`: the same fragment with the `requires` on
 /// the operator only.
@@ -6358,6 +6336,71 @@ fn a_pack_view_rejects_an_operand_that_is_no_pack() {
         ));
         assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
     }
+}
+
+/// GEN-17b.5: each resolves a key from the first pack against the second.
+#[test]
+fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
+    let source = |condition: &str, second: &str| {
+        format!(
+            "operator marked<T>(t: T) -> bool\n\
+             impl const fn marked(t: i64) -> bool => true\n\
+             operator via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n    \
+                 requires {condition}\n\
+             impl const fn via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n\
+             const fn use_it(u: tuple<i64, bool>, t: {second}) -> bool => via(u, t)\n"
+        )
+    };
+    let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(each, "tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    assert!(
+        finding.at.starts_with("m.hgl:7:") && checked.report.contains("pack `Ts` has no member"),
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&source(each, "tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let outer = concat!(
+        "operator outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n",
+        "    requires via(tuple<...Us>, tuple<...Ts>)\n",
+        "impl const fn outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n",
+        "const fn use_it",
+    );
+    let nested = |second| {
+        source(each, second)
+            .replace("const fn use_it", outer)
+            .replace("=> via(u, t)", "=> outer(u, t)")
+    };
+    let checked = module(&nested("tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    let checked = module(&nested("tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-15: the successful disjunct settles the left subtree. The
+    // unworked constant on the right cannot revive the pack fault.
+    let guard = "(via(tuple<...Us>, tuple<...Ts>) || marked(i64)) && FLAG == true";
+    let guarded = nested("tuple<i64>").replace("via(tuple<...Us>, tuple<...Ts>)", guard);
+    let checked = module(&format!(
+        "const fn flag() -> bool => true\nconst FLAG: bool = flag()\n{guarded}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/pack.name"),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not
@@ -7589,46 +7632,6 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         "{}",
         deferred.report,
     );
-}
-
-/// GEN-3: reflected callback packs and ordinary calls report the same
-/// selection failure when the operator's public requirement is false.
-#[test]
-fn a_false_public_requirement_reports_only_the_operator_name() {
-    let declarations = r#"operator app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
-    requires each arg in arg_keys(As) { As[arg] == Ps[arg] }
-native impl fn app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
-fn scaled(price: f64, factor: f64) -> f64 => price * factor
-operator same<A, B>(a: A, b: B) -> i64 requires A == B
-impl const fn same<A, B>(a: A, b: B) -> i64 => 1
-"#;
-    for (source, primary) in [
-        (
-            "fn probe(prices: dict<str, f64>, two: f64) -> f64 => app(scaled, prices, two)",
-            "app",
-        ),
-        ("const fn probe() -> i64 => same(1, true)", "same"),
-    ] {
-        let checked = module(&format!("{declarations}{source}"));
-        let [finding] = checked.findings.as_slice() else {
-            panic!("{}", checked.report);
-        };
-        assert_eq!(finding.code, "operator/operator.no_candidate");
-        assert_eq!(finding.primary, primary);
-        assert!(finding.message.contains("takes"), "{}", checked.report);
-        if primary == "app" {
-            assert!(
-                finding.message.contains("dict<str, f64>"),
-                "{}",
-                checked.report
-            );
-            assert!(
-                checked.report.contains("the condition that does not hold"),
-                "{}",
-                checked.report
-            );
-        }
-    }
 }
 
 /// GEN-16b.2, GEN-1a, TYPE-12: a node asks for a value candidate
