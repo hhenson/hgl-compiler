@@ -324,7 +324,10 @@ test with_one {
             panic!("a selection, not {:?}", guarded.body[0]);
         };
         let open = &selection.branches[0];
-        let id = (module, declaration(&lowered.program.modules[module], "guarded"));
+        let id = (
+            module,
+            declaration(&lowered.program.modules[module], "guarded"),
+        );
         for (test, chosen) in [(0, false), (1, true)] {
             let program = (module, Some(test));
             assert_eq!(guarded.holds_sink_for(program), chosen);

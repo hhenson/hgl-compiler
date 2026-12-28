@@ -27,7 +27,9 @@ use crate::{
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
-    wire::{self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector},
+    wire::{
+        self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector,
+    },
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
