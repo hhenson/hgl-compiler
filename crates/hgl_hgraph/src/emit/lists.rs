@@ -330,7 +330,7 @@ impl Emitter<'_> {
             let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
             (
                 before_entry,
-                format!("{children}.push_back(({entry}).erased());"),
+                format!("{children}.push_back({});", self.element_source(ty, &entry)),
             )
         };
         scope.conditional -= 1;
@@ -391,9 +391,10 @@ impl Emitter<'_> {
         scope.before.push(format!("{children}.reserve({count});"));
         for entry in entries {
             let port = printer.supply(self, scope, entry);
+            let source = self.element_source(ty, &port);
             scope
                 .before
-                .push(format!("{children}.push_back(({port}).erased());"));
+                .push(format!("{children}.push_back({source});"));
         }
         if growing {
             return self
@@ -401,6 +402,29 @@ impl Emitter<'_> {
                 .unwrap_or_else(|| "0".into());
         }
         structural_list_port(&schema, &children)
+    }
+
+    /// The source of `port`, an element of a list of `ty` made of connections.
+    fn element_source(&mut self, ty: &Type, port: &str) -> String {
+        let Type::List { element, .. } = ty else {
+            return format!("({port}).erased()");
+        };
+        let schema = self.temporal_schema_of(element).unwrap_or_default();
+        self.child_source(element, &schema, port)
+    }
+
+    /// The source of `port` as the child of the type `ty` and the form `schema`
+    /// of a connection made in a graph. TIME-9a.1: a part has the struct "of the
+    /// connection given for the part".
+    pub(super) fn child_source(&self, ty: &Type, schema: &str, port: &str) -> String {
+        if self.keeps_given(ty) {
+            format!(
+                "::{}::own_source(::hgraph::Port<{schema}>{{{port}}})",
+                runtime::NAMESPACE
+            )
+        } else {
+            format!("({port}).erased()")
+        }
     }
 
     /// EXPR-9, EXPR-17: the connection of the unsized list `ty` whose

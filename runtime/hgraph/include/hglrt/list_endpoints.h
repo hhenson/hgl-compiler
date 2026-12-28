@@ -25,6 +25,7 @@
 #include <hglrt/checked.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/given.h>
 #include <hglrt/values.h>
 #include <hglrt/windows.h>
 
@@ -1035,6 +1036,25 @@ struct FixedElement {
     }
 };
 
+namespace detail {
+/// The connection given for the position `at` of `values`, where the graph has
+/// one of another struct than the list declares.
+template <class C, auto N>
+std::optional<hgraph::Port<C>> given_position(const hgraph::Port<hgraph::TSL<C, N>>& values, std::size_t at) {
+    if constexpr (list_schema<hgraph::TSL<C, N>>::growing) {
+        if (const auto* parts = values.parts(); parts != nullptr && at < parts->size()) {
+            return hgraph::Port<C>{values.wiring(), (*parts)[at].second};
+        }
+    } else {
+        const auto* declared = hgraph::schema_descriptor<hgraph::TSL<C, N>>::ts_meta();
+        if (is_given(values.own(), declared)) {
+            return hgraph::Port<C>{values.wiring(), given_child(values.own(), at, declared)};
+        }
+    }
+    return std::nullopt;
+}
+} // namespace detail
+
 /// TIME-1, TIME-9: hgraph follows the child at the checked absolute
 /// position, including a growing position that is absent at bind time.
 /// EXPR-7: fixed lists resolve negative indices here. Relative indices
@@ -1050,6 +1070,12 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 
     }
     const auto position = Shape::growing ? static_cast<std::size_t>(index)
                                          : detail::list_position(index, Shape::size, where);
+    if constexpr (detail::holds_abstract<hgraph::TSL<C, N>>) {
+        // TIME-9a.1: a position has the struct it was given.
+        if (auto given = detail::given_position(values, position)) {
+            return std::move(*given);
+        }
+    }
     return hgraph::tsl_element(values, position);
 }
 
@@ -1064,7 +1090,15 @@ template <class C, auto N>
     requires(!detail::list_schema<hgraph::TSL<C, N>>::growing)
 hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
                              const hgraph::Port<hgraph::TS<i64>>& index) {
-    return hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
+    auto element = hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
+    if constexpr (detail::plain_abstract<C>) {
+        std::vector<hgraph::WiringPortRef> given;
+        for (std::size_t at = 0; at < static_cast<std::size_t>(N); ++at) {
+            given.push_back(own_source(element_port(values, static_cast<i64>(at))));
+        }
+        element.set_known(detail::common_struct(given, hgraph::schema_descriptor<C>::ts_meta()));
+    }
+    return element;
 }
 
 } // namespace hglrt

@@ -35,17 +35,21 @@ test a_fixed_list_at_an_unsized_input {
     assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
 }
 
-abstract struct Shape { name: str }
-struct Round : Shape { radius: f64 }
+# GEN-21g
+fn marked(book: dict<str, f64>, symbol: str, price: f64) -> dict<str, f64> {
+    var next = book
+    next[symbol] = price
+    return next
+}
+fn opened(row: list<f64>, price: f64) -> list<f64> {
+    var next = row
+    next[0] = price
+    return next
+}
 
-const fn radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
-
-# EXPR-34: a successful cast still has a nullable result.
-const fn as_round(shape: Shape) -> Round? => shape as Round
-
-test the_struct_a_value_holds {
-    assert as_round(Round(name: "disc", radius: 2.0)) != null
-    assert radius(Round(name: "disc", radius: 2.0)) == 2.0
+test an_entry_given_another_connection {
+    assert eval marked(book: [["a": 1.0]], symbol: ["a"], price: [9.0]) == [["a": 9.0]]
+    assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
 }
 
 # EXPR-17, UNIT-12, CTRL-15: exporting a temporal case binding is not yet supported (#1042).

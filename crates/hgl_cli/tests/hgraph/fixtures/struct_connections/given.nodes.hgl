@@ -1,0 +1,112 @@
+module given.nodes
+
+# TIME-9a, condition 3: what a node reads of a connection with a plain abstract
+# struct in it, and the structs that a graph asks of more than one parent.
+
+abstract struct Base<T> { v: T }
+
+struct Whole : Base<i64> { n: i64 }
+
+struct Text : Base<str> { n: i64 }
+
+abstract struct Tagged { tag: i64 }
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64? }
+
+struct Label : Shape, Tagged { size: i64 }
+
+struct Recent : Shape { prices: rolling_window<i64, 2> }
+
+const fn title(shape: Shape) -> str => shape.name
+
+fn based(base: Base<i64>) -> i64 {
+    if base is Whole { return base.n }
+    return base.v
+}
+
+fn given(whole: Whole) -> i64 => based(whole)
+
+# an unrelated abstract struct
+fn tagged(shape: Shape) -> bool => (shape as Tagged) != null
+
+fn label_tagged(label: Label) -> bool => tagged(label)
+
+fn round_tagged(round: Round) -> bool => tagged(round)
+
+
+fn round_title(round: Round) -> str {
+    let shape: Shape = round
+    return title(shape)
+}
+
+# a struct of a generic call
+fn asked<S>(shape: Shape) -> bool requires S is Shape => shape is S
+
+fn asks_round(label: Label) -> bool => asked<Round>(label)
+
+fn dicted(book: dict<str, Shape>, key: str) -> Shape { when valid(book[key]) { return book[key] } }
+
+fn listed(xs: list<Shape>) -> i64 {
+    when {
+        var n = 0
+        for x in xs { if x.name == "a" { n += 1 } }
+        return n
+    }
+}
+
+
+fn publishes(n: i64) -> Shape {
+    when { return Label(name: "m", tag: n, size: 2) }
+}
+
+fn on_null(shape: atomic<Shape?>) -> bool => shape is Round
+
+fn cast_flat(shape: atomic<Shape>) -> atomic<Tagged?> => shape as Tagged
+
+test h {
+    let round = Round(name: "r", radius: 2.0)
+    let label = Label(name: "l", tag: 7, size: 1)
+    assert eval given(whole: [Whole(v: 1, n: 5)]) == [5]
+    assert eval label_tagged(label: [label]) == [true]
+    assert eval round_tagged(round: [round]) == [false]
+    assert eval round_title(round: [round]) == ["r"]
+    assert eval asks_round(label: [label]) == [false]
+    let book: dict<str, Shape> = {"x": round, "y": label}
+    assert eval dicted(book: [book], key: ["x"]) == [delta<Shape>(name: "r")]
+    let xs: list<Shape> = [round, label]
+    assert eval listed(xs: [xs]) == [0]
+    assert eval publishes(n: [1]) == [delta<Shape>(name: "m")]
+    assert eval on_null(shape: [round, null, label]) == [true, false, false]
+    assert eval cast_flat(shape: [round, label]) == [null, label]
+}
+
+fn nested_pair(frame: Pair, n: i64) -> Shape { when all_valid(frame.first) { return frame.first } }
+
+struct Pair {
+    first: Shape
+    second: i64
+}
+
+fn pair_back(frame: Pair) -> Pair { when { return frame } }
+
+fn loop_back(book: dict<str, Shape>) -> Shape {
+    when { for key, value in book { return value } }
+}
+
+fn holds(book: dict<str, Shape>, key: str) -> bool { when { return has(book, key) } }
+
+
+fn tupled(pair: tuple<Shape, i64>) -> str { when valid(pair[0].name) { return pair[0].name } }
+
+
+test more {
+    let round = Round(name: "r", radius: 2.0)
+    let pair = Pair(first: round, second: 3)
+    assert eval nested_pair(frame: [pair], n: [1]) == [delta<Shape>(name: "r")]
+    let book: dict<str, Shape> = {"x": round}
+    assert eval loop_back(book: [book]) == [delta<Shape>(name: "r")]
+    assert eval holds(book: [book], key: ["x", "z"]) == [true, false]
+    assert eval tupled(pair: [(round, 1)]) == ["r"]
+}

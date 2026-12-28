@@ -24,6 +24,7 @@
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/given.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/nullables.h>
 #include <hglrt/traces.h>
@@ -408,6 +409,13 @@ auto child(const E& view) {
 template <std::size_t I, class S>
 hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::Port<S>& port) {
     using Field = typename detail::field_of<I, S>::schema;
+    // TIME-9a.1: a part has the struct it was given.
+    if constexpr (detail::holds_abstract<S>) {
+        const auto* declared = hgraph::schema_descriptor<S>::ts_meta();
+        if (detail::is_given(port.own(), declared)) {
+            return hgraph::Port<Field>{port.wiring(), detail::given_child(port.own(), I, declared)};
+        }
+    }
     // MAP-2, MAP-8, END-10: split_reference presents a REF<S> as a Port<S>.
     // Follow it through every position, including the leaf. Projecting the
     // leaf through the value view gives an absent entry a valid empty REF.
@@ -449,7 +457,7 @@ hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
     // A fold over the positions: each is `part` at `I`, and `whole`'s
     // own child at any other.
     [&]<std::size_t... J>(std::index_sequence<J...>) {
-        ((children.push_back(J == I ? part.erased() : field_port<J>(whole).erased())), ...);
+        ((children.push_back(J == I ? own_source(part) : own_source(field_port<J>(whole)))), ...);
     }(std::make_index_sequence<detail::field_count<S>>{});
     return hgraph::Port<S>{whole.wiring(),
                            hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<S>::ts_meta(),
@@ -468,7 +476,9 @@ bool bundle_only_departures(const E& view) {
 } // namespace detail
 
 /// The endpoint of a struct, `NativeTSB<T>`: hgraph's nominal bundle whose
-/// whole value is the aggregate `T`.
+/// whole value is the aggregate `T`. One of a plain abstract struct has the
+/// fields it declares and no whole value (TIME-9a.3: "there is no value to
+/// read, since none is of an abstract struct alone").
 template <class T, class... F>
 struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     using schema = hgraph::NominalTSB<T, F...>;
@@ -502,12 +512,23 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     /// not valid), and any other's by its `valid`.
     template <class E>
     static bool complete(const E& view) {
-        return valid(view) && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (detail::readable(child<I>(view)) && ...);
-        }(std::index_sequence_for<F...>{});
+        if constexpr (abstract_value<value_type>) {
+            return false;
+        } else {
+            return valid(view) && [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (detail::readable(child<I>(view)) && ...);
+            }(std::index_sequence_for<F...>{});
+        }
     }
 
     /// The struct, read from its fields, which can each be read whole.
+    template <class E>
+    static value_type value(const E& view)
+        requires abstract_value<value_type>
+    {
+        static_cast<void>(view);
+        throw std::logic_error("hglrt: a plain abstract struct has no whole value");
+    }
     template <class E>
     static value_type value(const E& view) {
         value_type whole{};
@@ -737,11 +758,20 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             if constexpr (detail::is_tuple<Whole>::value) {
                 (detail::publish_part(child<I>(out), std::get<I>(value), where), ...);
+            } else if constexpr (abstract_value<Whole>) {
+                // TIME-9a.3: "A `Round(...)` that a node gives as a `Shape`
+                // publishes its `name`."
+                (detail::publish_part(child<I>(out), std::invoke(std::get<I>(abstract_fields<Whole>::members), value),
+                                      where),
+                 ...);
             } else {
                 (detail::publish_part(child<I>(out), value.*std::get<I>(detail::members_of<Whole>), where),
                  ...);
             }
         }(std::make_index_sequence<count>{});
+    } else if constexpr (detail::widens_to<V, Whole>) {
+        // TYPE-3: a struct that inherits from the result's.
+        hglrt::publish(out, static_cast<Whole>(value), where);
     } else {
         static_assert(std::is_same_v<V, typename Read::delta_type>,
                       "hglrt::publish: a whole value of the result's type, or its delta");
@@ -769,6 +799,16 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
         if (held && !fn_valid(out)) {
             detail::parts<S>::emptied(out);
         }
+    }
+}
+
+/// `return shape` in a node, of an endpoint whose type has a plain abstract
+/// struct in it (TIME-9a.3): what it published in the cycle, "the delta of the
+/// declared fields" (TIME-7), and nothing where it has none.
+template <class O, class E>
+void pass_on(const O& out, const E& endpoint, std::source_location where = std::source_location::current()) {
+    if (detail::has_update(endpoint)) {
+        publisher<schema_of<O>>::change(out, endpoint_read<schema_of<E>>::delta(endpoint), where);
     }
 }
 
@@ -1344,6 +1384,22 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
         return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
     }
 }
+
+/// The node of `whole_port`: the whole value of the struct `S`, as the abstract
+/// struct `A`, at each tick on which it has one (FN-11: a lifted call is not
+/// made "where one is valid and not all valid").
+template <class S, class A>
+struct WholeStruct {
+    static constexpr auto name = "hgl.whole_struct";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<hgraph::TS<A>> out) {
+        if (detail::readable(fields)) {
+            detail::publish_part(out, A(detail::value_of(fields)), std::source_location::current());
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
 
 /// The node of `whole_parts`: publishes each whole value it is given through
 /// the form `Form`, part by part (TYPE-9, TIME-7).

@@ -382,6 +382,34 @@ test one_branch_for_each_type {
     assert radius_of(7) == 0.0
 }
 
+# EXPR-34: of a value, whatever type its place has.
+const fn held_radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
+const fn as_round(shape: Shape) -> Round? => shape as Round
+
+struct Square : Shape { side: f64 }
+
+test the_struct_a_value_holds {
+    let circle = Round(area: 12.5, radius: 2.0)
+    let square = Square(area: 9.0, side: 3.0)
+    assert [held_radius(circle), held_radius(square)] == [2.0, 0.0]
+    assert as_round(circle) == circle
+    assert as_round(square) == null
+}
+
+# TIME-9a: a graph keeps the struct it is given.
+fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
+fn round_radius(circle: Round) -> f64 => radius(circle)
+fn square_radius(square: Square) -> f64 => radius(square)
+
+test the_struct_a_graph_is_given {
+    assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
+    assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
+}
+
 const BID: str = "bid"
 
 const fn fallback_bid<...Ps>(quote: Quote, overrides: ...{Ps}) -> i64? {

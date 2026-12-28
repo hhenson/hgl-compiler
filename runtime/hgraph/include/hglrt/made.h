@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <source_location>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -114,7 +115,7 @@ hgraph::Port<S> made(hgraph::Wiring& wiring, const P&... parts) {
     children.reserve(sizeof...(P));
     [&]<std::size_t... I>(std::index_sequence<I...>) {
         const auto add = [&]<std::size_t J>(const hgraph::Port<typename detail::field_of<J, S>::schema>& part) {
-            children.push_back(part.erased());
+            children.push_back(own_source(part));
         };
         (add.template operator()<I>(parts), ...);
     }(std::index_sequence_for<P...>{});
@@ -139,14 +140,15 @@ hgraph::Port<S> left_out(hgraph::Wiring& wiring, const T& value, F constant) {
 template <class C, auto N>
     requires(!detail::list_schema<hgraph::TSL<C, N>>::growing)
 hgraph::Port<hgraph::TSL<C, N>> replaced_element(const hgraph::Port<hgraph::TSL<C, N>>& whole, i64 index,
-                                                 const hgraph::Port<C>& part,
+                                                 const std::type_identity_t<hgraph::Port<C>>& part,
                                                  std::source_location where = std::source_location::current()) {
     constexpr auto size = detail::list_schema<hgraph::TSL<C, N>>::size;
     const auto position = detail::list_position(index, size, where);
     std::vector<hgraph::WiringPortRef> children;
     children.reserve(size);
     for (std::size_t at = 0; at < size; ++at) {
-        children.push_back(at == position ? part.erased() : element_port(whole, static_cast<i64>(at)).erased());
+        children.push_back(at == position ? own_source(part)
+                                          : own_source(element_port(whole, static_cast<i64>(at))));
     }
     return detail::structural<hgraph::TSL<C, N>>(whole.checked_wiring(), std::move(children));
 }
@@ -160,6 +162,14 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<hgrap
     if (children.empty()) {
         using Whole = schema_value_t<hgraph::TSL<C>>;
         return constant<Whole, hgraph::TSL<C>>(wiring, Whole{});
+    }
+    detail::GivenParts given;
+    if constexpr (detail::holds_abstract<C>) {
+        // TIME-9a.1: a reader of a position in this graph has what it was given.
+        for (auto& child : children) {
+            given.emplace_back(hgraph::Value{}, child);
+            child = detail::declared_view(child, hgraph::schema_descriptor<C>::ts_meta());
+        }
     }
     std::vector<hgraph::Port<void>> moved;
     if constexpr (key_ticks::KeyTicks<C>::any) {
@@ -175,7 +185,11 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<hgrap
         const auto keys = key_ticks::all_key_ticks(wiring, moved).erased();
         return detail::grown_list(wiring, parts, &keys);
     }();
-    return hgraph::Port<void>{wiring, grown}.template as<hgraph::TSL<C>>();
+    auto made = hgraph::Port<void>{wiring, grown}.template as<hgraph::TSL<C>>();
+    if constexpr (detail::holds_abstract<C>) {
+        made.set_parts(std::move(given));
+    }
+    return made;
 }
 
 /// MAP-6, END-10: a map's result over positions, published by HGL's own writer.
@@ -215,16 +229,78 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
             parts[found->second] = children[at];
         }
     }
+    detail::GivenParts given;
+    if constexpr (detail::holds_abstract<V>) {
+        for (std::size_t at = 0; at < parts.size(); ++at) {
+            given.emplace_back(hgraph::Value{K(held[at])}, parts[at]);
+            parts[at] = detail::declared_view(parts[at], hgraph::schema_descriptor<V>::ts_meta());
+        }
+    }
+    const auto with_given = [&](hgraph::Port<hgraph::TSD<K, V>> made) {
+        if constexpr (detail::holds_abstract<V>) {
+            made.set_parts(std::move(given));
+        }
+        return made;
+    };
     // The node reads one part for each key held, so a part past them, for a
     // key written twice, only fills the input.
     parts.resize(N, parts.front());
     const auto whole = detail::structural<hgraph::TSL<V, N>>(wiring, std::move(parts));
     if constexpr (key_ticks::KeyTicks<V>::any) {
-        return hgraph::wire<detail::MadeDictionaryKeyed<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)},
-                                                                 key_ticks::KeyTicks<hgraph::TSL<V, N>>::of(wiring, whole));
+        return with_given(
+            hgraph::wire<detail::MadeDictionaryKeyed<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)},
+                                                               key_ticks::KeyTicks<hgraph::TSL<V, N>>::of(wiring, whole)));
     } else {
-        return hgraph::wire<detail::MadeDictionary<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)});
+        return with_given(
+            hgraph::wire<detail::MadeDictionary<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)}));
     }
+}
+
+/// `xs[index]` in a graph of a growing list whose elements have a plain abstract
+/// struct in them, as [`given_entry`]. "So does an ordinary index below zero of
+/// a list that grows" move.
+template <class V, class Select>
+hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const i64* index, const Select& select) {
+    const auto* parts = values.parts();
+    const bool moves = index == nullptr || *index < 0;
+    if (parts != nullptr && !moves && static_cast<std::size_t>(*index) < parts->size()) {
+        return hgraph::Port<V>{values.wiring(), (*parts)[static_cast<std::size_t>(*index)].second};
+    }
+    hgraph::Port<V> selected = select();
+    if (parts != nullptr && moves) {
+        std::vector<hgraph::WiringPortRef> given;
+        for (const auto& part : *parts) {
+            given.push_back(part.second);
+        }
+        selected.set_known(detail::common_struct(given, hgraph::schema_descriptor<V>::ts_meta()));
+    }
+    return selected;
+}
+
+/// `book[key]` in a graph of a dictionary whose entries have a plain abstract
+/// struct in them (TIME-9a.1). `select` wires the entry that a key selects. An
+/// ordinary `key` selects what a graph gave it. One that moves, null here,
+/// selects from every entry.
+template <class K, class V, class Select>
+hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const std::type_identity_t<K>* key,
+                            const Select& select) {
+    const auto* parts = book.parts();
+    if (parts != nullptr && key != nullptr) {
+        for (const auto& [held, given] : *parts) {
+            if (held.view().template checked_as<K>() == *key) {
+                return hgraph::Port<V>{book.wiring(), given};
+            }
+        }
+    }
+    hgraph::Port<V> selected = select();
+    if (parts != nullptr && key == nullptr) {
+        std::vector<hgraph::WiringPortRef> given;
+        for (const auto& part : *parts) {
+            given.push_back(part.second);
+        }
+        selected.set_known(detail::common_struct(given, hgraph::schema_descriptor<V>::ts_meta()));
+    }
+    return selected;
 }
 
 } // namespace hglrt

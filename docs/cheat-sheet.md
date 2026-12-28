@@ -84,6 +84,9 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for empty brackets beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
+| `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is | [EXPR-34][expr] |
+| `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
+| `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
@@ -395,8 +398,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
-| `shape as Round` | Gives a `Round?`, null for another shape. Running the cast is **not yet** supported ([3967][i3967]) | [EXPR-34][expr] |
-| `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
+| `next[symbol] = price`, `next[0] = price` | In a graph, an entry of a dictionary or of a list that grows, given another connection; its run is **not yet** ([4054][i4054]) | [GEN-21g][gen] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
@@ -447,8 +449,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
-[i3967]: https://github.com/hhenson/hgl-compiler/issues/3967
-[i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
+[i4054]: https://github.com/hhenson/hgl-compiler/issues/4054
 [i3848]: https://github.com/hhenson/hgl-compiler/issues/3848
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

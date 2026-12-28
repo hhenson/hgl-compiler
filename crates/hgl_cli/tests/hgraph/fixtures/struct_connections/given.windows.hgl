@@ -1,0 +1,17 @@
+module given.windows
+
+# TIME-9a, condition 2: a struct with a window has no ordinary value to give.
+
+abstract struct Shape { name: str }
+
+struct Recent : Shape { prices: rolling_window<i64, 2> }
+
+const fn title(shape: Shape) -> str => shape.name
+
+fn by_graph(shape: Shape) -> str => title(shape)
+
+fn recent_title(recent: Recent) -> str => by_graph(recent)
+
+test w {
+    assert raises("struct.unknown") { eval recent_title(recent: [delta<Recent>(name: "a")]) }
+}

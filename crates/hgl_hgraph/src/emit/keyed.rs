@@ -45,7 +45,7 @@ use super::graphs::WIRING;
 use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
-use super::structs::bundled;
+use super::structs::{abstract_atomic, bundled};
 use super::types::cpp_type;
 use super::values::INDENT;
 use crate::runtime;
@@ -176,6 +176,11 @@ fn entry_form(ty: &Type) -> bool {
 /// dictionary this family writes.
 fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     match ty {
+        // TIME-9a.3: "A set holds whole values", and so the struct that each
+        // member of an abstract struct is.
+        Type::Set(element) if abstract_atomic(emitter.program, element) => {
+            Some(format!("::hgraph::TSS<{}>", emitter.named_type(element)?))
+        }
         Type::Set(element) => Some(format!("::hgraph::TSS<{}>", key(emitter, element)?)),
         Type::Dict { key: keys, value } if entry_form(value) => {
             let keys = key(emitter, keys)?;

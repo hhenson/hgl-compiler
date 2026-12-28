@@ -203,4 +203,5 @@ test trades_and_indications_share_a_feed {
     let trade = Trade(price: 100.0, size: 50)
     let quote = Indication(price: 100.5, venue: "XLON")
     assert eval marked_price(mark: [trade, quote]) == [100.0, 100.5]
+    assert [trade_size(trade), trade_size(quote)] == [50, null]
 }

@@ -19,6 +19,7 @@
 #include <hglrt/key_ticks.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/struct_tests.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
 
@@ -82,7 +83,106 @@ struct Never {
 /// connection of `S` on `wiring` that never ticks.
 template <class S>
 hgraph::Port<S> never(hgraph::Wiring& wiring) {
-    return hgraph::wire<Never<S>>(wiring);
+    hgraph::Port<S> silent = hgraph::wire<Never<S>>(wiring);
+    if constexpr (detail::holds_abstract<S>) {
+        // TIME-9a.1: "A missing `else` does not count".
+        silent.set_none();
+    }
+    return silent;
+}
+
+namespace detail {
+template <class S>
+void register_given() {
+    static const bool once = [] {
+        register_struct_wiring(
+            hgraph::schema_descriptor<S>::ts_meta(),
+            {[](hgraph::Wiring& wiring) { return never<S>(wiring).erased(); },
+             [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own, const std::type_info& as) {
+                 hgraph::WiringPortRef whole;
+                 using T = struct_of_schema_t<S>;
+                 [&]<class... A>(std::type_identity<std::tuple<A...>>) {
+                     static_cast<void>(((typeid(A) == as &&
+                                         (register_leaf<T>(),
+                                          whole = hgraph::wire<WholeStruct<S, A>>(wiring, hgraph::Port<S>{wiring, own})
+                                                      .erased(),
+                                          true)) ||
+                                        ...));
+                 }(std::type_identity<typename parents<T>::type>{});
+                 return whole;
+             }});
+        return true;
+    }();
+    static_cast<void>(once);
+}
+} // namespace detail
+
+/// The connection of each whole value of the struct that `port`, declared as the
+/// plain abstract struct `S`, was given, as a connection of `atomic` of that
+/// struct: what a lifted call reads (TIME-9a, condition 2). Fails with
+/// `struct.unknown` where the graph does not know one.
+template <class S>
+auto whole_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                std::source_location where = std::source_location::current()) {
+    using Whole = hgraph::TS<detail::struct_of_schema_t<S>>;
+    if (port.stands_for_none()) {
+        return never<Whole>(wiring);
+    }
+    if (port.known() != nullptr) {
+        detail::not_carried(port.known(), where);
+    }
+    detail::check_whole(port.own(), where);
+    return hgraph::Port<Whole>{
+        wiring, detail::struct_wiring(port.own().schema)
+                    .whole(wiring, port.own(), typeid(detail::struct_of_schema_t<S>))};
+}
+
+/// What the node of a lifted call that asks for the keys or the size of `port`
+/// reads (TIME-9a.3): `len(book)` where the graph has no whole value of `book`
+/// to give. Where it has one, the call waits for it (FN-11).
+template <class S>
+hgraph::Port<S> structure_port(hgraph::Wiring&, const hgraph::Port<S>& port,
+                               std::source_location where = std::source_location::current()) {
+    if (detail::is_whole(port.own(), port.parts())) {
+        fail_uncoded("a lifted call over a collection of connections given as structs that inherit from its "
+                     "element's is not written yet",
+                     where);
+    }
+    return port;
+}
+
+/// The node of `struct_test`: `held is S` of each whole value (EXPR-34.8).
+template <class S, class V>
+struct TestStruct {
+    static constexpr auto name = "hgl.struct_test";
+
+    static void eval(hgraph::In<"value", V> value, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if (detail::readable(value)) {
+            out.set(::hglrt::is_struct<S>(detail::value_of(value)));
+        }
+    }
+};
+
+/// The node of `struct_cast`: `held as S`, `R` the `S?` it gives (EXPR-34.9:
+/// "at each tick the value where it is an S, and else null").
+template <class R, class Form, class V>
+struct CastStruct {
+    static constexpr auto name = "hgl.struct_cast";
+
+    static void eval(hgraph::In<"value", V> value, hgraph::Out<Form> out) {
+        if (detail::readable(value)) {
+            detail::publish_part(out, ::hglrt::as_struct<R>(detail::value_of(value)), std::source_location::current());
+        }
+    }
+};
+
+template <class S, class V>
+auto struct_test(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
+    return hgraph::wire<TestStruct<S, V>>(wiring, value);
+}
+template <class R, class Form, class V>
+auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
+    return hgraph::wire<CastStruct<R, Form, V>>(wiring, value);
 }
 
 // ---- Loss of a temporal condition or selector (CTRL-2, CTRL-13) ------------
@@ -360,6 +460,18 @@ hgraph::Port<S> selected_results(hgraph::Wiring& wiring, const hgraph::Port<K>& 
 /// and not through a reference. Such a part is given by a reference of its own.
 template <class S>
 hgraph::Port<S> branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result, i64 index = 0) {
+    if constexpr (detail::holds_abstract<S>) {
+        const auto& own = result.own();
+        detail::branch_result(wiring, own, index);
+        if (!detail::is_within_reference(own)) {
+            return result;
+        }
+        auto& types = hgraph::TypeRegistry::instance();
+        auto reference =
+            hgraph::graph_wiring_detail::adapt_source_for_input(wiring, types.ref(own.schema), own);
+        reference.schema = own.schema;
+        return hgraph::Port<S>{wiring, std::move(reference)};
+    }
     detail::branch_result(wiring, result.erased(), index);
     if (detail::is_within_reference(result.erased())) {
         return selection_reference(result).template as<S>();
@@ -430,7 +542,11 @@ struct UnmatchedSink {
 /// selector `key`, and its connection never ticks.
 template <class K, class S>
 hgraph::Port<S> unmatched(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<hgraph::Optional<K>>> key) {
-    return hgraph::wire<Unmatched<K, S>>(wiring, key);
+    hgraph::Port<S> fails = hgraph::wire<Unmatched<K, S>>(wiring, key);
+    if constexpr (detail::holds_abstract<S>) {
+        fails.set_none();
+    }
+    return fails;
 }
 
 /// [`unmatched`] in a `switch` whose branches give nothing.

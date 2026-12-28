@@ -317,9 +317,9 @@ Each tick of `atomic<Mark>` supplies the whole trade or indication, so
 `marked_price` can read the price even as the source changes from one kind
 of mark to the other ([TYPE-3][types], [TYPE-9][types]).
 
-The analyser also checks `trade_size`. The cast gives a trade or `null`,
-so the function checks for `null` before reading the size ([EXPR-34][expressions]).
-The targets cannot run the cast yet.
+A trade has a size and an indication has none. The cast in `trade_size` gives a
+trade or `null`, so the function checks for `null` before reading the size
+([EXPR-34][expressions]). It runs on hgraph, and not yet on hgl-rust.
 
 ```hgl
 abstract struct Mark { price: f64 }

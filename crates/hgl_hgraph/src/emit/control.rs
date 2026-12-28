@@ -69,6 +69,7 @@ use super::Emitter;
 use super::graphs::{HeldInputs, Ports, Printer, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Role};
+use super::reasons;
 use super::services::Holds;
 use super::statements::{Alternatives, Otherwise, Scope};
 use super::values::INDENT;
@@ -481,6 +482,7 @@ impl Emitter<'_> {
             // routes through this arm's tail to every consumer of the choice.
             branch_scope.demands.clone_from(&scope.demands);
             branch_scope.conditional = scope.conditional;
+            branch_scope.casts.clone_from(&scope.casts);
             let mut body = String::new();
             self.body(&mut branch_scope, statements, 2, &mut body);
             if arm.silent() {
@@ -620,6 +622,24 @@ impl Emitter<'_> {
         // schema.
         let key_schema = self.temporal_schema(&selection.key_ty, selection.key_at)?;
         let key_type = self.written_type(&selection.key_ty, selection.key_at)?;
+        // TIME-9a.1: a selection that takes or gives a connection with a plain
+        // abstract struct in it keeps what it was given (`GivenBranches`).
+        let keeps = |emitter: &Self, ty: &Type| emitter.keeps_given(ty);
+        let given = inputs.iter().any(|&local| keeps(self, &locals[local].ty))
+            || (selection.gives.iter()).any(|output| keeps(self, output.ty(locals)));
+        let unwritten = match selection.gives.as_slice() {
+            [output] => {
+                let ty = output.ty(locals);
+                keeps(self, ty) && !self.plain_abstract(ty)
+            }
+            outputs => outputs.iter().any(|output| keeps(self, output.ty(locals))),
+        };
+        if unwritten
+            || inputs.iter().any(|local| scope.casts.contains(local))
+            || given && (selection.branches.iter()).any(|branch| branch.built.on_activation())
+        {
+            return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+        }
         let mut ports = Vec::new();
         for &local in inputs {
             let schema = self.temporal_schema(&locals[local].ty, locals[local].at)?;
@@ -676,6 +696,9 @@ impl Emitter<'_> {
             .collect();
         // SVC-13: the children that hold a client of a service.
         let holds = self.holds(at, &[ChildKind::If, ChildKind::Switch]);
+        if given && holds.any() {
+            return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+        }
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -768,13 +791,26 @@ impl Emitter<'_> {
                  {INDENT}{INDENT}static {branch_returns} compose({})\n{INDENT}{INDENT}{{\n{body}{INDENT}{INDENT}}}\n{INDENT}}};\n\n",
                 parameters.join(", ")
             ));
-            let given = scalars.iter().map(|(local, scalar, written)| {
+            let given_values = scalars.iter().map(|(local, scalar, written)| {
                 super::configuration::given(program, &locals[*local].ty, written, scalar)
             });
             let graph = match &output {
                 Some(_) => graph,
                 None => holds.sink_graph(&graph),
             };
+            if given {
+                // TIME-9a.1: composed before any is closed, so that what they
+                // give says which struct the selection has.
+                let scalars: String = given_values.map(|value| format!(", {value}")).collect();
+                compiled.push(match case {
+                    Some(case) => format!(
+                        "branches_.add<{graph}>(::hgraph::Value{{static_cast<{key_type}>({case})}}{scalars})"
+                    ),
+                    None => format!("branches_.otherwise<{graph}>({takes_key}{scalars})"),
+                });
+                continue;
+            }
+            let given = given_values;
             let graph_call = if deferred {
                 let signature = names::string(&format!(
                     "{}:{what} on line {line}:branch {position}",
@@ -836,90 +872,124 @@ impl Emitter<'_> {
             let library = super::services::LIBRARY;
             wiring.push_str(&format!("{deeper}const {library}::Children children_;\n"));
         }
-        wiring.push_str(&format!(
-            "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
-        ));
-        for graph in &compiled {
-            wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
-        }
-        let mut erased: Vec<String> = inputs
-            .iter()
-            .zip(&ports)
-            .map(|(local, (port, schema))| {
-                if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
-                    self.preserved_port(&locals[*local].ty, schema, port.clone())
-                } else {
-                    format!("{port}.erased()")
-                }
-            })
-            .collect();
-        for (local, ref_port, schema) in &dual_ports {
-            erased.push(self.preserved_port(&locals[*local].ty, schema, ref_port.clone()));
-        }
-        wiring.push_str(&format!(
-            "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
-            erased.len(),
-            erased.join(", ")
-        ));
-        let key = match selection.form {
-            Form::If => "key_.erased()",
-            Form::Switch => "key_",
-        };
-        let mut arguments = format!("{WIRING}, {key}, inputs_, ::std::move(branches_)");
-        if let Some(fallback) = &fallback {
-            arguments.push_str(&format!(", {fallback}"));
-        }
-        let selected = |schema: &str| {
-            let select = if selection.form == Form::If {
-                format!("::hglrt::if_<{schema}>")
-            } else {
-                format!("::hglrt::switch_<{schema}>")
-            };
-            format!("::hgraph::Port<void>{{{WIRING}, {select}({arguments})}}.as<{schema}>()")
-        };
-        // CTRL-14: each of several connections has its own sample.
-        let sampled = match schemas.len() {
-            1 => "selected_result",
-            _ => "selected_results",
-        };
         // FN-3: keep a result-bearing selection whose children hold a sink
         // with one passive no-output reader in the enclosing graph.
         let holds_sink = selection
             .branches
             .iter()
             .any(|branch| branch.body.holds_sink);
-        match &output {
-            // CTRL-13: a reader outside samples the result as a branch is
-            // selected, also where the next branch gives the same endpoint.
-            Some(schema) => {
-                let keep = if holds_sink {
-                    format!(
-                        "{deeper}::{}::keep({WIRING}, selected_);\n",
-                        runtime::NAMESPACE
-                    )
+        if given {
+            let mut taken = vec![WIRING.to_string()];
+            for (&local, (port, schema)) in inputs.iter().zip(&ports) {
+                let preserved = switch_refs.preserved.contains(&local)
+                    && !switch_refs.projected.contains(&local);
+                taken.push(if preserved {
+                    self.reference_port(&locals[local].ty, schema, port.clone())
                 } else {
-                    String::new()
+                    port.clone()
+                });
+            }
+            for (local, ref_port, schema) in &dual_ports {
+                taken.push(self.reference_port(&locals[*local].ty, schema, ref_port.clone()));
+            }
+            wiring.push_str(&format!(
+                "{deeper}::{}::GivenBranches<{}> branches_{{{}}};\n",
+                runtime::NAMESPACE,
+                output.as_deref().unwrap_or("void"),
+                taken.join(", ")
+            ));
+            for graph in compiled.iter().chain(&fallback) {
+                wiring.push_str(&format!("{deeper}{graph};\n"));
+            }
+            let select = match selection.form {
+                Form::If => "if_",
+                Form::Switch => "switch_",
+            };
+            wiring.push_str(&format!(
+                "{deeper}return branches_.{select}(key_, {holds_sink});\n"
+            ));
+        } else {
+            wiring.push_str(&format!(
+                "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
+            ));
+            for graph in &compiled {
+                wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
+            }
+            let mut erased: Vec<String> = inputs
+                .iter()
+                .zip(&ports)
+                .map(|(local, (port, schema))| {
+                    if switch_refs.preserved.contains(local)
+                        && !switch_refs.projected.contains(local)
+                    {
+                        self.preserved_port(&locals[*local].ty, schema, port.clone())
+                    } else {
+                        format!("{port}.erased()")
+                    }
+                })
+                .collect();
+            for (local, ref_port, schema) in &dual_ports {
+                erased.push(self.preserved_port(&locals[*local].ty, schema, ref_port.clone()));
+            }
+            wiring.push_str(&format!(
+                "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
+                erased.len(),
+                erased.join(", ")
+            ));
+            let key = match selection.form {
+                Form::If => "key_.erased()",
+                Form::Switch => "key_",
+            };
+            let mut arguments = format!("{WIRING}, {key}, inputs_, ::std::move(branches_)");
+            if let Some(fallback) = &fallback {
+                arguments.push_str(&format!(", {fallback}"));
+            }
+            let selected = |schema: &str| {
+                let select = if selection.form == Form::If {
+                    format!("::hglrt::if_<{schema}>")
+                } else {
+                    format!("::hglrt::switch_<{schema}>")
                 };
-                wiring.push_str(&format!(
-                    "{deeper}const auto selected_ = {};\n\
+                format!("::hgraph::Port<void>{{{WIRING}, {select}({arguments})}}.as<{schema}>()")
+            };
+            // CTRL-14: each of several connections has its own sample.
+            let sampled = match schemas.len() {
+                1 => "selected_result",
+                _ => "selected_results",
+            };
+            match &output {
+                // CTRL-13: a reader outside samples the result as a branch is
+                // selected, also where the next branch gives the same endpoint.
+                Some(schema) => {
+                    let keep = if holds_sink {
+                        format!(
+                            "{deeper}::{}::keep({WIRING}, selected_);\n",
+                            runtime::NAMESPACE
+                        )
+                    } else {
+                        String::new()
+                    };
+                    wiring.push_str(&format!(
+                        "{deeper}const auto selected_ = {};\n\
                      {keep}\
                      {deeper}return ::{}::{sampled}({WIRING}, key_, selected_);\n",
-                    holds.named(selected(schema)),
-                    runtime::NAMESPACE
-                ));
-            }
-            None if holds.any() => {
-                let nothing = format!("{}::Nothing", super::services::LIBRARY);
-                let sink = holds.sink(&selected(&nothing), &nothing);
-                wiring.push_str(&format!("{deeper}{sink};\n"));
-            }
-            None => {
-                let select = if selection.form == Form::If {
-                    "::hglrt::if_sink_"
-                } else {
-                    "::hglrt::switch_<void>"
-                };
-                wiring.push_str(&format!("{deeper}{select}({arguments});\n"));
+                        holds.named(selected(schema)),
+                        runtime::NAMESPACE
+                    ));
+                }
+                None if holds.any() => {
+                    let nothing = format!("{}::Nothing", super::services::LIBRARY);
+                    let sink = holds.sink(&selected(&nothing), &nothing);
+                    wiring.push_str(&format!("{deeper}{sink};\n"));
+                }
+                None => {
+                    let select = if selection.form == Form::If {
+                        "::hglrt::if_sink_"
+                    } else {
+                        "::hglrt::switch_<void>"
+                    };
+                    wiring.push_str(&format!("{deeper}{select}({arguments});\n"));
+                }
             }
         }
         let text = format!(
@@ -1033,6 +1103,12 @@ impl Emitter<'_> {
                 format!("[&] {{ const auto selected_ = {call}; {bindings}{value}}}()")
             }
         })
+    }
+
+    /// [`Self::preserved_port`], a source, as a port.
+    fn reference_port(&mut self, ty: &Type, schema: &str, port: String) -> String {
+        let source = self.preserved_port(ty, schema, port);
+        format!("::hgraph::Port<void>{{{WIRING}, {source}}}")
     }
 
     /// The statements of the child graph `branch`'s `compose`, which takes

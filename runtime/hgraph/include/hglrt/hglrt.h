@@ -42,6 +42,8 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/generator.h>
+#include <hglrt/given.h>
+#include <hglrt/given_branches.h>
 #include <hglrt/keyed.h>
 #include <hglrt/key_forwards.h>
 #include <hglrt/key_sets.h>
@@ -59,6 +61,7 @@
 #include <hglrt/service_ids.h>
 #include <hglrt/slices.h>
 #include <hglrt/sources.h>
+#include <hglrt/struct_tests.h>
 #include <hglrt/structs.h>
 #include <hglrt/temporal.h>
 #include <hglrt/tenors.h>

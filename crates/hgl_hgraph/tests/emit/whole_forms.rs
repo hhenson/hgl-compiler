@@ -59,9 +59,10 @@ fn a_nullable_struct_refined_in_a_graph_is_projected() {
 /// TYPE-3, TYPE-9, hgl-compiler#2778 (part 1): `atomic<Shape>`, alone, in a
 /// dictionary, as `atomic<Shape?>`, and inside `atomic<Box>` (where `Box` has a
 /// `Shape` field), emits cleanly, converts `atomic<Round>` connections via
-/// `atomic_parent`, and keeps plain `Shape` (part 2) and plain `Box` reported.
+/// `atomic_parent`. TIME-9a: a plain `Shape`, and a `Box` that has one, have
+/// the declared fields alone (#3967).
 #[test]
-fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
+fn atomic_and_plain_abstract_structs_emit() {
     let unit = written(concat!(
         "module m\n",
         "abstract struct Shape { name: str }\n",
@@ -109,19 +110,110 @@ fn atomic_abstract_structs_emit_while_plain_abstract_stays_reported() {
             "abstract struct Shape { name: str }\n",
             "struct Round : Shape { radius: f64 }\n",
             "struct Box { shape: Shape }\n",
+            "abstract struct Empty {}\n",
+            "struct Nil : Empty {}\n",
             "fn plain_in(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
             "fn plain_box(box: Box) -> str { when valid(box.shape.name) { return box.shape.name } }\n",
             "fn opt_box(box: Box?) -> bool { when { return box == null } }\n",
+            "fn empty(shape: Empty) -> bool { when { return true } }\n",
         ),
     )]);
     assert_eq!(
         plain.reported,
         [
-            "m.hgl:5:13 the hgraph target does not write a temporal value of `Shape` yet",
-            "m.hgl:6:14 the hgraph target does not write a temporal value of `Box` yet",
-            "m.hgl:7:12 the hgraph target does not write a temporal value of `Box?` yet",
+            "m.hgl:9:12 the hgraph target does not write a temporal value of `Box?` yet",
+            "m.hgl:10:10 the hgraph target does not write a temporal value of `Empty` yet",
         ]
     );
+    let declared = format!(
+        "::hgraph::NominalTSB<{shape}, ::hgraph::Field<\"name\", ::hgraph::TS<::hgraph::Str>>>"
+    );
+    assert!(
+        (plain.output.files.iter()).any(|file| file.text.contains(&declared)),
+        "no `{declared}`"
+    );
+}
+
+/// EXPR-34: a value is asked what it holds. TIME-9a: a graph asks a plain
+/// connection what it was given, and a node sees the declared fields alone.
+#[test]
+fn struct_tests_and_casts_ask_a_value_or_the_connection_given() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "const fn area(shape: Shape) -> f64 {\n",
+        "    if shape is Round { return shape.radius }\n",
+        "    return 0.0\n",
+        "}\n",
+        "const fn cast(shape: Shape) -> Round? => shape as Round\n",
+        "fn held(shape: atomic<Shape>) -> bool => shape is Round\n",
+        "fn held_cast(shape: atomic<Shape>) -> atomic<Round?> => shape as Round\n",
+        "fn asked(shape: Shape) -> f64 {\n",
+        "    if shape is Round { return shape.radius }\n",
+        "    return 0.0\n",
+        "}\n",
+        "fn bound(shape: Shape) -> f64 {\n",
+        "    let round = shape as Round\n",
+        "    if round != null { return round.radius }\n",
+        "    return area(shape)\n",
+        "}\n",
+        "fn passed(shape: Shape) -> Shape { when { return shape } }\n",
+        "fn choice(side: bool, a: Round, b: Round) -> f64 => bound(if side { a } else { b })\n",
+    ));
+    let round = "::hgl::m_hgl::m_::Round_hgl";
+    for expected in [
+        format!("::hglrt::is_struct<{round}>(shape_hgl)"),
+        format!("(::hglrt::proved_struct<{round}>(shape_hgl)).radius_hgl"),
+        format!("::hglrt::as_struct<::std::optional<{round}>>(shape_hgl)"),
+        format!("::hglrt::struct_test<{round}>(wiring_, shape_hgl)"),
+        format!("::hglrt::struct_cast<::std::optional<{round}>, "),
+        format!("::hglrt::graph_is<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
+        format!("round_hgl = ::hglrt::graph_cast<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
+        "(round_hgl.present())".to_string(),
+        "= round_hgl.value();".to_string(),
+        "::hglrt::whole_port(wiring_, shape_hgl, ".to_string(),
+        "::hglrt::pass_on(out_, shape_hgl, ".to_string(),
+        "::hglrt::GivenBranches<".to_string(),
+    ] {
+        assert!(unit.contains(&expected), "no `{expected}` in\n{unit}");
+    }
+}
+
+/// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
+/// connection is reported where it is, and blocks its callers alone.
+#[test]
+fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Shape { name: str }\n",
+            "struct Round : Shape { radius: f64 }\n",
+            "fn radius(shape: Shape) -> f64 {\n",
+            "    let round = shape as Round\n",
+            "    if round == null { return 0.0 }\n",
+            "    return round.radius\n",
+            "}\n",
+            "fn returned(shape: Shape) -> Round? => shape as Round\n",
+            "fn deferred(side: bool, shape: Shape) -> f64 =>\n",
+            "    if side { radius(shape) } else { -1.0 }\n",
+            "fn mapped(book: dict<str, Shape>) -> dict<str, f64> => map(radius, book)\n",
+            "test independent { assert true }\n",
+        ),
+    )]);
+    let form = "this use of a connection that has a plain abstract struct in it yet";
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:9:40 the hgraph target does not write a cast of a plain connection anywhere \
+             but in a `let` or a null test yet"
+                .to_string(),
+            format!("m.hgl:11:5 the hgraph target does not write {form}"),
+            format!("m.hgl:12:56 the hgraph target does not write {form}"),
+        ]
+    );
+    assert_eq!(emitted.blocked("independent"), None);
 }
 
 /// TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18, hgl-compiler#3061: `abstract_atomic`

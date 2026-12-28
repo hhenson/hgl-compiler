@@ -221,6 +221,23 @@ impl Emitter<'_> {
         indent: &str,
     ) -> Option<String> {
         let names: Vec<_> = bound.iter().map(|&local| scope.local(local)).collect();
+        // TIME-9a.3: "What the loop binds for an entry, an element or a field
+        // is the child itself".
+        if let Some(view) = self.structure_view(scope, sequence) {
+            let binding = match (&sequence.ty, names.as_slice()) {
+                (Type::List { .. }, [name]) => name.clone(),
+                (Type::Dict { .. }, [key, value]) => format!("[{key}, {value}]"),
+                _ => {
+                    self.refuse(at, &reasons::VALUE_FOR);
+                    return None;
+                }
+            };
+            scope.shown.extend(bound.last());
+            return Some(format!(
+                "for ([[maybe_unused]] const auto& {binding} : ::{}::child_entries({view}))\n{indent}{{",
+                runtime::NAMESPACE
+            ));
+        }
         let copied = bound.iter().any(|local| scope.copies.copied(*local));
         let (whole, binding) = match (&sequence.ty, names.as_slice()) {
             (Type::List { element, .. }, [name]) => {

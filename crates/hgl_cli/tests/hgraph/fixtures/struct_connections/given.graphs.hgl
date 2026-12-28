@@ -1,0 +1,198 @@
+module given.graphs
+
+# TIME-9a, conditions 1 and 2: a graph keeps the struct a connection was given,
+# through each place it can put one, and a node has the declared fields.
+
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Flat { side: f64 }
+
+struct Frame {
+    inner: Shape
+    n: i64
+}
+
+const fn area(shape: Shape) -> f64 {
+    if shape is Round { return 3.0 * shape.radius * shape.radius }
+    if shape is Square { return shape.side * shape.side }
+    return 0.0
+}
+
+fn kind(shape: Shape) -> str {
+    if shape is Round { return shape.name }
+    return "flat"
+}
+
+fn build(shape: Shape) -> f64 {
+    if shape is Square { return shape.side }
+    if shape is Round { return shape.radius }
+    return -1.0
+}
+
+fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
+
+fn direct(shape: Shape) -> str {
+    if (shape as Round) == null { return "no" }
+    return "yes"
+}
+
+# through a field, a tuple, a list and a dictionary that a graph makes
+fn framed(round: Round, n: i64) -> f64 {
+    let frame = Frame(inner: round, n: n)
+    return radius(frame.inner)
+}
+
+fn rebound(round: Round, square: Square, n: i64) -> f64 {
+    var frame = Frame(inner: square, n: n)
+    frame.inner = round
+    return build(frame.inner)
+}
+
+fn paired(round: Round, square: Square) -> f64 {
+    let pair: tuple<Shape, Shape> = (round, square)
+    return build(pair[1])
+}
+
+fn keyed(round: Round, square: Square) -> f64 {
+    let book: dict<str, Shape> = {"x": round, "y": square}
+    return build(book["y"])
+}
+
+fn grown(round: Round, square: Square) -> f64 {
+    let xs: list<Shape> = [round, square]
+    return build(xs[1])
+}
+
+fn grown_end(round: Round, square: Square) -> f64 {
+    let xs: list<Shape> = [round, square]
+    return build(xs[-1])
+}
+
+fn flat(square: Square) -> f64 {
+    let f: Flat = square
+    return build(f)
+}
+
+fn sides(shape: Shape) -> i64 {
+    if shape is Flat { return shape.sides }
+    return 0
+}
+
+fn given_sides(square: Square) -> i64 => sides(square)
+
+# inside a branch selected while the program runs
+fn within(side: bool, round: Round) -> f64 {
+    let shape: Shape = round
+    return if side { radius(shape) } else { 0.5 }
+}
+
+fn no_else(side: bool, round: Round) -> f64 {
+    let shape: Shape = if side { round }
+    return radius(shape)
+}
+
+fn switched(n: i64, a: Round, b: Round) -> f64 {
+    var shape: Shape = b
+    switch n {
+        case 1: shape = a
+        default: shape = b
+    }
+    return radius(shape)
+}
+
+fn nested(n: bool, m: bool, a: Round, b: Round) -> f64 {
+    let shape: Shape = if n { if m { a } else { b } } else { b }
+    return area(shape)
+}
+
+fn node(shape: Shape) -> str { when valid(shape.name) { return shape.name } }
+
+fn mixed_node(side: bool, round: Round, square: Square) -> str =>
+    node(if side { round } else { square })
+
+fn lengths(book: dict<str, Shape>) -> i64 => len(book)
+
+# every pass of a loop, a name that an `if` rebinds, a generic graph and a `ref`
+fn passes(round: Round, square: Square) -> list<f64, 2> {
+    let shapes: list<Shape, 2> = [round, square]
+    return [for shape in shapes: radius(shape)]
+}
+
+fn reassigned(side: bool, a: Round, b: Round) -> f64 {
+    var shape: Shape = a
+    if side { shape = b }
+    return radius(shape)
+}
+
+fn pass<T>(x: T) -> T => x
+
+fn generic(round: Round) -> f64 {
+    let shape: Shape = round
+    return radius(pass(shape))
+}
+
+fn pick(side: bool, ref a: Shape, ref b: Shape) -> ref Shape {
+    when {
+        if side { return a }
+        return b
+    }
+}
+
+fn picked(side: bool, a: Round, b: Round) -> str => node(pick(side, a, b))
+
+fn ticks(s: signal) -> bool { when { return true } }
+
+fn signalled(round: Round) -> bool {
+    let shape: Shape = round
+    return ticks(shape)
+}
+
+test more_graphs {
+    let round = Round(name: "r", radius: 2.0)
+    let small = Round(name: "b", radius: 1.0)
+    let square = Square(name: "s", sides: 4, side: 3.0)
+    assert eval passes(round: [round], square: [square]) == [[2.0, 0.0]]
+    assert eval reassigned(side: [true, false], a: [round], b: [small]) == [1.0, 2.0]
+    assert eval generic(round: [round]) == [2.0]
+    assert eval picked(side: [true, false], a: [round], b: [small]) == ["r", "b"]
+    assert eval signalled(round: [round]) == [true]
+}
+
+test graphs {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", sides: 4, side: 3.0)
+    assert eval framed(round: [round], n: [1]) == [2.0]
+    assert eval rebound(round: [round], square: [square], n: [1]) == [2.0]
+    assert eval paired(round: [round], square: [square]) == [3.0]
+    assert eval keyed(round: [round], square: [square]) == [3.0]
+    assert eval grown(round: [round], square: [square]) == [3.0]
+    assert raises("struct.unknown") { eval grown_end(round: [round], square: [square]) }
+    assert eval flat(square: [square]) == [3.0]
+    assert eval given_sides(square: [square]) == [4]
+    assert eval within(side: [true, false], round: [round]) == [2.0, 0.5]
+    assert eval no_else(side: [true], round: [round]) == [2.0]
+    assert eval switched(n: [1, 2], a: [round], b: [Round(name: "b", radius: 1.0)]) == [2.0, 1.0]
+    assert eval nested(n: [true, _, false], m: [true, false], a: [round], b: [Round(name: "b", radius: 1.0)]) == [12.0, 3.0, 3.0]
+    let book: dict<str, Shape> = {"x": round, "y": square}
+    assert eval lengths(book: [book]) == [2]
+}
+
+test runtime_mixed {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", sides: 4, side: 3.0)
+    assert eval mixed_node(side: [true, false], round: [round], square: [square]) == ["r", "s"]
+}
+
+test unknown {
+    let round = Round(name: "r", radius: 2.0)
+    assert raises("struct.unknown") { eval kind(shape: [round]) }
+    assert raises("struct.unknown") { eval direct(shape: [round]) }
+}

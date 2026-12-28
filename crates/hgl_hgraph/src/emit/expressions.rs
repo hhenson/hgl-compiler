@@ -38,6 +38,17 @@ use super::statements::Scope;
 use super::types::{BYTES, enum_member};
 use crate::runtime;
 
+/// The typed form of `value`, a resolved local or question.
+pub(super) fn leaf(value: &Code, kind: ExprKind) -> Expr {
+    Expr {
+        kind,
+        ty: value.ty.clone(),
+        at: value.at,
+        category: hgl_analyser::hir::ValueCategory::Value,
+        widened: false,
+    }
+}
+
 impl Emitter<'_> {
     /// Context for typed code inside and outside written hooks.
     pub(super) fn values<'a>(&'a self, scope: &'a Scope) -> Values<'a> {
@@ -136,6 +147,9 @@ impl Emitter<'_> {
                 } else {
                     ExprKind::Local(*local)
                 };
+                if let Some(written) = self.structure_read(scope, &leaf(value, kind.clone())) {
+                    return written;
+                }
                 let written = self
                     .reader_value(scope, *local, narrowed, at)
                     .or_else(|| self.family_leaf(scope, value, kind))
@@ -251,16 +265,7 @@ impl Emitter<'_> {
     /// Adapt a single resolved local or question to the existing
     /// temporal families. No typed children are needed for either.
     fn family_leaf(&mut self, scope: &mut Scope, value: &Code, kind: ExprKind) -> Option<String> {
-        self.form_expression(
-            scope,
-            &Expr {
-                kind,
-                ty: value.ty.clone(),
-                at: value.at,
-                category: hgl_analyser::hir::ValueCategory::Value,
-                widened: false,
-            },
-        )
+        self.form_expression(scope, &leaf(value, kind))
     }
 
     /// ERR-12. The optional tested may live in a port or in configuration.
@@ -352,7 +357,8 @@ impl Emitter<'_> {
             | ExprKind::Field { .. }
             | ExprKind::Tagged { .. }
             | ExprKind::TagTest { .. } => true,
-            _ => false,
+            // EXPR-34: a test, a cast and a proof only look at a value.
+            _ => hgl_lower::code::struct_operand(value).is_some(),
         }
     }
 
@@ -371,8 +377,21 @@ impl Emitter<'_> {
             return written.clone();
         }
         if let Some(inner) = hgl_lower::code::struct_operand(value) {
-            self.expression(scope, inner);
-            return self.missing_reason(value.at, &reasons::STRUCT_TEST);
+            return self.struct_question(scope, value, inner);
+        }
+        // TIME-9a.3: "`value.name` is read where it stands". What has no whole
+        // value is asked for its keys or its size alone.
+        if !scope.shown.is_empty()
+            && !self.keeps_given(&value.ty)
+            && let Some(view) = self.shown_view(scope, value)
+        {
+            scope.read = true;
+            scope.acted = true;
+            let at = self.source_location(value.at);
+            return format!("::{}::checked_whole({view}, {at})", runtime::NAMESPACE);
+        }
+        if let Some(written) = self.structure_read(scope, value) {
+            return written;
         }
         // END-11: a part of `out`, whatever forms the way to it has.
         if let ExprKind::ChildEndpoint {

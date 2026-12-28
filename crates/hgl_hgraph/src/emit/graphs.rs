@@ -25,7 +25,6 @@ mod children;
 
 pub(super) use children::Slot;
 
-use hgl_analyser::EndpointShapes;
 use hgl_analyser::hir::{AnonymousFunction, Body, Expr, LocalId, ValueCategory};
 use hgl_analyser::{
     DeclarationKind, LocalKind, NamedKind, Phase, Role as CallableRole, Signature, Type,
@@ -626,6 +625,9 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let mut printer = Printer::run(steps, HeldInputs::default());
+        if self.cast_declared(scope, &mut printer, wire, &INDENT.repeat(depth), text) {
+            return;
+        }
         let demand = match wire.gives {
             Some(Output::Returned(_)) => self.returned_demand(),
             _ => scope.demands.for_wire(wire),
@@ -876,6 +878,59 @@ impl<'a> Printer<'a> {
         Some(entries)
     }
 
+    /// EXPR-34.9: the cast that `of` names in this run, taken by a null test:
+    /// what it asks, the struct and where it is.
+    pub(super) fn cast_step(
+        &mut self,
+        of: &Result<Operand, wire::Unwritten>,
+    ) -> Option<(&'a Result<Operand, wire::Unwritten>, &'a Type, Location)> {
+        let Ok(Operand::Temp { name, .. }) = of else {
+            return None;
+        };
+        let Step::Wire(Wire {
+            what:
+                Wired::Struct {
+                    of,
+                    ty,
+                    operation: wire::StructOp::Cast,
+                    ..
+                },
+            at,
+            ..
+        }) = &self.steps[name.0 as usize]
+        else {
+            return None;
+        };
+        self.taken[name.0 as usize] = true;
+        Some((of, ty, *at))
+    }
+
+    /// FN-3: the ordinary value that `from` wires as a constant in this run,
+    /// for a reader that takes the value.
+    pub(super) fn constant_value(
+        &mut self,
+        from: &Result<Operand, wire::Unwritten>,
+    ) -> Option<(&'a hgl_lower::statement::Ordinary, &'a Type, Location)> {
+        let Ok(Operand::Temp { name, .. }) = from else {
+            return None;
+        };
+        let Step::Wire(Wire {
+            what:
+                Wired::Constant {
+                    value: Operand::Value { value, .. },
+                    ty,
+                    ..
+                },
+            at,
+            ..
+        }) = &self.steps[name.0 as usize]
+        else {
+            return None;
+        };
+        self.taken[name.0 as usize] = true;
+        Some((value, ty, *at))
+    }
+
     /// CTRL-4, CTRL-11, CTRL-14: rendering a producer can both use and
     /// establish bindings. Do it after earlier operands, then write its
     /// declaration before the next operand can change any of its inputs.
@@ -894,7 +949,25 @@ impl<'a> Printer<'a> {
             Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
             Step::Choice(choice) => return emitter.composed_if(scope, choice, demand),
             Step::Block(block) => Self::block(emitter, scope, block, demand)?,
+            // TIME-9a.1: "what core's `map` gives a child graph" is composed as
+            // a key comes, and has no way yet to say what its entry was given.
+            Step::KeyedMap(map)
+                if (map
+                    .inputs
+                    .iter()
+                    .any(|input| emitter.keeps_given(&input.ty)))
+                    || (map.gives.iter())
+                        .any(|output| emitter.keeps_given(output.ty(&scope.body.locals))) =>
+            {
+                Ports::single(emitter.missing_reason(map.at, &reasons::PLAIN_ABSTRACT))
+            }
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
+            Step::Reduction(fold)
+                if emitter.keeps_given(&fold.member)
+                    || emitter.keeps_given(fold.gives.ty(&scope.body.locals)) =>
+            {
+                Ports::single(emitter.missing_reason(fold.at, &reasons::PLAIN_ABSTRACT))
+            }
             Step::Reduction(fold) => Ports::single(emitter.ordered_reduction(scope, self, fold)),
             Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => {
                 unreachable!("a statement gives no temp")
@@ -980,6 +1053,12 @@ impl<'a> Printer<'a> {
     ) -> Option<Ports> {
         let value = match operand {
             Operand::Local { local, .. } => {
+                if scope.casts.contains(local) {
+                    let at = scope.body.locals[*local].at;
+                    return Some(Ports::single(
+                        emitter.missing_reason(at, &reasons::CAST_CONNECTION),
+                    ));
+                }
                 return Some(Ports {
                     value: scope.local(*local),
                     reference: scope.ref_ports.get(local).cloned(),
@@ -1075,7 +1154,7 @@ impl<'a> Printer<'a> {
                     runtime::NAMESPACE
                 ))
             }
-            Wired::Struct { .. } => Some(emitter.missing_reason(at, &reasons::STRUCT_TEST)),
+            Wired::Struct { .. } => Some(emitter.struct_step(scope, self, wire)),
             Wired::View { of, ty, .. } => {
                 if let Type::Nullable(inner) = ty.omission_removed()
                     && emitter.struct_widening(inner, ty, at)
@@ -1108,21 +1187,28 @@ impl<'a> Printer<'a> {
             Wired::Made { ty, parts, .. } => Some(self.made(emitter, scope, at, ty, parts)),
             Wired::Read {
                 of, reads, other, ..
-            } => emitter.read_step(scope, self, of, reads, other.as_ref()),
-            Wired::Lifted { lifted, .. } => {
-                // TIME-9a.2: this printer has no representation yet for
-                // the concrete fields carried beside an abstract port.
-                if lifted
-                    .admits
-                    .iter()
-                    .flatten()
-                    .any(|arg| arg.input.has_abstract_endpoint(emitter.program))
-                {
-                    return Some(Ports::single(
-                        emitter.missing_reason(at, &reasons::STRUCT_TEST),
-                    ));
+            } => match super::given::held_cast(scope, of) {
+                // EXPR-34.9: a `let` that holds a cast is the connection
+                // itself where a null test proves it.
+                Some(cast) if matches!(reads.as_slice(), [read] if read.kind == wire::ReadKind::Present) => {
+                    Some(format!("{cast}.value()"))
                 }
+                _ => emitter.read_step(scope, self, of, reads, other.as_ref()),
+            },
+            Wired::Lifted { lifted, .. } => {
                 emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
+            }
+            // TIME-9a.1: what crosses an error boundary keeps its struct, which
+            // the boundary's nodes do not carry yet.
+            Wired::Capture { capture, .. }
+                if capture
+                    .inputs
+                    .iter()
+                    .any(|input| emitter.keeps_given(&input.ty))
+                    || (capture.child.gives.iter())
+                        .any(|output| emitter.keeps_given(output.ty(&scope.body.locals))) =>
+            {
+                Some(emitter.missing_reason(at, &reasons::PLAIN_ABSTRACT))
             }
             Wired::Capture { capture, .. } => {
                 let port = emitter.capture_step(scope, self, at, capture, wire.sequenced)?;

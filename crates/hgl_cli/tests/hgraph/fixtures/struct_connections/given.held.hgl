@@ -1,0 +1,128 @@
+module given.held
+
+# TIME-9a's example, but for `moved` and `moved_end`: a write at a key or an
+# index that moves is not written for hgraph (GEN-21g).
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+abstract struct Mark { name: str }
+
+struct Dot : Mark { size: i64 }
+
+struct Cross : Mark { arms: i64 }
+
+fn by_graph(shape: Shape) -> Shape => shape
+
+fn by_node(shape: Shape) -> Shape {
+    when { return shape }
+}
+
+fn complete(shape: Shape) -> bool {
+    when modified(shape) { return all_valid(shape) }
+}
+
+fn whole(shape: Shape) -> atomic<Shape> {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return shape
+    }
+}
+
+fn count(book: dict<str, Shape>) -> i64 {
+    when { return len(book) }
+}
+
+fn named(book: dict<str, Shape>, name: str) -> i64 {
+    when {
+        var found = 0
+        for key, value in book {
+            if value.name == name { found += 1 }
+        }
+        return found
+    }
+}
+
+fn held(first: Round, second: Round) -> i64 =>
+    count({"x": first, "y": second})
+
+fn dots(marks: set<Mark>) -> i64 {
+    when {
+        var found = 0
+        for mark in marks {
+            if mark is Dot { found += 1 }
+        }
+        return found
+    }
+}
+
+const fn area(shape: Shape) -> f64 {
+    if shape is Round { return 3.0 * shape.radius * shape.radius }
+    return 0.0
+}
+
+fn radius(shape: Shape) -> f64 {
+    let round: Round? = shape as Round
+    if round != null { return round.radius }
+    return 0.0
+}
+
+fn seen(round: Round) -> bool => complete(round)
+
+fn lifted(round: Round) -> f64 => area(by_graph(round))
+
+fn passed(round: Round) -> f64 => radius(by_graph(round))
+
+fn other(square: Square) -> f64 => radius(square)
+
+fn lost(round: Round) -> f64 => radius(by_node(round))
+
+fn alike(side: bool, first: Round, second: Round) -> f64 =>
+    radius(if side { first } else { second })
+
+fn mixed(side: bool, round: Round, square: Square) -> f64 =>
+    radius(if side { round } else { square })
+
+fn each(round: Round, square: Square) -> f64 {
+    let shapes: list<Shape, 2> = [round, square]
+    return radius(map(by_graph, shapes)[0])
+}
+
+fn fixed_end(row: list<Shape, 1>, square: Square) -> f64 {
+    var xs = row
+    xs[-1] = square
+    return radius(xs[0])
+}
+
+test shape_held {
+    let round = Round(name: "a", radius: 2.0)
+    let square = Square(name: "b", side: 3.0)
+    let book: dict<str, Shape> = {"x": round, "y": square}
+    let marks: set<Mark> = {Dot(name: "a", size: 1), Cross(name: "b", arms: 4)}
+    assert eval by_graph(shape: [round]) == [delta<Shape>(name: "a")]
+    assert eval seen(
+        round: [delta<Round>(radius: 2.0), delta<Round>(name: "a"), delta<Round>(radius: 5.0)]
+    ) == [_, true, _]
+    assert eval count(book: [book]) == [2]
+    assert eval named(book: [book], name: ["b"]) == [1]
+    assert eval held(
+        first: [delta<Round>(radius: 2.0), delta<Round>(name: "a")],
+        second: [delta<Round>(name: "b"), _]
+    ) == [1, 2]
+    assert eval dots(marks: [marks]) == [1]
+    assert eval lifted(round: [round]) == [12.0]
+    assert eval passed(round: [round, delta<Round>(radius: 5.0)]) == [2.0, 5.0]
+    assert eval other(square: [square]) == [0.0]
+    assert raises("struct.unknown") { eval lost(round: [round]) }
+    assert eval alike(
+        side: [true, false], first: [round], second: [Round(name: "b", radius: 5.0)]
+    ) == [2.0, 5.0]
+    assert raises("struct.unknown") {
+        eval mixed(side: [true], round: [round], square: [square])
+    }
+    assert eval each(round: [round], square: [square]) == [2.0]
+    assert eval fixed_end(row: [[round]], square: [square]) == [0.0]
+}

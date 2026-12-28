@@ -1,0 +1,391 @@
+//! The struct that a connection of a graph was given as (TIME-9a), and the
+//! tests, casts and proofs that ask for it (EXPR-34). Part of the transpiler,
+//! the last stage: `graphs` prints each step of lowering, and asks here for
+//! those of a struct. The library's side is `<hglrt/given.h>`.
+//!
+//! | HGL, in a graph | C++ |
+//! | --- | --- |
+//! | A connection declared as a plain abstract struct, `shape: Shape` | `::hgraph::Port<S>` of the fields that `Shape` declares, a specialization that holds the connection given beside them |
+//! | `shape is Round`, `shape` plain (EXPR-34.8) | `::hglrt::graph_is<R>(shape, where)`, a `bool` as the graph is built |
+//! | `let round = shape as Round` (EXPR-34.9) | `const auto round = ::hglrt::graph_cast<R>(shape, where);`, the connection itself or none |
+//! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
+//! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held)` and `::hglrt::struct_cast<Round?, F>(wiring_, held)`, which asks each value |
+//! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)` |
+//! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>` (`control`) |
+
+use hgl_analyser::hir::{Expr, ExprKind, LocalId};
+use hgl_analyser::{DeclarationKind, Detail, EndpointShapes, NamedKind, Type};
+use hgl_diagnostics::Location;
+use hgl_lower::code::Value;
+use hgl_lower::selection::{Output, Step};
+use hgl_lower::statement::Statement;
+use hgl_lower::wire::{Lifted, Operand, StructOp, Unwritten, Wire, Wired};
+
+use super::Emitter;
+use super::expressions::leaf;
+use super::graphs::{HeldInputs, Printer, WIRING};
+use super::nodes::Kind;
+use super::reasons;
+use super::statements::Scope;
+use crate::runtime;
+
+impl Emitter<'_> {
+    /// The view of `value` in a hook, where it names an endpoint, or a part of
+    /// one a loop binds, whose type has a plain abstract struct in it: there
+    /// is no whole value to read (TIME-9a.3).
+    pub(super) fn structure_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
+        if !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted))
+            || !self.keeps_given(&value.ty)
+        {
+            return None;
+        }
+        // TIME-7: a child with no delta passes nothing on, "and nothing fails".
+        let value = match &value.kind {
+            ExprKind::CheckedChild {
+                read,
+                result: false,
+                ..
+            } => read,
+            _ => value,
+        };
+        if let Some(view) = self.shown_view(scope, value) {
+            return Some(view);
+        }
+        // An `atomic<Shape>` reads as a `Shape`, and is whole.
+        let declared = super::endpoints::declared_child(self, scope, value)?;
+        if !self.keeps_given(&declared) {
+            return None;
+        }
+        scope.read = true;
+        scope.acted = true;
+        self.read_endpoint_view(scope, value)
+    }
+
+    /// The view of `value`, a name in [`Scope::shown`] or a field of one.
+    pub(super) fn shown_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
+        if let Some(local) = value.local_read() {
+            return scope.shown.contains(&local).then(|| scope.local(local));
+        }
+        let lib = runtime::NAMESPACE;
+        match &value.kind {
+            ExprKind::Field { base, member } => {
+                let view = self.shown_view(scope, base)?;
+                Some(format!("::{lib}::child<{member}>({view})"))
+            }
+            ExprKind::Index { base, index } => {
+                let view = self.shown_view(scope, base)?;
+                let index = self.expression(scope, index);
+                Some(if matches!(base.ty, Type::Dict { .. }) {
+                    format!("::{lib}::keyed_child({view}, {index})")
+                } else {
+                    format!("::{lib}::child({view}, {index})")
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// TIME-9a.3: the read of an endpoint that has no whole value, for what
+    /// asks for its keys or its size alone.
+    pub(super) fn structure_read(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
+        let view = self.structure_view(scope, value)?;
+        Some(
+            if matches!(value.ty, Type::List { .. } | Type::Dict { .. }) {
+                format!("::{}::structure({view})", runtime::NAMESPACE)
+            } else {
+                self.missing_reason(value.at, &reasons::PLAIN_ABSTRACT)
+            },
+        )
+    }
+
+    /// EXPR-34: `x is S`, `x as S`, and the read of a binding as the struct
+    /// that a test proved, `inner` the value asked (struct_tests.h).
+    pub(super) fn struct_question(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        inner: &Expr,
+    ) -> String {
+        if asks_a_struct(value)
+            && let Some(asked) = self.struct_asked(scope, value)
+        {
+            return asked;
+        }
+        let asked = match &value.kind {
+            ExprKind::StructTest { of, .. } => of,
+            _ => &value.ty,
+        };
+        let held = self.expression(scope, inner);
+        let Some(written) = self.written_type(asked, value.at) else {
+            return "0".to_string();
+        };
+        let question = match &value.kind {
+            ExprKind::StructTest { .. } => "is_struct",
+            ExprKind::StructCast { .. } => "as_struct",
+            ExprKind::ProvedStruct(_) => "proved_struct",
+            _ => return self.missing_reason(value.at, &reasons::STRUCT_TEST),
+        };
+        format!("::{}::{question}<{written}>({held})", runtime::NAMESPACE)
+    }
+
+    /// True where a connection of `ty` has a plain abstract struct in it, so
+    /// that a graph keeps what it was given (TIME-9a.3).
+    pub(super) fn keeps_given(&self, ty: &Type) -> bool {
+        ty.has_abstract_endpoint(self.program)
+    }
+
+    /// True where `ty` is itself a plain abstract struct.
+    pub(super) fn plain_abstract(&self, ty: &Type) -> bool {
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty.omission_removed()
+        else {
+            return false;
+        };
+        let unit = &self.program.modules[*module];
+        unit.declarations[*declaration].kind == DeclarationKind::Struct
+            && matches!(unit.details.get(*declaration), Some(Detail::Struct(_)))
+            && hgl_lower::types::inherited(self.program, *module, *declaration)
+    }
+
+    /// EXPR-34.8, EXPR-34.9: `value`, a test of a connection or of a cast of
+    /// one, as the `bool` that it is while the graph is built. Lowering wires
+    /// what it asks. `None` for a test of a value.
+    pub(super) fn struct_asked(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
+        let body = self.wired_inside(value.at)?;
+        let [Statement { steps, .. }] = body.as_slice() else {
+            return None;
+        };
+        let (Step::Wire(question), producers) = steps.split_last()? else {
+            return None;
+        };
+        let Wired::Struct {
+            of, ty, operation, ..
+        } = &question.what
+        else {
+            return None;
+        };
+        // FN-3: the right of an `&&` wires nothing where it is not evaluated.
+        if scope.conditional > 0 && !producers.is_empty() {
+            return Some(self.missing_reason(value.at, &reasons::CONNECTION_HERE));
+        }
+        let mut printer = Printer::run(producers, HeldInputs::default());
+        Some(match operation {
+            StructOp::Test => {
+                self.struct_question_of(scope, &mut printer, "graph_is", of, ty, value.at)
+            }
+            StructOp::Presence(present) => {
+                let cast = self.cast_of(scope, &mut printer, of, value.at);
+                let not = if *present { "" } else { "!" };
+                format!("({not}{cast}.present())")
+            }
+            _ => unreachable!("a question gives a `bool`"),
+        })
+    }
+
+    /// The cast that `of` names: a `let` that holds one, or the cast itself.
+    fn cast_of(
+        &mut self,
+        scope: &mut Scope,
+        printer: &mut Printer,
+        of: &Result<Operand, Unwritten>,
+        at: Location,
+    ) -> String {
+        if let Some(name) = held_cast(scope, of) {
+            return name;
+        }
+        match printer.cast_step(of) {
+            Some((of, ty, at)) => self.struct_question_of(scope, printer, "graph_cast", of, ty, at),
+            None => self.missing_reason(at, &reasons::STRUCT_TEST),
+        }
+    }
+
+    /// `::hglrt::NAME<R>(port, where)`, R the form of the struct `ty`.
+    fn struct_question_of(
+        &mut self,
+        scope: &mut Scope,
+        printer: &mut Printer,
+        name: &str,
+        of: &Result<Operand, Unwritten>,
+        ty: &Type,
+        at: Location,
+    ) -> String {
+        let port = printer.projection_parent(self, scope, of);
+        let Some(schema) = self.temporal_schema(ty, at) else {
+            return "0".to_string();
+        };
+        let at = self.source_location(at);
+        format!("::{}::{name}<{schema}>({port}, {at})", runtime::NAMESPACE)
+    }
+
+    /// EXPR-34.9: the declaration of `wire`, a `let` that holds a cast. True
+    /// where it is one.
+    pub(super) fn cast_declared(
+        &mut self,
+        scope: &mut Scope,
+        printer: &mut Printer,
+        wire: &Wire,
+        indent: &str,
+        text: &mut String,
+    ) -> bool {
+        let (
+            Wired::Struct {
+                of,
+                ty,
+                operation: StructOp::Cast,
+                ..
+            },
+            Some(Output::Var(local)),
+            Some(hgl_lower::wire::Declaration::Local(hgl_analyser::LocalKind::Let)),
+        ) = (&wire.what, &wire.gives, &wire.declares)
+        else {
+            return false;
+        };
+        let cast = self.struct_question_of(scope, printer, "graph_cast", of, ty, wire.at);
+        text.push_str(&format!(
+            "{indent}[[maybe_unused]] const auto {} = {cast};\n",
+            scope.local(*local)
+        ));
+        scope.casts.insert(*local);
+        true
+    }
+
+    /// The connection a step of a struct gives (EXPR-34).
+    pub(super) fn struct_step(
+        &mut self,
+        scope: &mut Scope,
+        printer: &mut Printer,
+        wire: &Wire,
+    ) -> String {
+        let Wired::Struct {
+            of, ty, operation, ..
+        } = &wire.what
+        else {
+            unreachable!("asked of a struct's step")
+        };
+        let at = wire.at;
+        let lib = runtime::NAMESPACE;
+        match operation {
+            StructOp::Proved => {
+                let cast = self.struct_question_of(scope, printer, "graph_cast", of, ty, at);
+                format!("{cast}.value()")
+            }
+            StructOp::LiftedTest => {
+                let port = printer.supply(self, scope, of);
+                let Some(asked) = self.written_type(ty, at) else {
+                    return "0".to_string();
+                };
+                format!("::{lib}::struct_test<{asked}>({WIRING}, {port})")
+            }
+            StructOp::LiftedCast => {
+                let nullable = Type::Nullable(Box::new(ty.clone()));
+                let port = printer.supply(self, scope, of);
+                let form = Type::atomic(nullable.clone());
+                let (Some(given), Some(schema)) = (
+                    self.written_type(&nullable, at),
+                    self.temporal_schema(&form, at),
+                ) else {
+                    return "0".to_string();
+                };
+                format!("::{lib}::struct_cast<{given}, {schema}>({WIRING}, {port})")
+            }
+            // A connection of `Round?` that is a `Round`'s own is made for a
+            // `let` that tests it alone (`cast_declared`).
+            StructOp::Cast => self.missing_reason(at, &reasons::CAST_CONNECTION),
+            StructOp::Test | StructOp::Presence(_) => {
+                unreachable!("a question gives a `bool` and no connection")
+            }
+        }
+    }
+
+    /// TIME-9a.2: a lifted call with the arguments that a graph takes whole of
+    /// what they were given. The node reads each as an `atomic` of the struct.
+    /// `None` where no argument is one, and `Err` where one is not written yet.
+    pub(super) fn given_arguments(
+        &mut self,
+        lifted: &Lifted,
+    ) -> Result<Option<(Lifted, Vec<Given>)>, String> {
+        let kept = |emitter: &Self, ty: &Type| emitter.keeps_given(ty);
+        if !lifted
+            .admits
+            .iter()
+            .flatten()
+            .any(|arg| kept(self, &arg.input))
+        {
+            return Ok(None);
+        }
+        let mut lifted = lifted.clone();
+        let mut given = Vec::new();
+        for (index, admits) in lifted.admits.iter_mut().enumerate() {
+            let Some(admits) = admits.as_mut().filter(|arg| kept(self, &arg.input)) else {
+                given.push(Given::AsDeclared);
+                continue;
+            };
+            if self.plain_abstract(&admits.input) {
+                let whole = Type::Atomic(Box::new(admits.input.omission_removed().clone()));
+                admits.input = whole.clone();
+                if admits.fallback.is_none() {
+                    lifted.body.locals[index].ty = whole;
+                }
+                admits.holds_back = false;
+                given.push(Given::Whole);
+            } else if admits.structure_only && admits.fallback.is_none() {
+                admits.holds_back = false;
+                given.push(Given::Structure);
+            } else {
+                return Err(self.missing_reason(lifted.at, &reasons::PLAIN_ABSTRACT));
+            }
+        }
+        Ok(Some((lifted, given)))
+    }
+}
+
+/// How a lifted call's node takes an argument (TIME-9a.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Given {
+    /// As its type is declared.
+    AsDeclared,
+    /// The whole value of the struct it was given.
+    Whole,
+    /// Its keys or its size alone.
+    Structure,
+}
+
+impl Given {
+    /// The connection the node is wired to, for `port`.
+    pub(super) fn wired(self, emitter: &mut Emitter, port: String, at: Location) -> String {
+        let native = match self {
+            Self::AsDeclared => return port,
+            Self::Whole => "whole_port",
+            Self::Structure => "structure_port",
+        };
+        let at = emitter.source_location(at);
+        format!("::{}::{native}({WIRING}, {port}, {at})", runtime::NAMESPACE)
+    }
+}
+
+/// The name of the `let` that holds the cast `of` names.
+pub(super) fn held_cast(scope: &Scope, of: &Result<Operand, Unwritten>) -> Option<String> {
+    match of {
+        Ok(Operand::Local { local, .. }) if scope.casts.contains(local) => {
+            Some(scope.local(*local))
+        }
+        _ => None,
+    }
+}
+
+/// The typed form of `value`, a read of `local`.
+pub(super) fn local_leaf(value: &Value, local: LocalId) -> Expr {
+    leaf(value, ExprKind::Local(local))
+}
+
+/// True for a test that a graph may ask of a connection.
+fn asks_a_struct(value: &Expr) -> bool {
+    matches!(
+        value.kind,
+        ExprKind::StructTest { .. } | ExprKind::CastPresence { .. }
+    )
+}

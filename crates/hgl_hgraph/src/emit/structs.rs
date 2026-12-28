@@ -39,7 +39,10 @@
 //! A struct with no field and `tuple<>` are bundles with no child: valid once
 //! their one value is published, which ticks once (TIME-7, TIME-9).
 //!
-//! Not this family's, and reported: a plain (non-atomic) abstract struct, a
+//! A plain abstract struct has the form of the fields it declares, and no whole
+//! value (TIME-9a.3): what a graph knows of the struct given is `given`'s.
+//!
+//! Not this family's, and reported: a plain abstract struct with no field, a
 //! struct with an unsupported generic value argument kind (such as `str`,
 //! non-finite `f64`, or a pack beside a generic value), a tuple with an atomic
 //! position, a tuple as a list's or a window's element in a struct's bundle, a
@@ -616,8 +619,18 @@ enum Form {
 fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
     let program = emitter.program;
     match ty {
+        // TIME-9a: a plain abstract struct has the fields it declares, each a
+        // child. hgraph's held form of a generic struct applied to an atomic
+        // is not made for an abstract one. One with no field would never tick,
+        // as no child of the struct given is a child of it.
         Type::Named { .. } => {
-            bundled(program, ty)?;
+            if bundled(program, ty).is_none()
+                && (!abstract_atomic(program, ty)
+                    || held_form(program, ty)
+                    || fields_of(program, ty)?.is_empty())
+            {
+                return None;
+            }
             Some(Form::Struct(emitter.named_type(ty)?))
         }
         // EXPR-8: `tuple<>` takes the same form: `std::tuple<>`, hgraph's
@@ -649,7 +662,8 @@ impl Family for Structs {
                 // Whether every field's form is the one hgraph's own mapping
                 // of the aggregate gives it (`NativeTSB`): a `TS` of the
                 // field's C++ type, or a struct's `NativeTSB`.
-                let mut native = true;
+                // An abstract struct has no members of its own to map.
+                let mut native = bundled(program, ty).is_some();
                 for (member, field) in &fields {
                     let schema = part_schema(emitter, field)?;
                     let whole = cpp_type(program, field)
@@ -682,10 +696,8 @@ impl Family for Structs {
                         "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {parents}{parts}>{parts}>"
                     ))
                 } else if !native {
-                    Some(format!(
-                        "::hgraph::NominalTSB<{written}, {}>",
-                        parts.join(", ")
-                    ))
+                    let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
+                    Some(format!("::hgraph::NominalTSB<{written}{parts}>"))
                 } else {
                     Some(format!("::hgraph::NativeTSB<{written}>"))
                 }
@@ -718,6 +730,11 @@ impl Family for Structs {
     // temporal form (TIME-7). An `atomic<S>` publishes its S on its one
     // endpoint (TYPE-9).
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
+        // TIME-9a.1: the connection has the struct of the value, which the
+        // type of a place that holds an abstract one does not say.
+        if emitter.keeps_given(ty) {
+            return None;
+        }
         let (written, schema) = match ty {
             Type::Tuple(_) => {
                 let schema = self.schema(emitter, ty)?;

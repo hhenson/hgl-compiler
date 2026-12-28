@@ -148,6 +148,11 @@ impl Printer<'_> {
         } else {
             port
         };
+        if emitter.keeps_given(parent)
+            && let Some((name, element)) = &node
+        {
+            return self.given_entry(emitter, scope, parent, (&port, name, element), key);
+        }
         let key = self.supply(emitter, scope, key);
         match node {
             Some((name, element)) => {
@@ -155,6 +160,44 @@ impl Printer<'_> {
             }
             None => format!("::{ns}::element_port({port}, {key})"),
         }
+    }
+
+    /// TIME-9a.1: the entry or the element that `key` selects of a dictionary
+    /// or a growing list with a plain abstract struct in it. An ordinary key
+    /// selects what a graph gave for it, and one that moves selects from all.
+    fn given_entry(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        parent: &Type,
+        (port, node, element): (&str, &str, &str),
+        key: &Result<Operand, Unwritten>,
+    ) -> String {
+        let port = Self::hold(emitter, scope, "parent", "auto", port.to_string());
+        let native = match parent {
+            Type::Dict { .. } => "given_entry",
+            _ => "given_element",
+        };
+        let (ordinary, key) = match self.constant_value(key) {
+            Some((value, ty, at)) => {
+                let Some(written) = emitter.written_type(ty, at) else {
+                    return "0".into();
+                };
+                let value = emitter.ordinary(scope, value);
+                let held = Self::hold(emitter, scope, "key", &written, value);
+                let wired = emitter.temporal_constant(ty, &held, at);
+                (format!("&{held}"), wired)
+            }
+            None => {
+                let key = self.supply(emitter, scope, key);
+                let held = Self::hold(emitter, scope, "key", "auto", key);
+                ("nullptr".to_string(), held)
+            }
+        };
+        format!(
+            "::{}::{native}({port}, {ordinary}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})",
+            runtime::NAMESPACE
+        )
     }
 
     /// EXPR-9, EXPR-15: each entry or changed member owns one producer.
@@ -309,6 +352,7 @@ impl Printer<'_> {
         let Type::Dict { key, value } = ty else {
             return emitter.missing_reason(at, &WIRE_CHILD);
         };
+        let value_ty = (**value).clone();
         let (Some(_), Some(value)) = (
             emitter.temporal_schema(ty, at),
             emitter.temporal_schema(value, at),
@@ -325,7 +369,7 @@ impl Printer<'_> {
             let key = self.operand(emitter, scope, key).unwrap_or_default();
             keys.push(Self::hold(emitter, scope, "key", &written, key));
             let part = self.held_part(emitter, scope, from);
-            children.push(format!("({part}).erased()"));
+            children.push(emitter.child_source(&value_ty, &value, &part));
         }
         format!(
             "::{}::made_dictionary<{written}, {value}>({WIRING}, {{{}}}, {{{}}})",

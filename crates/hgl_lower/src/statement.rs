@@ -105,10 +105,14 @@ pub struct Ordinary {
 
 /// An `if` or a block of value code whose statements wire. A target that
 /// reaches it there writes these statements, the last of which on each path
-/// is the `return` that gives its value. Nearly every program has none.
+/// is the `return` that gives its value. A test of a plain connection's
+/// struct is one too, `shape is Round` or `(shape as Round) == null`: its one
+/// statement wires what is asked and ends in the question (EXPR-34.8,
+/// [`StructOp::Test`](crate::wire::StructOp::Test)). Nearly every program has
+/// none.
 #[derive(Debug, Clone)]
 pub struct Inside {
-    /// Where the `if` or the block is, which names it within its
+    /// Where the `if`, the block or the test is, which names it within its
     /// [`Evaluate`] or [`Ordinary`]: a continuation can copy a statement.
     pub at: Location,
     /// Its statements.
@@ -296,6 +300,24 @@ impl<'a, 'p> Finder<'a, 'p> {
 
     /// Looks at `value` itself; true where what it holds is looked at next.
     fn descends(&mut self, value: &Expr) -> bool {
+        let here = Site {
+            bound: &self.bound,
+            ..*self.site
+        };
+        if let Some(steps) = wire::question(&here, value) {
+            if !self.found.iter().any(|found| found.at == value.at) {
+                self.found.push(Inside {
+                    at: value.at,
+                    body: vec![Statement {
+                        at: value.at,
+                        steps,
+                        ends: false,
+                        discarded_call: false,
+                    }],
+                });
+            }
+            return false;
+        }
         match &value.kind {
             // EXPR-6: what the right operand binds is bound only where it is
             // evaluated.

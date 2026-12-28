@@ -1,0 +1,242 @@
+// What a graph knows of the struct of a connection it is given (given.h,
+// TIME-9a).
+#include <hglrt/given.h>
+
+#include <algorithm>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+namespace hglrt::detail {
+namespace {
+
+using hgraph::TSTypeKind;
+using hgraph::WiringPortRef;
+
+constexpr const char* unbound = "hglrt: a given connection is not bound";
+
+bool is_struct(const SchemaMeta* schema) {
+    return schema != nullptr && schema->kind == TSTypeKind::TSB && schema->value_schema != nullptr &&
+           schema->value_schema->bundle_hierarchy != nullptr;
+}
+
+bool is_abstract(const SchemaMeta* schema) { return is_struct(schema) && schema->value_schema->is_abstract_bundle(); }
+
+/// Whether the struct of `schema` inherits from that of `parent`, or is it.
+bool inherits_from(const SchemaMeta* schema, const SchemaMeta* parent) {
+    return hgraph::TypeRegistry::instance().value_is_a(schema->value_schema, parent->value_schema);
+}
+
+/// How many children the schema of a struct, a tuple or a fixed list has, and
+/// none for any other.
+std::size_t child_count(const SchemaMeta* schema) {
+    if (schema->kind == TSTypeKind::TSB) {
+        return schema->field_count();
+    }
+    return schema->kind == TSTypeKind::TSL && !schema->is_unbounded_tsl() ? schema->fixed_size() : 0;
+}
+
+const SchemaMeta* child_schema(const SchemaMeta* schema, std::size_t at) {
+    return schema->kind == TSTypeKind::TSB ? schema->fields()[at].type : schema->element_ts();
+}
+
+/// The child of `source` at `at`. A structural source has one of its own.
+WiringPortRef child_of(const WiringPortRef& source, std::size_t at) {
+    return projected_child(source, at, child_schema(source.schema, at), unbound);
+}
+
+/// Whether `schema` is of another struct than `declared`, which it inherits from.
+bool is_other_struct(const SchemaMeta* schema, const SchemaMeta* declared) {
+    return schema != declared && is_struct(schema) && is_abstract(declared) &&
+           schema->value_schema != declared->value_schema && inherits_from(schema, declared);
+}
+
+bool same_shape(const SchemaMeta* schema, const SchemaMeta* declared) {
+    return schema != nullptr && declared != nullptr && schema->kind == declared->kind &&
+           child_count(schema) == child_count(declared);
+}
+
+WiringPortRef stamped(WiringPortRef source, const SchemaMeta* declared) {
+    source.schema = declared;
+    source.observation_schema = nullptr;
+    return source;
+}
+
+/// Whether a struct in `schema`, that has no source of its own to say more, is
+/// abstract or holds no ordinary value.
+bool open_schema(const SchemaMeta* schema) {
+    if (is_abstract(schema)) {
+        return true;
+    }
+    switch (schema->kind) {
+    case TSTypeKind::TSB:
+        for (std::size_t at = 0; at < schema->field_count(); ++at) {
+            const auto* child = child_schema(schema, at);
+            // TYPE-12: a struct with a window in a field is no ordinary value.
+            if ((is_struct(schema) && child->kind == TSTypeKind::TSW) || open_schema(child)) {
+                return true;
+            }
+        }
+        return false;
+    case TSTypeKind::TSL:
+    case TSTypeKind::TSD:
+        return open_schema(schema->element_ts());
+    default:
+        return false;
+    }
+}
+
+bool open_source(const WiringPortRef& source) {
+    if (!source.is_structural_source() || child_count(source.schema) == 0) {
+        return open_schema(source.schema);
+    }
+    if (is_abstract(source.schema)) {
+        return true;
+    }
+    for (std::size_t at = 0; at < child_count(source.schema); ++at) {
+        const auto child = child_of(source, at);
+        if ((is_struct(source.schema) && child.schema->kind == TSTypeKind::TSW) || open_source(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string named(const SchemaMeta* schema) { return "`" + std::string{schema->value_schema->bundle_local_name()} + "`"; }
+
+struct Registered {
+    std::mutex mutex;
+    std::unordered_map<const SchemaMeta*, StructWiring> of;
+};
+Registered& registered() {
+    static Registered kept;
+    return kept;
+}
+
+} // namespace
+
+bool is_given(const WiringPortRef& source, const SchemaMeta* declared) {
+    if (source.schema == nullptr || declared == nullptr) {
+        return false;
+    }
+    if (is_other_struct(source.schema, declared)) {
+        return true;
+    }
+    if (!same_shape(source.schema, declared)) {
+        return false;
+    }
+    if (!source.is_structural_source() && source.schema == declared) {
+        return false;
+    }
+    for (std::size_t at = 0; at < child_count(declared); ++at) {
+        if (is_given(child_of(source, at), child_schema(declared, at))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+WiringPortRef declared_view(const WiringPortRef& source, const SchemaMeta* declared) {
+    if (!is_given(source, declared)) {
+        return stamped(source, declared);
+    }
+    std::vector<WiringPortRef> children;
+    children.reserve(child_count(declared));
+    for (std::size_t at = 0; at < child_count(declared); ++at) {
+        children.push_back(declared_view(given_child(source, at, declared), child_schema(declared, at)));
+    }
+    return WiringPortRef::structural_source(declared, std::move(children));
+}
+
+WiringPortRef given_child(const WiringPortRef& own, std::size_t at, const SchemaMeta* declared) {
+    if (!is_other_struct(own.schema, declared)) {
+        return child_of(own, at);
+    }
+    // TYPE-3: a struct has each field of its parent in a place of its own.
+    const std::string_view name{declared->fields()[at].name};
+    for (std::size_t from = 0; from < own.schema->field_count(); ++from) {
+        if (name == own.schema->fields()[from].name) {
+            return child_of(own, from);
+        }
+    }
+    throw std::logic_error("hglrt: a struct has no field of its parent's");
+}
+
+WiringPortRef within_child(hgraph::Wiring& child, const WiringPortRef& own, const WiringPortRef& boundary,
+                           const SchemaMeta* declared) {
+    if (!is_given(own, declared)) {
+        return boundary;
+    }
+    if (is_other_struct(own.schema, declared)) {
+        return child.capture_outer_source(own);
+    }
+    std::vector<WiringPortRef> children;
+    children.reserve(child_count(declared));
+    for (std::size_t at = 0; at < child_count(declared); ++at) {
+        const auto* schema = child_schema(declared, at);
+        children.push_back(within_child(child, child_of(own, at), projected_child(boundary, at, schema, unbound), schema));
+    }
+    return WiringPortRef::structural_source(own.schema, std::move(children));
+}
+
+const SchemaMeta* common_struct(const std::vector<WiringPortRef>& given, const SchemaMeta* declared) {
+    if (given.empty()) {
+        return nullptr;
+    }
+    for (const auto& source : given) {
+        if (source.schema != given.front().schema || !is_other_struct(source.schema, declared)) {
+            return nullptr;
+        }
+    }
+    return given.front().schema;
+}
+
+void not_carried(const SchemaMeta* known, std::source_location where) {
+    fail_uncoded("a " + named(known) + " that a moving key or index selects is not read as one yet", where);
+}
+
+bool struct_is(const SchemaMeta* own, const SchemaMeta* asked, std::source_location where) {
+    if (!is_struct(own) || !is_struct(asked)) {
+        throw std::logic_error("hglrt: a test of what is no struct's connection");
+    }
+    if (inherits_from(own, asked)) {
+        return true;
+    }
+    if (is_abstract(own) && (is_abstract(asked) || inherits_from(asked, own))) {
+        fail(codes::struct_unknown,
+             "a connection of " + named(own) + " does not say whether it is a " + named(asked), where);
+    }
+    return false;
+}
+
+void check_whole(const WiringPortRef& own, std::source_location where) {
+    if (open_source(own)) {
+        fail(codes::struct_unknown, "a connection of " + named(own.schema) + " has no whole value to give", where);
+    }
+    if (open_schema(own.schema)) {
+        fail_uncoded("the whole value of a struct with a field given as a struct that inherits from the field's is "
+                     "not written yet",
+                     where);
+    }
+}
+
+bool is_whole(const WiringPortRef& own, const GivenParts* parts) {
+    if (parts == nullptr) {
+        return !open_source(own);
+    }
+    return std::ranges::none_of(*parts, [](const auto& part) { return open_source(part.second); });
+}
+
+void register_struct_wiring(const SchemaMeta* schema, StructWiring wiring) {
+    auto& kept = registered();
+    const std::scoped_lock lock{kept.mutex};
+    kept.of.insert_or_assign(schema, wiring);
+}
+
+const StructWiring& struct_wiring(const SchemaMeta* schema) {
+    auto& kept = registered();
+    const std::scoped_lock lock{kept.mutex};
+    return kept.of.at(schema);
+}
+
+} // namespace hglrt::detail

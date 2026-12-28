@@ -284,6 +284,14 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let program = self.program;
         let origin = lifted.call.callee.declaration();
+        let given = match self.given_arguments(lifted) {
+            Ok(given) => given,
+            Err(refused) => return Some(refused),
+        };
+        let (lifted, given) = match &given {
+            Some((lifted, given)) => (lifted, given.as_slice()),
+            None => (lifted, [].as_slice()),
+        };
         let body = &lifted.body;
         let result = lifted.result.as_ref();
         let mut roles = Vec::new();
@@ -406,7 +414,11 @@ impl Emitter<'_> {
                         }
                     }
                     labels.push(None);
-                    printer.supply(self, scope, &input.from)
+                    let port = printer.supply(self, scope, &input.from);
+                    match given.get(id) {
+                        Some(given) => given.wired(self, port, at),
+                        None => port,
+                    }
                 }
                 None => {
                     let ty = &local.ty;

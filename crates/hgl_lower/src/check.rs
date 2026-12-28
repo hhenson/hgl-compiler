@@ -195,10 +195,18 @@ fn ordinary(statements: &[Stmt], value: Option<&Expr>, inside: &[Inside]) -> boo
         };
         // One that returns from the graph, or has a path with no value, is
         // the target's to refuse.
-        let apart = matches!(value.kind, ExprKind::If { .. } | ExprKind::Block { .. })
-            && (inside.iter().any(|entry| entry.at == value.at)
-                || returning(Some(value))
-                || value_statements(value).is_none());
+        let apart = match value.kind {
+            ExprKind::If { .. } | ExprKind::Block { .. } => {
+                inside.iter().any(|entry| entry.at == value.at)
+                    || returning(Some(value))
+                    || value_statements(value).is_none()
+            }
+            // EXPR-34.8: what it asks is a connection, which `inside` wires.
+            ExprKind::StructTest { .. } | ExprKind::CastPresence { .. } => {
+                inside.iter().any(|entry| entry.at == value.at)
+            }
+            _ => false,
+        };
         connection |= value.is_connection() && !apart;
         !apart && !matches!(value.kind, ExprKind::ListComprehension { .. })
     });

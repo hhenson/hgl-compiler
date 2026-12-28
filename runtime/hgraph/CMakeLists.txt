@@ -198,6 +198,7 @@ add_library(hglrt SHARED
     src/crossing.cpp
     src/failure.cpp
     src/formatting.cpp
+    src/given.cpp
     src/host.cpp
     src/key_sets.cpp
     src/list_endpoints.cpp
