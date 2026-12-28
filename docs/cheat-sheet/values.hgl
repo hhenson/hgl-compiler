@@ -335,6 +335,7 @@ test connections {
 test value_code {
     # ERR-2, ERR-3
     let r: result<i64, error> = ok(3)
+    assert r == ok(3)
     assert counted(r, true, 7) == 3
     assert counted(lots(250), true, 7) == 0
     assert counted(lots(250), false, 7) == 7

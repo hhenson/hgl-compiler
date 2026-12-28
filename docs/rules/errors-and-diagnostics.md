@@ -20,6 +20,7 @@ analyser: partial
 - `ok(value)` and `err(value)` take one value by position and no generic argument (`generic.argument_count`), and both types from the complete `result<T, E>` the place expects, a nullable one included; with none, including a place of type `any`, it is `result.context_type`
 - The payload is read as its side's type. This includes a named function argument whose result parameter type is completed by another argument in the graph instance (GEN-2, GEN-7). An inferred constructor field also keeps its scoped payload
   until an earlier field completes the result type.
+- A binary operator candidate can supply the result type (GEN-5). In `==` and `!=`, a result on either side gives a constructor on the other side its type. The comparison takes both results whole (ERR-15). Each constructor left without a context reports `result.context_type`.
 - Another argument or a solvable equality can complete the expected result type
   while a generic call is being inferred (GEN-2). When the result contains
   a tuple pack, the graph instance uses the selected payload as evidence
@@ -57,6 +58,7 @@ analyser: done
 - An instance checks a direct tag test or a test of an inferred `let` against the operator's selected result. A written result place still guides selection (GEN-5, GEN-7).
 - A direct guard on an immutable result binding proves its tag: in the branch it holds for, across `!` and the Boolean connectives, and after a branch that returns
 - A block passes on proofs about outer bindings. After an `if` or `switch`, a tag, non-null fact or validity guard holds if every surviving path proves it (ERR-12, TIME-4). An omitted selector value contributes only its selector facts (CTRL-11).
+- When the named cases cover every enum member or both Boolean values, the `default` is unreachable and contributes no path to the merge (CTRL-6).
 - A `while` proves its condition false on exit. A loop body alone proves nothing after the loop.
 - `binding.value` and `binding.error` need the matching fact (`result.required_variant`), and have the T and the E
 - A tag proof for a child held by an inferred `let` applies to that binding. The read still has the child admission and validity checks (ERR-14, TIME-1).

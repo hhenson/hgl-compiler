@@ -1281,12 +1281,9 @@ impl<'a> Typer<'a> {
         let presence = equality && !configured;
         let beside_null =
             configured && (written_null(left.source()) || written_null(right.source()));
-        let stands_alone = |operand: &Given| {
-            let source = operand.source();
-            source.needs_place()
-                && !source.ungrouped().implied()
-                && (presence || !written_null(source))
-        };
+        // ERR-2: a tag takes its type from the candidate just like a
+        // contextual literal. Only a written null tests presence.
+        let stands_alone = |operand: &Given| presence && written_null(operand.source());
         let as_written = |operand: &Given| {
             stands_alone(operand)
                 || !operand.by_place
@@ -1349,7 +1346,8 @@ impl<'a> Typer<'a> {
         let Some(identity) = identity.filter(|_| !blocked) else {
             let (left_node, right_node) = (left.source().clone(), right.source().clone());
             // `==` or `!=` of two values that are no test of presence.
-            let compared = equality && !faulty && !is_null(&left_node) && !is_null(&right_node);
+            let compared =
+                equality && !faulty && !written_null(&left_node) && !written_null(&right_node);
             // OPS-12, GEN-5: a candidate a program declares for the pair
             // as it stands, a `T?` or a result whole, is selected before
             // the payloads are compared (EXPR-19, ERR-15).
@@ -1397,8 +1395,8 @@ impl<'a> Typer<'a> {
             {
                 return self.called_as_given(mark, symbol, identity, given, entries);
             }
-            let left = self.operand_form(left, &right_type, is_null(&right_node));
-            let right = self.operand_form(right, &left_type, is_null(&left_node));
+            let left = self.operand_form(left, &right_type, written_null(&right_node));
+            let right = self.operand_form(right, &left_type, written_null(&left_node));
             // TYPE-14: beside a value that is never null this is no presence
             // check, and the `null` is an argument of `eq_` or `ne_`.
             if presence
@@ -1813,7 +1811,7 @@ impl<'a> Typer<'a> {
         left: (&SourceUse, &Expr, &Type),
         right: (&SourceUse, &Expr, &Type),
     ) -> bool {
-        let (_, operand, written) = match (is_null(left.0), is_null(right.0)) {
+        let (_, operand, written) = match (written_null(left.0), written_null(right.0)) {
             (true, false) => right,
             (false, true) => left,
             _ => return false,
@@ -1838,7 +1836,11 @@ impl<'a> Typer<'a> {
         // one may select a candidate that gives a `T?` or a result.
         match self.provisional_type(operand, 0) {
             Some(settled) if !never_null(&settled) => {
-                let node = if is_null(left.0) { right.0 } else { left.0 };
+                let node = if written_null(left.0) {
+                    right.0
+                } else {
+                    left.0
+                };
                 self.leave_result_use(node, at);
                 false
             }
@@ -1877,8 +1879,8 @@ impl<'a> Typer<'a> {
     /// first reading was taken back is read again with the other's
     /// type before it.
     fn operands_as_written(&mut self, left: Given, right: Given, presence: bool) -> (Expr, Expr) {
-        let left_null = presence && is_null(left.source());
-        let right_null = presence && is_null(right.source());
+        let left_null = presence && written_null(left.source());
+        let right_null = presence && written_null(right.source());
         // An operand read again: as the other's type where it takes its
         // type from it, and with nothing expected of it where it does
         // not, so that what it leaves unresolved is reported
@@ -1898,7 +1900,9 @@ impl<'a> Typer<'a> {
                 && (inner.block() || inner.conditional())
             {
                 this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
-            } else if super::operands::takes_its_type(operand.source()) {
+            } else if inner.result_tag().is_some() {
+                this.read_source(operand.source(), result_beside(presence, other))
+            } else if takes_its_type(operand.source()) {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
             } else if operand.by_place
@@ -1941,10 +1945,7 @@ impl<'a> Typer<'a> {
                 (left, right.value)
             }
             // One that takes its type from the other is read after it.
-            (true, true)
-                if super::operands::takes_its_type(left.source())
-                    && !super::operands::takes_its_type(right.source()) =>
-            {
+            (true, true) if takes_its_type(left.source()) && !takes_its_type(right.source()) => {
                 let right = reread(self, &right, None, left_null);
                 let left = reread(self, &left, Some(&right.ty), right_null);
                 (left, right)
@@ -2536,6 +2537,12 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
+        // ERR-2, ERR-9: after selection fails, report a tag's missing
+        // context or incompatible payload at the operand itself.
+        let mut given = given;
+        if selected.is_empty() && self.rejected_tags(symbol.form, &mut given) {
+            return (self.unselected(given, symbol.form), Type::Unknown);
+        }
         if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
             // GEN-7b: a generic argument or field type decides selection.
             self.report_branch_admission(diagnostic);
@@ -2550,6 +2557,35 @@ impl<'a> Typer<'a> {
             None => symbol.unjudged,
         };
         (self.unselected(given, symbol.form), ty)
+    }
+
+    /// GEN-5, ERR-2: a rejected binary call supplies no parameter types.
+    /// Equality can still check a tag against the other operand's result.
+    fn rejected_tags(&mut self, form: Form, given: &mut [Given]) -> bool {
+        let Form::Binary(operator) = form else {
+            return false;
+        };
+        let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+        let before = self.results.diagnostics.len();
+        for index in 0..given.len() {
+            let operand = &given[index];
+            if !operand.retried
+                || !matches!(operand.key, Key::Position(_))
+                || operand.source().ungrouped().result_tag().is_none()
+            {
+                continue;
+            }
+            let other = if index == 0 {
+                given.last()
+            } else {
+                given.first()
+            };
+            let expected = result_beside(equality, other.map(|other| &other.value.ty));
+            let value = self.read_source(operand.source(), expected);
+            given[index].value = value;
+            given[index].retried = false;
+        }
+        self.results.diagnostics.len() != before
     }
 }
 
@@ -2717,9 +2753,14 @@ fn written_collection(node: &SourceUse, ty: &Type) -> bool {
         )
 }
 
-/// True when an expression is the literal `null`, in parentheses or not.
-pub(super) fn is_null(node: &SourceUse) -> bool {
-    takes_its_type(node) && !is_implied_member(node)
+/// ERR-2, ERR-15: equality compares whole results, including a constructor
+/// beside a result. Other symbols need a candidate to supply its type.
+fn result_beside(equality: bool, other: Option<&Type>) -> Option<&Type> {
+    if equality && matches!(super::fit::not_null(other), Some(Type::Result { .. })) {
+        other
+    } else {
+        None
+    }
 }
 
 /// True when an expression is `.member`, in parentheses or not.

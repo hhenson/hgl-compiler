@@ -793,8 +793,9 @@ impl<'a> Typer<'a> {
             (Outcome::Value(ty), None) if self.modes.graph() => {
                 Outcome::Value(no_else_type(ty, selects, self.category(&then.value)))
             }
-            // "With no `else` it is as if its `else` were null: its
-            // value is a `T?`".
+            // CTRL-10: with no `else` the conditional keeps its `T?`
+            // even when its place guides the branch's literal type.
+            // ERR-12: the enclosing fit takes the payload where needed.
             (Outcome::Value(ty), None) => Outcome::Value(nullable(ty)),
             // The same holds where the branch written returns: the `if`
             // is then null and nothing else.
@@ -1927,7 +1928,7 @@ impl<'a> Typer<'a> {
         // The switches each case's return waits for, `None` where one does
         // not return whatever they cover (CTRL-14).
         let mut tails: Vec<Option<Vec<Location>>> = Vec::new();
-        // ERR-3: each case carries proofs from its selector and its body.
+        // ERR-3: each case's proofs and whether it is the default.
         let mut end_facts: Vec<(Vec<Fact>, bool)> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         // The labels that reject for repeating one of `seen`.
@@ -2094,7 +2095,7 @@ impl<'a> Typer<'a> {
                     let proved = self.flow.take_proofs(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
-                    end_facts.push((proved, true_taken && false_taken));
+                    end_facts.push((proved, true));
                     default = Some(body);
                 }
                 _ => {}
@@ -2169,14 +2170,17 @@ impl<'a> Typer<'a> {
         };
         // EXPR-34, condition 4: "Where paths meet". A selector that no case
         // names is a path that proves no more than its side does.
-        let left_out = match (exhaustive, true_taken && false_taken) {
+        // An enum or Boolean covered by the named cases never takes the
+        // default, even though its body is checked (CTRL-6, ERR-3).
+        let covered = left_out == Some(0) || true_taken && false_taken;
+        let omitted = match (exhaustive, covered) {
             (true, _) | (_, true) => None,
             _ => Some(unmatched.unwrap_or_default()),
         };
         let survivors: Vec<&[Fact]> = (end_facts.iter().zip(&ends))
-            .filter(|((_, unreachable), (_, returned))| !unreachable && !returned)
+            .filter(|((_, default), (_, returned))| !(*returned || *default && covered))
             .map(|((proved, _), _)| proved.as_slice())
-            .chain(left_out)
+            .chain(omitted)
             .collect();
         let met = self.facts_met(&survivors);
         self.flow.prove(met);

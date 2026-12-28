@@ -213,6 +213,73 @@ fn a_result_constructor_needs_a_result_context() {
     );
 }
 
+/// ERR-2, GEN-5: a binary operator can supply a result parameter. Without
+/// a matching candidate each constructor needs its own diagnostic.
+#[test]
+fn a_symbol_can_supply_result_context() {
+    let checked = module(concat!(
+        "struct Quantity { amount: i64 }\n",
+        "impl const fn add_(lhs: Quantity, rhs: result<i64, str>) -> i64 => lhs.amount\n",
+        "const fn total(q: Quantity) -> i64 => q + ok(3)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        common::selected(&checked, "total"),
+        ["add_(Quantity, result<i64, str>)"]
+    );
+    let checked = module(concat!(
+        "const fn bad(quantity: i64) -> i64 => quantity + ok(\"three\")\n",
+        "const fn mixed() -> bool => ok(1) == err(\"a\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:50 type/result.context_type ERR-2",
+            "m.hgl:3:29 type/result.context_type ERR-2",
+            "m.hgl:3:38 type/result.context_type ERR-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-2, ERR-15, OPS-2: equality takes both results whole in either
+/// order. The constructor must check its payload against the selected side.
+#[test]
+fn a_compared_result_types_the_other_tag() {
+    for comparison in [
+        "r == ok(1)",
+        "ok(1) == r",
+        "r != err(\"a\")",
+        "err(\"a\") != r",
+    ] {
+        let checked = module(&format!(
+            "const fn same(r: result<i64, str>) -> bool => {comparison}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{comparison}: {}", checked.report);
+        let Stmt::Return {
+            value: Some(value), ..
+        } = &body(&checked, "same").statements[0]
+        else {
+            panic!("expected a return");
+        };
+        let (_, left, right) = value.kind.binary().expect("comparison");
+        assert_eq!(left.ty.to_string(), "result<i64, str>");
+        assert_eq!(right.ty, left.ty);
+    }
+    for comparison in ["r == ok(\"bad\")", "err(1) != r"] {
+        let checked = module(&format!(
+            "const fn same(r: result<i64, str>) -> bool => {comparison}\n"
+        ));
+        let summary = checked.summary();
+        assert!(
+            summary.len() == 1 && summary[0].ends_with("type/type.mismatch EXPR-5"),
+            "{comparison}: {}",
+            checked.report
+        );
+    }
+}
+
 /// ERR-2, GEN-2: a sibling argument can complete the context. Without
 /// one, the payload alone cannot determine a generic result parameter.
 #[test]
@@ -348,6 +415,7 @@ fn result_guards_survive_where_paths_meet() {
         "if retail { if is_err(q) { return 0 } } else { return 5 }",
         "{ if is_err(q) { return 0 } }",
         "switch side { case .buy: if is_err(q) { return 0 }\n case .sell: if is_err(q) { return 1 } }",
+        "switch side { case .buy: if is_err(q) { return 0 }\n case .sell: if is_err(q) { return 1 }\n default: {} }",
         "switch side { case .buy: if is_err(q) { return 0 }\n default: if is_err(q) { return 1 } }",
         "switch is_ok(q) { case true: {}\n case false: return 0 }",
         "while is_err(q) { return 0 }",
@@ -365,6 +433,7 @@ fn result_guards_survive_where_paths_meet() {
         "switch side { case .buy: if is_err(q) { return 0 }\n case .sell: {} }",
         "switch side { case .buy: if is_err(q) { return 0 }\n default: {} }",
         "switch way { case .up: if is_err(q) { return 0 }\n case .down: if is_err(q) { return 1 } }",
+        "switch way { case .up: if is_err(q) { return 0 }\n case .down: if is_err(q) { return 1 }\n default: {} }",
         "let kept = [for x in xs: { if is_err(q) { return 0 }\n x }]",
     ] {
         let checked = read(before);
