@@ -443,7 +443,7 @@ analyser: done
 
 hgraph: done
 
-- Writes the selected candidate as it writes any node. Neither operand need be valid: the node asks for both, then the left, then the right, and otherwise invalidates its output. Tests: `lifted_observations::an_identity_sum_admits_one_operand`.
+- Writes the selected candidate as it writes any node. Neither operand need be valid: the node asks for both, then the left, then the right, which a difference negates, and with neither valid it invalidates its output. A null operand of a `T?` gives way to the other side. With no value on either side and a null on one, the result is null. Tests, of `i64` and `i64?`: `lifted_observations::an_identity_sum_admits_one_operand`, `an_identity_difference_negates_a_right_operand_alone`, `an_identity_operation_of_nullables_gives_null_for_no_value`.
 
 ## OPS-10
 
@@ -1581,7 +1581,7 @@ analyser: done
 
 hgraph: done
 
-- The child takes its key as a K. A map whose children give nothing but hold a client is keyed by the K of its first split dictionary. Tests: `no_result_maps::a_map_has_the_key_type_of_its_split_dictionary`.
+- The child takes its key as a K, and a map whose children give an R is a `dict<K, R>`. One whose children give nothing but hold a client is keyed by the K of its first split dictionary. Tests: `no_result_maps::a_map_has_the_key_type_of_its_split_dictionary`.
 
 ## MAP-5
 

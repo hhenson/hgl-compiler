@@ -6,7 +6,7 @@
 //! Core's `join`, an HGL candidate over a list or a pack, is here too
 //! (`OPS-11`), with the configuration it takes (`FN-18`).
 
-use crate::{emit_with, module as written};
+use crate::{emit_with, in_order, module as written};
 
 /// `snippet` appears in `unit` exactly `times` times.
 #[track_caller]
@@ -160,38 +160,29 @@ const fn spaced(a: str, b: str, c: str) -> str => join(a, b, c)
     has(unit, "(::hgraph::Str{\" \"}, a_hgl, b_hgl, c_hgl)", 1);
 
     let core = text("modules/mod-core.cpp");
-    for pieces in ["...list<str>", "...str"] {
-        let comment = format!("// join{{separator: str = ...}}(pieces: {pieces})");
-        let (_, written) = core
-            .split_once(&comment)
-            .unwrap_or_else(|| panic!("{comment} not in\n{core}"));
-        let (written, _) = written.split_once("return text_hgl;").unwrap();
-        let (_, body) = written.split_once("\n{\n").unwrap();
-        let (before, visit) = body.split_once("for (").unwrap();
-        if pieces == "...str" {
-            in_order(before, &["pack_1_0_hgl", "pack_1_1_hgl", "pack_1_2_hgl"]);
-        }
-        in_order(
-            visit,
-            &[
-                "text_hgl.append(prefix_hgl);",
-                "text_hgl.append(piece_hgl);",
-                "prefix_hgl = separator_hgl;",
-            ],
-        );
-    }
-}
-
-/// `text` has each of `written`, one after the other.
-#[track_caller]
-fn in_order(text: &str, written: &[&str]) {
-    let mut rest = text;
-    for next in written {
-        let found = rest.split_once(next);
-        rest = found
-            .unwrap_or_else(|| panic!("{next} not in order in\n{text}"))
-            .1;
-    }
+    // The whole of what follows the two empty texts: the list itself is
+    // visited, or the pack's entries in the order given, and all three steps
+    // are inside the loop.
+    let visits = |pieces: &str| {
+        format!(
+            "    for (const ::hgraph::Str& piece_hgl : {pieces})
+    {{
+        text_hgl.append(prefix_hgl);
+        text_hgl.append(piece_hgl);
+        prefix_hgl = separator_hgl;
+    }}
+    return text_hgl;
+}}
+"
+        )
+    };
+    let empty = "prefix_hgl = ::hgraph::Str{\"\"};\n";
+    let list = "::hglrt::list<::hgraph::Str>";
+    has(core, &format!("{empty}{}", visits("pack_1_0_hgl")), 1);
+    let entries = format!(
+        "    const {list} items_00_ = {list}{{pack_1_0_hgl, pack_1_1_hgl, pack_1_2_hgl}};\n"
+    );
+    has(core, &format!("{empty}{entries}{}", visits("items_00_")), 1);
 }
 
 /// FN-18, UNIT-8: a value function and a node take the parameters of their

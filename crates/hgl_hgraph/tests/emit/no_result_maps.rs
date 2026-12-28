@@ -1,4 +1,5 @@
 //! MAP-10: the C++ of a native `map` of a function that gives no result.
+//! MAP-4: the key type of one with a result is here beside it.
 
 use super::emit_with;
 
@@ -83,18 +84,33 @@ fn a_map_with_no_result_that_holds_a_client_is_named() {
 }
 
 /// MAP-4: K is the key type of the split dictionary. The child takes its key
-/// as one, and the map's result is keyed by it.
+/// as one, and the map's result is keyed by it: the one its children give, and
+/// the one that names children with no result.
 #[test]
 fn a_map_has_the_key_type_of_its_split_dictionary() {
     let text = unit(
-        "fn dated(key: date, value: i64) { when { debug_print(\"{}\", value) } }\n\
-         fn by_date(items: dict<date, i64>) { map(dated, items) }\n\
+        "fn risen(key: date, value: i64) -> bool { when { return value > 0 } }\n\
+         fn by_date(items: dict<date, i64>) -> dict<date, bool> => map(risen, items)\n\
          fn told_by_date(items: dict<date, i64>) { map(audit, items) }\n",
     );
-    for written in [
-        "compose(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Date>> input_0_",
-        "holding_sink<::hgraph::TSD<::hgraph::Date, ::hgraph::TS<::hgraph::Bool>>>(wiring_, ",
+    let keyed = "::hgraph::TSD<::hgraph::Date, ::hgraph::TS<::hgraph::Bool>>";
+    let children = format!("const ::hgraph::Port<{keyed}> keyed_map_00_children_{{wiring_, ");
+    let composed = format!("static ::hgraph::Port<{keyed}> compose(");
+    let held = format!("holding_sink<{keyed}>(wiring_, keyed_map_00_children_");
+    for (written, count) in [
+        (
+            "static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Date>> input_0_",
+            1,
+        ),
+        // Of each map: the one with a result, and the one held by a sink.
+        (children.as_str(), 2),
+        (composed.as_str(), 1),
+        (
+            "::hglrt::published_map_entries(wiring_, keyed_map_00_children_",
+            1,
+        ),
+        (held.as_str(), 1),
     ] {
-        assert_eq!(text.matches(written).count(), 1, "{written}\n{text}");
+        assert_eq!(text.matches(written).count(), count, "{written}\n{text}");
     }
 }

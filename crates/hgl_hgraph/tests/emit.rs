@@ -179,6 +179,18 @@ fn module(text: &str) -> String {
         .text
 }
 
+/// Asserts that `text` holds each of `parts`, in this order.
+#[track_caller]
+fn in_order(text: &str, parts: &[&str]) {
+    let mut from = 0;
+    for part in parts {
+        let at = text[from..]
+            .find(part)
+            .unwrap_or_else(|| panic!("no `{part}` after the ones before it in\n{text}"));
+        from += at + part.len();
+    }
+}
+
 /// CTRL-1 and SVC-11 item 7: the emitted adaptor only needs the channel
 /// wired by the selected ordinary branch.
 #[test]

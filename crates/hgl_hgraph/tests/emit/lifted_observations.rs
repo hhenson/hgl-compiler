@@ -3,7 +3,7 @@
 //! cases run on the SDK in `hgl_build_tool check-core`; these tests hold the
 //! code those runs rest on, so a change of it is seen without the SDK.
 
-use super::{emit_with, keyed_unit};
+use super::{emit_with, in_order, keyed_unit};
 
 /// The text of the node that the call of `helper` is lifted to: from its
 /// comment to the end of its struct.
@@ -170,19 +170,131 @@ fn an_identity_sum_admits_one_operand() {
     let name = core
         .find("static constexpr auto name = \"core::sum_of_atomic[i64_i64_i64]\"")
         .unwrap_or_else(|| panic!("{core}"));
-    let mut node = &core[name..];
     // Each in the order the rule gives the cases.
-    for written in [
-        "::hgraph::InputValidity::Unchecked> lhs_hgl",
-        "::hgraph::InputValidity::Unchecked> rhs_hgl",
-        "if (::hglrt::fn_valid(lhs_hgl) && ::hglrt::fn_valid(rhs_hgl))",
-        "if (::hglrt::fn_valid(lhs_hgl))",
-        "if (::hglrt::fn_valid(rhs_hgl))",
-        "::hglrt::fn_invalidate(out_)",
+    in_order(
+        &core[name..],
+        &[
+            "::hgraph::InputValidity::Unchecked> lhs_hgl",
+            "::hgraph::InputValidity::Unchecked> rhs_hgl",
+            "if (::hglrt::fn_valid(lhs_hgl) && ::hglrt::fn_valid(rhs_hgl))",
+            "if (::hglrt::fn_valid(lhs_hgl))",
+            "if (::hglrt::fn_valid(rhs_hgl))",
+            "::hglrt::fn_invalidate(out_)",
+        ],
+    );
+}
+
+/// Core's unit for a graph `m::f` of `a` and `b`, two connections of `ty`, that
+/// gives `a SYMBOL{invalid: .identity} b`.
+fn identity_core(ty: &str, symbol: &str) -> String {
+    let source = format!(
+        "module m\nexport fn f(a: {ty}, b: {ty}) -> {ty} => a {symbol}{{invalid: .identity}} b\n"
+    );
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new(), "{ty} {symbol}");
+    let mut files = emitted.output.files.into_iter();
+    let core = files.find(|file| file.path == "modules/mod-core.cpp");
+    core.expect("core's unit is written").text
+}
+
+/// The part of `text` from the first `from` to the next `to`.
+#[track_caller]
+fn part<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let (_, rest) = text
+        .split_once(from)
+        .unwrap_or_else(|| panic!("no `{from}` in\n{text}"));
+    rest.split_once(to).expect("it ends").0
+}
+
+/// OPS-9: a difference whose right side alone has a value is that value negated.
+#[test]
+fn an_identity_difference_negates_a_right_operand_alone() {
+    let core = identity_core("i64", "-");
+    in_order(
+        part(&core, "name = \"core::difference_of_atomic[", "\n};"),
+        &[
+            "::hgraph::InputValidity::Unchecked> lhs_hgl",
+            "::hgraph::InputValidity::Unchecked> rhs_hgl",
+            "if (::hglrt::fn_valid(lhs_hgl) && ::hglrt::fn_valid(rhs_hgl))",
+            "::difference_unless_null_",
+            "if (::hglrt::fn_valid(lhs_hgl))",
+            "checked_value(lhs_hgl)",
+            "if (::hglrt::fn_valid(rhs_hgl))",
+            "::negation_unless_null_",
+            "checked_value(rhs_hgl)",
+            "::hglrt::fn_invalidate(out_)",
+        ],
+    );
+}
+
+/// OPS-9, Null: a null gives way to the other side. Where neither side has a
+/// value and one is null, the result is null: an operand alone is published as
+/// it is, a null too, and of two nulls one is given. Only with neither valid is
+/// the output invalidated.
+#[test]
+fn an_identity_operation_of_nullables_gives_null_for_no_value() {
+    let left = "out_, ::hglrt::nullable_value(lhs_hgl)));";
+    let both = "::of_i64_hgl(::hglrt::nullable_value(lhs_hgl), ::hglrt::nullable_value(rhs_hgl))";
+    for (symbol, node, value, right) in [
+        (
+            "+",
+            "sum_of_valid",
+            "// sum_unless_null<T>(lhs: T?, rhs: T?)",
+            "out_, ::hglrt::nullable_value(rhs_hgl)));",
+        ),
+        (
+            "-",
+            "difference_of_valid",
+            "// difference_unless_null<T>(lhs: T?, rhs: T?)",
+            "::of_i64_hgl(::hglrt::nullable_value(rhs_hgl))));",
+        ),
     ] {
-        let at = node
-            .find(written)
-            .unwrap_or_else(|| panic!("{written} not in\n{node}"));
-        node = &node[at + written.len()..];
+        let core = identity_core("i64?", symbol);
+        in_order(
+            part(&core, &format!("name = \"core::{node}[i64_]\""), "\n};"),
+            &[
+                "::hgraph::InputValidity::Unchecked> lhs_hgl",
+                "::hgraph::InputValidity::Unchecked> rhs_hgl",
+                "if (::hglrt::fn_valid(lhs_hgl) && ::hglrt::fn_valid(rhs_hgl))",
+                both,
+                "if (::hglrt::fn_valid(lhs_hgl))",
+                left,
+                "if (::hglrt::fn_valid(rhs_hgl))",
+                right,
+                "::hglrt::fn_invalidate(out_)",
+            ],
+        );
+        let value = part(&core, value, "\n}\n");
+        if symbol == "+" {
+            in_order(
+                value,
+                &[
+                    "if ((!lhs_hgl.has_value()))",
+                    "return rhs_hgl;",
+                    "if ((!rhs_hgl.has_value()))",
+                    "return (*lhs_hgl);",
+                    "::hglrt::add__i64_i64(left_hgl, right_hgl)",
+                ],
+            );
+            continue;
+        }
+        in_order(
+            value,
+            &[
+                "if ((!rhs_hgl.has_value()))",
+                "return lhs_hgl;",
+                "if ((!lhs_hgl.has_value()))",
+                "return ::hglrt::neg__i64(right_hgl);",
+                "::hglrt::sub__i64_i64(left_hgl, right_hgl)",
+            ],
+        );
+        in_order(
+            part(&core, "// negation_unless_null<T>(value: T?)", "\n}\n"),
+            &[
+                "if ((!value_hgl.has_value()))",
+                "return ::std::nullopt;",
+                "return ::hglrt::neg__i64(present_hgl);",
+            ],
+        );
     }
 }
