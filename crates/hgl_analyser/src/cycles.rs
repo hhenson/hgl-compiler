@@ -119,6 +119,8 @@ enum Part {
     /// The default of a parameter of a function: the function, and the
     /// parameter's position.
     Default(Declared, usize),
+    /// UNIT-8: a parameter default under one call's requirement answers.
+    BoundDefault(Declared, usize, usize),
     /// A struct's declaration, including the types of its fields and parents.
     Struct(Declared),
     /// The type written for one of a struct's own fields, by its declared
@@ -144,6 +146,7 @@ impl Part {
             | Part::Body(declaration)
             | Part::PackBody(declaration, _)
             | Part::BoundBody(declaration, _)
+            | Part::BoundDefault(declaration, _, _)
             | Part::Default(declaration, _)
             | Part::Struct(declaration)
             | Part::FieldType(declaration, _)
@@ -208,6 +211,7 @@ struct PackBodies {
     instances: HashMap<Declared, Vec<ForwardingInstance>>,
     waiting: VecDeque<(Declared, usize)>,
     bound: HashMap<Declared, Vec<Vec<Part>>>,
+    bound_defaults: Vec<(Part, Vec<Part>)>,
     guarded_constants: HashMap<(Declared, Location), Vec<Part>>,
     /// UNIT-8: what the kept readings of the directly invoked anonymous
     /// function written at a location read, worked out once and without
@@ -277,6 +281,7 @@ impl PackBodies {
             }
             parts.push((Part::PackBody(declaration, index), reads));
         }
+        parts.append(&mut self.bound_defaults);
         for (declaration, bodies) in self.bound.drain() {
             for (index, reads) in bodies.into_iter().enumerate() {
                 parts.push((Part::BoundBody(declaration, index), reads));
@@ -341,6 +346,7 @@ fn reads_of(
             let mut callback_reads = Vec::new();
             let supplied = callbacks::supplied_slots(arguments);
             read_call_defaults(
+                packs,
                 program,
                 callbacks,
                 called,
@@ -353,6 +359,7 @@ fn reads_of(
                     callback_reads.push(Part::Body(declared));
                     let slots = callback_slots(program, declared, supplied);
                     read_call_defaults(
+                        packs,
                         program,
                         callbacks,
                         declared,
@@ -463,6 +470,7 @@ fn read_constructor_defaults(
 /// GEN-2d, FN-17: a direct call and an invoked static callback both
 /// carry the generic omissions of their own selection.
 fn read_call_defaults(
+    packs: &mut PackBodies,
     program: &Program,
     callbacks: &CallbackUses,
     called: Declared,
@@ -483,14 +491,18 @@ fn read_call_defaults(
         }
         _ => return,
     }
-    read_answers(
+    let public = match callee {
+        Callee::Candidate {
+            operator_generics, ..
+        } => Some(operator_generics.as_slice()),
+        _ => None,
+    };
+    AnswerReads {
         program,
         callbacks,
-        called,
-        callee.requirements(),
-        supplied,
-        reads,
-    );
+        packs,
+    }
+    .read(called, callee.requirements(), supplied, public, reads);
 }
 
 fn read_generics(owner: Declared, slots: &[usize], reads: &mut Vec<Part>) {
@@ -499,16 +511,35 @@ fn read_generics(owner: Declared, slots: &[usize], reads: &mut Vec<Part>) {
 
 /// GEN-16: only requirements invoked by the body or an omitted default
 /// read their answers. Recurse through the selected candidate's evidence.
-fn read_answers(
-    program: &Program,
-    callbacks: &CallbackUses,
-    called: Declared,
-    answers: &[Answer],
-    supplied: &[usize],
-    reads: &mut Vec<Part>,
-) {
-    read_parameter_defaults(program, called, supplied, reads);
-    for (answer, given) in callbacks.of_answers(called, answers, supplied) {
+struct AnswerReads<'a> {
+    program: &'a Program,
+    callbacks: &'a CallbackUses,
+    packs: &'a mut PackBodies,
+}
+
+impl AnswerReads<'_> {
+    fn read(
+        &mut self,
+        called: Declared,
+        answers: &[Answer],
+        supplied: &[usize],
+        public: Option<&[crate::types::Argument]>,
+        reads: &mut Vec<Part>,
+    ) {
+        let callbacks = self.callbacks;
+        for (origin, answer, given) in callbacks.of_answers(called, answers, supplied) {
+            if let Some(slot) = origin {
+                let mut dependencies = Vec::new();
+                self.answer(answer, given, &mut dependencies);
+                self.bind_default(called, slot, dependencies, reads);
+            } else {
+                self.answer(answer, given, reads);
+            }
+        }
+        self.parameters(called, supplied, public, reads);
+    }
+
+    fn answer(&mut self, answer: &Answer, given: &[usize], reads: &mut Vec<Part>) {
         let Answer::Candidate {
             operator,
             module,
@@ -519,14 +550,104 @@ fn read_answers(
             ..
         } = answer
         else {
-            continue;
+            return;
         };
         let target = (*module, *declaration);
         reads.push(Part::Body(target));
         read_generics(target, defaulted, reads);
         read_generics(*operator, operator_defaulted, reads);
-        let slots = answer_slots(program, *operator, target, given);
-        read_answers(program, callbacks, target, requirements, &slots, reads);
+        let slots = answer_slots(self.program, *operator, target, given);
+        self.read(target, requirements, &slots, None, reads);
+    }
+
+    // UNIT-8: keep evidence local to the omission. Attaching it to the
+    // shared initializer would mix answers from different calls.
+    fn bind_default(
+        &mut self,
+        owner: Declared,
+        slot: usize,
+        dependencies: Vec<Part>,
+        reads: &mut Vec<Part>,
+    ) {
+        if dependencies.is_empty() {
+            return;
+        }
+        let bound = &mut self.packs.bound_defaults;
+        let part = Part::BoundDefault(owner, slot, bound.len());
+        bound.push((part, dependencies));
+        reads.push(part);
+    }
+
+    /// UNIT-8: follow omitted parameters to the declaration writing the default.
+    fn parameters(
+        &mut self,
+        called: Declared,
+        supplied: &[usize],
+        public: Option<&[crate::types::Argument]>,
+        reads: &mut Vec<Part>,
+    ) {
+        let program = self.program;
+        let unit = &program.modules[called.0];
+        let declaration = &unit.declarations[called.1];
+        let Some(defaults) = unit.defaults.get(called.1) else {
+            return;
+        };
+        for (position, default) in defaults.iter().enumerate() {
+            if supplied.contains(&position) {
+                continue;
+            }
+            if default
+                .as_ref()
+                .is_some_and(|value| declaration.declares_default(value))
+            {
+                reads.push(Part::Default(called, position));
+            } else if let Some((_, Some(owner))) = declaration.kind.candidate() {
+                let operator = (owner.module, owner.declaration);
+                if let Some((slot, initializer)) =
+                    program.operator_parameter_default(operator, called, position, false)
+                {
+                    reads.push(Part::Default(operator, slot));
+                    if let Some(arguments) = public {
+                        self.inherited(operator, slot, initializer.value.at, arguments, reads);
+                    }
+                }
+            }
+        }
+    }
+
+    /// GEN-6g, GEN-16: an inherited expression calls the operator's
+    /// requirements with its public bindings, not the candidate's.
+    fn inherited(
+        &mut self,
+        operator: Declared,
+        slot: usize,
+        at: Location,
+        arguments: &[crate::types::Argument],
+        reads: &mut Vec<Part>,
+    ) {
+        let callbacks = self.callbacks;
+        let uses: Vec<_> = callbacks
+            .default_uses(operator, slot)
+            .map(|(index, _)| (index, at))
+            .collect();
+        if uses.is_empty() {
+            return;
+        }
+        let _apart = self.program.read_apart();
+        let answers = crate::values::operator_default_answers(
+            self.program,
+            operator,
+            arguments,
+            &uses,
+            &mut Diagnostics::new(),
+        );
+        let mut dependencies = Vec::new();
+        for (index, given) in callbacks.default_uses(operator, slot) {
+            if let Some(answer) = answers.get(index) {
+                self.answer(answer, given, &mut dependencies);
+            }
+        }
+        self.bind_default(operator, slot, dependencies, reads);
     }
 }
 
@@ -563,38 +684,6 @@ fn callback_slots(program: &Program, called: Declared, supplied: &[usize]) -> Ve
         .enumerate()
         .filter_map(|(slot, (position, _))| supplied.contains(&slot).then_some(position))
         .collect()
-}
-
-/// UNIT-8: follow omitted parameters to the declaration writing the default.
-fn read_parameter_defaults(
-    program: &Program,
-    called: Declared,
-    supplied: &[usize],
-    reads: &mut Vec<Part>,
-) {
-    let unit = &program.modules[called.0];
-    let declaration = &unit.declarations[called.1];
-    let Some(defaults) = unit.defaults.get(called.1) else {
-        return;
-    };
-    for (position, default) in defaults.iter().enumerate() {
-        if supplied.contains(&position) {
-            continue;
-        }
-        if default
-            .as_ref()
-            .is_some_and(|value| declaration.declares_default(value))
-        {
-            reads.push(Part::Default(called, position));
-        } else if let Some((_, Some(owner))) = declaration.kind.candidate() {
-            let operator = (owner.module, owner.declaration);
-            if let Some((slot, _)) =
-                program.operator_parameter_default(operator, called, position, false)
-            {
-                reads.push(Part::Default(operator, slot));
-            }
-        }
-    }
 }
 
 /// TYPE-18 and UNIT-13: the field types a cold query of `constant`
@@ -1321,9 +1410,9 @@ fn report_defaults(
                     ));
                     continue;
                 }
-                Part::Default(member, position) | Part::FieldDefault(member, position) => {
-                    (member, position)
-                }
+                Part::BoundDefault(member, position, _)
+                | Part::Default(member, position)
+                | Part::FieldDefault(member, position) => (member, position),
                 _ => continue,
             };
             let module = &program.modules[member.0];
@@ -1353,6 +1442,7 @@ fn report_defaults(
         }
     }
     findings.sort_by_key(|&(member, position, ..)| (member, position));
+    findings.dedup_by_key(|entry| entry.2);
     for (_, _, at, message) in findings {
         diagnostics.emit(error(
             Category::Name,

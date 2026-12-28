@@ -122,6 +122,29 @@ impl Typer<'_> {
             .collect()
     }
 
+    /// GEN-13, UNIT-8: check a non-foldable default without publishing
+    /// trial diagnostics. A repeated omission is for the cycle walk.
+    pub(super) fn default_expression_fits(
+        &self,
+        module: &crate::program::Module,
+        owner: &Declaration,
+        default: &SourceUse,
+        expected: &Type,
+    ) -> bool {
+        let at = default.at();
+        if self.checking_defaults.contains(&at) {
+            return true;
+        }
+        let program = self.env.program;
+        let _apart = program.read_apart();
+        let readers = crate::values::tables::BareReaders::new(program, module);
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let mut reader = readers.reader(owner, &mut diagnostics);
+        reader.checking_defaults.clone_from(&self.checking_defaults);
+        reader.checking_defaults.push(at);
+        reader.fits_place(default, expected, true)
+    }
+
     /// GEN-6g: the default the candidate's `generic` takes, as written:
     /// its own, or else the one the operator writes for the parameter of
     /// that name.

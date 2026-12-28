@@ -1132,3 +1132,89 @@ fn only_an_omitted_argument_invokes_its_defaults_requirement() {
     );
     assert_eq!(findings("pick(1, 2)"), NONE);
 }
+
+/// GEN-13, GEN-5: the resolved generic slot must accept the default's
+/// result even when the constant reader cannot evaluate its calls.
+#[test]
+fn an_unfolded_generic_default_must_fit_its_place() {
+    for value in ["two()", "two() + 1"] {
+        let text = format!(
+            "module m\n\
+            const fn two() -> i64 => 2\n\
+            operator hold<V, O>(value: V) -> O\n\
+            impl const fn hold<T, const fallback: T = {value}>(value: T) -> T => fallback\n\
+            const fn fits() -> i64 => hold(1)\n\
+            const fn bad() -> str => hold(\"a\")\n"
+        );
+        let checked = check(&[("m.hgl", &text)]);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:26 operator/operator.no_candidate GEN-5"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-17, GEN-8, UNIT-13: an explicit reference may supply the operator
+/// default before selecting its implementation.
+#[test]
+fn a_callback_reference_keeps_its_public_omissions() {
+    let findings = |reference: &str| {
+        let text = format!(
+            "module m\nconst A: i64 = apply({reference}, 1)\n\
+            operator op<T, const n: i64 = A>(x: T) -> i64\n\
+            impl const fn op<const n: i64>(x: i64) -> i64 => n\n\
+            const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n"
+        );
+        check(&[("m.hgl", &text)]).judged()
+    };
+    assert_eq!(
+        findings("op<i64>"),
+        ["m.hgl:2:7 name/constant.cycle UNIT-13"]
+    );
+    assert_eq!(findings("op<i64, 2>"), NONE);
+}
+
+/// GEN-6g, GEN-16, UNIT-8 and UNIT-13: an omitted default invokes the
+/// selected requirement in the scope that wrote it. Its edge belongs to
+/// the initializer, so a cycle through only functions still names it.
+#[test]
+fn required_answers_are_reads_of_the_selected_default() {
+    for (pick, supplied) in [
+        (
+            "const fn pick<T>(input: T, fallback: T = make<T>()) -> T requires make() -> T => fallback",
+            "pick(1, 2)",
+        ),
+        (
+            "operator pick<T>{fallback: T = make<T>()}(input: T) -> T requires make() -> T\n\
+          impl const fn pick{fallback: i64}(input: i64) -> i64 => fallback",
+            "pick{fallback: 2}(1)",
+        ),
+    ] {
+        let findings = |entry: &str, body: &str| {
+            let text = format!(
+                "module m\noperator make<T>() -> T\nimpl const fn make() -> i64 => {body}\n{pick}\n{entry}\n"
+            );
+            check(&[("m.hgl", &text)]).judged()
+        };
+        let line = 5 + pick.matches('\n').count();
+        assert_eq!(
+            findings("const A: i64 = pick(1)", "A"),
+            [format!("m.hgl:{line}:7 name/constant.cycle UNIT-13")],
+            "{pick}"
+        );
+        assert_eq!(
+            findings(&format!("const A: i64 = {supplied}"), "A"),
+            NONE,
+            "{pick}"
+        );
+        let column = pick.find("make<T>").unwrap() + 1;
+        assert_eq!(
+            findings("", "pick(1)"),
+            [format!("m.hgl:4:{column} name/default.cycle UNIT-8")],
+            "{pick}"
+        );
+        assert_eq!(findings("", supplied), NONE, "{pick}");
+    }
+}

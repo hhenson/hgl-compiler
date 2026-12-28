@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use hgl_diagnostics::Location;
 
 use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
-use crate::program::{Program, Role};
+use crate::program::{DeclarationKind, Program, Role};
 use crate::types::{Detail, Type};
 
 use super::{Declared, answer_slots, callback_slots};
@@ -83,13 +83,17 @@ impl CallbackUses {
                             .expectations
                             .get(index)
                             .map_or(&[][..], |lines| lines.lines.as_slice());
-                        (unit.declarations[index].kind.role() == Some(Role::Value)
-                            && (!signature.generics.is_empty()
-                                || signature
-                                    .parameters
-                                    .iter()
-                                    .any(|parameter| matches!(parameter.ty, Type::Function(_)))))
-                        .then_some(((module, index), statements, conditions))
+                        (unit.declarations[index].kind == DeclarationKind::Operator
+                            || unit.declarations[index].kind.role() == Some(Role::Value)
+                                && (!signature.generics.is_empty()
+                                    || signature.parameters.iter().any(|parameter| {
+                                        matches!(parameter.ty, Type::Function(_))
+                                    })))
+                        .then_some((
+                            (module, index),
+                            statements,
+                            conditions,
+                        ))
                     })
             })
             .collect();
@@ -199,13 +203,30 @@ impl CallbackUses {
         called: Declared,
         answers: &'a [Answer],
         supplied: &'a [usize],
-    ) -> impl Iterator<Item = (&'a Answer, &'a [usize])> + 'a {
+    ) -> impl Iterator<Item = (Option<usize>, &'a Answer, &'a [usize])> + 'a {
         self.required
             .get(&called)
             .into_iter()
             .flatten()
             .filter(move |(slot, _)| slot.is_none_or(|slot| !supplied.contains(&slot)))
-            .filter_map(move |(_, used)| Some((answers.get(used.slot)?, used.supplied.as_slice())))
+            .filter_map(move |(origin, used)| {
+                Some((*origin, answers.get(used.slot)?, used.supplied.as_slice()))
+            })
+    }
+
+    /// GEN-16: only requirements used by this public initializer need
+    /// answers in the operator's own scope.
+    pub(super) fn default_uses(
+        &self,
+        owner: Declared,
+        slot: usize,
+    ) -> impl Iterator<Item = (usize, &[usize])> {
+        self.required
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .filter(move |(origin, _)| *origin == Some(slot))
+            .map(|(_, used)| (used.slot, used.supplied.as_slice()))
     }
 
     /// The enclosing declaration's own requirements that `called` calls
@@ -218,7 +239,7 @@ impl CallbackUses {
         given: &[usize],
         gathered: &mut Gathered,
     ) {
-        for (answer, supplied) in self.of_answers(called, answers, given) {
+        for (_, answer, supplied) in self.of_answers(called, answers, given) {
             match answer {
                 Answer::Stated(position) => {
                     gathered.required.insert(Invocation {

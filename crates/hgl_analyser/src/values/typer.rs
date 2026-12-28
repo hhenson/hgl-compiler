@@ -98,6 +98,8 @@ pub(super) struct Typer<'a> {
     /// The callee whose `requires` is being judged, and which of its generic
     /// parameters the call leaves to defaults ([`Typer::with_defaulted`]).
     pub(super) defaulted: Option<((usize, usize), Vec<usize>)>,
+    /// UNIT-8: generic defaults already being checked against a resolved type.
+    pub(super) checking_defaults: Vec<Location>,
     /// The slices that wait for their place while an operand is read for its
     /// type alone ([`Typer::sliced_operand`]).
     pub(super) placeless: Option<Placeless>,
@@ -263,6 +265,7 @@ impl<'a> Typer<'a> {
             flow: Flow::default(),
             solver: Solver::default(),
             defaulted: None,
+            checking_defaults: Vec::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),

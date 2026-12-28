@@ -690,6 +690,14 @@ impl<'a> Typer<'a> {
             } else {
                 (Vec::new(), Vec::new())
             };
+            // FN-17, GEN-8: the reference may already have filled an
+            // omitted public slot before the candidate received it.
+            let mut operator_defaulted = chosen.operator_defaulted().into_vec();
+            if let Some(reference) = explicit {
+                operator_defaulted.extend(reference.defaulted);
+                operator_defaulted.sort_unstable();
+                operator_defaulted.dedup();
+            }
             let callee = Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_generics,
@@ -697,7 +705,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 defaulted: chosen.defaulted().to_vec(),
-                operator_defaulted: chosen.operator_defaulted(),
+                operator_defaulted: operator_defaulted.into_boxed_slice(),
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
                 requirements,
