@@ -536,16 +536,7 @@ impl<'a> Typer<'a> {
             (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
             (None, _) => (Vec::new(), false),
         };
-        let right = if super::braces::contains_braced_literal(right.view())
-            && let Some(identity) = identity
-            && let Some(ty) =
-                self.braced_symbol_place(identity, (&right, 1), &left, &entries, place)
-        {
-            let value = self.read_source(&right, Some(&ty));
-            Given::read(1, right.clone(), value)
-        } else {
-            self.operand(1, right)
-        };
+        let right = self.right_operand(right, identity, Some(&left), &entries, place);
         if let Some(identity) = identity.filter(|_| config.is_none()) {
             self.report_key_comparison(node, (operator, operator_at), identity, (&left, &right));
         }
@@ -596,6 +587,27 @@ impl<'a> Typer<'a> {
             }
         }
         (value.kind, BOOL)
+    }
+
+    /// EXPR-10, EXPR-18: an operator's right operand can take a brace
+    /// schema from the left operand and the candidates they share.
+    pub(super) fn right_operand(
+        &mut self,
+        right: SourceUse,
+        identity: Option<OperatorRef>,
+        left: Option<&Given>,
+        entries: &[Given],
+        place: Option<&Type>,
+    ) -> Given {
+        if super::braces::contains_braced_literal(right.view())
+            && let (Some(identity), Some(left)) = (identity, left)
+            && let Some(ty) = self.braced_symbol_place(identity, (&right, 1), left, entries, place)
+        {
+            let value = self.read_source(&right, Some(&ty));
+            Given::read(1, right.clone(), value)
+        } else {
+            self.operand(1, right)
+        }
     }
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
