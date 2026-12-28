@@ -518,6 +518,13 @@ fn materialize_operator(
             let Some(bound) = bind_candidate_generics(typer, implementation, &request) else {
                 continue;
             };
+            let bound = match bound {
+                CandidateBinding::Open => {
+                    may_admit = true;
+                    continue;
+                }
+                CandidateBinding::Concrete(bound) => bound,
+            };
             let cand_generics = bound.generics;
             let candidate_target = (cand_module_index, cand_decl_index);
             // GEN-15: the operator's own `requires` is judged with every
@@ -575,6 +582,14 @@ struct Requested<'r> {
     parameters: Vec<Type>,
     /// The output requested (GEN-8d).
     result: Option<Type>,
+}
+
+/// A matching candidate can still need operands to bind its generics.
+enum CandidateBinding {
+    /// GEN-8: an input such as a public `any` can leave a candidate open.
+    Open,
+    /// The candidate has enough bindings for a standalone trial.
+    Concrete(Box<Bound>),
 }
 
 /// A candidate as a request takes it.
@@ -793,16 +808,16 @@ fn infer_requested(
     }
 }
 
-/// Binds every generic parameter of the candidate from the operator's requested
-/// parameter/result types and named value generics, returning `None` if any
-/// candidate parameter stays open or if the candidate's signature does not
-/// match the request (GEN-6, GEN-8). A default it takes that fails for the
+/// Binds candidate generics from the requested types and named values.
+/// A signature mismatch rejects the candidate. A matching signature with
+/// open bindings cannot identify a standalone instance (GEN-6, GEN-8).
+/// A default it takes that fails for the
 /// request is given with them, and its parameter is then of no known value.
 fn bind_candidate_generics(
     typer: &Typer<'_>,
     implementation: Implementation<'_>,
     request: &Requested<'_>,
-) -> Option<Bound> {
+) -> Option<CandidateBinding> {
     let ((candidate, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
     let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
@@ -872,9 +887,29 @@ fn bind_candidate_generics(
         }
     }
     let (completed, defaulted) = complete_candidate(typer, implementation, request, &mut found);
-    // Every generic parameter of the candidate must now be concretely bound
-    // and free of open operator parameters.
-    let generics: Vec<Argument> = found.iter().cloned().collect::<Option<Vec<_>>>()?;
+    // Verify that the bound candidate signature matches the requested types,
+    // checking parameters and results in their respective directions.
+    let own = cand_sig.generics.iter().map(|generic| generic.at);
+    let cand_map: Vec<(Location, &Argument)> = own
+        .zip(&found)
+        .filter_map(|(at, value)| Some((at, value.as_ref()?)))
+        .collect();
+    for &(pub_index, cand_index) in &pairs {
+        let cand_ty = substitute_within(&cand_sig.parameters[cand_index].ty, &cand_map);
+        if !matches_requested_parameter(typer, &cand_ty, &request.parameters[pub_index], open) {
+            return None;
+        }
+    }
+    if let Some((cand_res, req_res)) = result {
+        let cand_res_ty = substitute_within(cand_res, &cand_map);
+        if !matches_requested_result(&cand_res_ty, req_res, open) {
+            return None;
+        }
+    }
+
+    let Some(generics) = found.iter().cloned().collect::<Option<Vec<_>>>() else {
+        return Some(CandidateBinding::Open);
+    };
     // A request asks for every candidate it matches, so each one's default
     // is required, and each of the operator's (GEN-2d).
     let judged = typer.judged_defaults(implementation, (&generics, &defaulted), &|| {
@@ -894,31 +929,14 @@ fn bind_candidate_generics(
             .iter()
             .all(|argument| is_concrete_argument(argument) && !mentions_any(argument, open))
     {
-        return None;
+        return Some(CandidateBinding::Open);
     }
 
-    // Verify that the bound candidate signature matches the requested types,
-    // checking parameters and results in their respective directions.
-    let own = cand_sig.generics.iter().map(|generic| generic.at);
-    let cand_map: Vec<(Location, &Argument)> = own.zip(&generics).collect();
-    for &(pub_index, cand_index) in &pairs {
-        let cand_ty = substitute_within(&cand_sig.parameters[cand_index].ty, &cand_map);
-        if !matches_requested_parameter(typer, &cand_ty, &request.parameters[pub_index], open) {
-            return None;
-        }
-    }
-    if let Some((cand_res, req_res)) = result {
-        let cand_res_ty = substitute_within(cand_res, &cand_map);
-        if !matches_requested_result(&cand_res_ty, req_res, open) {
-            return None;
-        }
-    }
-
-    Some(Bound {
+    Some(CandidateBinding::Concrete(Box::new(Bound {
         generics,
         public: completed,
         failed,
-    })
+    })))
 }
 
 /// GEN-2d, GEN-3c: finish the public and candidate bindings together,

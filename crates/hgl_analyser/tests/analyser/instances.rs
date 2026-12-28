@@ -262,6 +262,43 @@ fn a_concrete_request_requires_an_admissible_target() {
     );
 }
 
+/// GEN-5, GEN-6, GEN-8: a closed request rejects an incompatible candidate
+/// signature. An `any` input may still leave candidate inference open.
+#[test]
+fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
+    let checked = module(concat!(
+        "operator inspect_any<R>(value: any) -> i64\n",
+        "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+        "operator nested<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
+        "impl const fn nested<U>(values: list<list<U>>) -> i64 => 0\n",
+        "operator nullable<T, R>(value: T) -> R\n",
+        "impl const fn nullable<U>(value: U) -> U? => null\n",
+        "operator sized<T, R>(value: T) -> R\n",
+        "impl const fn sized<U>(value: U) -> list<U> => []\n",
+        "abstract struct Base { x: i64 }\n",
+        "struct Child : Base { y: i64 }\n",
+        "operator child_only<T>(value: T, other: T) -> i64\n",
+        "impl const fn child_only<U>(value: Child, other: U) -> i64 => 0\n",
+        "instantiate inspect_any<i64>\n",
+        "instantiate nested<i64, 2>\n",
+        "instantiate nullable<i64, i64>\n",
+        "instantiate sized<i64, list<i64, 2>>\n",
+        "instantiate child_only<Base>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:16:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:17:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:18:13 operator/operator.no_candidate GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
 /// GEN-3, GEN-8: compare a computed operand with the concrete values that
 /// the request writes before deciding whether to materialize an instance.
 #[test]
@@ -322,6 +359,7 @@ fn a_request_whose_default_fails_is_rejected() {
             "m.hgl:13:13 type/generic.argument_constant GEN-8",
             "m.hgl:14:13 type/generic.argument_constant GEN-8",
             "m.hgl:15:13 type/generic.argument_constant GEN-8",
+            "m.hgl:16:13 operator/operator.no_candidate GEN-8",
             "m.hgl:17:13 type/generic.argument_constant GEN-8",
             "m.hgl:18:13 type/generic.argument_constant GEN-8",
             "m.hgl:19:13 type/type.mismatch GEN-13",
