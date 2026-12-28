@@ -632,14 +632,30 @@ fn shared_paths_to_recursive_structs_keep_the_value_placement() {
 struct Held<const n: i64> { v: i64 }
 struct Leaf<N> { tail: Branch<N>? = null
     held: Held<N> }
-struct Fork<N> { left: Leaf<N>? = null
-    right: Leaf<N>? = null }
-struct Branch<N> { left: Fork<N>? = null
-    right: Fork<N>? = null }
+struct Left<N> { leaf: Leaf<N>? = null }
+struct Right<N> { leaf: Leaf<N>? = null }
+struct Branch<N> { left: Left<N>? = null
+    right: Right<N>? = null }
 feed sample<N>() -> Branch<N>
 fn read() -> Branch<1> => sample<1>()
 fn bad() {
     let rejected = sample<"bad">() #! type/type.mismatch EXPR-5
+}
+"#,
+    )]);
+}
+
+/// GEN-10, GEN-13a, EXPR-5: a symbolic placement cannot hide a fixed mismatch.
+#[test]
+fn a_symbolic_pack_placement_does_not_hide_a_fixed_slot() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<T, const n: T> { v: T }
+const fn both<N, ...Ts>(tag: tuple<...Ts>) -> tuple<Held<tuple<...Ts>, N>, Held<i64, N>>? => null
+const fn forward<const V: tuple<...Us>, ...Us>(tag: tuple<...Us>) -> bool {
+    let rejected = both<V, ...Us>(tag) #! type/type.mismatch EXPR-5
+    return true
 }
 "#,
     )]);

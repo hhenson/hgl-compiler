@@ -653,7 +653,26 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let place = format!("the generic value parameter `{}`", generics[*index].name);
-            if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
+            let mut symbolic = None;
+            let mut fixed = Vec::new();
+            for ty in &patterns {
+                let expected = slot_type(ty, found);
+                if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
+                    symbolic = Some(value);
+                } else if whole(&expected) {
+                    fixed.push(expected);
+                }
+            }
+            if let Some(value) = symbolic {
+                if !fixed.is_empty()
+                    && let Ok(actual) = self.typed_value(node.view(), None)
+                    && let Some(ty) = actual.ty()
+                    && let Some(report) = fixed.iter().find_map(|expected| {
+                        self.conformance_fault(ty, expected, node.at(), &place)
+                    })
+                {
+                    self.report_branch_admission(report);
+                }
                 found[*index] = Some(Argument::Constant(value));
                 continue;
             }

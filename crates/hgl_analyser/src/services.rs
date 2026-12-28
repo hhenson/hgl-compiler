@@ -19,8 +19,8 @@
 //! `channels`'s, and a `bind` is typed by `values::binds`.
 
 use crate::key_types::UnstableFloats;
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use hgl_source::{FileId, Span};
@@ -231,79 +231,84 @@ fn signature_placed_value_types(
         program,
         first_only,
         cache: RefCell::new(HashMap::new()),
-        path: RefCell::new(Vec::new()),
-        partial: RefCell::new(HashMap::new()),
-        cycle_start: Cell::new(usize::MAX),
+        active: RefCell::new(Vec::new()),
     }
     .placed_types(&mut types, at)
 }
 
-/// Searches for declaration-local struct placements before substituting
-/// each application. A pending cache entry stops a recursive path.
+/// Caches declaration-local results before substituting application arguments.
 struct PlacementLookup<'a> {
     program: &'a Program,
     first_only: bool,
-    cache: RefCell<HashMap<Location, PlacementEntry>>,
-    path: RefCell<Vec<Location>>,
-    partial: RefCell<HashMap<Vec<Location>, CutPlacement>>,
-    cycle_start: Cell<usize>,
+    cache: RefCell<HashMap<Location, Vec<PlacementResult>>>,
+    active: RefCell<Vec<PlacementFrame>>,
 }
 
-struct CutPlacement {
+#[derive(Default)]
+struct PlacementTrace {
+    visited: HashSet<Location>,
+    blocked: HashSet<Location>,
+}
+
+struct PlacementFrame {
+    at: Location,
+    trace: PlacementTrace,
+}
+
+struct PlacementResult {
     types: Vec<Type>,
-    cycle: usize,
-}
-
-enum PlacementEntry {
-    Visiting(usize),
-    Complete(Vec<Type>),
+    trace: PlacementTrace,
 }
 
 impl PlacementLookup<'_> {
-    /// Cache a lookup when every cycle it encountered started below it.
+    /// Reuse a result if the current path blocks the same lookups.
+    /// Ancestors the original search never reached cannot affect it.
     fn struct_placements(&self, types: &mut dyn Iterator<Item = &Type>, at: Location) -> Vec<Type> {
-        if let Some(cached) = self.cache.borrow().get(&at) {
-            return match cached {
-                PlacementEntry::Complete(types) => types.clone(),
-                PlacementEntry::Visiting(depth) => {
-                    self.cycle_start.set(self.cycle_start.get().min(*depth));
-                    Vec::new()
-                }
-            };
+        let mut active = self.active.borrow_mut();
+        if active.iter().any(|frame| frame.at == at) {
+            if let Some(parent) = active.last_mut() {
+                parent.trace.blocked.insert(at);
+            }
+            return Vec::new();
         }
-        let depth = self.path.borrow().len();
-        self.path.borrow_mut().push(at);
-        // A cut lookup can be reused with the same active ancestors.
-        let partial = self.partial.borrow();
-        let cached = partial.get(self.path.borrow().as_slice());
-        if let Some(CutPlacement { types, cycle }) = cached {
-            self.path.borrow_mut().pop();
-            self.cycle_start.set(self.cycle_start.get().min(*cycle));
-            return types.clone();
+        if let Some(result) = self.cache.borrow().get(&at).and_then(|results| {
+            results.iter().find(|result| {
+                active
+                    .iter()
+                    .all(|frame| !result.trace.visited.contains(&frame.at))
+                    && result
+                        .trace
+                        .blocked
+                        .iter()
+                        .all(|blocked| active.iter().any(|frame| frame.at == *blocked))
+            })
+        }) {
+            if let Some(parent) = active.last_mut() {
+                parent.trace.merge(&result.trace);
+            }
+            return result.types.clone();
         }
-        drop(partial);
-        let outer_cycle = self.cycle_start.replace(usize::MAX);
+        active.push(PlacementFrame {
+            at,
+            trace: PlacementTrace::default(),
+        });
+        drop(active);
+        let types = self.placed_types(types, at);
+        let mut active = self.active.borrow_mut();
+        let mut trace = active.pop().expect("the current placement frame").trace;
+        trace.visited.insert(at);
+        trace.blocked.remove(&at);
+        if let Some(parent) = active.last_mut() {
+            parent.trace.merge(&trace);
+        }
         self.cache
             .borrow_mut()
-            .insert(at, PlacementEntry::Visiting(depth));
-        let types = self.placed_types(types, at);
-        let cycle = self.cycle_start.get();
-        self.cycle_start.set(outer_cycle.min(cycle));
-        if depth < cycle {
-            self.cache
-                .borrow_mut()
-                .insert(at, PlacementEntry::Complete(types.clone()));
-        } else {
-            self.cache.borrow_mut().remove(&at);
-            self.partial.borrow_mut().insert(
-                self.path.borrow().clone(),
-                CutPlacement {
-                    types: types.clone(),
-                    cycle,
-                },
-            );
-        }
-        self.path.borrow_mut().pop();
+            .entry(at)
+            .or_default()
+            .push(PlacementResult {
+                types: types.clone(),
+                trace,
+            });
         types
     }
 
@@ -369,6 +374,13 @@ impl PlacementLookup<'_> {
             }
         }
         found.into_inner()
+    }
+}
+
+impl PlacementTrace {
+    fn merge(&mut self, child: &Self) {
+        self.visited.extend(&child.visited);
+        self.blocked.extend(&child.blocked);
     }
 }
 
