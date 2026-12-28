@@ -19,7 +19,7 @@ use super::control::{
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
     selector_type_error,
 };
-use super::fit::{field_value_type, fixed_list_for_parameter, not_null, open, whole};
+use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{
     atomic_payload, index_collection, indexed_payload, iterates, read_source, tagged_side,
 };
@@ -1219,8 +1219,14 @@ impl GraphDestinations {
                     || "the function parameter".to_owned(),
                     |name| format!("the parameter `{name}`"),
                 );
-                if !fixed_list_for_parameter(input.ty(), &argument.value.ty) {
-                    self.fit(typer, &mut argument.value, input.ty(), &place, true);
+                // FN-12, FN-17: a value callback reads the same held input
+                // when the connection becomes known in this instance.
+                let ty = input.ty();
+                if !typer.fixed_list_input(ty, template.value, &argument.value)
+                    && !typer.lifted_window(ty, template.value, &argument.value, Takes::Parameters)
+                    && !typer.lifted_atomic(ty, template.value, &argument.value, Takes::Parameters)
+                {
+                    self.fit(typer, &mut argument.value, ty, &place, true);
                 }
             }
             return;
@@ -1264,7 +1270,7 @@ impl GraphDestinations {
             };
             if self.known(&argument.value)
                 && !matches!(ty, Type::Function(_))
-                && !fixed_list_for_parameter(&ty, &argument.value.ty)
+                && !typer.fixed_list_input(&ty, listed, &argument.value)
                 && !typer.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
                 && !typer.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
             {

@@ -433,3 +433,88 @@ fn a_window_of_a_nullable_has_the_nullables_delta() {
         "result<f64?, error>"
     );
 }
+
+/// GEN-7 I9 and TYPE-16a: the instance's input decides whether the
+/// delta has an optional layout and what its selected field holds.
+#[test]
+fn generic_nullable_delta_members_are_checked_in_the_instance() {
+    let declaration = "struct Quote { bid: i64
+    ask: i64 }
+struct Reading { value: i64 }
+fn changed<T>(value: T?) -> bool {
+    when {
+        let change = delta_value(value)
+        let update: delta<T> = change.value
+        return true
+    }
+}
+";
+    for (input, code) in [
+        ("atomic<Quote>", Some("name/member.unknown")),
+        ("atomic<list<i64>>", Some("name/member.unknown")),
+        ("rolling_window<i64, 2>", Some("name/member.unknown")),
+        ("atomic<Reading>", Some("type/type.mismatch")),
+        ("Quote", None),
+        ("i64", None),
+    ] {
+        let checked = module(&format!(
+            "{declaration}fn observe(input: {input}) -> bool => changed(input)\n"
+        ));
+        assert_eq!(
+            checked.findings.len(),
+            usize::from(code.is_some()),
+            "{}",
+            checked.report
+        );
+        if let Some(code) = code {
+            let finding = &checked.findings[0];
+            assert_eq!(finding.code, code, "{}", checked.report);
+            assert!(finding.at.starts_with("m.hgl:12:"), "{}", checked.report);
+        }
+    }
+    let declaration = declaration.replace("let update: delta<T>", "let update");
+    let checked = module(&format!(
+        "{declaration}fn observe(input: atomic<Reading>) -> bool => changed(input)\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-7p, TYPE-11: each outside call receives one report with its
+/// instance path and the original unguarded delta read.
+#[test]
+fn a_generic_endpoint_report_names_the_calls_that_make_it() {
+    let checked = module(
+        "fn watch<T>(x: T) -> bool {
+    when modified(x) {
+        let d: delta<T> = delta_value(x)
+        return true
+    }
+}
+fn relay<T>(x: T) -> bool => watch(x)
+fn counted(count: i64) -> bool => relay(count)
+fn observed(prices: rolling_window<f64, 3s, 2s>) -> bool => relay(prices)
+fn second(prices: rolling_window<f64, 3s, 2s>) -> bool => relay(prices)
+fn direct(prices: rolling_window<f64, 3s, 2s>) -> bool => watch(prices)
+",
+    );
+    assert_eq!(checked.findings.len(), 3, "{}", checked.report);
+    for (line, finding) in (10..=12).zip(&checked.findings) {
+        assert_eq!(finding.code, "phase/payload.unguarded");
+        assert!(finding.at.starts_with(&format!("m.hgl:{line}:")));
+    }
+    for (label, count) in [
+        ("instance `relay<rolling_window", 2),
+        ("instance `watch<rolling_window", 3),
+        (
+            "this endpoint read in the generic hook is checked for this instance",
+            3,
+        ),
+    ] {
+        assert_eq!(
+            checked.report.matches(label).count(),
+            count,
+            "{}",
+            checked.report
+        );
+    }
+}
