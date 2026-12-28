@@ -270,7 +270,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
-| `let seen = eval doubled(value: [7, _, 9])` | A trace, to compare or give to a `const fn`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
+| `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |

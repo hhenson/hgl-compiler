@@ -422,3 +422,12 @@ TEST_CASE("an eval whose result is an enum records it and compares it (CEVAL-1, 
     CHECK(ran.get<Recorded<list<Side>>>("sides") == Recorded<list<Side>>{{start, list<Side>{Side::sell}}});
     CHECK(ran.get<Recorded<Side>>("side") == Recorded<Side>{{start, Side::buy}});
 }
+
+// TYPE-14, TYPE-16: nullable replay widens the present deltas and keeps
+// the original publication instants, including the gap between them.
+TEST_CASE("a recording replays at a nullable input") {
+    using Nullable = hglrt::nullable_delta<i64>;
+    const Recording<i64> recorded{start, {{start, 7}, {start + 2us, 9}}};
+    CHECK(hglrt::testing::replay_items_as<Nullable>(recorded, start) ==
+          Recorded<Nullable>{{start, Nullable{7}}, {start + 2us, Nullable{9}}});
+}

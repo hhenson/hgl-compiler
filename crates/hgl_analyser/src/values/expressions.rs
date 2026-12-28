@@ -542,6 +542,7 @@ impl<'a> Typer<'a> {
                     check_entry(value);
                 }
             }
+            ExprKind::ListComprehension { entry, .. } => check_entry(entry),
             _ => {}
         }
         let (kind, ty) = if escaped {
@@ -1921,10 +1922,10 @@ impl<'a> Typer<'a> {
         // Where what the place expects is not known, what an entry is
         // expected to be is not known either: the `[]` of `[[]]` is
         // then not reported.
-        let of_entry = if unexpected {
-            None
-        } else {
-            Some(&Type::Unknown)
+        let of_entry = match expected {
+            None => None,
+            Some(any @ Type::Scalar(Scalar::Any)) => Some(any),
+            Some(_) => Some(&Type::Unknown),
         };
         // A block among the entries may assign what another reads
         // (CTRL-10), and an entry that takes its type from its place is

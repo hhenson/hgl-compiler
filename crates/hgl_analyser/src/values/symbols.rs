@@ -269,6 +269,7 @@ impl<'a> Typer<'a> {
                 head: Head::Primitive(Primitive::Eval | Primitive::Run),
                 ..
             } => true,
+            Term::Region { .. } => node.tail().is_some_and(|tail| self.gives_trace(&tail)),
             _ if node.is_name() => self
                 .source_local(node)
                 .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
@@ -423,14 +424,36 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// EXPR-8: read a sequence with a misplaced hole as ordinary data.
-    fn operand_holes(&mut self, operand: &SourceUse) -> bool {
-        let written = operand.view().ungrouped();
-        if written.aggregate() != Some(Aggregate::Sequence) || written.sequence_holes().is_empty() {
-            return false;
+    /// TST-4: configured trace comparisons use only the harness's options.
+    fn trace_options(&mut self, operator: BinaryOperator, node: &SourceUse) -> (ExprKind, Type) {
+        let reported = self.results.diagnostics.len();
+        for (name, _) in node.configuration() {
+            let text = name.text.as_ref();
+            if !matches!(text, "abs" | "rel") {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::ARGUMENT_UNKNOWN,
+                    Location::new(self.env.file, name.span),
+                    format!(
+                        "`{}` has no trace comparison option `{text}`",
+                        operator.symbol()
+                    ),
+                    "TST-4",
+                ));
+            }
         }
-        self.read_source(operand, None);
-        true
+        if self.results.diagnostics.len() == reported {
+            self.results.diagnostics.emit(
+                hgl_diagnostics::Diagnostic::error(
+                    Category::Operator,
+                    Code::Local(codes::local::TRACE_TOLERANCE_UNSUPPORTED),
+                    node.at(),
+                    "trace comparison tolerances are not supported yet".to_string(),
+                )
+                .with_rule("TST-4"),
+            );
+        }
+        (ExprKind::Unread, BOOL)
     }
 
     // EXPR-6: nested Boolean operands recurse through binary_link. Keep
@@ -447,42 +470,15 @@ impl<'a> Typer<'a> {
         // TST-4: "Harness comparison is intrinsic: compare presence,
         // exact present data, and shape/length; overload candidates
         // cannot change it."
-        let trace = self.env.testing()
+        if self.env.testing()
             && read.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-            && (self.gives_trace(&left) || self.gives_trace(&right));
-        if trace {
-            if let Some(config) = config {
-                let mut unknown = false;
-                for (name, _) in config.configuration() {
-                    let text = name.text.as_ref();
-                    if !matches!(text, "abs" | "rel") {
-                        self.results.diagnostics.emit(error(
-                            Category::Name,
-                            codes::ARGUMENT_UNKNOWN,
-                            Location::new(self.env.file, name.span),
-                            format!(
-                                "`{}` has no trace comparison option `{text}`",
-                                operator.symbol()
-                            ),
-                            "TST-4",
-                        ));
-                        unknown = true;
-                    }
-                }
-                if unknown {
-                    return (ExprKind::Unread, BOOL);
-                }
-            } else {
-                return self.trace_comparison(operator, &left, &right);
-            }
-        }
-        if !trace {
-            let left_holes = self.operand_holes(&left);
-            let right_holes = self.operand_holes(&right);
-            if left_holes || right_holes {
-                return (ExprKind::Unread, Type::Unknown);
-            }
+            && (self.gives_trace(&left) || self.gives_trace(&right))
+        {
+            return match config.filter(|config| config.configuration().next().is_some()) {
+                Some(config) => self.trace_options(operator, config),
+                None => self.trace_comparison(operator, &left, &right),
+            };
         }
         if config.is_none()
             && let Some(value) = self.pack_pass_key_comparison(operator, &left, &right)
@@ -531,11 +527,17 @@ impl<'a> Typer<'a> {
         } else {
             None
         };
+        let left_holes = has_operand_holes(&left);
+        let right_holes = has_operand_holes(&right);
         let left = match (read.take(), left_place) {
             (Some(value), _) => Given::read(0, left.clone(), value),
             (None, Some(ty)) => {
                 let value = self.read_source(&left, Some(&ty));
                 Given::read(0, left.clone(), value)
+            }
+            (None, None) if left_holes => {
+                let value = self.read_source(&left, None);
+                Given::read(0, left, value)
             }
             (None, None) => self.operand(0, left),
         };
@@ -547,7 +549,10 @@ impl<'a> Typer<'a> {
             (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
             (None, _) => (Vec::new(), false),
         };
-        let right = if super::braces::contains_braced_literal(right.view())
+        let right = if right_holes {
+            let value = self.read_source(&right, None);
+            Given::read(1, right, value)
+        } else if super::braces::contains_braced_literal(right.view())
             && let Some(identity) = identity
             && let Some(ty) =
                 self.braced_symbol_place(identity, (&right, 1), &left, &entries, place)
@@ -557,6 +562,9 @@ impl<'a> Typer<'a> {
         } else {
             self.operand(1, right)
         };
+        if left_holes || right_holes {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         if let Some(identity) = identity.filter(|_| config.is_none()) {
             self.report_key_comparison(node, (operator, operator_at), identity, (&left, &right));
         }
@@ -2582,6 +2590,12 @@ fn scalar_link(operator: BinaryOperator, left: Expr, right: Expr) -> Expr {
         category: ValueCategory::Value,
         widened: false,
     }
+}
+
+/// EXPR-8: an ordinary operand of this shape should read without a trace place.
+fn has_operand_holes(operand: &SourceUse) -> bool {
+    let written = operand.view().ungrouped();
+    written.aggregate() == Some(Aggregate::Sequence) && !written.sequence_holes().is_empty()
 }
 
 /// True when an operator's contract is not applied to an operand of

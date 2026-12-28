@@ -50,7 +50,7 @@ analyser: partial
 - A test's own statements declare no `state` or `cache`, inject nothing but an integration test's `run_config` (RUN-6), and have no hook, `yield` or `return` (`test.statement_phase`)
 - Each leading helper is checked as a function of its declared role; an `eval` or `run` in its body is `run.position` at the word, as one in an anonymous function or a declaration expression is (RUN-3)
 - Outside the call an `eval` or a `run` takes its statements are value code, with `assert` among them: a call of a node, a graph or a source is `call.role` (the code proposed), an operator selects among all its candidates and one that selects a temporal candidate is `call.role` too (GEN-5), a `const` parameter takes any value, and nothing is lifted; the call an `eval` or a `run` takes is read as composition is
-- An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace stored in a field, collection, tuple or `any`, or given to a temporal function, reports `trace.escape`; a `const fn`, including a selected value candidate, takes the list of publications (TST-16)
+- An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace stored in a field, collection (including comprehension entries), tuple or `any`, or given to a temporal function, reports `trace.escape`; a `const fn`, including a selected value candidate, takes the list of publications (TST-16)
 - A `var` declared with an `eval` or `run` trace reports `trace.variable` at its name.
 - Left: an `assert` in a block outside a test's own statements is not reported as `assert.position`, the code proposed (#2310).
 
@@ -64,7 +64,7 @@ analyser: partial
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator. The other side is a trace of the same cells.
-- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Applying tolerances remains pending.
+- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. The names `abs` and `rel` stay on the intrinsic path and report `trace.tolerance_unsupported` until applying tolerances is supported.
 
 lowering: done
 
@@ -91,7 +91,7 @@ parser: done
 
 analyser: partial
 
-- An eval calls a module function, a helper of its test, or a service. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
+- An eval calls a module function, a helper of its test, a service or a dispatch in scope. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
@@ -108,16 +108,19 @@ analyser: partial
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
 - Rejecting whole expected cells of types containing a plain abstract struct remains pending. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
+- Mesh declarations and asks are pending (#3899).
 
 lowering: partial
 
 - A direct service target uses temporal call wiring, which resolves its instance (SVC-3, SVC-3a, #3919).
 - An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
+- The choice of implementation for a direct dispatch is pending (#3846).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - Runs a direct `feed`, `subscribe`, `publish`, or `request` against the bound service instance. A `publish` runs the sink without recording a result (TST-8). A direct `request` records the complete response and uses its declared timeout when omitted (SVC-7, #3919).
+- Running a direct dispatch (#3848) or mesh (#3899) is pending.
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
@@ -318,17 +321,19 @@ parser: done
 - `integration_test name { ... }` is a `TestDecl`; `run`, a reserved word, begins a `RunExpr` wherever an operand is due
 - `@timeout(5s)` on the line before an integration test is a `TimeoutAnnotation`: its argument is a duration, and it stands before nothing else
 
-analyser: done
+analyser: partial
 
 - An integration test is a test, marked as one, with the limit `@timeout(...)` gives it
 - Its `run call` is read as an eval is, in real time; in a test that is none it is `run.position`
 - It may inject `run_config` before its other statements, and read it in its value code (RUN-6)
+- See TST-5 for the pending target forms.
 
-hgraph: done
+hgraph: partial
 
 - Emits integration test runs in both modes and passes inherited run configuration and
   timeouts to the host.
 - Maps integration test statements to their HGL lines in debugger builds.
+- See TST-5 for the pending target forms.
 
 runner: done
 

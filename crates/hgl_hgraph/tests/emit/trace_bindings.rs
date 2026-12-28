@@ -218,3 +218,17 @@ fn a_test_keeps_a_snapshot_across_a_mutation() {
     assert!(cpp.contains("> saved_hgl = items_hgl;"), "{cpp}");
     assert!(cpp.contains(">& view_hgl = items_hgl;"), "{cpp}");
 }
+
+/// TYPE-14, TST-5: widen the recorded publications at the replay boundary.
+#[test]
+fn a_recorded_trace_replays_at_a_nullable_input() {
+    let cpp = written(
+        "fn nullable(x: i64?) -> i64? { when { return x } }
+test widened {
+    let seen = eval pass([1, _, 2])
+    assert eval nullable(seen) == [1, _, 2]
+}",
+    );
+    assert!(cpp.contains("::testing::replay_items_as<"), "{cpp}");
+    assert!(cpp.contains(">(seen_hgl, start_)"), "{cpp}");
+}

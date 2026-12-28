@@ -1841,3 +1841,73 @@ test candidates {
         checked.report
     );
 }
+
+/// EXPR-8: an outer any context excludes trace placeholders at inner sequences.
+#[test]
+fn placeholders_reject_inside_inferred_entries_of_any() {
+    let checked = common::module("const K: any = [[_]]\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:18 type/trace.placeholder EXPR-8"]
+    );
+}
+
+/// TST-3: a comprehension stores its entry in an ordinary list.
+#[test]
+fn a_comprehension_cannot_store_a_trace() {
+    let checked = common::module(
+        "fn pass(x: i64) -> i64 => x\ntest stored {\n    let seen = eval pass([1])\n    let values = [for n in [1]: seen]\n}\n",
+    );
+    assert_eq!(checked.summary(), ["m.hgl:5:33 type/trace.escape TST-3"]);
+}
+
+/// EXPR-8, EXPR-13: a hole does not suppress diagnostics in other operands
+/// or in the configuration.
+#[test]
+fn operand_holes_keep_independent_diagnostics() {
+    let checked = common::module(
+        "test holes {\n    let first = missing + [_]\n    let second = 1 +{bogus: 2} [_]\n}\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:17 name/name.unknown UNIT-10",
+            "m.hgl:3:28 type/trace.placeholder EXPR-8",
+            "m.hgl:4:22 name/argument.unknown EXPR-10",
+            "m.hgl:4:33 type/trace.placeholder EXPR-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-4: a block tail can give a trace. Both supported option names are
+/// reserved for the intrinsic, whose tolerance execution is pending.
+#[test]
+fn configured_trace_comparisons_do_not_select_overloads() {
+    let checked = common::module(
+        r#"fn pass(x: f64) -> f64 => x
+test options {
+    let seen = eval pass([1.0])
+    assert ({ seen }) =={scale: 2.0} [1.0]
+    assert seen =={abs: 0.1} [1.0]
+    assert seen !={rel: 0.1} [1.0]
+}
+"#,
+    );
+    let codes: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "name/argument.unknown",
+            "local:operator/trace.tolerance_unsupported",
+            "local:operator/trace.tolerance_unsupported",
+        ],
+        "{}",
+        checked.report
+    );
+}
