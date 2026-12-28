@@ -555,6 +555,11 @@ fn charge(x: i64, const enabled: bool) -> i64 {
 fn invoice(x: i64, const n: i64, const enabled: bool) -> i64 {
     charge(x, false && checked(n))
     charge(x, true || checked(n))
+    charge(x, false && checked(n) && checked(n + 1))
+    charge(x, (true || checked(n)) || checked(n + 1))
+    charge(x, (false && checked(n)) || (true || checked(n + 1)))
+    charge(x, (checked(n) && false) && checked(n + 1))
+    charge(x, (false && checked(n)) || checked(n + 1))
     charge(x, enabled && checked(n))
     charge(x, false || checked(n))
     return x
@@ -565,6 +570,9 @@ fn invoice(x: i64, const n: i64, const enabled: bool) -> i64 {
         &[
             "charge(x, false && checked(n))",
             "charge(x, true || checked(n))",
+            "charge(x, false && checked(n) && checked(n + 1))",
+            "charge(x, (true || checked(n)) || checked(n + 1))",
+            "charge(x, (false && checked(n)) || (true || checked(n + 1)))",
         ],
     );
 }
@@ -578,6 +586,12 @@ fn charge(x: i64) -> i64 { when { return x + 1 } }
 fn ignores_callback(step: fn(i64) -> i64, x: i64) -> i64 => charge(x)
 fn calls_callback(step: fn(i64) -> i64, x: i64) -> i64 => step(x)
 fn identity<T>(x: T) -> T => x
+fn maps_callback(step: fn(i64) -> i64, xs: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(x: i64) => step(x), xs)
+fn map_invoice(xs: dict<str, i64>) -> dict<str, i64> {
+    maps_callback(charge, xs)
+    return xs
+}
 fn invoice(x: i64) -> i64 {
     ignores_callback(charge, x)
     calls_callback(charge, x)

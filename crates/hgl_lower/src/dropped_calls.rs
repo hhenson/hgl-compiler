@@ -131,10 +131,10 @@ fn any_evaluated_node<'a>(
         }
         if let Node::Expression(value) = node
             && let ExprKind::Binary { operator, left, .. } = &value.kind
+            && !value.is_connection()
             && matches!(
-                (operator, &left.kind),
-                (BinaryOperator::And, ExprKind::Literal(Value::Bool(false)))
-                    | (BinaryOperator::Or, ExprKind::Literal(Value::Bool(true)))
+                (operator, scalar_bool(left)),
+                (BinaryOperator::And, Some(false)) | (BinaryOperator::Or, Some(true))
             )
         {
             found = any_evaluated_node(&[], Some(left), matches);
@@ -143,6 +143,79 @@ fn any_evaluated_node<'a>(
         true
     });
     found
+}
+
+// A Boolean result can be fixed even if reaching it evaluates a value call.
+fn scalar_bool(value: &Expr) -> Option<bool> {
+    if value.is_connection() {
+        return None;
+    }
+    match &value.kind {
+        ExprKind::Literal(Value::Bool(value)) => Some(*value),
+        ExprKind::Binary {
+            operator: BinaryOperator::And,
+            left,
+            right,
+            ..
+        } => match scalar_bool(left) {
+            Some(false) => Some(false),
+            Some(true) => scalar_bool(right),
+            None => scalar_bool(right).filter(|&right| !right),
+        },
+        ExprKind::Binary {
+            operator: BinaryOperator::Or,
+            left,
+            right,
+            ..
+        } => match scalar_bool(left) {
+            Some(true) => Some(true),
+            Some(false) => scalar_bool(right),
+            None => scalar_bool(right).filter(|&right| right),
+        },
+        _ => None,
+    }
+}
+
+fn body_depends_on_argument(program: &Program, statements: &[Stmt]) -> bool {
+    any_evaluated_node(statements, None, &mut |node| {
+        let Node::Expression(value) = node else {
+            return false;
+        };
+        if depends_on_argument(value) {
+            return true;
+        }
+        // FN-17: a callable merely passed as an argument does not run.
+        // Map and reduction explicitly call their selected child.
+        match &value.kind {
+            ExprKind::Call {
+                callee: Callee::Anonymous(function),
+                ..
+            } => body_depends_on_argument(program, &function.body.statements),
+            ExprKind::Call { .. } => {
+                let map = crate::calls::keyed_map_call(program, value).and_then(Result::ok);
+                if let Some(map) = map {
+                    return match map.target {
+                        Callee::Anonymous(function) => {
+                            body_depends_on_argument(program, &function.body.statements)
+                        }
+                        Callee::Parameter { .. } | Callee::Required { .. } => true,
+                        _ => false,
+                    };
+                }
+                crate::calls::ordered_list_reduction(program, value).is_some_and(|fold| match &fold
+                    .combiner
+                    .kind
+                {
+                    ExprKind::Call {
+                        callee: Callee::Anonymous(function),
+                        ..
+                    } => body_depends_on_argument(program, &function.body.statements),
+                    _ => depends_on_argument(&fold.combiner),
+                })
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Direct effects and calls whose answer depends on a specialization.
@@ -169,11 +242,7 @@ pub(crate) fn call_is_effectful(
     // resolved away by instantiation. A signature alone says nothing about
     // whether the body uses them.
     if let Some(body) = unit.bodies.get(declaration).and_then(Option::as_ref)
-        && any_evaluated_node(
-            &body.statements,
-            None,
-            &mut |node| matches!(node, Node::Expression(value) if depends_on_argument(value)),
-        )
+        && body_depends_on_argument(program, &body.statements)
     {
         return true;
     }
