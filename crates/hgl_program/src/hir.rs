@@ -1290,8 +1290,10 @@ pub enum ExprKind {
     DeferredMember {
         /// What the member is read from.
         base: Box<Expr>,
-        /// The member's spelling before its position is known.
+        /// The written field name, or the expression that supplies it.
         name: String,
+        /// GEN-8c: the field name awaits generic fitting.
+        instance_name: Option<crate::types::Constant>,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base

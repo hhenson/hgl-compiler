@@ -340,6 +340,7 @@ fn a_pass_that_gives_no_entry_fails() {
         at: each.at,
         steps: vec![Step::Leave],
         ends: false,
+        discarded_call: false,
     };
     let last = each.pass.len() - 1;
     each.pass.push(after);
@@ -428,6 +429,7 @@ fn statement_broken(body: &Body, steps: Vec<Step>) -> Vec<(String, usize, Rule)>
         at,
         steps,
         ends: false,
+        discarded_call: false,
     };
     broken(check::statement(&statement, scope))
 }
@@ -619,22 +621,25 @@ fn the_debug_check_panics_on_a_broken_run() {
     check::debug_run(&Ok(run), &site, 0);
 }
 
+/// Lower a fixture under the limits chosen for its instances.
+fn lower_nodes(program: &Program, limits: CallableLimits) -> crate::nodes::Nodes {
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(program, limits, super::PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    lowered.nodes
+}
+
 fn checked_node(source: &str, name: &str) -> crate::nodes::Node {
     let program = program(&[("m.hgl", source)]);
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let lowered = crate::lower(
+    let nodes = lower_nodes(
         &program,
         CallableLimits {
             size: 128,
             depth: 16,
             growth: 16,
         },
-        super::PASSES,
-        &mut diagnostics,
     );
-    assert!(diagnostics.is_empty());
-    let node = lowered
-        .nodes
+    let node = nodes
         .iter()
         .find(|node| {
             let (module, index) = node.of.declaration;
@@ -1399,4 +1404,82 @@ fn a_hook_that_gives_a_value_fails() {
     let statements = &mut handlers[0].body.code.statements;
     statements[0].kind = crate::code::StatementKind::Give(None);
     assert_eq!(check::nodes(&[node]), Err((0, "a hook gives a value")));
+}
+
+/// GEN-7, TYPE-14, ERR-12: a generic hook tests the value held by
+/// the input. Only an ordinary nullable binding tests its declared '?'.
+#[test]
+fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
+    use crate::code::{Tested, ValueKind as K};
+
+    for (ty, expected) in [
+        ("rolling_window<i64, 3, 2>", Tested::Optional),
+        ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
+        ("atomic<list<i64>>", Tested::Present),
+        ("tuple<atomic<list<i64>>, i64>", Tested::Present),
+        ("atomic<list<i64>?>", Tested::Optional),
+        ("list<i64>", Tested::Binding(0)),
+    ] {
+        let source = format!(
+            "module m
+fn present<V>(x: V?) -> bool {{
+    when valid([]) {{ return valid(x) && x != null }}
+}}
+fn seen(x: {ty}) -> bool => present<{ty}>(x)
+"
+        );
+        let mut node = checked_node(&source, "present");
+        let K::And(_, right) = &hook_value(&mut node, 0).kind else {
+            panic!("expected a short circuit for {ty}")
+        };
+        let K::TestNull(_, false, test) = &right.kind else {
+            panic!("expected a null test for {ty}")
+        };
+        assert_eq!(*test, expected, "{ty}");
+    }
+}
+
+/// TYPE-14, ERR-12: validity does not refine a nullable value. When
+/// V? marks omission, the hook needs no implicit nullable read of V.
+#[test]
+fn an_unrefined_atomic_input_has_no_nullable_take() {
+    use crate::code::ValueKind as K;
+    let mut node = checked_node(
+        r#"module m
+fn unwrap<V>(x: V?) -> V { when valid(x) { return x } }
+fn seen(x: atomic<list<i64>>) -> atomic<list<i64>> => unwrap<atomic<list<i64>>>(x)
+"#,
+        "unwrap",
+    );
+    let read = hook_value(&mut node, 0);
+    assert!(matches!(read.kind, K::Read(0)));
+    assert!(matches!(read.ty, hgl_analyser::Type::List { .. }));
+}
+
+/// RED-2, TYPE-14, ERR-12: the tree's optional zero is tested and then
+/// read under the proof, even for a tree with no positions.
+#[test]
+fn tree_reductions_lower_with_an_atomic_member_or_tuple_field() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn take_last<T>(left: T, right: T) -> T => right
+fn full(items: list<atomic<list<i64>>, 3>) -> atomic<list<i64>> =>
+    reduce{associative: true}(take_last, items)
+fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<list<i64>>, i64>) -> tuple<atomic<list<i64>>, i64> =>
+    reduce{associative: true}(take_last, items, zero)
+"#,
+    )]);
+    let nodes = lower_nodes(
+        &program,
+        CallableLimits {
+            size: 200_000,
+            depth: 512,
+            growth: 64,
+        },
+    );
+    assert!(nodes.iter().next().is_some());
+    for node in nodes.iter() {
+        assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
+    }
 }

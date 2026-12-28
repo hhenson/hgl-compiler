@@ -1,4 +1,4 @@
-//! GEN-39a/b: the analyser checks declarations even in an uncalled library.
+//! GEN-39a–d: declarations in libraries and choices at program entries.
 
 use crate::common::{as_annotated, body, marked, module, spec_hgl};
 use hgl_analyser::DeclarationKind;
@@ -352,4 +352,455 @@ dispatch member<...Ps, const key: str = "item">(x: atomic<S>, f: const fn(...{Ps
 impl fn member<...Qs, const key: str>(x: atomic<C>, g: const fn(...{Qs}) -> i64, a: Qs[key], op: const fn(i64, i64) -> i64) requires associative(op) || Qs[key] == i64 {}
 "#,
     )]);
+}
+
+/// GEN-39c.1–4: inspect the table even for descendants never constructed.
+/// A sibling test supplies the exact candidate for Future (TST-1).
+#[test]
+fn the_selector_alone_orders_the_choices() {
+    let checked = marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\n{TYPES}{}",
+            r#"
+struct Bond : Instrument {}
+abstract struct Contract : Derivative {}
+struct Swap : Contract {}
+struct Listed<A> : Instrument { price: A }
+dispatch label(what: atomic<Instrument>) -> str => what.id
+impl fn label(what: atomic<Derivative>) -> str => "parent"
+impl fn label(what: atomic<Contract>) -> str => "near"
+impl fn label<T>(what: atomic<T>) -> str requires T in {Share, Future, Option} => "list"
+impl fn label<A>(what: atomic<Listed<A>>) -> str => "generic"
+impl fn label(what: atomic<Listed<i64>>) -> str => "priced"
+test provider {
+    impl fn label(what: atomic<Future>) -> str => "exact"
+    assert true
+}
+test consumer {
+    assert eval label(what: [Share(id: "a")]) == ["list"]
+}
+"#
+        ),
+    )]);
+    let [table] = checked.program.dispatch_tables.as_slice() else {
+        panic!("{}", checked.report)
+    };
+    let chosen = |name: &str| {
+        let (_, target) = table
+            .choices
+            .iter()
+            .find(|(ty, _)| ty.to_string() == name)
+            .unwrap();
+        let (m, d) = target.declaration;
+        let module = &checked.program.modules[m];
+        let hgl_analyser::Detail::Callable(sig) = &module.details[d] else {
+            unreachable!()
+        };
+        sig.parameters[0].ty.to_string()
+    };
+    assert_eq!(chosen("Future"), "atomic<Future>");
+    assert_eq!(chosen("Option"), "atomic<T>");
+    assert_eq!(chosen("Share"), "atomic<T>");
+    assert_eq!(chosen("Bond"), "atomic<Instrument>");
+    assert_eq!(chosen("Swap"), "atomic<Contract>");
+    assert_eq!(chosen("Listed<i64>"), "atomic<Listed<i64>>");
+}
+
+/// GEN-39c.5–6: specializing a second input does not break a tie.
+/// The default cannot resolve it either. A requirement can separate them.
+#[test]
+fn a_second_parameter_filters_but_does_not_rank() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Instrument {}
+struct Share : Instrument {}
+dispatch pair<T>(what: atomic<Instrument>, v: T) -> str => "other"
+impl fn pair(what: atomic<Share>, v: i64) -> str => "number"
+impl fn pair<T>(what: atomic<Share>, v: T) -> str => "any"
+dispatch split<T>(what: atomic<Instrument>, v: T) -> str
+impl fn split(what: atomic<Share>, v: i64) -> str => "number"
+impl fn split<T>(what: atomic<Share>, v: T) -> str requires !(T == i64) => "other"
+fn both(x: atomic<Instrument>) -> str => pair<i64>(x, 1)
+fn one(x: atomic<Instrument>) -> str => split<i64>(x, 1)
+test call {
+    assert eval both(x: [Share()]) == ["number"] #! operator/operator.ambiguous GEN-39c
+    assert eval one(x: [Share()]) == ["number"]
+}
+"#,
+    )]);
+}
+
+/// GEN-39c.7, GEN-39d.2, GEN-42: follow the default for an unknown
+/// descendant only on the abstract call. Group all gaps at the entry.
+#[test]
+fn a_default_with_a_nested_call() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+struct B : Item {}
+dispatch absent(x: atomic<Item>) -> str
+dispatch outer(x: atomic<Item>) -> str => absent(x)
+impl fn outer<T>(x: atomic<T>) -> str requires T in {A, B} => "ok"
+fn concrete(x: atomic<A>) -> str => outer(x)
+fn literal() -> str => outer(A())
+fn general(x: atomic<Item>) -> str => outer(x)
+test calls {
+    assert eval concrete(x: [A()]) == ["ok"]
+    assert eval literal() == ["ok"]
+    assert eval general(x: [A()]) == ["ok"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    let report = &checked.findings[0];
+    assert_eq!(report.primary, "general");
+    for part in ["absent", "A", "B"] {
+        assert!(report.message.contains(part), "{}", report.message);
+    }
+}
+
+/// GEN-39d.4–5, SVC-11: the bound adaptor is a root of its own.
+/// The generic value option distinguishes the two tables.
+#[test]
+fn bound_adaptor_and_value_option() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch tag<const live: bool = true>(x: atomic<Item>) -> str
+impl fn tag<const live: bool>(x: atomic<A>) -> str requires live => "on"
+feed labels() -> str
+channel items() -> atomic<Item>
+adaptor stream serves labels { labels = tag{live: false}(items()) }
+fn active(x: atomic<Item>) -> str => tag(x)
+test reads {
+    bind stream #! operator/impl.missing GEN-39d
+    assert eval active(x: [A()]) == ["on"]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "stream");
+    assert!(checked.findings[0].message.contains("false"));
+}
+
+/// GEN-39d.1,5: a private descendant through two imports counts.
+/// A type test drops the call entirely in the other instance (CTRL-16).
+#[test]
+fn transitive_imports_and_the_checked_instance() {
+    let checked = marked(&[
+        (
+            "base.hgl",
+            r#"module base
+export abstract struct Item { id: str }
+struct Hidden : Item {}
+export struct Visible : Item {}
+export dispatch describe(x: atomic<Item>) -> str
+impl fn describe(x: atomic<Visible>) -> str => x.id
+"#,
+        ),
+        (
+            "middle.hgl",
+            r#"module middle
+use base::{Item, Visible, describe}
+struct Hidden : Item {}
+fn selected<T>(x: atomic<Item>, v: T) -> str =>
+    if T is i64 { describe(x) } else { x.id }
+export fn number() -> str => selected(Visible(id: "a"), 1)
+export fn text() -> str => selected(Visible(id: "a"), "one")
+"#,
+        ),
+        (
+            "m.hgl",
+            r#"module m
+use middle::{number, text}
+test instances {
+    assert eval text() == ["a"]
+    assert eval number() == ["a"] #! operator/impl.missing GEN-39d
+}
+"#,
+        ),
+    ]);
+    for name in ["base::Hidden", "middle::Hidden"] {
+        assert!(
+            checked.findings[0].message.contains(name),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-39c.3,6: incomparable parents tie, even if another parent
+/// above one of them also matches.
+#[test]
+fn unrelated_parents_remain_ambiguous() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+abstract struct Left : Item {}
+abstract struct Near : Left {}
+abstract struct Right : Item {}
+struct Single : Near {}
+struct Both : Near, Right {}
+dispatch side(x: atomic<Item>) -> str
+impl fn side(x: atomic<Left>) -> str => "left"
+impl fn side(x: atomic<Near>) -> str => "near"
+impl fn side(x: atomic<Right>) -> str => "right"
+test tied {
+    assert eval side(x: [Single()]) == ["near"] #! operator/operator.ambiguous GEN-39c
+}
+"#,
+    )]);
+}
+
+/// GEN-39c.6–7: the call in the selected implementation reaches a
+/// second dispatch. Neither partially written selector dominates.
+#[test]
+fn crossing_generic_selectors_in_a_chosen_body() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Entry<X, Y> : Item {
+    first: X
+    second: Y
+}
+dispatch inner(x: atomic<Item>) -> str => "other"
+impl fn inner<X>(x: atomic<Entry<X, str>>) -> str => "text"
+impl fn inner<Y>(x: atomic<Entry<i64, Y>>) -> str => "number"
+dispatch outer(x: atomic<Item>) -> str
+impl fn outer(x: atomic<Entry<i64, str>>) -> str => inner(x)
+test both {
+    assert eval outer(x: [Entry(first: 1, second: "a")]) == ["text"] #! operator/operator.ambiguous GEN-39c
+}
+"#,
+    )]);
+    assert!(checked.findings[0].message.contains("inner"));
+}
+
+/// GEN-39c.3,6: two paths to one implementation are one choice.
+#[test]
+fn a_diamond_reaches_one_parent() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+abstract struct Parent : Item {}
+abstract struct Left : Parent {}
+abstract struct Right : Parent {}
+struct Both : Left, Right {}
+dispatch side(x: atomic<Item>) -> str
+impl fn side(x: atomic<Parent>) -> str => "parent"
+test diamond {
+    assert eval side(x: [Both()]) == ["parent"]
+}
+"#,
+    )]);
+}
+
+/// GEN-39d.1–2, SVC-11: three unconstructed applications of Entry come
+/// from a specialized field, a binding and the entry's type argument.
+#[test]
+fn an_application_uses_types_in_fields_and_at_its_root() {
+    let checked = marked(&[(
+        "app.hgl",
+        r#"application app
+abstract struct Item {}
+struct A : Item {}
+struct Entry<T> : Item { value: T }
+struct Box<T> { child: Entry<T> }
+struct Holder { boxed: Box<i64> }
+dispatch label(x: atomic<Item>) -> str
+impl fn label(x: atomic<A>) -> str => "a"
+publish sent<T>(value: T)
+adaptor every<T> serves sent<T> {}
+fn entry<T>() -> str requires T in struct => label(A())
+bind every<Entry<bool>>
+eval entry<Entry<str>>() #! operator/impl.missing GEN-39d
+"#,
+    )]);
+    for name in ["Entry<i64>", "Entry<bool>", "Entry<str>"] {
+        assert!(
+            checked.findings[0].message.contains(name),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-39d.5, TST-1: the ordinary helper chooses a different operator
+/// candidate in the test, and only that candidate calls the dispatch.
+#[test]
+fn a_test_selects_inside_an_ordinary_helper() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch missing(x: atomic<Item>) -> str
+operator pick<T>(x: T) -> str
+impl fn pick<T>(x: T) -> str => "production"
+fn helper(x: i64) -> str => pick(x)
+test scoped {
+    impl fn pick(x: i64) -> str => missing(A())
+    assert eval helper(x: [1]) == ["test"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+}
+
+/// GEN-10, GEN-39c.1, GEN-39d.4: packs share an unknown scalar slot.
+/// Their entries decide admission and reach the selected implementation.
+#[test]
+fn packs_choose_and_name_separate_instances() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch label<...Ts>(x: atomic<Item>, values: ...Ts) -> str
+impl fn label<...Us>(x: atomic<A>, values: ...Us) -> str requires each U in types(Us) { U == i64 } => "numbers"
+fn numbers() -> str => label(A(), 1)
+fn words() -> str => label(A(), "word")
+test calls {
+    assert eval numbers() == ["numbers"]
+    assert eval words() == ["words"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    assert!(
+        checked.findings[0].message.contains("label<[str]>"),
+        "{}",
+        checked.report
+    );
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.len(), 2);
+    let (_, target) = tables
+        .iter()
+        .flat_map(|table| &table.choices)
+        .next()
+        .unwrap();
+    assert_eq!(target.type_packs[0].types[0].to_string(), "i64");
+}
+
+/// GEN-39d.5, FN-17: passing a function counts even if the helper
+/// ignores it. The selector is unknown at that reference.
+#[test]
+fn an_unused_function_argument_counts() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch missing(x: atomic<Item>) -> str
+fn ignore(f: fn(atomic<Item>) -> str) -> str => "unused"
+fn entry() -> str => ignore(missing)
+test callback {
+    assert eval entry() == ["unused"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+}
+
+/// GEN-10c, GEN-39c.1: the selector supplies the pack. Only the
+/// two-entry application meets the candidate's declared width.
+#[test]
+fn a_selector_capture_must_fit_its_pack() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Packed<...Ts> : Item {}
+dispatch pair(x: atomic<Item>) -> str
+impl fn pair<...Us{2}>(x: atomic<Packed<...Us>>) -> str => "pair"
+fn single() -> str => pair(Packed<i64>())
+fn double() -> str => pair(Packed<i64, str>())
+test width {
+    assert eval double() == ["pair"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    let message = &checked.findings[0].message;
+    assert!(message.contains("Packed<i64>"), "{message}");
+    assert!(!message.contains("Packed<i64, str>"), "{message}");
+}
+
+/// GEN-39c.3: expand both selectors to the same width for ranking.
+/// Only the first pattern fixes the leading entry.
+#[test]
+fn a_written_pack_prefix_outranks_a_whole_capture() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Packed<...Ts> : Item {}
+dispatch label(x: atomic<Item>) -> str
+impl fn label<...Ts>(x: atomic<Packed<i64, ...Ts>>) -> str => "prefix"
+impl fn label<...Us>(x: atomic<Packed<...Us>>) -> str => "whole"
+fn entry() -> str => label(Packed<i64, str>())
+test ranked {
+    assert eval entry() == ["prefix"]
+}
+"#,
+    )]);
+    let choices = &checked.program.dispatch_tables[0].choices;
+    let (_, target) = choices
+        .iter()
+        .find(|(ty, _)| ty.to_string() == "Packed<i64, str>")
+        .unwrap();
+    let suffix = &target.type_packs[0].types;
+    assert_eq!(suffix.len(), 1);
+    assert_eq!(suffix[0].to_string(), "str");
+}
+
+/// GEN-6a/b, GEN-39c.1: a homogeneous pack checks each public entry.
+#[test]
+fn a_fixed_homogeneous_candidate_checks_the_entire_pack() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch pair<...Ts{2}>(x: atomic<Item>, values: ...Ts) -> str
+impl fn pair(x: atomic<A>, values: ...i64{2}) -> str => "numbers"
+fn numbers() -> str => pair(A(), 1, 2)
+fn mixed() -> str => pair(A(), 1, "word")
+test pairs {
+    assert eval numbers() == ["numbers"]
+    assert eval mixed() == ["mixed"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+}
+
+/// GEN-17, GEN-39d.2: equal types with different keys name different
+/// instances, even within the same program.
+#[test]
+fn missing_named_packs_identify_their_keys() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch label<...Ts>(x: atomic<Item>, values: ...{Ts}) -> str
+fn first() -> str => label(A(), a: 1)
+fn second() -> str => label(A(), b: 1)
+test names {
+    assert eval first() == ["a"] #! operator/impl.missing GEN-39d
+    assert eval second() == ["b"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    for (entry, name) in [("first", "label<[a: i64]>"), ("second", "label<[b: i64]>")] {
+        let report = checked
+            .findings
+            .iter()
+            .find(|report| report.primary == entry)
+            .unwrap();
+        assert!(report.message.contains(name), "{}", report.message);
+    }
 }

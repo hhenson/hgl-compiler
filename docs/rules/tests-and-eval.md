@@ -11,7 +11,8 @@ parser: partial
 
 analyser: partial
 
-- Dispatches and meshes bind in their named test. Left: choosing their candidates across tests (#3845).
+- Dispatches bind in their named test. A named test adds its structs to its own dispatch tables. Its candidates count in all tests of the module (GEN-39d).
+- Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
