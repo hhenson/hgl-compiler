@@ -340,6 +340,7 @@ fn a_pass_that_gives_no_entry_fails() {
         at: each.at,
         steps: vec![Step::Leave],
         ends: false,
+        discarded_call: false,
     };
     let last = each.pass.len() - 1;
     each.pass.push(after);
@@ -428,6 +429,7 @@ fn statement_broken(body: &Body, steps: Vec<Step>) -> Vec<(String, usize, Rule)>
         at,
         steps,
         ends: false,
+        discarded_call: false,
     };
     broken(check::statement(&statement, scope))
 }
