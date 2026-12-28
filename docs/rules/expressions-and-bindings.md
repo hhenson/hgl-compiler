@@ -55,10 +55,11 @@ hgl-rust: partial
 
 analyser: partial
 
+- A function, operator, type, constant or generic parameter used as an assignment root reports `binding.immutable`. The value and the rest of the body are still checked.
 - A local has the type written or its first value's; only a `var` is assigned, with a value of its type; a `var` is read only once assigned, through `if`, `switch` and loops (CTRL-11)
 - In a graph a local is a connection or an ordinary value by its first value
 - A `var` of a graph declared with no value takes the category of its first assignment
-- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment reads the place first
+- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment in value code reads the selected place after the right operand (EXPR-18)
 - A graph local's annotation checks its type. A typed binding keeps its
   initializer's value or connection category.
 - A clean by-place argument reading keeps the assignment and category it
@@ -349,7 +350,7 @@ hgraph: done
 
 analyser: done
 
-- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`)
+- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, including through implicit nullable and result reads, or assigned in a branch selected at runtime is rejected (`binding.category`)
 
 lowering: partial
 
@@ -361,7 +362,8 @@ hgraph: partial
 - C++: a field of a struct or a constant position of a tuple of a `var`
   connection, at any depth, rebinds the `var` to a structural port of its other
   children and the assigned one (`hglrt::replaced_field`); a compound assignment
-  reads the place first, and an earlier `let` keeps what it took (#944). Whole
+  reads from the connection saved before the right operand, and an earlier
+  `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
 - An element of a fixed list is replaced in the same way, at an index evaluated
   once, before the value assigned (GEN-21e); one outside the list fails as the
@@ -434,12 +436,14 @@ parser: planned
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
+- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local in value code is checked for definite assignment after the right operand.
 - Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
 
 lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
+- A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
 - Left: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial
@@ -447,6 +451,7 @@ hgraph: partial
 - For graph compound assignments to fields and tuple positions, generated
   wiring saves the left operand's parents before the right operand can
   rebind the root (GEN-21e.3, Core IDX-7).
+- A guarded compound update of a whole atomic output publishes the new payload (TYPE-9, TIME-7).
 - One of an ordinary value evaluates its place's indices, then its right
   operand, and then reads the place, a `str` append included (`emit/calls.rs`).
 - Left: writes through list or dictionary indices and atomic fields.
@@ -455,6 +460,7 @@ hgraph: partial
 
 analyser: partial
 
+- Named calls and symbols give a keyed literal the struct type on which viable candidates agree from the other operands (GEN-5d, TYPE-5, #2265). A dictionary or set with a known type can supply that evidence. A struct used as a dictionary key leaves the literal a dictionary. Tested in `comparison_struct_literals` and `var_parameters`.
 - `==` and `!=` with a nullable operand are the call of `eq_` and `ne_` where a program declares a candidate that takes the pair whole, or the pair is no values of one type: selected as the named call is, ties reported (`operator.ambiguous`), contextual operands read as its parameters (#1748, #1749). Tests: `nullable_comparisons`, SDK `part_equality`.
 - A written `null` stands as it is only in a presence check, a `==` or `!=` with no configuration beside a value that may be null. Elsewhere it is an argument typed by the candidate's parameter, as a `T?` beside it in a configured `==` is (TYPE-14, #2303). Tests: `nullable_comparisons`.
 - Left: the other symbols, and `==` and `!=` of two values of one type where no candidate a program declares takes them, are not yet checked against this rule.

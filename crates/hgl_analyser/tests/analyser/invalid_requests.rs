@@ -53,6 +53,8 @@ fn an_invalid_cold_operand_makes_no_request() {
         "instantiate tagged<type(missing)>\n",
         "instantiate tagged<(type(missing))>\n",
         "instantiate tagged<(type(true))>\n",
+        "instantiate tagged<type(6us // 2)>\n",
+        "instantiate tagged<(type(6us // 2))>\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -63,6 +65,8 @@ fn an_invalid_cold_operand_makes_no_request() {
             "m.hgl:9:41 type/list.size TYPE-10",
             "m.hgl:10:25 name/name.unknown UNIT-10",
             "m.hgl:11:26 name/name.unknown UNIT-10",
+            "m.hgl:13:29 operator/operator.no_candidate OPS-1",
+            "m.hgl:14:30 operator/operator.no_candidate OPS-1",
         ],
         "{}",
         checked.report

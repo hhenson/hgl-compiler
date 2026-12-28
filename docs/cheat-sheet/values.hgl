@@ -7,9 +7,22 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+struct LimitsByRule {
+    if: i64
+    max: i64
+}
+
+const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}
+
+test a_reserved_field {
+    assert limits_by_rule().if == 1
+}
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
+    assert eq_(order, {lots: 3})
+    assert order == ({lots: 3})
 }
 
 const GREETING: bytes = convert<bytes>("hello")
@@ -465,6 +478,17 @@ test a_bytes_of_many_pieces {
     data += piece
     data += piece
     assert data == convert<bytes>("abab")
+}
+
+# EXPR-10, EXPR-18: the operator gives the keyed right operand its schema.
+struct Point { x: f64 }
+
+impl const fn add_(lhs: Point, rhs: Point) -> Point => Point(x: lhs.x + rhs.x)
+
+test a_keyed_compound_operand {
+    var point = Point(x: 2.0)
+    point += ({x: 1.0})
+    assert point.x == 3.0
 }
 
 const fn joined(first: bytes, piece: bytes, late: bool) -> list<bytes> {

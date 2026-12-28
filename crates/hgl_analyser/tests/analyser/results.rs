@@ -781,6 +781,26 @@ fn a_capture_of_a_value_function_parameter_needs_a_connection() {
     );
 }
 
+/// ERR-7, FN-17: placing a callback parameter also settles captures
+/// of its calls inside a nested anonymous graph.
+#[test]
+fn a_capture_inside_an_anonymous_graph_is_checked_in_the_instance() {
+    let source = concat!(
+        "const fn ordinary(x: i64) -> i64 => x\n",
+        "fn invoke(step: fn() -> i64?) -> i64? => step()\n",
+        "fn wired(step: const fn(i64) -> i64) -> i64? =>\n",
+        "    invoke(fn() => capture(step, 3).value)\n",
+    );
+    let checked = module(source);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let used = "fn used() -> i64? => wired(ordinary)\n";
+    let checked = module(&format!("{source}{used}"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let code = &checked.findings[0].code;
+    assert_eq!(code, "phase/capture.phase", "{}", checked.report);
+}
+
 /// ERR-13: "`ok`, `err`, `is_ok`, `is_err`, and `capture` are contextual
 /// names (LEX-10): as the callee of a call each is the form this
 /// chapter defines, whatever else is in scope. No declaration, import
