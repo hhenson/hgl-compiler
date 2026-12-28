@@ -12,7 +12,7 @@ pub(super) use super::unification::{
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
-use crate::body::terms::{CollectionMode, Predicate, Term};
+use crate::body::terms::{Aggregate, CollectionMode, Predicate, Term};
 use crate::substitution::Specialization;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -60,6 +60,34 @@ enum CallbackOrder {
     Shared { index: usize, input: SourceUse },
 }
 
+/// EXPR-8, CTRL-10: the tuples that `node` is written as, each entry that is
+/// no tuple unknown. A block's shape is that of the value it ends with, and
+/// an `if`'s that of its first branch.
+fn written_shape(node: &SourceUse) -> Type {
+    let node = node.ungrouped();
+    if let Some(tail) = node.tail() {
+        return written_shape(&tail);
+    }
+    if let Term::Region { steps, .. } = node.term() {
+        // CTRL-5: a body can end with a `return` in place of a value.
+        let last = steps.last().map(|step| node.to(*step));
+        return match last.as_ref().map(SourceUse::term) {
+            Some(Term::Leave {
+                value: Some(value), ..
+            }) => written_shape(&node.to(*value)),
+            _ => Type::Unknown,
+        };
+    }
+    if node.conditional() {
+        return (node.branch(true)).map_or(Type::Unknown, |branch| written_shape(&branch));
+    }
+    if node.view().aggregate() == Some(Aggregate::Product) && node.spreads().next().is_none() {
+        let entries = node.view().entries();
+        return Type::Tuple(entries.map(|entry| written_shape(&entry.retain())).collect());
+    }
+    Type::Unknown
+}
+
 /// GEN-13: substitute known generics into a value parameter's declared
 /// type. An unresolved parameter leaves its place unknown.
 pub(super) fn generic_value_place(
@@ -92,10 +120,13 @@ impl<'a> Typer<'a> {
         widenable_by_later: &[bool],
     ) -> Option<Expr> {
         let unknown = Argument::Type(Type::Unknown);
-        let Type::Function(mut template) = self.callback_template(pattern, generics, found) else {
+        // The widths only shape the template: what decides a pack is the
+        // type the function given turns out to have.
+        let known = self.callback_widths(node, pattern, generics, found);
+        let Type::Function(mut template) = self.callback_template(pattern, generics, &known) else {
             return None;
         };
-        open_callback_places(pattern, generics, found, &mut template);
+        open_callback_places(pattern, generics, &known, &mut template);
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let fn_node = node.ungrouped();
@@ -154,6 +185,111 @@ impl<'a> Typer<'a> {
         } else {
             self.take_back(mark, false);
             None
+        }
+    }
+
+    /// GEN-2, GEN-10, FN-17d: `found`, with the width that the function given
+    /// writes for each pack of `pattern` nothing has decided, its types
+    /// unknown. The fixed types beside such a pack then keep their places, as
+    /// the `list<i64>` of `tuple<list<i64>, ...Ps>`, and can give a generic
+    /// function its own arguments. A pack whose width it does not write is
+    /// left as it is.
+    fn callback_widths(
+        &mut self,
+        node: &SourceUse,
+        pattern: &Type,
+        generics: &[GenericParameter],
+        found: &[Option<Argument>],
+    ) -> Vec<Option<Argument>> {
+        let mut known = found.to_vec();
+        let Type::Function(template) = pattern else {
+            return known;
+        };
+        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let open: Vec<usize> = (0..generics.len())
+            .filter(|&index| {
+                is_pack(&generics[index])
+                    && found[index].is_none()
+                    && mentions(pattern, &[generics[index].at])
+            })
+            .collect();
+        if open.is_empty() {
+            return known;
+        }
+        let node = node.ungrouped();
+        let program = self.env.program;
+        let written = if node.lambda() {
+            self.written_callback(&node, template.value)
+        } else if (node.is_name() || node.reference())
+            && self.source_local(&node).is_none()
+            && let Some((module, declaration)) = self.named_callback(&node, template.value)
+            && let Detail::Callable(signature) = &program.modules[module].details[declaration]
+        {
+            // GEN-10: a pack of the function's own has no width yet.
+            let own: Vec<_> = signature
+                .generics
+                .iter()
+                .filter(|generic| is_pack(generic))
+                .map(|generic| generic.at)
+                .collect();
+            let written = super::fit::function_type(signature, template.value);
+            if written.types().any(|ty| mentions(ty, &own)) {
+                return known;
+            }
+            written
+        } else {
+            return known;
+        };
+        // Nor has a pack of the enclosing declaration.
+        let enclosing: Vec<_> = (self.env.signature.generics.iter())
+            .filter(|generic| is_pack(generic))
+            .map(|generic| generic.at)
+            .collect();
+        if node.lambda() && written.types().any(|ty| mentions(ty, &enclosing)) {
+            return known;
+        }
+        let written = Type::Function(Box::new(written));
+        let mut trial = known.clone();
+        infer_equations(&[(pattern, &written)], generics, &mut trial);
+        for index in open {
+            if let Some(Argument::Type(Type::Tuple(types))) = &trial[index] {
+                let types = vec![Type::Unknown; types.len()];
+                known[index] = Some(Argument::Type(Type::Tuple(types)));
+            }
+        }
+        known
+    }
+
+    /// FN-7, FN-17: the type of the anonymous function `node` as far as it is
+    /// written: its annotations, and the tuples its value is written as.
+    fn written_callback(&mut self, node: &SourceUse, value: bool) -> FunctionType {
+        let mark = self.mark();
+        let parameters = self.anonymous_parameters(node);
+        let mut result = None;
+        if let Term::Lambda {
+            result: annotation,
+            body,
+            ..
+        } = node.term()
+        {
+            result = annotation
+                .and_then(|annotation| self.anonymous_type(node, annotation))
+                .or_else(|| Some(written_shape(&node.to(*body))));
+        }
+        self.take_back(mark, false);
+        FunctionType {
+            value,
+            parameters: parameters
+                .into_iter()
+                .map(|(_, ty)| FunctionParameter::Fixed {
+                    name: None,
+                    ty: ty.unwrap_or(Type::Unknown),
+                })
+                .collect(),
+            named_pack: None,
+            result,
+            result_admits_none: false,
+            reference: false,
         }
     }
 
@@ -5253,7 +5389,6 @@ fn entry_count(length: usize) -> Option<Constant> {
 /// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
 /// written entries are available from the source before HIR exists.
 pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Type) {
-    use crate::body::terms::Aggregate;
     let node = node.ungrouped();
     match (
         node.aggregate(),

@@ -764,6 +764,38 @@ fn settled_pack_leaves_a_callback_result_to_decide_another() {
     );
 }
 
+/// GEN-2, FN-17d: the types a function type fixes beside an undecided pack
+/// still give a generic function its arguments, in its result and in an
+/// input, and an anonymous function's value its place (#2100).
+#[test]
+fn undecided_pack_keeps_the_fixed_types_beside_it() {
+    let declaration = "const fn made<T>(u: tuple<i64>) -> tuple<list<T>, f64> => ([], 1.5)\n\
+        const fn taken<T>(t: tuple<list<T>, f64>, u: tuple<i64>) -> bool => true\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true\n\
+        const fn g<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<list<i64>, ...Ps>, tuple<...Qs>) -> bool, b: tuple<...Ps>) -> bool => true";
+    for call in [
+        "f((1,), made, (1,))",
+        "f((1,), fn(u) => ([], 1.5), (1,))",
+        "f((1,), fn(u) { return ([], 1.5) }, (1,))",
+        "g((1,), taken, (1,))",
+    ] {
+        let early = early_pack_call(declaration, "1", call);
+        assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);
+        assert_eq!(
+            pack_types(body(&early, "run_it")),
+            [["i64"], ["f64"]],
+            "{call}"
+        );
+    }
+    check_both_codes(
+        declaration,
+        &[
+            ("1", "f((chosen,), made, (1,))", &[]),
+            ("1", "f((1,), made, (true,))", &[MISMATCH]),
+        ],
+    );
+}
+
 /// GEN-2, GEN-7, GEN-17, FN-17: the instance holds a callback to the pack
 /// that a graph value settles, as the direct call does, and selects a generic
 /// function or an operator by it (#2103).
