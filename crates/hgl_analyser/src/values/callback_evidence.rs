@@ -13,8 +13,8 @@ use crate::body::terms::{Aggregate, CollectionMode, Predicate};
 use crate::hir::{Expr, ExprKind, TypePackArgument, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Role};
 use crate::types::{
-    Argument, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter,
-    Signature, Type,
+    Argument, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
+    GenericParameter, Signature, Type,
 };
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
