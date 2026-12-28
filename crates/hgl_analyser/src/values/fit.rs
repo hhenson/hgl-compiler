@@ -459,12 +459,16 @@ impl<'a> Typer<'a> {
         takes: Takes,
     ) -> bool {
         let given = value.ty.omission_removed();
+        let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
         takes == Takes::Parameters
             && listed
             && (self.composes(value) || is_callback_operand(value))
-            && matches!(given, Type::RollingWindow { .. })
-            && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
-            && self.admits(ty, &window_value(given))
+            && given.any_part(&window, &|_| false)
+            && {
+                // FN-12: a window inside a collection is read the same way.
+                let read = super::held::held_type(self.env.program, given);
+                read != *given && self.admits(ty, &read)
+            }
     }
 
     /// Reports a value of type `ty` in a place that expects `expected`
@@ -1391,17 +1395,6 @@ pub(super) fn window_value(window: &Type) -> Type {
     }
 }
 
-/// The value lifting passes for a temporal parameter of type `ty`, which
-/// a value function is lifted over (FN-12): an atomic's complete payload
-/// (TYPE-9) and a window's list (TYPE-11), through a `?`.
-pub(super) fn lifted_value(ty: &Type) -> Type {
-    match ty {
-        Type::Atomic(payload) => (**payload).clone(),
-        Type::Nullable(inner) => Type::Nullable(Box::new(lifted_value(inner))),
-        other => window_value(other),
-    }
-}
-
 /// True where `value` reads what an endpoint published in the cycle,
 /// `delta_value` of an input, of `out` or of a child, or what a window
 /// lost in it, core's `removed_value`: each takes its form from its place
@@ -2210,33 +2203,20 @@ pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
     }
 }
 
-/// What a lifted value function reads of an input of type `ty`, where that
-/// is another type (GEN-5d): "its value, an `atomic<S>` as its S, a window
-/// as the list it reads as".
-fn lifted_input(ty: &Type) -> Option<Type> {
-    let read = super::fit::hook_payload_type(ty);
-    (matches!(
-        ty.omission_removed(),
-        Type::Atomic(_) | Type::RollingWindow { .. }
-    ))
-    .then_some(read)
-}
-
-/// GEN-5d, FN-17b: `template` as a function infers its generics from it,
-/// `value` being true for a value function. One given where `fn(...)` is
-/// expected is lifted, so a window there says the list that lifting passes
-/// (TYPE-11, FN-12).
-pub(super) fn lifted_template(template: &FunctionType, value: bool) -> Cow<'_, FunctionType> {
-    let window = |ty: &Type| matches!(ty.omission_removed(), Type::RollingWindow { .. });
-    if !value || template.value || !template.parameters.iter().any(|input| window(input.ty())) {
+/// GEN-5d, FN-17a/b: a lifted value callback infers from the held
+/// values of its inputs. The result stays as requested.
+pub(super) fn lifted_template<'t>(
+    program: &Program,
+    template: &'t FunctionType,
+    value: bool,
+) -> Cow<'t, FunctionType> {
+    if !value || template.value {
         return Cow::Borrowed(template);
     }
     let mut lifted = template.clone();
     for input in &mut lifted.parameters {
-        if window(input.ty()) {
-            let read = hook_payload_type(input.ty());
-            *input.ty_mut() = read;
-        }
+        let given = input.ty().omission_removed();
+        *input.ty_mut() = super::held::held_type(program, given);
     }
     Cow::Owned(lifted)
 }
@@ -2245,18 +2225,31 @@ pub(super) fn lifted_template(template: &FunctionType, value: bool) -> Cow<'_, F
 /// either result is no part of its type (FN-16), and is not compared. A
 /// value function given where `fn(...)` is expected is lifted there
 /// (FN-17a), and takes each input as lifting passes it.
-pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
-    template_agrees(expected, actual, false)
+pub(super) fn matches_template(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+) -> bool {
+    template_agrees(program, expected, actual, false)
 }
 
 /// FN-17a/b, GEN-7a D1: reject a fixed disagreement even before the
 /// template supplies the callback's generic arguments. A projected
 /// member or expansion still needs its pack.
-pub(super) fn possible_template(expected: &FunctionType, actual: &FunctionType) -> bool {
-    template_agrees(expected, actual, true)
+pub(super) fn possible_template(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+) -> bool {
+    template_agrees(program, expected, actual, true)
 }
 
-fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: bool) -> bool {
+fn template_agrees(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+    possible: bool,
+) -> bool {
     let fits = |left: &Type, right: &Type| {
         if possible {
             same_type(left, right) != Some(false)
@@ -2265,10 +2258,15 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
         }
     };
     let fits_input = |input: &FunctionParameter, parameter: &FunctionParameter| {
-        fits(input.ty(), parameter.ty())
-            || !expected.value
-                && actual.value
-                && lifted_input(input.ty()).is_some_and(|read| fits(&read, parameter.ty()))
+        if fits(input.ty(), parameter.ty()) {
+            return true;
+        }
+        if expected.value || !actual.value {
+            return false;
+        }
+        let given = input.ty().omission_removed();
+        let read = super::held::held_type(program, given);
+        read != *given && fits(&read, parameter.ty())
     };
     // FN-17b, GEN-10c: the two signatures must admit a common
     // input count, including mandatory entries in either suffix.

@@ -117,6 +117,8 @@ pub enum Entry {
     /// I8: a rule that rejects for the value of a constant, where a
     /// generic argument decides it (UNIT-13).
     ValueCheck,
+    /// I9: a hook reads a member of a delta whose layout may change.
+    DeltaMember,
     /// I11, and I9 of a read: what the body does with a type parameter
     /// bound to `signal` (TYPE-12, TYPE-16).
     Signal,
@@ -133,6 +135,7 @@ impl Entry {
             Entry::ConstantIndex => "I5",
             Entry::Pass => "I6",
             Entry::ValueCheck => "I8",
+            Entry::DeltaMember => "I9",
             Entry::Signal => "I11",
         }
     }

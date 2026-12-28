@@ -69,7 +69,7 @@ impl<'a> Typer<'a> {
         // arguments supply evidence (GEN-2, GEN-3). In particular, a
         // concrete input stays fixed even in a generic function.
         let value = declared.kind.role() == Some(Role::Value);
-        let read = lifted_template(template, value);
+        let read = lifted_template(program, template, value);
         let known = inputs
             .evidence
             .filter(|_| node.bare_function())
@@ -157,7 +157,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let actual = function_type(&taken, value);
-        let matched = matches_template(template, &actual);
+        let matched = matches_template(program, template, &actual);
         let reported = self.results.diagnostics.len();
         // Whether the callback's `requires` was tested here.
         let mut tested = false;
@@ -389,8 +389,9 @@ impl<'a> Typer<'a> {
                 typer.with_env(env, |typer| {
                     let mark = typer.mark();
                     let read = typer.operator_target(node, name, operator, (&listed, inputs));
-                    let selects =
-                        read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
+                    let selects = read.is_some_and(|(_, actual)| {
+                        matches_template(typer.env.program, &listed, &actual)
+                    });
                     typer.take_back(mark, false) && selects
                 })
             })
@@ -665,7 +666,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(template, &actual) && !self.modes.defer_parts() {
+            if matches_template(self.env.program, template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -974,7 +975,7 @@ impl<'a> Typer<'a> {
             value: true,
             ..signature.clone()
         };
-        if !matches_template(template, &candidate) {
+        if !matches_template(self.env.program, template, &candidate) {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -1012,8 +1013,8 @@ impl<'a> Typer<'a> {
         (template, given, anonymous_entries): (&FunctionType, Option<&[Given]>, &[&SourceUse]),
     ) -> Option<ReferenceArguments> {
         let mut found = bindings.explicit.fixed.clone();
-        // GEN-5d, FN-17a: a lifted value function reads a window as its list.
-        let read = lifted_template(template, declared.kind.role() == Some(Role::Value));
+        let value = declared.kind.role() == Some(Role::Value);
+        let read = lifted_template(self.env.program, template, value);
         infer_from_template(signature, &read, given.unwrap_or_default(), &mut found);
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
