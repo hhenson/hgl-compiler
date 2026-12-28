@@ -352,7 +352,7 @@ fn excluded_shape(
         if !crate::declared::names_parameter(&ty) {
             return false;
         }
-        let same = |node| crate::declared::same_type(&ty, &read(node)?);
+        let same = |node: &super::SourceUse| crate::declared::same_type(&ty, &read(node)?);
         match term.predicate() {
             Some(Predicate::NotEqual) => same(&right) == Some(true),
             Some(Predicate::Equal) => same(&right) == Some(false),
