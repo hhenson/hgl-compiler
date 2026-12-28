@@ -39,7 +39,7 @@ mod type_tests;
 mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
-use applied::{applied_packs, arguments_by_slot, filled_slots, packed_struct};
+use applied::{applied_packs, arguments_by_slot, open_parameters, packed_struct};
 pub(super) use branch_types::{branches_left_out, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,

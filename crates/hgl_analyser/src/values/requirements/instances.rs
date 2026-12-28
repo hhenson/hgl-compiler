@@ -969,22 +969,21 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        let spread = spread_arguments(call, &judging, &map, &enclosing_packs);
-                        let Some(arguments) = spread else {
+                        let place = |argument: &Argument| {
+                            if let Argument::Type(ty) = argument
+                                && let Some(ty) = project_members(ty, &map, &enclosing_packs)
+                            {
+                                return Argument::Type(placed(ty, &declared));
+                            }
+                            given_in(program, argument, &map, &declared)
+                        };
+                        let judged = judging.contains(&call.callee);
+                        let packs = (&map[..], &enclosing_packs);
+                        let Some(generics) = spread_arguments(&call.generics, judged, packs, place)
+                        else {
                             exhausted = true;
                             break;
                         };
-                        let generics: Vec<Argument> = arguments
-                            .iter()
-                            .map(|argument| {
-                                if let Argument::Type(ty) = argument
-                                    && let Some(ty) = project_members(ty, &map, &enclosing_packs)
-                                {
-                                    return Argument::Type(placed(ty, &declared));
-                                }
-                                given_in(program, argument, &map, &declared)
-                            })
-                            .collect();
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
                         // One fault is reported once where an instance
@@ -2644,34 +2643,32 @@ fn judging_structs(
     }
 }
 
-/// The generic arguments that `call` gives in an instance's body. GEN-10d: a
-/// struct's hold every type of a pack that is spread among them. Only one of
-/// `judging` has a condition to read them, so another keeps the pack folded:
-/// its types may name ever more of it (GEN-13). `None` where the arguments
-/// together weigh more than [`WEIGHT`] in place, told before the rest are made:
-/// a field may spread the pack many times, and each of its types may be large.
+/// The `generics` that a call gives in an instance's body, each as `place`
+/// puts it there. GEN-10d: a struct's hold every type of a pack that is spread
+/// among them. Only one of [`judging_structs`], which `judged` says it is, has
+/// a condition to read them, so another keeps the pack folded: its types may
+/// name ever more of it (GEN-13). `None` where the arguments together weigh
+/// more than [`WEIGHT`], told before the rest are made: a field may spread the
+/// pack many times, and each of its types may be large.
 fn spread_arguments(
-    call: &Made,
-    judging: &HashSet<(usize, usize)>,
-    map: &[(Location, &Argument)],
-    enclosing: &PackTypes<'_>,
+    generics: &[Argument],
+    judged: bool,
+    (map, enclosing): (&[(Location, &Argument)], &PackTypes<'_>),
+    place: impl Fn(&Argument) -> Argument,
 ) -> Option<Vec<Argument>> {
-    if !judging.contains(&call.callee) {
-        return Some(call.generics.clone());
+    if !judged {
+        return Some(generics.iter().map(place).collect());
     }
-    let weighs = |argument: &Argument| match argument {
-        Argument::Type(ty) => enclosing.project(ty, map).map_or(1, |ty| weight(&ty)),
-        _ => argument_weight(argument),
-    };
     let mut arguments = Vec::new();
     let mut total = 0usize;
-    for argument in &call.generics {
-        let given = match spread_types(argument, map, enclosing) {
+    for argument in generics {
+        let given: Vec<Argument> = match spread_types(argument, map, enclosing) {
             Some(types) => types.into_iter().map(Argument::Type).collect(),
             None => vec![argument.clone()],
         };
-        for argument in given {
-            total = total.saturating_add(weighs(&argument));
+        for argument in &given {
+            let argument = place(argument);
+            total = total.saturating_add(argument_weight(&argument));
             if total > WEIGHT {
                 return None;
             }
@@ -3263,4 +3260,56 @@ fn unselected_types(
 ) -> impl Iterator<Item = (Location, &Type)> {
     let branches = values::tables::unjudged_branches(program, owner);
     program.owner_types(owner, branches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spread_arguments;
+    use crate::hir::TypePackArgument;
+    use crate::types::{Argument, GenericKind, GenericParameter, Scalar, Type};
+    use crate::values::dependent_packs::PackTypes;
+    use hgl_diagnostics::Location;
+    use hgl_source::{SourceMap, Span};
+    use std::cell::Cell;
+
+    /// GEN-13: a spread stops by what its types weigh, and before the rest of
+    /// them are made. A tuple of 200 types weighs 201, so the bound of 10,000
+    /// takes 49 of them.
+    #[test]
+    fn a_spread_of_large_types_stops_at_the_bound() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "Ts").unwrap();
+        let at = Location::new(file, Span::new(0, 2));
+        let generics = [GenericParameter {
+            name: "Ts".to_string(),
+            at,
+            kind: GenericKind::Pack {
+                minimum: 0,
+                maximum: None,
+            },
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        }];
+        let large = Type::Tuple(vec![Type::Scalar(Scalar::I64); 200]);
+        let packs = [TypePackArgument::positional(0, vec![large])];
+        let enclosing = PackTypes::new(&generics, &packs);
+        let spread = Argument::Type(Type::Parameter {
+            name: "Ts".to_string(),
+            at,
+        });
+        let made = Cell::new(0);
+        let spread_times = |times: usize| {
+            made.set(0);
+            let given = vec![spread.clone(); times];
+            spread_arguments(&given, true, (&[], &enclosing), |argument| {
+                made.set(made.get() + 1);
+                argument.clone()
+            })
+        };
+        assert_eq!(spread_times(49).map(|given| given.len()), Some(49));
+        assert_eq!(spread_times(300), None);
+        assert_eq!(made.get(), 50);
+    }
 }

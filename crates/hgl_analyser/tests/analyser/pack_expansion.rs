@@ -1555,6 +1555,18 @@ fn a_body_proves_what_a_spread_cannot_affect() {
     }
 }
 
+/// GEN-7c, condition 5, GEN-10d: a spread of an exact width leaves the
+/// parameters behind it where they are.
+#[test]
+fn a_body_proves_what_stands_behind_a_spread_of_exact_width() {
+    let declared = "struct S<A, B, ...Ps> requires B == str { v: tuple<A, B> }\n";
+    let body = |requires: &str| {
+        format!("{declared}const fn f<T, ...Us{{1}}>(x: S<...Us, T>) -> i64{requires} => 1\n")
+    };
+    assert_eq!(codes_by_line(&body("")), ["3 constraint/requires.unmet"]);
+    assert_eq!(codes_by_line(&body(" requires T == str")), NONE);
+}
+
 /// GEN-3, GEN-10d: a pack spread over a fixed parameter and the struct's own
 /// pack says what each takes only once its length is known.
 #[test]

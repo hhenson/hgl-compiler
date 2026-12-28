@@ -3,7 +3,6 @@
 //! [`super`].
 
 use std::borrow::Cow;
-use std::ops::Range;
 
 use hgl_diagnostics::Location;
 
@@ -31,31 +30,22 @@ pub(super) fn packed_struct(
 /// source, as a call's does. `None` where `callee` is no struct with one
 /// pack, or the arguments do not say what it holds: too few or too many,
 /// which is reported of the application itself, one that is not known, or a
-/// spread that may fill another parameter too ([`open_slots`]).
+/// spread that fills another parameter too ([`Settled`]).
 pub(super) fn applied_packs(
     program: &Program,
     callee: (usize, usize),
     arguments: &[Argument],
 ) -> Option<Vec<TypePackArgument>> {
     let read = packed_struct(program, callee)?;
-    let bounds = |generic: &GenericParameter| match generic.kind {
-        GenericKind::Pack { minimum, maximum } => Some((minimum, maximum)),
-        _ => None,
-    };
-    let mut bounds = read.generics.iter().filter_map(bounds);
-    // Two packs side by side divide the arguments no one way.
-    let (Some((minimum, maximum)), None) = (bounds.next(), bounds.next()) else {
-        return None;
-    };
-    if !open_slots(program, read, arguments).is_empty() || arguments.len() + 1 < read.generics.len()
-    {
-        return None;
-    }
+    Settled::of(program, read, arguments).packed?;
     let mut packs = struct_packs(read, arguments);
     let pack = packs.first_mut()?;
     if pack.types == [Type::Unknown] {
         return None;
     }
+    let GenericKind::Pack { minimum, maximum } = read.generics[pack.parameter].kind else {
+        return None;
+    };
     pack.mark_sources(|ty| spread_source(program, ty));
     let held = pack.types.len() as u64;
     let counted = held >= minimum && maximum.is_none_or(|maximum| held <= maximum);
@@ -80,47 +70,101 @@ fn spread_pack(program: &Program, argument: &Argument) -> Option<Location> {
     }
 }
 
-/// GEN-10d: the parameters of the struct `read` that the packs spread among
-/// `arguments` may fill: `A` and `Ps` of `<A, ...Ps>` for `S<...Us>`, and `Ps`
-/// alone for `S<i64, ...Us>`. What those get is told once the lengths of the
-/// packs are. Two packs of the struct's own divide what is between them no one
-/// way, with or without a spread. Empty where each parameter's part is known.
-pub(super) fn filled_slots(
-    program: &Program,
-    read: &StructType,
-    arguments: &[Argument],
-) -> Range<usize> {
-    let spreads = |argument: &Argument| spread_pack(program, argument).is_some();
-    let packed = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
-    let packs = (
-        read.generics.iter().position(packed),
-        read.generics.iter().rposition(packed),
-    );
-    let (Some(first), Some(last)) = packs else {
-        return 0..0;
-    };
-    let spread = arguments.iter().position(spreads);
-    if spread.is_none() && first == last {
-        return 0..0;
-    }
-    let count = read.generics.len();
-    let given = arguments.len();
-    let after = arguments
-        .iter()
-        .rposition(spreads)
-        .map_or(given, |at| given - at - 1);
-    spread.unwrap_or(given).min(first)..count - after.min(count - last - 1)
+/// What an application gives each parameter of a struct with a type pack, as
+/// far as it is told before the lengths of the packs spread in it are. The
+/// parameters before the struct's pack are counted from the front and those
+/// after it from the back, past a spread of an exact width: `T` is the `B` of
+/// `<A, B, ...Ps>` for `S<...Us, T>` where `Us` holds one type (GEN-10d).
+struct Settled<'g> {
+    /// The argument each parameter takes. `None` for a pack, and for one that a
+    /// spread fills or may fill.
+    fixed: Vec<Option<&'g Argument>>,
+    /// The arguments the struct's pack takes. `None` where a spread fills
+    /// another parameter as well, and for two packs, which divide the
+    /// arguments between them no one way.
+    packed: Option<&'g [Argument]>,
 }
 
-/// [`filled_slots`], where they are more than the struct's one pack.
-fn open_slots(program: &Program, read: &StructType, arguments: &[Argument]) -> Range<usize> {
-    let filled = filled_slots(program, read, arguments);
-    if filled.len() == 1 { 0..0 } else { filled }
+impl<'g> Settled<'g> {
+    fn of(program: &Program, read: &StructType, arguments: &'g [Argument]) -> Self {
+        let packed = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let count = read.generics.len();
+        let first = read.generics.iter().position(packed).unwrap_or(count);
+        let last = read.generics.iter().rposition(packed).unwrap_or(count);
+        let front: Vec<usize> = (0..first).collect();
+        let back: Vec<usize> = (last + 1..count).rev().collect();
+        let mut fixed = vec![None; count];
+        let before = fill(program, &front, arguments.iter(), &mut fixed);
+        let after = fill(program, &back, arguments.iter().rev(), &mut fixed);
+        let until = arguments.len().checked_sub(back.len());
+        let packed = until
+            .filter(|_| before && after && first == last)
+            .and_then(|until| arguments.get(first..until));
+        Self { fixed, packed }
+    }
+}
+
+/// Gives the parameters `slots` of `fixed`, in their order, the `arguments` in
+/// theirs, as far as the widths of the packs spread among those are exact.
+/// Whether each of `slots` took one argument.
+fn fill<'g>(
+    program: &Program,
+    slots: &[usize],
+    arguments: impl Iterator<Item = &'g Argument>,
+    fixed: &mut [Option<&'g Argument>],
+) -> bool {
+    let mut at = 0usize;
+    let mut one_each = true;
+    for argument in arguments {
+        let Some(&slot) = slots.get(at) else {
+            break;
+        };
+        let width = match spread_pack(program, argument) {
+            None => {
+                fixed[slot] = Some(argument);
+                1
+            }
+            Some(pack) => match type_pack_bounds(program, pack) {
+                Some((least, Some(most))) if least == most => {
+                    usize::try_from(least).unwrap_or(usize::MAX)
+                }
+                _ => return false,
+            },
+        };
+        one_each &= width == 1;
+        at = at.saturating_add(width);
+    }
+    one_each && at == slots.len()
+}
+
+/// GEN-10d: for each parameter of the struct `callee`, whether what
+/// `arguments` give it waits for the length or the types of a pack spread
+/// among them. Empty for one that is no struct with a type pack.
+pub(super) fn open_parameters(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &[Argument],
+) -> Vec<bool> {
+    let Some(read) = packed_struct(program, callee) else {
+        return Vec::new();
+    };
+    let settled = Settled::of(program, read, arguments);
+    let spreads = |argument: &Argument| spread_pack(program, argument).is_some();
+    let pack_waits = settled.packed.is_none_or(|types| types.iter().any(spreads));
+    read.generics
+        .iter()
+        .zip(&settled.fixed)
+        .map(|(generic, given)| match generic.kind {
+            GenericKind::Pack { .. } => pack_waits,
+            _ => given.is_none(),
+        })
+        .collect()
 }
 
 /// What an application or a call gives `callee`, with one argument for each
 /// generic parameter and the types of each type pack apart: a struct's
-/// application writes its pack's types among its arguments (GEN-10c).
+/// application writes its pack's types among its arguments (GEN-10c). One
+/// that is not told is unknown.
 pub(super) fn arguments_by_slot<'g>(
     program: &Program,
     callee: (usize, usize),
@@ -129,22 +173,13 @@ pub(super) fn arguments_by_slot<'g>(
     let Some(read) = packed_struct(program, callee).filter(|_| type_packs.is_empty()) else {
         return (Cow::Borrowed(generics), Cow::Borrowed(type_packs));
     };
-    let open = open_slots(program, read, generics);
-    if !open.is_empty() {
-        let count = read.generics.len();
-        let given = |slot: usize| {
-            if open.contains(&slot) {
-                Argument::Type(Type::Unknown)
-            } else if slot < open.start {
-                generics[slot].clone()
-            } else {
-                generics[generics.len() + slot - count].clone()
-            }
-        };
-        return ((0..count).map(given).collect(), Cow::Borrowed(type_packs));
-    }
-    match applied_packs(program, callee, generics) {
-        Some(packs) => (read.slotted(generics), Cow::Owned(packs)),
-        None => (Cow::Borrowed(generics), Cow::Borrowed(type_packs)),
-    }
+    let unknown = Argument::Type(Type::Unknown);
+    let settled = Settled::of(program, read, generics);
+    let given = settled.fixed.iter();
+    let given = given.map(|given| given.unwrap_or(&unknown).clone());
+    let packs = applied_packs(program, callee, generics);
+    (
+        given.collect(),
+        packs.map_or(Cow::Borrowed(type_packs), Cow::Owned),
+    )
 }
