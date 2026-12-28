@@ -507,18 +507,33 @@ impl<'a> Typer<'a> {
                 Type::Unknown,
             );
         }
-        if self.check_nullable_delta_member(&base.ty, name, origin, at) {
-            return (ExprKind::Unread, Type::Unknown);
+        let checked_delta = self.rechecks_nullable_delta_member(&base.ty, name, origin, at)
+            && !matches!(base.kind, ExprKind::Unread)
+            && whole(&base.ty);
+        let delta_type = checked_delta.then(|| base.ty.clone());
+        let reported = self.results.diagnostics.len();
+        let resolved = self.member_value(base, name, at, variant_proven, origin);
+        // The ordinary member reader handles known fields and its own
+        // diagnostics. Close its silent fallback for this GEN-7 I9 read.
+        if let Some(ty) = delta_type
+            && matches!(resolved.0, ExprKind::Unread)
+            && self.results.diagnostics.len() == reported
+        {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`{ty}` has no field `{name}`"),
+                "EXPR-7",
+            ));
         }
-        self.member_value(base, name, at, variant_proven, origin)
+        resolved
     }
 
-    /// GEN-7 I9, TYPE-16a: a hook's optional delta layout can change when
-    /// its instance supplies an atomic input or a window. Keep the
-    /// provisional type in the declaration, and check the same selection
-    /// again if the concrete delta turns into a scalar.
-    fn check_nullable_delta_member(
-        &mut self,
+    /// GEN-7 I9, TYPE-16a: record a hook's provisional optional delta
+    /// selection, or recognize that same selection in an instance.
+    fn rechecks_nullable_delta_member(
+        &self,
         ty: &Type,
         name: &str,
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
@@ -540,28 +555,18 @@ impl<'a> Typer<'a> {
             {
                 program.defer_to_instances(owner, origin, DeltaMember, at);
             }
-        } else if matches!(ty, Type::Scalar(scalar) if *scalar != Scalar::Bytes)
-            && program
-                .deferred_uses
-                .borrow()
-                .of(owner)
-                .is_some_and(|uses| {
-                    uses.iter().any(|obligation| {
-                        obligation.entry == DeltaMember
-                            && obligation.origin == (origin.0, Some(origin.1))
-                    })
-                })
-        {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{ty}` has no field `{name}`"),
-                "EXPR-7",
-            ));
-            return true;
+            return false;
         }
-        false
+        program
+            .deferred_uses
+            .borrow()
+            .of(owner)
+            .is_some_and(|uses| {
+                uses.iter().any(|obligation| {
+                    obligation.entry == DeltaMember
+                        && obligation.origin == (origin.0, Some(origin.1))
+                })
+            })
     }
 
     /// Replay a projection when its input becomes concrete. A saved

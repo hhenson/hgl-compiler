@@ -440,6 +440,7 @@ fn changed<T>(value: T?) -> bool {
 ";
     for (input, code) in [
         ("atomic<Quote>", Some("name/member.unknown")),
+        ("atomic<list<i64>>", Some("name/member.unknown")),
         ("rolling_window<i64, 2>", Some("name/member.unknown")),
         ("atomic<Reading>", Some("type/type.mismatch")),
         ("Quote", None),
@@ -460,6 +461,11 @@ fn changed<T>(value: T?) -> bool {
             assert!(finding.at.starts_with("m.hgl:12:"), "{}", checked.report);
         }
     }
+    let declaration = declaration.replace("let update: delta<T>", "let update");
+    let checked = module(&format!(
+        "{declaration}fn observe(input: atomic<Reading>) -> bool => changed(input)\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 /// GEN-7p, TYPE-11: each outside call receives one report with its
