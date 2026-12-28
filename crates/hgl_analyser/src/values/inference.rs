@@ -731,33 +731,19 @@ impl<'a> Typer<'a> {
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
     /// of an expression over one, `d * 2`, what its symbol gives (OPS-1).
-    fn inferred_value_type(&self, value: &ConstantValue) -> Option<Type> {
+    pub(super) fn inferred_value_type(
+        &self,
+        value: &ConstantValue,
+        parameter: &dyn Fn(Location) -> Option<Type>,
+    ) -> Option<Type> {
+        let infer = |value: &ConstantValue| self.inferred_value_type(value, parameter);
         match value {
-            ConstantValue::Parameter { at, .. } => {
-                let generics = &self.env.signature.generics;
-                generics.iter().find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == *at => Some(ty.clone()),
-                    _ => None,
-                })
-            }
-            ConstantValue::Octets { .. } => Some(Type::Scalar(Scalar::Bytes)),
-            ConstantValue::Named {
-                module,
-                declaration,
-                ..
-            } => match &self.env.program.modules[*module].details[*declaration] {
-                Detail::Constant(ty) => Some(ty.clone()),
-                _ => None,
-            },
-            ConstantValue::Unary(UnaryOperator::Negate, operand) => {
-                self.inferred_value_type(operand)
-            }
+            ConstantValue::Parameter { at, .. } => parameter(*at),
+            ConstantValue::Unary(UnaryOperator::Negate, operand) => infer(operand),
             ConstantValue::Unary(UnaryOperator::Not, _) => Some(Type::Scalar(Scalar::Bool)),
-            ConstantValue::Binary(operator, left, right) => crate::constant::binary_type(
-                *operator,
-                self.inferred_value_type(left).as_ref(),
-                self.inferred_value_type(right).as_ref(),
-            ),
+            ConstantValue::Binary(operator, left, right) => {
+                crate::constant::binary_type(*operator, infer(left).as_ref(), infer(right).as_ref())
+            }
             ConstantValue::RangeLength(..) => Some(Type::Scalar(Scalar::I64)),
             ConstantValue::Constructed { of, .. } => {
                 Some(crate::constant::enum_type(self.env.program, of.declared))
@@ -766,7 +752,7 @@ impl<'a> Typer<'a> {
                 let mut element = Type::Unknown;
                 let mut null = false;
                 for value in values {
-                    match self.inferred_value_type(value) {
+                    match infer(value) {
                         _ if matches!(value, ConstantValue::Null) => null = true,
                         Some(ty) => element = ty,
                         None => {}
@@ -783,10 +769,10 @@ impl<'a> Typer<'a> {
             ConstantValue::Tuple(values) => Some(Type::Tuple(
                 values
                     .iter()
-                    .map(|value| self.inferred_value_type(value).unwrap_or(Type::Unknown))
+                    .map(|value| infer(value).unwrap_or(Type::Unknown))
                     .collect(),
             )),
-            value => crate::constant::ordinary_type(self.env.program, value),
+            value => crate::constant::given_type(self.env.program, value),
         }
     }
 
@@ -896,9 +882,19 @@ impl<'a> Typer<'a> {
         slot: Option<Type>,
         expected: &Type,
     ) -> Option<String> {
+        let declared = |at| {
+            self.env
+                .signature
+                .generics
+                .iter()
+                .find_map(|generic| match &generic.kind {
+                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
+                    _ => None,
+                })
+        };
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value)),
+            slot.or_else(|| self.inferred_value_type(value, &declared)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
@@ -3516,6 +3512,13 @@ impl<'a> Typer<'a> {
             pack: None,
             value,
         };
+        // GEN-7l: a retained input will bypass argument() below.
+        if let Some(value) = &value
+            && !unfitted
+            && forwarded.is_none()
+        {
+            self.check_constant_input(node, value, slot, takes);
+        }
         match value {
             Some(value) if forwarded.is_some() => {
                 given(self.fit_argument(value, slot, traced, takes))
@@ -3715,7 +3718,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }

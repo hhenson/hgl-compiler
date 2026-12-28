@@ -204,3 +204,20 @@ const fn j<T, U>(x: T, u: U) -> Base<i64> requires U in {i64} && T is Child<U> =
 ",
     );
 }
+
+/// GEN-3b.5, GEN-3d, GEN-3e.3: whether the type stated is an abstract struct
+/// is told of what is left for the parameter that it names, as resolved.
+#[test]
+fn an_exact_type_is_told_by_what_is_left() {
+    cases(
+        "const fn a<T, U>(x: list<T>, u: U) -> list<Base<i64>> requires U in {Base<i64>?} && T is strip_null(U) => x #! type/type.mismatch EXPR-5
+const fn b<T, U>(x: list<T>, u: U) -> list<i64> requires U in {i64?} && T is strip_null(U) => x
+const fn c<T>(x: list<T>) -> list<Base<i64>> requires T is strip_null(Base<i64>?) => x #! type/type.mismatch EXPR-5
+const fn d<T, U>(x: T, u: U) -> i64 requires U in {i64, Base<i64>} && U != Base<i64> && T is U => x
+const fn e<T, U>(x: T, u: U) -> i64 requires U in {i64, Base<i64>} && T is U => x #! type/type.mismatch EXPR-5
+const fn f<T, U, V>(x: T, u: U, v: V) -> i64 requires U in {i64, Base<i64>} && V in {Base<i64>} && !(U == V) && T is U => x
+const fn g<T, U, V>(x: T, u: U, v: V) -> i64 requires V in {i64, Base<i64>} && V != Base<i64> && U is V && T is U => x
+const fn h<T, U>(x: list<T>, u: U) -> list<Base<i64>> requires U in {i64, Base<i64>} && U != i64 && T is U => x #! type/type.mismatch EXPR-5
+",
+    );
+}

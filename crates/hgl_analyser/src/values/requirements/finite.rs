@@ -3,8 +3,9 @@
 //! pack members. Each admitted assignment is tried once per equality class.
 
 use super::{
-    Categories, MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, category_holds,
-    conjoined_relations, pack_view, solving::resolved_argument, strip_null_where_resolved,
+    Categories, MemberChoices, RequirementSource, StatedMemberTypes, StatedPackKey,
+    StatedPackMember, category_holds, implied_terms, pack_view, solving::resolved_argument,
+    strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
 use crate::constant::ConstantSubstitution;
@@ -107,21 +108,20 @@ impl Typer<'_> {
             .map(|generic| generic.at)
             .collect();
         let mut relations = Vec::new();
-        conjoined_relations(&condition, &mut relations);
+        implied_terms(&condition, true, &|term| term.relation(), &mut relations);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
-        // Each `T is U`, for which U must be known to be no abstract struct.
-        let mut exact_parameters = Vec::new();
+        // Each `T is S` whose S names a parameter: what is left for that one
+        // tells whether S is an abstract struct.
+        let mut open_exact: Vec<(Location, Type)> = Vec::new();
         for relation in relations {
             let is = relation.predicate() == Some(Predicate::Is);
             if (exact || !is)
                 && let Some((at, choices)) = self.stated_membership(&relation, &own, true)
             {
                 if let (true, [Argument::Type(only)]) = (is, choices.as_slice()) {
-                    if let Type::Parameter { at: other, .. } = only
-                        && own.contains(other)
-                    {
-                        exact_parameters.push((at, *other));
+                    if mentions(only, &own) {
+                        open_exact.push((at, only.clone()));
                         continue;
                     }
                     if !self.exact_alone(only) {
@@ -203,32 +203,55 @@ impl Typer<'_> {
         if !present.is_empty() {
             self.apply_present_member_bounds(&mut domains, &present, &own);
         }
-        // GEN-3e.3: `T is U` leaves the types of U once each is known to be
-        // no abstract struct. One such bound can settle the U of another.
+        // GEN-3e.3: `T is U` leaves the types of U once each that is left is
+        // known to be no abstract struct. One such bound can settle another.
         loop {
             let mut bounded = domains.clone();
             bounded.add_dependent_memberships(dependent.clone());
-            let waiting = exact_parameters.len();
-            exact_parameters.retain(|(at, other)| {
-                let alone = bounded.parameter_choices(*other).is_some_and(|choices| {
-                    choices
-                        .iter()
-                        .all(|one| matches!(one, Argument::Type(ty) if self.exact_alone(ty)))
-                });
+            let waiting = open_exact.len();
+            open_exact.retain(|(at, only)| {
+                let alone = self.exact_as_left(&condition, &bounded, only);
                 if alone {
-                    dependent.push((*at, vec![TypeAlternative::Parameter(*other)]));
+                    let only = Argument::Type(only.clone());
+                    dependent.push((*at, vec![TypeAlternative::of(&only, &own)]));
                 }
                 !alone
             });
-            if exact_parameters.len() == waiting {
+            if open_exact.len() == waiting {
                 return bounded;
             }
         }
     }
 
     /// GEN-3e, condition 3: whether `T is only` holds for that type alone.
+    /// Read as resolved: `strip_null(Shape?)` is the abstract `Shape`
+    /// (GEN-3d).
     fn exact_alone(&self, only: &Type) -> bool {
-        category_holds(self.env.program, only, Categories::ABSTRACT_STRUCT) == Some(false)
+        let only = strip_null_where_resolved(only.clone());
+        category_holds(self.env.program, &only, Categories::ABSTRACT_STRUCT) == Some(false)
+    }
+
+    /// GEN-3b.5, GEN-3e: [`Self::exact_alone`] of `only`, which names
+    /// parameters, with each combination that the `requires` leaves for them
+    /// in place.
+    fn exact_as_left(&self, condition: &SourceUse, domains: &FiniteDomains, only: &Type) -> bool {
+        let generics = &self.env.signature.generics;
+        let named: Vec<_> = (generics.iter().map(|generic| generic.at))
+            .filter(|at| mentions(only, &[*at]))
+            .collect();
+        let related = self.related_parameters(condition, generics, named.iter().copied());
+        let mut choices = domains.memberships();
+        choices.retain(|(at, _)| related.contains(at));
+        if !(named.iter()).all(|at| choices.iter().any(|(of, _)| of == at)) {
+            return false;
+        }
+        let trials = self.admitted_trials(domains, &choices);
+        !trials.is_empty()
+            && trials.len() <= crate::INSTANCES
+            && trials.iter().all(|trial| {
+                let given: Vec<_> = trial.iter().map(|(at, one)| (*at, one)).collect();
+                self.exact_alone(&substitute_within(only, &given))
+            })
     }
 
     /// A positive named key in arg_keys(Ps) guarantees that Ps[key] exists
