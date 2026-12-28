@@ -1588,6 +1588,7 @@ impl<'a> Typer<'a> {
                 bound,
                 of_types,
                 body,
+                ..
             }) = self.pack_predicate(&term)
             else {
                 continue;
@@ -1861,7 +1862,7 @@ impl<'a> Typer<'a> {
             let mut types = self.intersect_member_bounds(matching)?;
             if !types.is_empty() {
                 for predicate in predicates.iter().filter(|predicate| predicate.pack == pack) {
-                    types.retain(|ty| predicate.admits(self.env.program, given, &key, ty));
+                    types.retain(|ty| predicate.admits(self, given, &key, ty));
                     if types.is_empty() {
                         return None;
                     }
@@ -2401,9 +2402,11 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
+        let bound = each.quantifier_name()?;
         Some(PackPredicate {
             pack: *at,
-            bound: Location::new(self.env.file, each.quantifier_name()?.span),
+            bound: Location::new(self.env.file, bound.span),
+            name: bound.text.to_string(),
             of_types: view.bare_name() == Some("types"),
             body: each.iteration_body()?,
         })
@@ -3449,6 +3452,7 @@ fn refused_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
 
 /// GEN-10: the body and binding of an each over pack types or keys.
 struct PackPredicate {
+    name: String,
     pack: Location,
     bound: Location,
     of_types: bool,

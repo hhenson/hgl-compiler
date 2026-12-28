@@ -453,6 +453,11 @@ fn a_key_loop_requires_the_operation_on_every_entry() {
                 "requires each k in arg_keys(Ts) { shown(Ts[k]) -> str }",
                 true,
             ),
+            // An arbitrary key might be nonzero, so str remains possible.
+            (
+                "requires each k in arg_keys(Ts) { Ts[k] in {i64, str} && (k != 0 || Ts[k] != str) }",
+                false,
+            ),
             ("requires each T in types(Ts) { T in {i64} }", true),
             ("requires each T in types(Ts) { T in {i64, str} }", false),
             (
@@ -495,6 +500,41 @@ fn a_key_loop_requires_the_operation_on_every_entry() {
                     checked.report
                 );
             }
+        }
+    }
+}
+
+/// GEN-7b, GEN-17: only the selected key excludes str. A trial can
+/// supply the compared position through a constant parameter (#2687).
+#[test]
+fn each_key_predicates_narrow_only_the_matching_position() {
+    for (parameters, condition, index, admitted) in [
+        ("...Ts{1:*}", "k != 0", 0, true),
+        ("...Ts{2:*}", "k != 0", 1, false),
+        ("const N: i64, ...Ts{1:*}", "k != N", 0, true),
+        ("const N: i64, ...Ts{2:*}", "k != N", 1, false),
+    ] {
+        let bound = if parameters.starts_with("const") {
+            "N in {0} && "
+        } else {
+            ""
+        };
+        let checked = module(&format!(
+            "operator shown<T>(value: T) -> str\n\
+             impl const fn shown(value: i64) -> str => \"i64\"\n\
+             const fn show_at<{parameters}>(x: tuple<...Ts>) -> str\n\
+             requires {bound}each k in arg_keys(Ts) {{ Ts[k] in {{i64, str}} && ({condition} || Ts[k] != str) }}\n\
+             => shown(x[{index}])\n"
+        ));
+        if admitted {
+            assert!(checked.judged().is_empty(), "{}", checked.report);
+        } else {
+            assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+            assert!(
+                checked.report.contains("operator.no_candidate"),
+                "{}",
+                checked.report
+            );
         }
     }
 }

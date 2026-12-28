@@ -1097,16 +1097,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let mut memberships = self.call_memberships(&domains, &relevant, &member_dependencies);
-        // GEN-13b: select once per type of N, sharing that choice
-        // across all its occurrences. An actual value domain already
-        // supplies the type and must not be multiplied by it.
-        for at in given.iter().filter_map(|arg| self.listed_value(&arg.value)) {
-            if !memberships.iter().any(|(slot, _)| *slot == at) {
-                let types = self.untyped_parameter_types(at);
-                memberships.push((at, types.into_iter().map(Argument::Type).collect()));
-            }
-        }
+        let memberships = self.call_memberships(&domains, &relevant, &member_dependencies);
         let mut ordinary_trials = self.admitted_trials(&domains, &memberships);
         // GEN-3b.5: an empty domain supplies no evidence. A candidate
         // already known to take the generic operands needs none.

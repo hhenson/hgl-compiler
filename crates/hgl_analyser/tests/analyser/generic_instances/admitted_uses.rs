@@ -179,6 +179,34 @@ fn a_condition_can_exclude_a_type_through_another_parameter() {
     }
 }
 
+/// GEN-7b, GEN-13b: only the condition reads N, but its possible
+/// types decide whether P can reach the comparison (#2404, #2425).
+#[test]
+fn a_condition_only_value_type_can_exclude_an_operand_type() {
+    for (types, admitted) in [("i64, f64", true), ("i64, f64, str", false)] {
+        let checked = module(&format!(
+            "struct P {{ v: i64 }}\n\
+             const fn less<T, N>(a: T, b: T) -> bool\n\
+             requires T in {{i64, P}} && type(N) in {{{types}}} && (T != P || type(N) == str) => a < b\n"
+        ));
+        if admitted {
+            assert!(checked.judged().is_empty(), "{}", checked.report);
+        } else {
+            assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+            assert!(
+                checked.report.contains("operator.no_candidate"),
+                "{}",
+                checked.report
+            );
+            assert!(
+                checked.report.contains("`type(N)` = `str`"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// GEN-3b.5, GEN-7b: only surviving options need candidates. If no
 /// choice survives, only independent evidence can justify the use (#2404).
 #[test]

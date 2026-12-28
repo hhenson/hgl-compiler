@@ -198,18 +198,68 @@ impl super::PackPredicate {
     /// length would also settle unrelated predicates about other entries.
     pub(super) fn admits(
         &self,
-        program: &Program,
+        typer: &Typer<'_>,
         given: &[(Location, &Argument)],
         key: &Constant,
         ty: &Type,
     ) -> bool {
+        let program = typer.env.program;
         let argument = self.argument(ty, key);
         let mut bindings = given.to_vec();
         bindings.push((self.bound, &argument));
+        // GEN-17: a symbolic key still projects its member, but it
+        // cannot settle a comparison with a constant. A position counted
+        // from the end, or into a named pack, is not a known key either.
+        let generics = &typer.env.signature.generics;
+        let constants = match &key.value {
+            ConstantValue::Str(_) => bindings.as_slice(),
+            ConstantValue::Int(i)
+                if *i >= 0
+                    && !generics
+                        .iter()
+                        .any(|g| g.at == self.pack && g.keyed_by_name) =>
+            {
+                bindings.as_slice()
+            }
+            _ => given,
+        };
+        let value_of = |name: &str| {
+            let at = if name == self.name {
+                self.bound
+            } else {
+                generics.iter().find(|g| g.name == name)?.at
+            };
+            match constants.iter().find(|(slot, _)| *slot == at)?.1 {
+                Argument::Constant(value) if super::known_constant(&value.value) => {
+                    Some(value.value.clone())
+                }
+                _ => None,
+            }
+        };
+        let scope = Scope {
+            program,
+            file: typer.env.file,
+            parameter: &|at| {
+                if at == self.bound {
+                    return crate::constant::given_type(program, &value_of(&self.name)?);
+                }
+                typer
+                    .value_parameter(at)
+                    .map(|ty| substitute_within(&ty, &bindings))
+            },
+            arguments: constants,
+            type_packs: &[],
+            constants: &typer.constants,
+        };
         let member = |pack, _: &str, index: &Constant| {
             (pack == self.pack && index.value.same(&key.value) == Some(true)).then(|| ty.clone())
         };
         let written = |node: &SourceUse| {
+            if let Some(at) = super::queried_parameter(program, node)
+                && let Some((_, Argument::Type(ty))) = given.iter().find(|(slot, _)| *slot == at)
+            {
+                return Some(ty.clone());
+            }
             let read = program.written_of(node.owner, node.used)?;
             let projected =
                 substitute_with_members(&read.ty, &bindings, &member, crate::declared::weight(ty));
@@ -221,9 +271,18 @@ impl super::PackPredicate {
             &super::Condition {
                 program,
                 stated: &[],
-                value_of: &|_| None,
-                constant: &|_, _| None,
-                equal: &|_, _, _| None,
+                value_of: &value_of,
+                constant: &|node, name| {
+                    let expected = crate::constant::given_type(program, &value_of(name)?);
+                    crate::constant::read((node.owner, node.used), expected.as_ref(), &scope).ok()
+                },
+                equal: &|left, right, _| {
+                    crate::constant::equal(
+                        (left.owner, left.used),
+                        (right.owner, right.used),
+                        &scope,
+                    )
+                },
                 type_of: &|_| None,
                 declared: &|_| None,
                 annotation: &written,
@@ -253,7 +312,7 @@ impl Typer<'_> {
             }
             None => seeds.collect(),
         };
-        domains
+        let mut memberships: Vec<_> = domains
             .parameter_memberships()
             .filter(|(at, choices)| {
                 // An each does not require a nonempty pack. Keep an empty
@@ -262,7 +321,33 @@ impl Typer<'_> {
                     && (!choices.is_empty() || relevant.contains(at) || !dependencies.contains(at))
             })
             .map(|(at, choices)| (at, choices.to_vec()))
-            .collect()
+            .collect();
+        // GEN-13b: a connected type(N) can rule out an operand type
+        // even when the call never reads N. A value already gives its type.
+        for generic in &self.env.signature.generics {
+            let at = generic.at;
+            if !related.contains(&at)
+                || generic.stated_types.is_none()
+                || memberships.iter().any(|(slot, _)| *slot == at)
+            {
+                continue;
+            }
+            let GenericKind::Value(declared) = &generic.kind else {
+                continue;
+            };
+            let types = self
+                .untyped_parameter_types(at)
+                .into_iter()
+                .filter(|ty| {
+                    !whole(declared)
+                        || names_parameter(declared)
+                        || same_type(ty, declared) != Some(false)
+                })
+                .map(Argument::Type)
+                .collect();
+            memberships.push((at, types));
+        }
+        memberships
     }
 
     /// The combinations of `memberships` to judge a call for. More than the
