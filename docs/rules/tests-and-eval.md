@@ -64,7 +64,7 @@ analyser: partial
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator. The other side is a trace of the same cells.
-- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. The names `abs` and `rel` stay on the intrinsic path and report `trace.tolerance_unsupported` until applying tolerances is supported.
+- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. The harness recognizes traces returned from blocks and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
 
 lowering: done
 

@@ -261,15 +261,30 @@ impl<'a> Typer<'a> {
     }
 
     /// True when the expression at `node` is one that gives a trace:
-    /// an `eval`, or a local one is bound to, in parentheses or not.
-    pub(super) fn gives_trace(&self, node: &SourceUse) -> bool {
+    /// an `eval`, a local one is bound to, or a block producing one.
+    fn gives_trace(&mut self, node: &SourceUse) -> bool {
         let node = &ungrouped(node.clone());
         match node.term() {
             Term::Apply {
                 head: Head::Primitive(Primitive::Eval | Primitive::Run),
                 ..
             } => true,
-            Term::Region { .. } => node.tail().is_some_and(|tail| self.gives_trace(&tail)),
+            Term::Region { .. } => {
+                let Some(tail) = node.tail() else {
+                    return false;
+                };
+                if self.gives_trace(&tail) {
+                    return true;
+                }
+                if !self.may_reread() {
+                    return false;
+                }
+                // The block may declare the local that its tail reads.
+                let mark = self.mark();
+                let value = self.read_source(node, None);
+                self.take_back(mark, false);
+                matches!(value.ty, Type::Trace { .. })
+            }
             _ if node.is_name() => self
                 .source_local(node)
                 .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
@@ -282,20 +297,22 @@ impl<'a> Typer<'a> {
     /// trace written out or another eval". The side that gives a trace
     /// says what the other is: a sequence written out is read as a
     /// trace of the same cells. TST-7: the two are of one style.
-    pub(super) fn trace_comparison(
+    fn trace_comparison(
         &mut self,
         operator: BinaryOperator,
-        left: &SourceUse,
-        right: &SourceUse,
+        (left, right): (&SourceUse, &SourceUse),
+        left_leads: bool,
+        config: Option<&SourceUse>,
     ) -> (ExprKind, Type) {
         // The operands are read in the order written (EXPR-13): a block
         // in one may assign what the other reads (CTRL-10). Where only
         // the right one gives a trace, what it is of is learned from a
         // reading that is taken back, and the left is then read as a
         // trace of that before the right is read where it stands.
-        let left_leads = self.gives_trace(left);
+        let reported = self.results.diagnostics.len();
         let (left, right) = if left_leads {
             let left = self.read_source(left, None);
+            self.read_trace_options(operator, config);
             // An eval of a target with no result has been reported,
             // and what it is compared with is not judged (ERR-9).
             let expected = match &left.ty {
@@ -318,6 +335,7 @@ impl<'a> Typer<'a> {
                 Type::Unknown
             };
             let left = self.read_source(left, Some(&expected));
+            self.read_trace_options(operator, config);
             let right = self.read_source(right, None);
             // The right says what the left is to be, now that it is
             // read where it stands.
@@ -341,6 +359,25 @@ impl<'a> Typer<'a> {
             && !first.same_notation(*later)
         {
             self.trace_style(right.at, *first, *later);
+        }
+        if let Some(config) = config {
+            if self.results.diagnostics.len() == reported
+                && matches!(
+                    (&left.ty, &right.ty),
+                    (Type::Trace { .. }, Type::Trace { .. })
+                )
+            {
+                self.results.diagnostics.emit(
+                    hgl_diagnostics::Diagnostic::error(
+                        Category::Operator,
+                        Code::Local(codes::local::TRACE_TOLERANCE_UNSUPPORTED),
+                        config.at(),
+                        "trace comparison tolerances are not supported yet",
+                    )
+                    .with_rule("TST-4"),
+                );
+            }
+            return (ExprKind::Unread, BOOL);
         }
         let kind = ExprKind::TraceCompare {
             left: Box::new(left),
@@ -425,9 +462,11 @@ impl<'a> Typer<'a> {
     }
 
     /// TST-4: configured trace comparisons use only the harness's options.
-    fn trace_options(&mut self, operator: BinaryOperator, node: &SourceUse) -> (ExprKind, Type) {
-        let reported = self.results.diagnostics.len();
-        for (name, _) in node.configuration() {
+    fn read_trace_options(&mut self, operator: BinaryOperator, config: Option<&SourceUse>) {
+        let Some(config) = config else {
+            return;
+        };
+        for (name, value) in config.configuration() {
             let text = name.text.as_ref();
             if !matches!(text, "abs" | "rel") {
                 self.results.diagnostics.emit(error(
@@ -441,19 +480,16 @@ impl<'a> Typer<'a> {
                     "TST-4",
                 ));
             }
+            let expected = matches!(text, "abs" | "rel").then_some(Type::Scalar(Scalar::F64));
+            let read = self.read_source(&value, expected.as_ref());
+            if let Some(expected) = expected {
+                self.fit(
+                    read,
+                    &expected,
+                    &format!("the trace comparison option `{text}`"),
+                );
+            }
         }
-        if self.results.diagnostics.len() == reported {
-            self.results.diagnostics.emit(
-                hgl_diagnostics::Diagnostic::error(
-                    Category::Operator,
-                    Code::Local(codes::local::TRACE_TOLERANCE_UNSUPPORTED),
-                    node.at(),
-                    "trace comparison tolerances are not supported yet".to_string(),
-                )
-                .with_rule("TST-4"),
-            );
-        }
-        (ExprKind::Unread, BOOL)
     }
 
     // EXPR-6: nested Boolean operands recurse through binary_link. Keep
@@ -473,12 +509,12 @@ impl<'a> Typer<'a> {
         if self.env.testing()
             && read.is_none()
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-            && (self.gives_trace(&left) || self.gives_trace(&right))
         {
-            return match config.filter(|config| config.configuration().next().is_some()) {
-                Some(config) => self.trace_options(operator, config),
-                None => self.trace_comparison(operator, &left, &right),
-            };
+            let left_leads = self.gives_trace(&left);
+            if left_leads || self.gives_trace(&right) {
+                let config = config.filter(|config| config.configuration().next().is_some());
+                return self.trace_comparison(operator, (&left, &right), left_leads, config);
+            }
         }
         if config.is_none()
             && let Some(value) = self.pack_pass_key_comparison(operator, &left, &right)

@@ -1889,7 +1889,10 @@ fn configured_trace_comparisons_do_not_select_overloads() {
         r#"fn pass(x: f64) -> f64 => x
 test options {
     let seen = eval pass([1.0])
-    assert ({ seen }) =={scale: 2.0} [1.0]
+    assert ({
+        let saved = seen
+        saved
+    }) =={scale: 2.0} [1.0]
     assert seen =={abs: 0.1} [1.0]
     assert seen !={rel: 0.1} [1.0]
 }
@@ -1907,6 +1910,31 @@ test options {
             "local:operator/trace.tolerance_unsupported",
             "local:operator/trace.tolerance_unsupported",
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-4, EXPR-13: the pending tolerance does not mask errors in the eval
+/// target, option expression, or comparison operand.
+#[test]
+fn configured_traces_read_operands_and_option_values() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+test options {
+    assert eval missing([1]) =={abs: 0.1} [1]
+    assert eval pass([1]) =={abs: "bad"} ["wrong"]
+}
+"#,
+    );
+    let sites: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.primary.as_str())
+        .collect();
+    assert_eq!(
+        sites,
+        ["missing", "\"bad\"", "\"wrong\""],
         "{}",
         checked.report
     );
