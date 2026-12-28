@@ -501,25 +501,7 @@ fn materialize_operator(
             if !requires_satisfied(typer, candidate_target, &cand_generics, &[]) {
                 continue;
             }
-            // GEN-16d: materializing a candidate needs the same evidence
-            // as calling it with the requested operand types.
-            let test = Testing {
-                operator,
-                operands: public
-                    .parameters
-                    .iter()
-                    .zip(&request.parameters)
-                    .filter(|(parameter, _)| !parameter.configuration)
-                    .map(|(_, ty)| ty.clone())
-                    .collect(),
-                result: request.result.clone(),
-                asking: Default::default(),
-                site: at,
-                through_fields: false,
-                negated: false,
-                candidate: Some(candidate_target),
-                held: None,
-            };
+            let test = candidate_test(operator, public, &request, at, candidate_target);
             let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
@@ -532,6 +514,34 @@ fn materialize_operator(
         }
     }
     requests
+}
+
+/// GEN-16d: materializing a candidate needs the same evidence
+/// as calling it with the requested operand types.
+fn candidate_test(
+    operator: OperatorRef,
+    public: &Signature,
+    request: &Requested<'_>,
+    at: Location,
+    candidate_target: (usize, usize),
+) -> Testing {
+    Testing {
+        operator,
+        operands: public
+            .parameters
+            .iter()
+            .zip(&request.parameters)
+            .filter(|(parameter, _)| !parameter.configuration)
+            .map(|(_, ty)| ty.clone())
+            .collect(),
+        result: request.result.clone(),
+        asking: Default::default(),
+        site: at,
+        through_fields: false,
+        negated: false,
+        candidate: Some(candidate_target),
+        held: None,
+    }
 }
 
 /// What a request of an operator asks every candidate for.

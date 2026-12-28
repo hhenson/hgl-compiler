@@ -29,13 +29,13 @@ const COMPARISON: u8 = 4;
 ///
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
 /// multiplicative. EXPR-11 puts `<=>` with the comparisons, and EXPR-34
-/// `is`, whose right side is a type.
+/// puts `is` and `as` there too. Both take a type on the right.
 pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,
         EqEq | BangEq => 3,
-        Lt | LtEq | Gt | GtEq | Spaceship | KwIs => COMPARISON,
+        Lt | LtEq | Gt | GtEq | Spaceship | KwIs | KwAs => COMPARISON,
         Plus | Minus => ADDITIVE,
         Star | Slash | SlashSlash | Percent => 6,
         _ => return None,
@@ -154,9 +154,8 @@ impl Parser<'_> {
                 bare_fn = false;
             }
             self.bump();
-            // EXPR-34: `"is", type`. "The test is the language's own": it
-            // takes no option.
-            if operator == KwIs {
+            // EXPR-34: a test or cast takes a type and no options.
+            if matches!(operator, KwIs | KwAs) {
                 self.type_();
                 self.type_test_end = Some(self.position);
                 self.wrap(mark, IsExpr);
