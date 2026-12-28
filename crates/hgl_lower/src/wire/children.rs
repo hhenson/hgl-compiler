@@ -221,30 +221,10 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
             if matches!(&base.ty, Type::Tuple(_))
                 || matches!(base.ty.omission_removed(), Type::Atomic(payload) if matches!(**payload, Type::Tuple(_))) =>
         {
-            let position = match &index.kind {
-                ExprKind::Literal(Value::Int(position)) => *position,
-                _ => {
-                    let (UnaryOperator::Negate, operand) = index.kind.unary()? else {
-                        return None;
-                    };
-                    let ExprKind::Literal(Value::Int(position)) = operand.kind else {
-                        return None;
-                    };
-                    position.checked_neg()?
-                }
-            };
-            // EXPR-7: even a negative tuple index names one fixed member.
-            let position = if position < 0 {
-                let parts = match base.ty.omission_removed() {
-                    Type::Atomic(payload) => payload.as_ref(),
-                    ty => ty,
-                };
-                let Type::Tuple(parts) = parts else {
-                    return None;
-                };
-                i64::try_from(parts.len()).ok()?.checked_add(position)?
-            } else {
-                position
+            // EXPR-7: the analyser resolves the position once all pack
+            // lengths are known. Only its canonical literal is a member.
+            let ExprKind::Literal(Value::Int(position)) = index.kind else {
+                return None;
             };
             Some((base, usize::try_from(position).ok()?))
         }

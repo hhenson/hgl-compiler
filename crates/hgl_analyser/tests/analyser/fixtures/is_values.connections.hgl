@@ -155,3 +155,58 @@ test declared_shape {
     # expect-error(type, "type.mismatch")
     assert eval by_graph(shape: [round]) == [round]
 }
+
+# TIME-9a.3, CTRL-10: whole reads reach the result of each block.
+fn conditional_read(shape: Shape, flag: bool) -> str {
+    when all_valid(shape) && valid(flag) {
+        # expect-error(type, "type.mismatch")
+        let held: Shape = if flag { shape } else { shape }
+        return held.name
+    }
+}
+
+fn block_publication(shape: Shape) -> atomic<Shape> {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return ({
+            let label = shape.name
+            shape
+        })
+    }
+}
+
+fn conditional_publication(shape: Shape, flag: bool) -> atomic<Shape> {
+    when all_valid(shape) && valid(flag) {
+        # expect-error(type, "type.mismatch")
+        return if flag { Round(name: "a", radius: 1.0) } else { shape }
+    }
+}
+
+# TIME-9a.3, FN-19: the pack entry itself is an endpoint.
+fn packed_test(xs: ...Shape) -> bool {
+    when all_valid(xs[0]) {
+        # expect-error(type, "type.mismatch")
+        return xs[0] is Round
+    }
+}
+
+fn packed_cast(xs: ...Shape) -> bool {
+    when all_valid(xs[0]) {
+        # expect-error(type, "type.mismatch")
+        let r = xs[0] as Round
+        return true
+    }
+}
+
+fn packed_atomic(xs: ...atomic<Shape>) -> bool {
+    when valid(xs[0]) { return xs[0] is Round }
+}
+
+fn with_atomic(shape: atomic<Shape>) -> bool => packed_atomic(shape)
+
+# TIME-7, TIME-9a.3: a plain publication forwards its declared fields.
+fn forward_choice(shape: Shape, flag: bool) -> Shape {
+    when all_valid(shape) && valid(flag) {
+        return if flag { shape } else { shape }
+    }
+}

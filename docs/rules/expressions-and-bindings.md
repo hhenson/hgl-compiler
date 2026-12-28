@@ -570,7 +570,7 @@ parser: done
 analyser: partial
 
 - Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
-- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections, including an atomic struct connection, give a connection of `atomic<S?>` (condition 9, TIME-9a, #3868).
+- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868).
 
 lowering: partial
 

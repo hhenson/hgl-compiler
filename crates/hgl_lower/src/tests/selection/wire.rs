@@ -980,3 +980,24 @@ fn moved(key: str, round: Round, square: Square) -> Shape {
     };
     assert_eq!(by.shape(declared, 0, held, [square]), held);
 }
+
+/// TYPE-9, EXPR-34.9: erasing the atomic around a scalar nullable
+/// leaves the cast a per-tick operation.
+#[test]
+fn a_normalized_scalar_cast_is_still_lifted() {
+    let program = program(&[("m.hgl", "module m\nfn same(x: i64) -> i64? => x as i64\n")]);
+    let run = steps(&program, "same");
+    assert!(
+        matches!(
+            run.as_slice(),
+            [Step::Wire(Wire {
+                what: Wired::Struct {
+                    operation: wire::StructOp::LiftedCast,
+                    ..
+                },
+                ..
+            })]
+        ),
+        "{run:#?}"
+    );
+}

@@ -730,10 +730,10 @@ impl<'a, 'p> Builder<'a, 'p> {
                 }
                 Ok(Operand::Local { local: *local })
             }
-            ExprKind::StructCast { value, of } | ExprKind::StructTest { value, of, .. } => {
+            ExprKind::StructCast { value, of, .. } | ExprKind::StructTest { value, of, .. } => {
                 let operation = if matches!(expr.kind, ExprKind::StructTest { .. }) {
                     StructOp::LiftedTest
-                } else if matches!(expr.ty, Type::Atomic(_)) {
+                } else if matches!(expr.kind, ExprKind::StructCast { lifted: true, .. }) {
                     StructOp::LiftedCast
                 } else {
                     StructOp::Cast

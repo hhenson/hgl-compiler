@@ -601,3 +601,17 @@ fn a_form_of_a_connection_is_a_lifted_call_of_its_parts() {
     assert_eq!(admits("members"), [Some(false), None]);
     assert_eq!(admits("named"), [Some(false), Some(true)]);
 }
+
+/// EXPR-7: lowering consumes the position the analyser resolved.
+#[test]
+fn a_negative_tuple_index_selects_the_canonical_member() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\nfn tail(pair: tuple<str, i64>) -> i64 => pair[-1]\n",
+    )]);
+    let run = steps(&program, "tail");
+    assert!(matches!(
+        child(&run[0]).1,
+        Selector::Member { index: 1, .. }
+    ));
+}

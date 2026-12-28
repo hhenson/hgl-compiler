@@ -1348,6 +1348,8 @@ pub enum ExprKind {
         value: Box<Expr>,
         /// The target S, before wrapping the result.
         of: Type,
+        /// EXPR-34.9: evaluate per tick even if TYPE-9 erases the atomic.
+        lifted: bool,
     },
     /// EXPR-34.9: a plain connection cast compared with null at graph build.
     CastPresence {

@@ -660,12 +660,18 @@ impl<'a> Typer<'a> {
             ));
             return (ExprKind::Unread, failed);
         }
-        // GEN-13a, condition 4: the call says whether an S whose kind nothing
-        // determines is a type, and its instance judges that.
-        if let Type::Parameter { at, .. } = &of
-            && (self.env.signature.generics.iter())
-                .any(|generic| generic.at == *at && generic.kind == GenericKind::Plain)
-        {
+        // GEN-13a.4: the call decides the kind of an unconstrained S.
+        // EXPR-34.9, GEN-7: reread a dependent cast with its actual types.
+        // Even a parameter inside S can introduce a window. The input
+        // decides the result wrapper and whether null tests compose.
+        let connection_cast = cast && self.composes(&value);
+        let pending_input =
+            connection_cast && matches!(value.ty, Type::Parameter { .. } | Type::PackMember { .. });
+        let pending_target = cast && crate::type_facts::mentions_any(&of);
+        let pending_kind = matches!(&of, Type::Parameter { at, .. }
+            if self.env.signature.generics.iter()
+                .any(|generic| generic.at == *at && generic.kind == GenericKind::Plain));
+        if pending_input || pending_target || pending_kind {
             program.defer_to_instances(
                 self.env.declaration.typing_owner(),
                 (asked.owner, asked.used),
@@ -676,10 +682,12 @@ impl<'a> Typer<'a> {
         if cast {
             // EXPR-34.9: a plain struct is known at composition. A lifted
             // cast instead publishes a single nullable value on each tick.
-            let lifted = self.composes(&value) && !plain_struct(&value.ty);
+            let lifted = connection_cast && !pending_input && !plain_struct(&value.ty);
             let result = nullable(of.clone());
-            let result = if lifted {
-                Type::Atomic(Box::new(result))
+            let result = if pending_input {
+                Type::Unknown
+            } else if lifted {
+                Type::atomic(result)
             } else {
                 result
             };
@@ -687,6 +695,7 @@ impl<'a> Typer<'a> {
                 ExprKind::StructCast {
                     value: Box::new(value),
                     of,
+                    lifted,
                 },
                 result,
             );
@@ -751,26 +760,9 @@ impl<'a> Typer<'a> {
         if !self.reads_children() {
             return false;
         }
-        let mut read = value;
-        while let ExprKind::CheckedChild { read: inner, .. }
-        | ExprKind::NullRead { value: inner, .. }
-        | ExprKind::PresentChild(inner)
-        | ExprKind::NullableValue(inner) = &read.kind
-        {
-            read = inner;
-        }
-        let ty = if let Some(local) = read.named_local()
-            && self.is_temporal_input(local)
-        {
-            self.flow.locals()[local].ty.clone()
-        } else if self.child_origin(read).is_some() {
-            self.child_type(read).unwrap_or_else(|| read.ty.clone())
-        } else {
+        let Some(ty) = self.abstract_read_type(value) else {
             return false;
         };
-        if !super::held::has_abstract_child(self.env.program, &ty) {
-            return false;
-        }
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
@@ -779,6 +771,43 @@ impl<'a> Typer<'a> {
             "TIME-9a",
         ));
         true
+    }
+
+    /// TIME-9a.3, CTRL-10: only result paths inherit whole-value demand.
+    /// Report a single failure at the consumer even if both arms need it.
+    fn abstract_read_type(&self, value: &Expr) -> Option<Type> {
+        let mut read = value;
+        while let ExprKind::CheckedChild { read: inner, .. }
+        | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::PresentChild(inner)
+        | ExprKind::NullableValue(inner) = &read.kind
+        {
+            read = inner;
+        }
+        let ty = match &read.kind {
+            ExprKind::Block { value, .. } => return self.abstract_read_type(value.as_deref()?),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                return self
+                    .abstract_read_type(then)
+                    .or_else(|| self.abstract_read_type(otherwise.as_deref()?));
+            }
+            // FN-19: an entry with an empty path is the input itself.
+            // Its declared type retains an atomic wrapper a hook has read.
+            ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => self.packed_input(read)?,
+            _ => {
+                if let Some(local) = read.named_local()
+                    && self.is_temporal_input(local)
+                {
+                    self.flow.locals()[local].ty.clone()
+                } else {
+                    self.child_origin(read)?;
+                    self.child_type(read).unwrap_or_else(|| read.ty.clone())
+                }
+            }
+        };
+        super::held::has_abstract_child(self.env.program, &ty).then_some(ty)
     }
 
     /// EXPR-34, conditions 4 and 5: whether a test proves the binding that
