@@ -24,6 +24,7 @@ use super::operands::{SourceOperands, SourceUse, ungrouped};
 use super::read_results::Reports;
 use super::{BOOL, Typer};
 use crate::body::{
+    Use,
     terms::{CollectionMode, CoreName, Head, Match, Operand, Predicate, Primitive, Role, Term},
     walk,
 };
@@ -246,7 +247,17 @@ impl Typer<'_> {
     /// Whether `body` uses the name declared at `name` where a constant
     /// decides what is composed, or how it is typed (CTRL-16).
     fn needs_passes(&mut self, body: &SourceUse, name: Location) -> bool {
-        let parts: Vec<SourceUse> = body.operations().collect();
+        // GEN-14: `f<i>(x)` is also two comparisons until it is decided, and
+        // both readings stand at one place. Each term is looked at.
+        let parts: Vec<SourceUse> = walk::reached(body.body(), [body.used])
+            .into_iter()
+            .map(|reached| {
+                body.to(Use {
+                    term: reached.term,
+                    at: body.body().term_site(reached.term),
+                })
+            })
+            .collect();
         // The names that are constants in a pass of this loop: those of the
         // ranges around it, its own, and those of the ranges in its body.
         let mut names: Vec<Location> = (self.flow.unrolled_range_bindings().iter())

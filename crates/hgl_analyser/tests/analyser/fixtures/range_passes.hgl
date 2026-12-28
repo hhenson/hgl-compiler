@@ -151,6 +151,15 @@ fn pick_two(xs: list<f64, 2>) -> f64 => pick<2>(xs)
 # expect-error(type, "list.index")
 fn pick_three(xs: list<f64, 2>) -> f64 => pick<3>(xs)
 
+# `scaled<i>(price)` can also be read as two comparisons (GEN-14).
+const fn scaled<const K: i64>(price: f64) -> f64 => price * K
+fn scales(price: f64) -> list<f64, 3> => [for i in 1..<4: scaled<i>(price)]
+fn scales_summed(price: f64) -> f64 {
+    var sum = price
+    for i in 1..<4 { sum = sum + scaled<i>(price) }
+    return sum
+}
+
 # A guard of literals alone, and a generic argument given by name.
 fn literal(price: f64) -> f64 {
     var sum = price

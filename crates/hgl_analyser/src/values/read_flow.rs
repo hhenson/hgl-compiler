@@ -80,6 +80,8 @@ pub(super) struct Flow {
     /// Where each inferred `let` holding a child endpoint comes from
     /// (ERR-14). Known paths still require the same guards at a read.
     bound_children: HashMap<LocalId, ChildOrigin>,
+    /// EXPR-34.9: immutable bindings whose presence is known at graph build.
+    cast_bindings: HashSet<Location>,
     /// The locals a capture is bound to, each with what its `.value`
     /// is (ERR-7: "What it gives is bound with `let` and read through
     /// two connections").
@@ -167,6 +169,16 @@ pub(super) struct LoopMark {
 
 /// What a read asks of its flow.
 impl Flow {
+    /// Remember an immutable binding of a plain connection cast (EXPR-34).
+    pub(super) fn record_cast(&mut self, local: LocalId) {
+        self.cast_bindings.insert(self.locals[local].at);
+    }
+
+    /// Whether this name holds a cast settled while wiring (EXPR-34).
+    pub(super) fn holds_cast(&self, local: LocalId) -> bool {
+        self.cast_bindings.contains(&self.locals[local].at)
+    }
+
     /// The parameters and locals found so far.
     pub(super) fn locals(&self) -> &[Local] {
         &self.locals

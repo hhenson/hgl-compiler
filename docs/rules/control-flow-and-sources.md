@@ -301,7 +301,10 @@ analyser: done
 - In value functions and hooks: a block's value, the Boolean condition, required result
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
-- A consumed `if` of an `any` with no `else` or a null branch is an `any?` (TYPE-8, TYPE-14, #2073).
+- Two `any` arms give `any`. An omitted or null arm makes it `any?` (TYPE-8, TYPE-14).
+- A float arm supplies the type of integer literal tails in nested blocks and
+  else-if chains, including when the float arm is nullable. An omitted inner
+  arm keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 
@@ -320,6 +323,8 @@ hgraph: partial
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
+- Left: a nested value conditional with an omitted inner `else` can be
+  rejected during emission (#2290).
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
 - In a graph, a block that gives a connection is its statements, written before
