@@ -119,6 +119,7 @@ fn opened() -> str => format{sample: 1}("open {engine_time:%H:%M}")
 fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
 
 fn watched(a: i64, beat: bool) -> i64 {
+    # `hgl check --deny debug-print` rejects this call: `denied.debug_print`.
     debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)
     return a
 }

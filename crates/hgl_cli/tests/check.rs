@@ -877,11 +877,13 @@ fn deny_debug_print_is_reported_beside_what_stops_a_test_run() {
 fn deny_debug_print_on_the_documents_sources() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let options = root.join("docs/cheat-sheet/options.hgl");
-    let line = fs::read_to_string(&options)
-        .unwrap()
+    let source = fs::read_to_string(&options).unwrap();
+    // The call stands under the comment that says what rejects it.
+    let line = source
         .lines()
-        .position(|line| line.trim_start().starts_with("debug_print{trigger: beat"))
-        .expect("the row's code is in its source") as u64;
+        .position(|line| line.contains("`hgl check --deny debug-print` rejects this call"))
+        .expect("the source says what the check does") as u64
+        + 1;
     let (status, report) = json_check(&[&argument(&options), "--deny", "debug-print"]);
     assert_eq!(status, Some(1), "{report}");
     assert_eq!(denied_at(&report), [(line, 4)], "{report}");
