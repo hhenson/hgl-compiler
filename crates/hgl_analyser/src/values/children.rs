@@ -798,7 +798,12 @@ impl<'a> Typer<'a> {
     /// read from: `parts` of `parts[1]`, `quote` of `quote.bid`. What is
     /// read is then the child, and that read is judged where the child
     /// is (`child_read`): the collection is not read whole.
-    pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
+    pub(super) fn continues_child_chain(
+        &self,
+        node: Written<'_>,
+        ty: &Type,
+        is_struct_parameter: impl FnOnce() -> bool,
+    ) -> bool {
         let Some(parent) = self.following_read(node) else {
             return false;
         };
@@ -826,10 +831,11 @@ impl<'a> Typer<'a> {
                             // GEN-19b: the name can wait if every permitted
                             // receiver has structural fields.
                             MemberName::Instance(_) => {
-                                self.declared_type_bound(ty).is_some_and(|types| {
-                                    !types.is_empty()
-                                        && types.iter().all(|ty| self.struct_member(ty, &name))
-                                })
+                                is_struct_parameter()
+                                    || self.declared_type_bound(ty).is_some_and(|types| {
+                                        !types.is_empty()
+                                            && types.iter().all(|ty| self.struct_member(ty, &name))
+                                    })
                             }
                         })
             }),
@@ -950,10 +956,7 @@ impl<'a> Typer<'a> {
     /// [`ExprKind::CheckedChild`] records. TIME-4: "A child's guard is a
     /// test of `all_valid` of its input, or of `valid` of the child as
     /// the read names it, `valid(parts[1])` for `parts[1]`".
-    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
-        if !self.reads_children() || self.continues_chain(node, &value.ty) {
-            return value;
-        }
+    pub(super) fn read_child_leaf(&mut self, node: Written<'_>, value: Expr) -> Expr {
         // ERR-14: the alias selects the same entry and child as its
         // initializer. Judge the full projection once, at its use.
         if let ExprKind::BoundChild(local) = value.kind

@@ -243,6 +243,18 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 }
 ```
 
+The same constant-name read can select an endpoint in a temporal hook.
+`observed_minor` fits the name to `"minor"` on `Money`. The hook publishes
+that amount once the selected field is valid ([GEN-19][generics]).
+
+```hgl
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+```
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 

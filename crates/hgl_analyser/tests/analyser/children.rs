@@ -2149,7 +2149,7 @@ struct Quote {
     bid: i64
     f: i64
 }
-fn by_name<T, const f: str>(q: T) -> i64 requires T in {Quote} {
+fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
     when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
 }
 "#;
