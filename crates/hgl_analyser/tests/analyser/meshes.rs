@@ -348,6 +348,50 @@ fn options_that_no_condition_names_are_not_tried() {
     )]);
 }
 
+/// GEN-40.3: the type of an option can be a parameter that the mesh bounds.
+#[test]
+fn an_option_is_tried_with_the_type_the_mesh_gives_it() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+mesh typed<T, const on: T>(k: T) -> result<T, error> requires T == bool => ok(k)
+impl fn typed<U, const on: U>(k: U) -> result<U, error> requires U == bool && (on == true || on == false) => ok(k) #! operator/impl.default GEN-40
+impl fn typed<U, const on: U>(k: U) -> result<U, error> requires U == bool && on == true => ok(k)
+"#,
+    )]);
+}
+
+/// GEN-40.3: conditions joined by `&&` are judged one by one, however many
+/// they are. One alone that takes too long is reported, and not accepted.
+#[test]
+fn a_condition_past_the_bound_is_reported() {
+    let options: Vec<_> = (0..16).map(|n| format!("const o{n}: bool")).collect();
+    let options = options.join(", ");
+    let each = |count: usize| {
+        let all: Vec<_> = (0..count)
+            .map(|n| format!("(o{n} == true || o{n} == false)"))
+            .collect();
+        all.join(" && ")
+    };
+    let candidate = |condition: &str, mark: &str| {
+        format!(
+            "impl fn many<{options}>(id: str) -> result<f64, error> requires {condition} => ok(1.0){mark}\n"
+        )
+    };
+    marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\nmesh many<{options}>(id: str) -> result<f64, error> => ok(0.0)\n{}{}{}",
+            candidate(&each(16), " #! operator/impl.default GEN-40"),
+            candidate(&format!("{} && o15 == true", each(15)), ""),
+            candidate(
+                &format!("({}) || o15 == true", each(15)),
+                " #! type/reading.limit GEN-40"
+            ),
+        ),
+    )]);
+}
+
 /// GEN-16b.1–3, GEN-40.3: a graph's requirement may have a temporal
 /// candidate, which that of a node may not. So the node is for fewer sets.
 #[test]
