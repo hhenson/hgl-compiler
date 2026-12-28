@@ -14,7 +14,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -70,7 +70,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("f64"))],
           requirements: [],
         },
@@ -126,7 +126,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -182,7 +182,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -730,7 +730,7 @@
   x#0: i64 Parameter
   gives i64
   body
-    @0:184..189 give @0:184..189 i64 fails call core add_(i64, i64) hold No
+    @0:184..189 give @0:186..187 i64 fails call core add_(i64, i64) hold No
       to 0 Refer @0:184..185 i64 read #0
       to 1 Refer @0:188..189 i64 read #0
 --- m function `larger` @0:199..205 line 13
@@ -738,7 +738,7 @@
   b#1: i64 Parameter
   gives i64
   body
-    @0:235..256 if @0:238..243 bool fails call core.gt_ instance `i64` hold No
+    @0:235..256 if @0:240..241 bool fails call core.gt_ instance `i64` hold No
       to 0 Refer @0:238..239 i64 read #0
       to 1 Refer @0:242..243 i64 read #1
       @0:246..254 give @0:253..254 i64 read #0
@@ -750,7 +750,7 @@
   gives str
   body
     @0:398..402 let #1 Refer @0:405..415 str typed
-    @0:424..429 let #2 Own @0:432..442 str fails call core add_(str, str) hold No
+    @0:424..429 let #2 Own @0:437..438 str fails call core add_(str, str) hold No
       to 0 Refer @0:432..436 str read #1
       to 1 Value @0:439..442 str literal Written(Str("!"))
     @0:447..459 give @0:454..459 str read #2
@@ -762,7 +762,7 @@
   gives str
   body
     @0:574..578 let #1 Own @0:581..617 str fails if Plain
-      @0:584..589 bool fails call core.lt_ instance `i64` hold No
+      @0:586..587 bool fails call core.lt_ instance `i64` hold No
         to 0 Refer @0:584..585 i64 read #0
         to 1 Value @0:588..589 i64 literal Written(Int(0))
       @0:590..601 str fails do Plain
@@ -770,7 +770,7 @@
       @0:607..617 str fails do Plain
         @0:609..615 str literal Written(Str("plus"))
     @0:626..630 let #2 Own @0:633..671 i64 fails changes if Returning(false)
-      @0:636..642 bool fails call core eq_(i64, i64, f64, f64) hold No
+      @0:638..640 bool fails call core eq_(i64, i64, f64, f64) hold No
         to 2 Refer @0:636..637 i64 read #0
         to 3 Value @0:641..642 i64 literal Written(Int(0))
         to 0 Value default @s20:8105..8108 f64 literal Written(Float(0.0))
@@ -779,24 +779,24 @@
         @0:645..658 give @0:652..658 str literal Written(Str("none"))
       @0:666..671 i64 fails do Plain
         @0:668..669 i64 read #0
-    @0:676..831 if @0:679..689 bool fails call core.gt_ instance `i64` hold No
+    @0:676..831 if @0:684..685 bool fails call core.gt_ instance `i64` hold No
       to 0 Refer @0:679..683 i64 read #2
       to 1 Value @0:686..689 i64 literal Written(Int(100))
       @0:700..714 give @0:707..714 str literal Written(Str("large"))
     else
-      @0:726..831 if @0:729..738 bool fails call core.gt_ instance `i64` hold No
+      @0:726..831 if @0:734..735 bool fails call core.gt_ instance `i64` hold No
         to 0 Refer @0:729..733 i64 read #2
         to 1 Value @0:736..738 i64 literal Written(Int(10))
         @0:749..760 give @0:756..760 str read #1
       else
-        @0:786..791 let #3 Own @0:794..804 str fails call core add_(str, str) hold No
+        @0:786..791 let #3 Own @0:799..800 str fails call core add_(str, str) hold No
           to 0 Refer @0:794..798 str read #1
           to 1 Value @0:801..804 str literal Written(Str("."))
         @0:813..825 give @0:820..825 str read #3
 --- m function `nothing` @0:863..870 line 40
   x#0: i64 Parameter
   body
-    @0:885..904 if @0:888..893 bool fails call core.gt_ instance `i64` hold No
+    @0:885..904 if @0:890..891 bool fails call core.gt_ instance `i64` hold No
       to 0 Refer @0:888..889 i64 read #0
       to 1 Value @0:892..893 i64 literal Written(Int(0))
       @0:896..902 give
@@ -805,23 +805,23 @@
   gives f64
   check order#0: m::Order Parameter
   check least#1: i64
-  expect "order.price > 0.0" raises "order.price" @0:1025..1070 holds @0:1032..1049 bool fails call core.gt_ instance `f64` hold No
+  expect "order.price > 0.0" raises "order.price" @0:1025..1070 holds @0:1044..1045 bool fails call core.gt_ instance `f64` hold No
       to 0 Refer @0:1032..1043 f64 typed
       to 1 Value @0:1046..1049 f64 literal Written(Float(0.0))
   expect "{ let least = 1\n        order.size >= least }" raises "order.price" @0:1075..1148 holds @0:1082..1127 bool fails changes do Statements
       @0:1088..1093 let #1 Own @0:1096..1097 i64 literal Written(Int(1))
-      @0:1106..1125 bool fails call core.ge_ instance `i64` hold No
+      @0:1117..1119 bool fails call core.ge_ instance `i64` hold No
         to 0 Refer @0:1106..1116 i64 typed
         to 1 Refer @0:1120..1125 i64 read #1
   body
-    @0:1152..1169 give @0:1152..1169 f64 fails call core mul_(f64, f64) hold No
+    @0:1152..1169 give @0:1164..1165 f64 fails call core mul_(f64, f64) hold No
       to 0 Refer @0:1152..1163 f64 typed
       to 1 Value @0:1166..1169 f64 literal Written(Float(2.0))
 --- m function `tried` @0:1179..1184 line 50
   order#0: m::Order Parameter
   gives result<f64, error>
   check order#0: m::Order Parameter
-  expect "order.price > 0.0" raises "order.price" as err @0:1225..1270 holds @0:1232..1249 bool fails call core.gt_ instance `f64` hold No
+  expect "order.price > 0.0" raises "order.price" as err @0:1225..1270 holds @0:1244..1245 bool fails call core.gt_ instance `f64` hold No
       to 0 Refer @0:1232..1243 f64 typed
       to 1 Value @0:1246..1249 f64 literal Written(Float(0.0))
   body
@@ -855,7 +855,7 @@
 --- m function `uses` @0:1649..1653 line 67
   gives i64
   body
-    @0:1666..1704 give @0:1666..1704 i64 fails call core add_(i64, i64) hold InTurn
+    @0:1666..1704 give @0:1681..1682 i64 fails call core add_(i64, i64) hold InTurn
       to 0 Value @0:1666..1680 i64 fails call m.first_of instance `i64` hold No
         to 0 Value @0:1675..1676 i64 literal Written(Int(1))
         to 1 Value @0:1678..1679 i64 literal Written(Int(2))

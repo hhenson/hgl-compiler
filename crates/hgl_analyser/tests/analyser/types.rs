@@ -1900,3 +1900,38 @@ fn client(what: atomic<Deal>) -> f64 => marks(what)
             .all(|warning| warning.message.contains("Deal.terms"))
     );
 }
+
+/// TYPE-1 and GEN-39f: inference can make a generic descendant known in a
+/// different module from the written key type.
+#[test]
+fn inferred_generic_descendant_warns_at_a_written_key() {
+    let checked = check(&[
+        (
+            "assets.hgl",
+            r#"module assets
+export abstract struct Asset { symbol: str }
+export const fn count(asset: Asset) -> i64 {
+    let held: set<Asset> = {asset,}
+    return len(held)
+}
+"#,
+        ),
+        (
+            "m.hgl",
+            r#"module m
+use assets::{Asset, count}
+struct Priced<T> : Asset { price: T }
+const fn total() -> i64 => count(Priced(symbol: "GBP", price: 0.0))
+"#,
+        ),
+    ]);
+    assert!(!checked.rejected, "{}", checked.report);
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", checked.report);
+    assert!(warnings[0].at.starts_with("assets.hgl:"));
+    assert!(warnings[0].message.contains("Priced<f64>.price"));
+}

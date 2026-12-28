@@ -20,6 +20,10 @@ function compares two values of any struct field by field.
 
 ## Features
 
+- `magnitude` declares a dispatch on a whole `Reading` and a candidate
+  that converts a `Count` to `f64` ([GEN-39][generics]). The compiler
+  checks these declarations. Executing a dispatch is still pending.
+
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
@@ -64,6 +68,8 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
+  desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -381,6 +387,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
 
@@ -390,6 +397,13 @@ tuple of the positions it takes, here one of the pack's types
 
 ```hgl
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+```
+
+`amount_cells` forwards the currency and amount as connections. A null
+row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
+
+```hgl
+export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 ```
 
 `audit_row` makes the row of a change to an amount. Called with
@@ -603,8 +617,11 @@ export struct SpotTrade : Trade {
     price: Money
 }
 
-/** A trade settled later. */
-export struct ForwardTrade : Trade {
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
     months: i64
 }
 
@@ -718,7 +735,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:243 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:250 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -733,6 +750,7 @@ passed   executable  examples.generic_stats::quotes_compare_by_their_own_equalit
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
+passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills

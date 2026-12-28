@@ -591,14 +591,6 @@ impl<'a> Shape<'a> {
         }
         let at = self.sent_type_at(parameter);
         let Some(fault) = parameter_fault(self.program, self.kind, &parameter.ty) else {
-            if self.kind == InterfaceKind::Subscribe {
-                key_types::warn_unstable_struct(
-                    self.program,
-                    value_type(&parameter.ty),
-                    at,
-                    self.diagnostics,
-                );
-            }
             return;
         };
         if !reported(self.diagnostics, at) {

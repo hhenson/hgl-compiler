@@ -2,6 +2,18 @@ module sheet.failures
 
 errors { "lots.negative" }
 
+# ERR-16, GEN-42, TIME-9a, MESH-10: catalogue codes need no declaration.
+test execution_codes {
+    let unmatched = error(message: "unknown instrument", code: "impl.unmatched")
+    let limit = error(message: "too many instances", code: "graph.instance_limit")
+    let unknown = error(message: "unknown shape", code: "struct.unknown")
+    let mesh_failure = error(message: "mesh cycle", code: "mesh.circle")
+    assert unmatched.code == "impl.unmatched"
+    assert limit.code == "graph.instance_limit"
+    assert unknown.code == "struct.unknown"
+    assert mesh_failure.code == "mesh.circle"
+}
+
 const fn checked(value: i64, attempt: i64) -> result<i64, error> {
     if value < 0 { return err(error(message: "negative input", code: "lots.negative")) }
     return ok(attempt)

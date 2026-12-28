@@ -12,7 +12,6 @@ pub use call::{
     Source, Stop, Target, entries_list,
 };
 pub use function::{Check, Function, FunctionId, Functions, Raises};
-pub(crate) use value::tested_as;
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
     question,
@@ -31,6 +30,28 @@ use hgl_diagnostics::Location;
 pub struct Block {
     /// A return with a value contributes two adjacent statements.
     pub statements: Vec<Statement>,
+}
+
+impl Block {
+    /// CTRL-5. A tail following a leave on every path is a discarded expression.
+    pub fn leaves(&self) -> bool {
+        self.statements
+            .iter()
+            .any(|statement| match &statement.kind {
+                StatementKind::Leave | StatementKind::Give(_) => true,
+                StatementKind::Let { value, .. }
+                | StatementKind::Publish {
+                    change: Change::Whole(value),
+                    ..
+                } => value.leaves(),
+                StatementKind::If(choice) => {
+                    choice.cond.leaves()
+                        || (choice.then.leaves()
+                            && choice.otherwise.as_ref().is_some_and(Block::leaves))
+                }
+                StatementKind::Typed(_) => false,
+            })
+    }
 }
 
 /// One action, with the place of the original statement (ERR-17).

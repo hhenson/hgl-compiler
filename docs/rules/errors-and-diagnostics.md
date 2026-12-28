@@ -134,6 +134,7 @@ analyser: partial
 - Bound with `let`, `.value` is the call's output and `.error` an `error`, both connections; `.value` of an outputless call is `capture.output_field`
 - A function parameter is a callable it names (FN-17, #2391): the call is checked against the parameter's function type, and a `const fn` parameter given no connection is `capture.phase` at the call that makes the instance
 - Checks a direct `.value` or `.error` read as well as projection from a `let` binding.
+- Core's captured `slice` rejects a constant zero step at the argument (EXPR-35). A live zero step fails inside the boundary. Tests: `slices`, `child_sinks`.
 - Any other use of a whole `capture`, bound with `var` among them, is `type.mismatch` at it: the name a `let` gives it is read only as `.value` or `.error`, and a second `let` takes neither.
 - Left: Dropping the whole `capture` is unchecked.
 
@@ -172,6 +173,12 @@ hgraph: partial
   `target.unsupported`. A key set nested in a captured composite output is not
   owned. Temporal schemas follow TYPE-9.
 
+hgl-rust: partial
+
+- Hand-wired graphs expose a captured value and error as independent
+  connections. An outputless graph of sinks exposes only its error.
+  Rust emission and the full HGL error value remain open.
+
 ## ERR-8
 
 parser: done
@@ -190,7 +197,10 @@ hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
   A selector in the enclosing graph starts a fresh part on the next input
-  tick unless restart is disabled.
+  tick unless restart is disabled. Two distinct live switch branches share
+  one compiled graph so consecutive input ticks can each start a fresh part.
+  An ordinary argument's value ticks can restart the part when the child
+  only forwards its designation to a `ref` parameter (`fixtures::captures`).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
@@ -214,6 +224,20 @@ hgraph: partial
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
+
+hgl-rust: partial
+
+- The first part starts with its parent. Evaluation failure stops it after
+  completed writes, including the other due map members (MAP-12). A new
+  part starts in the next cycle with an input publication unless restart
+  is disabled. Further walks in the failure cycle cannot restart it.
+  Lifecycle failures and panics escape without publishing a new error.
+  The host retains the error site and time and copies scalar results and
+  dictionary entries, including vacant keys. A fresh empty dictionary
+  ticks even when the retained dictionary was empty.
+- Tested by hand in `runtime/rust/tests/graph/capture.rs` and
+  `runtime/rust/src/capture/tests.rs`. Window expiry, reference and nested
+  collection results, service inputs and Rust emission remain open.
 
 ## ERR-9
 
@@ -270,6 +294,7 @@ analyser: done
 
 - In a value function, a hook and a graph a direct test against null refines an immutable nullable parameter, `let` or loop binding to its payload's type: in the branch the test holds for, across `!` and the Boolean connectives, and after a branch that returns
 - In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof (TYPE-9, TYPE-14, #3815).
+- After a struct test in a hook, `atomic<S?>` and `atomic<S?>?` inputs still admit comparison with `null`. An omission-only `atomic<S>?` input rejects that comparison (EXPR-34, TYPE-14, #3079). Tests: `is_values.connections`.
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
 - A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
 - A test of a value, `shape is Round` (#2779), proves an immutable binding
@@ -282,11 +307,14 @@ analyser: done
   that can never hold is `type.mismatch`, and in an instance is false where
   either type names a generic parameter.
 - A scalar Boolean category probe retains its value category after an unrefined constrained call fails, including under negation, so an outer short-circuit guard can reread it with the binding’s presence fact. The failed probe grants no fact to a separate temporal operand (EXPR-6, FN-6).
+- An intrinsic comparison with a written null needs only presence. A block
+  or conditional operand that yields only null needs no inferred payload
+  type for that comparison (CTRL-10, TYPE-14, #3813).
 - A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
 
 lowering: done
 
-- Hook values distinguish testing the declared optional, reading a proved binding and taking a checked payload (#3556).
+- Shared value lowering distinguishes testing the declared optional, reading a proved binding and taking a checked payload (#3556). A comparison with null also classifies blocks and conditionals whose only result is null (CTRL-10, TYPE-14, #3813).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
 - Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
 
@@ -295,6 +323,10 @@ hgraph: partial
 - C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
+- A null test evaluates a compound operand and preserves a return from
+  it where the operand's statements can be emitted before the enclosing
+  statement (#3813). The right operand of `&&` or `||` still cannot
+  return from the enclosing body (EXPR-6, CTRL-10).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
 - Left: a guarded nullable field of an atomic struct in a graph (#3826).
 
@@ -302,7 +334,8 @@ hgl-rust: partial
 
 - Written nodes test nullable scalar locals for null and read the narrowed
   binding only in the selected branch. Checked reads of folded nulls keep
-  the operand's optional type and raise `value.null` when evaluated.
+  the operand's optional type and raise `value.null` when evaluated. Null
+  tests preserve evaluation and early returns for compound operands (#3813).
 - Left: nullable connections, reference and composite payloads, and shape tests.
 
 ## ERR-13
@@ -314,6 +347,7 @@ parser: done
 analyser: done
 
 - `ok`, `err`, `is_ok`, `is_err` and `capture` as the callee of a call are the forms, looked up nowhere; no declaration, import alias, parameter or local takes one of the five names (`name.duplicate`)
+- EXPR-1 grouping around `ok` or `err` preserves the payload's contribution to GEN-5g candidate ranking.
 
 ## ERR-14
 
@@ -386,6 +420,9 @@ parser: done
 analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
+- GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
+- `struct.unknown` is reserved the same way. Its TIME-9a failure is pending (#3868).
+- `mesh.circle` is reserved the same way. Its member error is pending (MESH-6, #3903, #3905).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).
 
@@ -407,8 +444,10 @@ hgraph: partial
 hgl-rust: partial
 
 - Following a reference preserves the first failure by rank (TIME-2, #3796).
-- Reports a bounds failure at its `eval` (item 5). Preserves the first failure and a later stop failure under `assert raises` (item 6). Reports for HGL node bodies remain unsupported.
-- A shared lifted scalar native reports the first call in wiring, even when
+- Reports a bounds failure at its `eval` (item 5). Preserves the first failure
+  and a later stop failure under `assert raises` (item 6).
+- Scalar arithmetic in written nodes and lifted calls reports the failing
+  operator’s line (ERR-17.3). The first lifted call in wiring can fail even when
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes, adaptors and lifted HGL bodies.
 - A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

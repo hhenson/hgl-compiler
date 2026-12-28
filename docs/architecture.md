@@ -51,7 +51,7 @@ Rules for every stage:
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-6 to LIB-10, LIB-12, FND-12). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
-| `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and runs workspace checks | implemented |
+| `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
 | `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
@@ -63,7 +63,7 @@ Rules for every stage:
 | `hgl_engine` | The engine that a generated Rust program will run on, in `runtime/rust`. It sits outside the compiler stages. Its `types` module uses `hgl_value_rules` for temporal values and scalar text. `hgl_test_host` uses it, and a test does: `hgl_build_tool` compares its record of the [baseline programs](architecture/runner.md#the-baseline-programs) with hgraph's. The one crate of a generated simulation with `unsafe`, in its module `memory` and in what its macro `stored!` writes | a graph of scalars and of `map`s, wired by hand in the calls that generated code will make: `Piece` is what a node implements, `Wiring` makes the `Plan` (used nodes, order, records), and an `Instance` starts, walks what is due and stops. A node with a timer holds a `Scheduler`, an `Alarm` or, as a source, a `Wakes`; one that switches its inputs on and off holds an `Activity`, by which its record runs the body or not; `Sched` keeps the hints of a run and chooses the next cycle; `Run` is one graph with its `Sched`. A run is given its clock, its log and its store (`Given`), which a node has as `cx.clock()`, `cx.logger()` and `cx.global_state()`, and its bounds (`RunConfig`). A failure or a panic ends the one instance (`Instance::end`), so it needs `panic = "unwind"`. A `Link` reads another node's output, and `Flow`, what a node answers, is the engine's own. `Wiring::map` holds a graph for each key of one or two dictionaries: its host starts, walks and stops them in frames of one `Slab`. `Wiring::replay` is a source that publishes the values of a list, each at its time: a trace. `Dict` is the dictionary of the slotted table, with keys of any type that has equality and a hash; a reference names an entry by a key of `i64` only so far. A node may name another output or an entry of a `Dict` (`Ref`, `Named`, `Keyed`): `Wiring::follow` and `Wiring::select` wire the one resolver of a reference, whose readers are plain, and a member of a `map` wakes only for the keys that it selects. References are to scalars only. No other nested graphs yet. The [design](design/hgl-rust/DESIGN.md) |
 | `hgl_io` | Real-time loop for a hand-wired `hgl_engine` run (#3578). A simulation links neither this crate nor its dependencies. | One wait, a bounded batch of socket completions, one pass over ready tasks, then at most one cycle. Linux uses `io-uring` for submission, waits and synchronous cancellation. `socket2` creates unconnected sockets and disables linger on admission. `libc` supplies wall timers, flags and error numbers. `mach2` supplies macOS Mach ports for calendar change notifications. Only `kernel.rs` uses unsafe code. If the kernel refuses these facilities, or on other systems, `mio` provides nonblocking sockets and one readiness wait (epoll or kqueue). Run `cargo run -p hgl_io --example loopback` by hand. |
 | `hgl_net` | What two processes that share services do with each message, time and loss, in `runtime/rust/net` (hgl_std#127). It is no stage, only its tests use other crates, and it has no socket, clock or thread of its own. |
-| `hgl_net_tcp` | Nonblocking TCP for the engine loop on Linux and macOS | Prototype with scripted tests. The [manual trial](design/hgl-rust/tcp-trial.md) drives `hgl_net` and counts requests with `hgl_alloc_count`. |
+| `hgl_net_tcp` | Nonblocking TCP for the engine loop on Linux and macOS | The [two-process example](design/hgl-rust/tcp-pair.md) wires `hgl_net` sessions to the single wait in `hgl_io` on a hand-built `hgl_engine` graph. The [manual trial](design/hgl-rust/tcp-trial.md) drives `hgl_net` and counts requests with `hgl_alloc_count`. |
 | `hgl_alloc_count` | Allocation counts and peak requested heap bytes, in `runtime/rust/alloc_count`. For tests only, with the `unsafe` that an allocator needs. |
 | `hgl_net_shm` | [The prototype two-process byte carrier](../runtime/rust/net_shm/README.md) below `hgl_net` (#3548). Only `mapping` uses `unsafe`. Only tests depend on the protocol. |
 
@@ -182,6 +182,9 @@ no test depends on a file outside this repository.
 An established tool is preferred to hand-written code. A tool that cannot do
 the job the way the design needs is dropped.
 
+`scripts/test-workspace.sh` uses `jq` to find the runner executable in
+Cargo's JSON output, including when the build uses a custom target directory.
+
 | Crate | Used by | For |
 | --- | --- | --- |
 | `clap` | `hgl_net_tcp` trial, `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text, with `HGL_PROGRESS` read as `--progress` |
@@ -198,7 +201,7 @@ the job the way the design needs is dropped.
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool` | safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
-| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; the cycles among the adaptors of a run (SVC-39) |
+| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39) |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
@@ -218,6 +221,9 @@ The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
 (once for each SDK) and, on Linux, `ld.lld` where it is on the `PATH`;
 see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
+
+The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
+with XZ compression. The offline tap test uses `zip` to make a bottle fixture.
 
 The hgraph target's runtime library, `runtime/hgraph`:
 

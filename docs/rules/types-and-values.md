@@ -8,7 +8,7 @@ analyser: partial
 
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
-- Partial (#3878): written entries, dictionary indexes and subscription arguments check for a concrete descendant that holds an `f64` before widening. Written key types warn when a known unstable descendant can occupy an abstract part. HGraph checks the concrete value at collection operations and when a subscription key ticks. The specification pin and release verification are pending.
+- Written entries, dictionary indexes and subscription arguments check for a concrete descendant that holds an `f64` before widening (#3878). A written key type warns when a known unstable descendant can occupy an abstract part. HGraph checks the concrete value at collection operations and when a subscription key ticks. Diagnostic suggestions for key parts depend on TYPE-25 support.
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
@@ -90,9 +90,12 @@ hgraph: partial
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
-  a field of an atomic struct `atomic<Box>`) by registering the abstract struct class
-  with hgraph as an atomic value and converting `atomic<Child>` connections with
-  `hglrt::atomic_parent` (#2778 part 1).
+  a field of an atomic struct `atomic<Box>`). HGraph's nominal bundles record
+  the nearest parents with schemas. A whole value retains its concrete type and fields
+  through an upcast, even when the concrete type changes on the next tick (#3854).
+  A null field can require a generic leaf before any constructor runs.
+  Registration follows substituted fields. The analyser infers leaf arguments
+  from the parent and checks pack bounds, repeated captures, sizes and requirements.
 - Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
   structs (#2778 part 2), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
@@ -152,6 +155,7 @@ hgraph: partial
 analyser: partial
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
+- Cycles through another module's struct inside an `atomic`, and unsized lists or dictionaries of atomic elements outside it, remain pending (#3865).
 
 lowering: partial
 
@@ -276,6 +280,7 @@ analyser: partial
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
+- A constructor in an eval trace cell takes ordinary values for fields that hold atomics, including literal and bound dictionaries and lists (TST-5, #3838, analyser `evals` tests).
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
 - Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
@@ -364,8 +369,12 @@ hgraph: partial
   element, and takes partial deltas, the nullable field's among them.
 - Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
   a dictionary or list, and as a field of an atomic struct (`atomic<Box>`), converting
-  `atomic<Child>` connections to `atomic<Parent>` with `hglrt::atomic_parent` and
-  projecting fields in a graph with `hglrt::atomic_field` (#2778 part 1).
+  `atomic<Child>` connections to `atomic<Parent>` with HGraph's nominal
+  `copy_value_from` and projecting fields in a graph with `hglrt::atomic_field`
+  (#3854). A whole leaf can carry a recursive nullable or a `Type` field
+  through a supported parent. Nested list and dictionary fields, atomic
+  tuples (including fixed lists) and nullable atomic tuple entries in
+  dictionaries preserve a field's concrete leaf.
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
@@ -572,6 +581,7 @@ analyser: partial
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - An atomic element that can normalize to an ordinary scalar leaves the enclosing nullable type intact until substitution. A hook reading such a list keeps its nullable value type, and a scalar-list connection widens where the concrete parameter asks for it. A finite membership, struct category or struct bound can prove that the suffix marks omission when reading a hook input, keying a dictionary or lifting a value call. A written null rejects where any admitted held shape of its inferred hook local is non-nullable (TYPE-9, GEN-3, GEN-7d, GEN-21a, FN-12, #3294).
+- Reading or substituting a nullable type collapses an outer `?` when its payload is already nullable. For example, `atomic<i64?>?` has the same type descriptor and collection key as `i64?` (TYPE-9, TYPE-18, EXPR-9, #3150).
 - A literal `null` needs a nullable place. A generic parameter can provide one when its finite choices are nonempty and all nullable (GEN-7d, #2743).
 - `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`
 - A conditional combines a null branch with an ordinary result to give `T?`,
@@ -591,6 +601,8 @@ hgraph: partial
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
+- Generic value arguments written as payload literals, null, or named payload
+  constants have the concrete nullable representation inside the instance (GEN-8).
 - A live map child can widen an input or a local node field from `T` to
   `T?` on entry. Its output has the declared nullable schema (FN-9, MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
@@ -831,3 +843,13 @@ hgl-rust: partial
 - The flat byte value helper preserves both the octets and their allocation
   through `contiguous`. The shared cases test both. Segmented byte storage,
   constants and `is_contiguous` emission still wait.
+
+## TYPE-25
+
+parser: planned
+
+- `with key {type, .field}` on a key and within nested tuple, list, dictionary or result keys. A field part can be a path such as `.what.id` (#3884).
+
+analyser: planned
+
+- Key parts, their type and duplicate checks (`key.form`), and the keyed collection's identity (#3884).

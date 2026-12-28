@@ -64,7 +64,13 @@ fn nesting<'t>(ty: &'t Type) -> usize {
                     }
                 }
             }
-            Type::Tuple(elements) => elements.iter().for_each(&mut inside),
+            Type::Tuple(elements)
+            | Type::PackMember {
+                sequence: Some(elements),
+                ..
+            } => {
+                elements.iter().for_each(&mut inside);
+            }
             Type::List { element: inner, .. }
             | Type::Set(inner)
             | Type::Endpoint(inner)

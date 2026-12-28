@@ -4,13 +4,16 @@
 
 ## TST-1
 
-parser: done
+parser: partial
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, dispatches, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
+- Mesh declarations in a named test remain pending (MESH-1, #3899).
 
-analyser: done
+analyser: partial
 
+- Dispatches bind in their named test. Left: choosing their candidates across tests (#3845).
+- Binding meshes declared in a named test remains pending (MESH-1, #3899).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
@@ -86,9 +89,10 @@ parser: done
 
 - `eval_expression`: `eval`, a configuration in braces where one is written, and a call of a name (`run_target`); no call after the word is `syntax.expected_token`
 
-analyser: done
+analyser: partial
 
-- An eval calls a module function or a helper of the named test where it stands, the temporal definition where there are both (`eval.target`: an operator, a struct)
+- An eval calls a module function, a helper of its test, or a service. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
+- A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
@@ -101,14 +105,17 @@ analyser: done
 - A typed struct cell, a growing-list cell or a dictionary cell written as pairs
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
+- Rejecting whole expected cells of types containing a plain abstract struct remains pending. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
 
 lowering: partial
 
+- A direct service target uses temporal call wiring, which resolves its instance (SVC-3, SVC-3a, #3919).
 - An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
+- Runs a direct `feed`, `subscribe`, `publish`, or `request` against the bound service instance. A `publish` runs the sink without recording a result (TST-8). A direct `request` records the complete response and uses its declared timeout when omitted (SVC-7, #3919).
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.

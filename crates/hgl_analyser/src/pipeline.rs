@@ -240,6 +240,7 @@ fn analyse_store(
     // GEN-16i: asked of the typed program, where each body has said which
     // requirements state its uses.
     values::warn_unmatched(&program, diagnostics);
+    key_types::warn_unstable_keys(&program, diagnostics);
     diagnostics.publish_warnings();
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);

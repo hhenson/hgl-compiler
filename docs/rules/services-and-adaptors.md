@@ -67,19 +67,29 @@ hgraph: done
 
 - Shares one `feed` across every client of an instance. A client built while the run is under way samples what it holds.
 
+hgl-rust: partial
+
+- Hand-wired feeds share the assigned wire, including late map members. Generation remains.
+
 ## SVC-5
 
-analyser: done
+analyser: partial
 
 - Types a `subscribe` call as a connection of its result type, its key a temporal argument (SVC-42).
+- The key types that name parts remain pending (TYPE-25, #3884).
 
 lowering: done
 
 - Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
-hgraph: done
+hgraph: partial
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
+- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3884).
+
+hgl-rust: partial
+
+- The hand-wired book counts valid i64 arguments, sharing a stream per key. Other key types and generation remain.
 
 ## SVC-6
 
@@ -127,6 +137,10 @@ hgraph: done
 - Gives the body what is sent on a channel, and the channel what the body assigns.
 - Gives the body of one that serves a `publish` its dictionary (SVC-52).
 
+hgl-rust: partial
+
+- Hand-wired feeds and subscriptions share an assigned connection per instance. The other forms and generation remain.
+
 ## SVC-10
 
 parser: done
@@ -166,6 +180,7 @@ lowering: partial
 
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
+- Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
 - A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the target's limits decline it (FN-17).
@@ -194,7 +209,7 @@ analyser: partial
 
 - Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
 - Item 2 rejects a second composed site of one channel. Temporal branches count together (SVC-40). For ordinary choices the bounded constant reader follows known `let` values and short circuits (EXPR-6, CTRL-1, CTRL-15). An exhaustive Boolean or enum switch leaves no default path, including where distinct labels cover every valid instance (CTRL-6, GEN-7).
-- Builtin operators, indexing and field access use selected arm and block results (EXPR-7, CTRL-10). The reader keeps definite `let` bindings from a switch (CTRL-11, UNIT-12).
+- Builtin operators, indexing and field access use selected arm and block results (EXPR-7, CTRL-10). List and tuple projections retain known entries beside unknown ones. A dictionary projection uses the last matching entry where no later key could replace it (EXPR-9). The walk counts calls in all composed operands. The reader keeps definite `let` bindings from a switch (CTRL-11, UNIT-12).
 - Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
 - For an unknown choice the analyser checks each possible branch and carries forward only calls common to all. Choices that depend on adaptor configuration, mutable locals or expressions beyond the reader can leave a second call to graph construction (RUN-4).
 - A site in a loop counts once for each pass where the source writes the number of passes, a literal range or a list of a written size.
@@ -320,6 +335,10 @@ hgraph: done
 
 - Opens an instance with what its clients send given at once or through a feedback, as the plan says.
 
+hgl-rust: partial
+
+- Hand wiring chooses direct or feedback delivery of subscription keys. The generated choice and other service forms remain.
+
 ## SVC-24
 
 lowering: partial
@@ -384,6 +403,7 @@ hgraph: partial
 
 - Item 5: `hgl prepare` writes the class a provider implements from the adaptor's options and its channel's types, and a build holds the provider to it, compiles and links it.
 - A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
+- The native channel integration fixture sends an empty list and receives an empty atomic set of an enum with no members (TYPE-7, #2815).
 - The class is given a whole value of scalars, enums, nullables, results, lists, sets, dictionaries, tuples and structs, at any depth, and offers `delta<R>` where that is a type of its own. A module that needs more than format 1 has a header of format 2.
 - The class is given and offers the id of a client and of a request, so a request's key (CSVC-6), as the library's own types. Such a module has a header of format 3 (#2832).
 - Left: a generic adaptor (#3145); a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2106).
@@ -446,6 +466,10 @@ hgraph: done
 
 - Follows the entry of a client's key with the node a graph's `dictionary[key]` has (TIME-10). A client that joins samples its stream, and a window in the sample has no delta.
 
+hgl-rust: partial
+
+- Hand-wired clients use the engine dictionary resolver for i64 keys and copyable entries. Window samples and generation remain.
+
 ## SVC-38
 
 parser: done
@@ -496,9 +520,10 @@ analyser: done
 
 ## SVC-42
 
-analyser: done
+analyser: partial
 
 - Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call, a `serves` or a `bind` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
+- Subscribe keys with named parts (TYPE-25, #3884) and checks for unstable whole abstract-struct keys (TYPE-1, #3878) remain pending.
 
 ## SVC-43
 

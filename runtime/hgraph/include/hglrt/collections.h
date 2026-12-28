@@ -785,15 +785,10 @@ struct hgraph::scalar_descriptor<hglrt::dict<K, V>> {
     }
 };
 
-/// TYPE-3, TYPE-9: an abstract struct is registered with hgraph as an atomic
-/// value, holding any concrete struct that inherits from it.
+/// TYPE-3, TYPE-9: the abstract class is the C++ interface to the nominal
+/// bundle. HGraph owns the active leaf, including in a bundle field.
 template <hglrt::abstract_value A>
-struct hgraph::scalar_descriptor<A> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<A>();
-    }
-};
+struct hgraph::scalar_descriptor<A> : hgraph::value_schema_descriptor<A> {};
 
 template <class K>
 struct std::hash<hglrt::set_delta<K>> {

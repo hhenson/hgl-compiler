@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use crate::declared::{names_one_of, substitute_storage, substitute_within};
+use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
 use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
@@ -217,38 +217,8 @@ impl FloatStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    let map: Vec<_> = read.single_arguments(&arguments);
-                    // The arguments the pack declared at `at` takes.
-                    let held = |at| {
-                        let slot = read.generics.iter().position(|generic| {
-                            generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-                        })?;
-                        Some(&arguments[read.taken(slot, arguments.len())])
-                    };
-                    let pack = |at| -> Option<Vec<Type>> {
-                        held(at)?
-                            .iter()
-                            .map(|argument| match argument {
-                                Argument::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                            .collect()
-                    };
-                    let member = |at, _: &str, key: &crate::Constant| {
-                        let ConstantValue::Int(index) = key.value else {
-                            return None;
-                        };
-                        program.stored_pack_member(index, held(at)?)
-                    };
-                    let weight = arguments
-                        .iter()
-                        .map(crate::declared::argument_weight)
-                        .fold(0, usize::saturating_add)
-                        .max(1);
-                    for field in &read.members {
-                        let projected = substitute_storage(&field.ty, &map, &member, &pack, weight)
-                            .ok_or(TypeStorageLimit)?;
-                        pending.push_back((projected, usage));
+                    for projected in program.project_storage(read, &arguments) {
+                        pending.push_back((projected.ok_or(TypeStorageLimit)?, usage));
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {
@@ -352,75 +322,148 @@ fn widened_float_field<'p>(
     has_key_parent(program, actual, std::slice::from_ref(expected)).then_some(field)
 }
 
-/// TYPE-1: warn once at a written key type if a known concrete descendant
-/// can carry an unstable field into one of its abstract parts.
-pub(crate) fn warn_unstable_struct(
-    program: &Program,
-    key: &Type,
-    at: Location,
-    diagnostics: &mut Diagnostics,
-) {
-    let mut abstracts = Vec::new();
-    let mut seen = Vec::new();
-    let mut pending = vec![(key.clone(), Whole)];
-    while let Some((ty, usage)) = pending.pop() {
-        if seen.contains(&(ty.clone(), usage)) || seen.len() >= crate::INSTANCES {
-            continue;
-        }
-        if let Type::Named {
-            module,
-            declaration,
-            kind: NamedKind::Struct,
-            ..
-        } = &ty
-        {
-            let declared = &program.modules[*module].declarations[*declaration];
-            if program
-                .body_tree
-                .owner(declared.typing_owner())
-                .declaration
-                .abstract_struct
-            {
-                abstracts.push(ty.clone());
-            }
-            if let Some(fields) = program.field_types(&ty) {
-                pending.extend(fields.into_iter().map(|field| (field, usage)));
-            }
-        }
-        stored_parts(&ty, usage, |part, used| pending.push((part.clone(), used)));
-        seen.push((ty, usage));
-    }
-    if abstracts.is_empty() {
+/// TYPE-1 and GEN-39f: a written key can name an abstract type before the
+/// concrete applications used by the program have been inferred.
+pub(crate) fn warn_unstable_keys(program: &Program, diagnostics: &mut Diagnostics) {
+    let descendants = unstable_descendants(program);
+    if descendants.is_empty() {
         return;
     }
-    let named = program
-        .modules
-        .iter()
-        .enumerate()
-        .flat_map(|(module, unit)| {
-            unit.details
-                .iter()
-                .enumerate()
-                .filter_map(move |(declaration, detail)| {
-                    let Detail::Struct(read) = detail else {
-                        return None;
-                    };
-                    let declared = &unit.declarations[declaration];
-                    (read.generics.is_empty()).then(|| Type::Named {
-                        module,
-                        declaration,
-                        name: declared.name.clone(),
-                        kind: NamedKind::Struct,
-                        arguments: Vec::new(),
-                    })
-                })
-        });
-    let applied = program.modules.iter().flat_map(|unit| {
-        unit.struct_applications
+    for (module, unit) in program.modules.iter().enumerate() {
+        for input in &unit.key_type_inputs {
+            warn_unstable_struct(program, &input.ty, input.at, &descendants, diagnostics);
+        }
+        for (index, declaration) in unit.declarations.iter().enumerate() {
+            let id = (module, index);
+            if crate::services::kind_of(program, id) != Some(crate::InterfaceKind::Subscribe) {
+                continue;
+            }
+            let Some(parameter) =
+                crate::services::signature_of(program, id).and_then(crate::services::sent)
+            else {
+                continue;
+            };
+            let body = program.body_tree.owner(declaration.typing_owner());
+            let at = body
+                .declaration
+                .parameters
+                .first()
+                .and_then(|binder| binder.annotation)
+                .map_or(parameter.at, |ty| {
+                    Location::new(declaration.at.file, body.origin(ty.at).span)
+                });
+            warn_unstable_struct(
+                program,
+                crate::services::value_type(&parameter.ty),
+                at,
+                &descendants,
+                diagnostics,
+            );
+        }
+    }
+}
+
+/// One concrete floating-point witness per applied abstract parent.
+fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
+    use std::cell::RefCell;
+
+    let known = RefCell::new((HashSet::new(), Vec::new()));
+    let collect = |root: &Type| {
+        root.any_part(
+            &|ty| {
+                if let Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                } = ty
+                    && let Some(identity) = ty.identity()
+                {
+                    let mut known = known.borrow_mut();
+                    if known.0.insert(identity) {
+                        known.1.push(ty.clone());
+                    }
+                }
+                false
+            },
+            &|_| false,
+        );
+    };
+    let expression_types = |expr: &crate::hir::Expr| {
+        use crate::hir::{ExprKind, Value};
+
+        collect(&expr.ty);
+        let callee = match &expr.kind {
+            ExprKind::Call { callee, .. } => callee,
+            ExprKind::StaticCallable(callee) => callee.as_ref(),
+            ExprKind::Literal(Value::Type(ty)) => return collect(ty),
+            _ => return,
+        };
+        for argument in callee.generics() {
+            match argument {
+                Argument::Type(ty) => collect(ty),
+                Argument::Constant(crate::Constant {
+                    value: ConstantValue::Type(ty),
+                    ..
+                }) => collect(ty),
+                _ => {}
+            }
+        }
+        for pack in callee.type_packs() {
+            for ty in &pack.types {
+                collect(ty);
+            }
+        }
+    };
+    let body_types = |body: &crate::hir::Body| {
+        for local in &body.locals {
+            collect(&local.ty);
+        }
+        walk_statements(&body.statements, &mut &expression_types);
+    };
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (index, detail) in unit.details.iter().enumerate() {
+            if let Detail::Struct(read) = detail
+                && read.generics.is_empty()
+                && !read.parents.is_empty()
+            {
+                collect(&Type::Named {
+                    module,
+                    declaration: index,
+                    name: unit.declarations[index].name.clone(),
+                    kind: NamedKind::Struct,
+                    arguments: Vec::new(),
+                });
+            }
+        }
+        for written in unit.annotations() {
+            collect(&written.ty);
+        }
+        for body in unit.bodies.iter().flatten().chain(unit.statement_bodies()) {
+            body_types(body);
+        }
+        for default in unit
+            .constants
             .iter()
-            .map(|(_, written)| written.ty.clone())
-    });
-    for concrete in named.chain(applied) {
+            .flatten()
+            .chain(unit.defaults.iter().flatten().flatten())
+        {
+            default.value.walk(&mut &expression_types);
+        }
+        if let Some(run) = &unit.run_body {
+            run.call.walk(&mut &expression_types);
+        }
+    }
+    for instance in program.instances().instances() {
+        for parameter in &instance.signature().parameters {
+            collect(&parameter.ty);
+        }
+        if let Some(ty) = &instance.signature().result {
+            collect(ty);
+        }
+        body_types(instance.body());
+    }
+
+    let mut descendants = HashMap::new();
+    for concrete in known.into_inner().1 {
         let Type::Named {
             module,
             declaration,
@@ -430,7 +473,11 @@ pub(crate) fn warn_unstable_struct(
             continue;
         };
         let declared = &program.modules[*module].declarations[*declaration];
-        if declared.test_only
+        let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+            continue;
+        };
+        if read.parents.is_empty()
+            || declared.test_only
             || program
                 .body_tree
                 .owner(declared.typing_owner())
@@ -443,21 +490,61 @@ pub(crate) fn warn_unstable_struct(
         let Some(field) = float_field(program, &concrete) else {
             continue;
         };
-        if !has_key_parent(program, &concrete, &abstracts) {
+        crate::values::parents_above(program, &concrete, &mut |parent| {
+            if let Some(identity) = parent.and_then(Type::identity) {
+                descendants
+                    .entry(identity)
+                    .or_insert_with(|| (concrete.clone(), field));
+            }
+            true
+        });
+    }
+    descendants
+}
+
+fn warn_unstable_struct(
+    program: &Program,
+    key: &Type,
+    at: Location,
+    descendants: &HashMap<String, (Type, &str)>,
+    diagnostics: &mut Diagnostics,
+) {
+    if !matches!(program.holds_unstable_float(key), Ok(false)) {
+        return;
+    }
+    let mut seen = Vec::new();
+    let mut pending = vec![(key.clone(), Whole)];
+    while let Some((ty, usage)) = pending.pop() {
+        if seen.contains(&(ty.clone(), usage)) || seen.len() >= crate::INSTANCES {
             continue;
         }
-        diagnostics.defer_warning(
-            Diagnostic::warning(
-                Category::Type,
-                hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE_STRUCT),
-                at,
-                format!(
-                    "`{concrete}` holds an `f64` in `{concrete}.{field}` and will fail as a key of type `{key}`"
-                ),
-            )
-            .with_rule("TYPE-1"),
-        );
-        break;
+        if matches!(
+            &ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        ) {
+            if let Some((concrete, field)) = ty.identity().and_then(|id| descendants.get(&id)) {
+                diagnostics.defer_warning(
+                    Diagnostic::warning(
+                        Category::Type,
+                        hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE_STRUCT),
+                        at,
+                        format!(
+                            "`{concrete}` holds an `f64` in `{concrete}.{field}` and will fail as a key of type `{key}`"
+                        ),
+                    )
+                    .with_rule("TYPE-1"),
+                );
+                return;
+            }
+            if let Some(fields) = program.field_types(&ty) {
+                pending.extend(fields.into_iter().map(|field| (field, usage)));
+            }
+        }
+        stored_parts(&ty, usage, |part, used| pending.push((part.clone(), used)));
+        seen.push((ty, usage));
     }
 }
 
@@ -626,8 +713,6 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 pending.push(key_diagnostic(input.at, &input.ty, input.dict));
-            } else {
-                warn_unstable_struct(program, &input.ty, input.at, diagnostics);
             }
         }
         let mut applications: Vec<&WrittenType> = module

@@ -36,7 +36,8 @@ hgl-rust: partial
 
 - Emits a piece and wiring function from the lowered node interface for
   scalar nodes, including generic instances and nodes with no result.
-- Left: other interfaces, hooks, storage and operations in handlers.
+- Written handlers emit supported scalar native operations and Boolean equality.
+- Left: other interfaces, hooks, storage and general HGL value calls in handlers.
 
 ## FN-3
 
@@ -55,7 +56,7 @@ analyser: partial
 lowering: partial
 
 - Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
-- Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016).
+- Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016). A sink in the `restart` option of an inner capture belongs to its parent graph. Tests: `child_sinks`.
 - Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
 
 hgraph: partial
@@ -112,7 +113,7 @@ analyser: partial
 - The selected definition checks the call's signature
 - Nested anonymous callbacks given to pairs reuse phase checks across unread lexical locals, branches, and monotonic temporal probes, and skip redundant inner committed reads while probing a role so each callback is read a bounded number of times at arbitrary nesting depth. A referenced local whose category or type affects selection still keeps its actual phase and type. In a generic pair, an unresolved callback input leaves independent result and parameter-annotation evidence in declared argument order (GEN-2, FN-17).
 - A call in value code takes the value definition. An eval's target takes the temporal definition where it exists.
-- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666).
+- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666). The parameter's type can come from a written generic, or be the element type of a homogeneous pack (GEN-8, FN-8).
 
 ## FN-5
 
@@ -353,6 +354,7 @@ analyser: partial
 
 - A `var` parameter is a `var` of its function's body
 - A call gives it a place: a `var`, a `state` or a `cache`, or a field or an element of one; a `let`, any other parameter, an iteration binding and a constant are `binding.immutable`, and what is no place `argument.place`
+- A struct proof preserves the place of the tested binding, so giving the refined binding to a `var` parameter reports `binding.immutable` (EXPR-34, #3079). Tests: `is_values.rejected`.
 - No argument of such a call is a connection (`connection.as_constant`), and the function is no target of an eval (`eval.target`)
 - A value candidate of an operator may declare one too, and the candidate a call resolves to says which of its arguments are places (GEN-6); one of a temporal function, a temporal candidate or an operator, or of a capability's type or `endpoint<T>`, is `parameter.var`
 - It is not left out though its type is nullable (`argument.missing`)
@@ -445,6 +447,12 @@ hgraph: partial
   where the callback projects it (MAP-2, RED-5, FN-14, #2052, #2120).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
   Widening `ref T` to `ref T?` fails in hgraph.
+
+hgl-rust: partial
+
+- A hand-wired node can name a dictionary key or a position before it
+  exists. A relay can keep the current entry until it expires (#3860).
+- General field designations and generated code remain open.
 
 ## FN-17
 

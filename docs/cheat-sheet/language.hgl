@@ -8,11 +8,23 @@ operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative
 impl const fn combined(a: i64, b: i64) -> i64 => a + b
 impl const fn combined(a: str, b: str) -> str => a + b
 
+# GEN-39a, GEN-39b. Only the declarations are checked here.
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+dispatch label(what: atomic<Instrument>) -> str
+impl fn label(what: atomic<Share>) -> str => what.id
+
 const fn same<T>(value: T) -> T => value
 instantiate same<i64>
 
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
+
+# GEN-7c, GEN-18, FN-17e. The pack gives combined to regrouped.
+operator apply_packed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+impl const fn apply_packed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)
+const fn regrouped_integers<T>(a: T, b: T) -> T requires T == i64 =>
+    apply_packed(regrouped<T>, combined, a, b)
 
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64

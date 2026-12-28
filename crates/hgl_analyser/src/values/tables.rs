@@ -7,16 +7,16 @@ use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostics, Location};
 
 use super::{
     PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
 };
 use crate::body::terms::{CollectionMode, Head, IterationKind, Match, Predicate, Primitive};
 use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
-use crate::program::{Binding, LocalKind, Module, Program};
+use crate::program::{Binding, Declaration, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
-use crate::types::{Argument, CallArguments, Type, WrittenType};
+use crate::types::{Argument, CallArguments, Signature, Type, WrittenType};
 
 /// Immutable lexical facts shared across readers in this module (GEN-7).
 #[derive(Clone, Copy)]
@@ -50,6 +50,58 @@ pub(super) fn tables(
         .zip(module.annotations().map(|entry| &entry.ty))
         .collect();
     (annotations, module.applications().collect())
+}
+
+/// Module facts shared by bare readers outside a callable (GEN-3, GEN-8).
+/// Each request has its own diagnostics and no parameters in scope.
+pub(super) struct BareReaders<'a> {
+    program: &'a Program,
+    module: &'a Module,
+    annotations: HashMap<TermKey, &'a Type>,
+    applications: HashMap<TermKey, &'a CallArguments>,
+    selecting: RefCell<Vec<Selecting>>,
+    empty: Signature,
+}
+
+impl<'a> BareReaders<'a> {
+    /// Index the module once for all requests in the batch.
+    pub(super) fn new(program: &'a Program, module: &'a Module) -> Self {
+        let (annotations, applications) = tables(module);
+        Self {
+            program,
+            module,
+            annotations,
+            applications,
+            selecting: RefCell::new(Vec::new()),
+            empty: Signature {
+                generics: Vec::new(),
+                parameters: Vec::new(),
+                result: None,
+                reference: false,
+            },
+        }
+    }
+
+    /// Start a reading at the declaration or the request's stand-in.
+    pub(super) fn reader<'r>(
+        &'r self,
+        declaration: &'r Declaration,
+        diagnostics: &'r mut Diagnostics,
+    ) -> super::Typer<'r> {
+        let found = Tables {
+            annotations: &self.annotations,
+            applications: &self.applications,
+            selecting: &self.selecting,
+        };
+        super::Typer::bare(
+            self.program,
+            self.module,
+            declaration,
+            &self.empty,
+            found,
+            diagnostics,
+        )
+    }
 }
 
 /// Applies body-level resolved `type(...)` annotations back to `module.written`
@@ -808,31 +860,6 @@ pub(crate) fn selected_branches(program: &Program, owner: OwnerId) -> Vec<Site> 
 /// judged where it is selected.
 pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
     branches_on(program, owner, tests_a_type)
-}
-
-/// CTRL-15, GEN-7j: those of [`type_test_branches`] whose condition also names
-/// what a loop binds in each pass, but for a key of a pack (GEN-17). The
-/// instance's arguments alone do not tell which passes select one, so its types
-/// are judged as those of any `if` are (hgl-compiler#3166).
-pub(super) fn loop_named_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
-    branches_on(program, owner, |program, owner, guard| {
-        let body = program.body_tree.owner(owner);
-        let binds = |part: walk::Written| {
-            let used = Use {
-                term: part.term,
-                at: part.site,
-            };
-            let bound = program.binding_of(owner, used);
-            matches!(bound, Some(Binding::Local { kind, .. }) if *kind == LocalKind::Iteration)
-        };
-        tests_a_type(program, owner, guard) && walk::written(body, [guard]).into_iter().any(binds)
-    })
-}
-
-/// Whether `site` is one of [`loop_named_branches`], or is inside one.
-pub(super) fn in_loop_named_branch(program: &Program, site: Site) -> bool {
-    let named = loop_named_branches(program, site.owner);
-    (named.iter()).any(|&branch| program.body_tree.contains_site(branch, site))
 }
 
 /// Those of [`type_test_branches`] that no reading of the declaration itself

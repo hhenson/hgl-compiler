@@ -665,7 +665,10 @@ impl<'a> Typer<'a> {
             self.operator_function_argument(given.source(), template, &CallbackInputs::default())
         } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {
             // TYPE-12, EXPR-9: a `signal` says nothing of its argument.
-            self.read_source(given.source(), argument_place(ty, given.source()))
+            self.read_source(
+                given.source(),
+                argument_place(given.reread_place(ty), given.source()),
+            )
         } else {
             given.value
         };

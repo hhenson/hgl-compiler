@@ -220,6 +220,7 @@ lowering: partial
 
 hgraph: partial
 
+- Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
 - Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
@@ -294,7 +295,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
   Window publication and pass-through emission remain open.
 - Generated scalar nodes publish whole values on return or assignment to
@@ -329,6 +330,7 @@ hgraph: partial
 
 analyser: partial
 
+- The leaf rule for plain abstract structs passed through graphs, and tests and casts on those connections, remain pending (TIME-9a, EXPR-34, #3868).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -359,6 +361,7 @@ lowering: partial
 
 - `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- Forwarding a struct field or tuple position of a nullable connection projects the present payload before selecting the child (#3771, GEN-21h).
 - `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
   distinguish endpoints from payloads, and identifies optional reads under admission
   and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
@@ -371,6 +374,8 @@ hgraph: partial
   For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
+- A nullable struct or tuple that publishes null leaves its forwarded children invalid. A later present payload supplies the children again (`demo.graph_slices`, #3771).
+- Left: preserve independent child ticks on partial updates of a nullable struct (#3935).
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
@@ -379,7 +384,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
+- The engine dictionary distinguishes empty publication from having only unset entries. A hand-wired record with fields loses its value when the last valid field goes. Its key stays present. A zero-field record is valid on publication (#3860). Generated child endpoint operations remain open.
 - Hand-wired windows distinguish `valid` at the first arrival from
   `all_valid` at the minimum count or span. A duration window emptied by
   exits stays valid and loses readiness (#3798).
@@ -420,7 +425,12 @@ hgraph: partial
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
 - A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
-  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is declared passive, so hgraph schedules nothing for it at start, and `start` subscribes it where a handler subscribes to the list, so a switch that publishes nothing still wakes a subscribed reader, and `modified(q)` is true of a list so given that has something valid (TIME-3); an evaluation it alone would cause with nothing valid to sample is left at once, unless the switch lost the reader the value it had (TIME-3, END-4). Where the observer
+  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is
+  declared passive, so hgraph schedules nothing for it at start. The generated start hook subscribes it
+  where a handler subscribes to the list, and `activate` and `passivate` change both subscriptions (END-5).
+  A switch that publishes nothing still wakes an active reader, and `modified(q)` is true of a list so
+  given that has something valid (TIME-3). An observer evaluation with nothing valid to sample needs
+  another wake source or a loss of the value the reader held (TIME-3, END-4). Where the observer
   ticks, the reader was given another list whole (a `ref` result, a temporal `if`, a projection such as
   `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated and none
   removed, a row of a list of lists as a whole, read by `delta_value` or recorded (TIME-10, TYPE-16e.1,
@@ -461,8 +471,9 @@ hgraph: partial
   `S` where the callback projects it. The callback of an ordered `reduce` takes its
   captures the same way (MAP-2, RED-5, FN-14, #2052, #2120).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
-  node's start cycle unless a genuine initial designation, active input tick
-  (including a sampled input on branch entry), or due timer woke the node; runs before
+  node's start cycle unless a genuine initial designation, an active input wake
+  (including an observed list designation or a sampled input on branch entry), or
+  a due timer woke the node; runs before
   input-reading `expect` checks and handlers, keeps a delayed first evaluation active,
   and keeps later active withdrawals (verified on SDK 0.9.35; recheck on 0.9.36 under
   #1930, #2050). A start-cycle initial designation with no payload also passes the
@@ -472,14 +483,23 @@ hgraph: partial
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
   Widening `ref T` to `ref T?` fails in hgraph.
 
+hgl-rust: partial
+
+- A hand-wired key selection starts with a designation even for an absent
+  key. Ordinary readers wake once on loss and sample the entry on recovery.
+  See `graph::refs` and `graph::selections` (#3860).
+- General composite references and generated code remain open.
+
 ## TIME-11
 
 hgraph: done
 
 - The alarm keeps the earliest requested wake (CAP-5). An active publication
   or an active input's loss of its value takes precedence, even when a
-  passive input publishes too. An unsubscribed or passivated input alone
-  leaves the wake to the alarm. Only the timer's handlers run then (TIME-3).
+  passive input publishes too. A designation switch of an active observed
+  fixed list with something to sample also takes precedence (TIME-10).
+  An unsubscribed or passivated input alone leaves the wake to the alarm.
+  Only the timer's handlers run then (TIME-3).
   Branch entry (CTRL-2), a successful check on a passive argument (ERR-12,
   ERR-15) or a designation refresh (FN-16) requires a due alarm to run its handler.
   A node with no temporal inputs handles the alarm the same way.

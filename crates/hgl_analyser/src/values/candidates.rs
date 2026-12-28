@@ -33,13 +33,17 @@ pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 use exact::callback_input_from_arguments;
 mod literals;
+mod parent_order;
+use parent_order::parent_order;
 mod public_conditions;
 mod report;
 mod sequence_readings;
 mod slices;
 mod success;
 mod tag_tests;
-pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
+pub(super) use success::{
+    ParameterTypes, guarantees_success, parameter_types, payload_fits, result_in_candidate,
+};
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
 mod unselected;
@@ -710,9 +714,7 @@ impl<'a> Typer<'a> {
         // GEN-5e: R1 stands before R3, so a call that reads a result does
         // not settle its literals before a candidate that takes one as an
         // `f64` is known to read no fewer. The first pass waits here.
-        let has_literals = given
-            .iter()
-            .any(|argument| argument.by_place || is_integer_literal(&argument.value));
+        let has_literals = literals::has_literals(given);
         let mut kept: Option<Admissions> = None;
         let mut untold = false;
         for widening in [false, true] {
@@ -2438,9 +2440,20 @@ impl<'a> Typer<'a> {
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
         let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
             selection::outranks(
-                (left.declared, &left.type_packs),
-                (right.declared, &right.type_packs),
+                (left.declared, &left.taken, &left.type_packs),
+                (right.declared, &right.taken, &right.type_packs),
                 public,
+                &|supplied, left, right| parent_order(program, supplied, left, right),
+                |left_index, right_index| {
+                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
+                        |((argument, left_place), right_place)| {
+                            (left_place.parameter() == Some(left_index)
+                                && right_place.parameter() == Some(right_index))
+                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
+                            .flatten()
+                        },
+                    )
+                },
             )
         };
         let (mut selected, pending) = selection::rank(
@@ -2610,16 +2623,6 @@ impl<'a> Typer<'a> {
         if !result_fits || !among {
             return false;
         }
-        let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
-            .parameters
-            .iter()
-            .zip(public.candidate_parameters(signature))
-        {
-            if let Some(index) = index {
-                declared[index] = Some(parameter);
-            }
-        }
         // Match each supplied argument, including every entry a pack captures.
         let value_candidate = candidate.kind.role() == Some(Role::Value);
         for (given, &place) in given.iter().zip(bound) {
@@ -2643,43 +2646,28 @@ impl<'a> Typer<'a> {
                 return false;
             }
         }
-        for (index, parameter) in signature.parameters.iter().enumerate() {
-            let count = bound
-                .iter()
-                .filter(|place| place.parameter() == Some(index))
-                .count() as u64;
-            let admitted = if parameter.pack.is_some() {
+        signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| parameter.pack.is_some())
+            .all(|(index, parameter)| {
+                let count = bound
+                    .iter()
+                    .filter(|place| place.parameter() == Some(index))
+                    .count() as u64;
                 let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
                 count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
-            } else {
-                // GEN-6f, GEN-6g, UNIT-8: only a parameter written as
-                // nullable supplies implicit null.
-                count != 0
-                    || parameter.has_default
-                    || wanted
-                        .callback
-                        .as_ref()
-                        .and_then(|callback| callback.reflected)
-                        .is_some_and(|excluded| {
-                            let name =
-                                declared[index].map_or(&parameter.name, |public| &public.name);
-                            excluded.contains(&name.as_str())
-                        })
-                    || declared[index].is_some_and(|public| {
-                        public.has_default
-                            // GEN-6: the public default `null` does not
-                            // supply a narrowed, non-nullable candidate input.
-                            && (!matches!(public.ty, Type::Nullable(_))
-                                || default_at(self.env.program, operator, public)
-                                    .is_none_or(|default| !written_null(&default)))
-                    })
-                    || matches!(written.parameters[index].ty, Type::Nullable(_))
-            };
-            if !admitted {
-                return false;
-            }
-        }
-        true
+            })
+            && self.fixed_candidate_inputs_supplied(
+                (signature, written),
+                (operator, public),
+                bound,
+                wanted
+                    .callback
+                    .as_ref()
+                    .and_then(|callback| callback.reflected),
+            )
     }
 
     /// True when the candidate `signature`, of an operator whose public
@@ -2850,7 +2838,20 @@ impl<'a> Typer<'a> {
         let below = self.solver.replace_unjudged(earlier);
         match held {
             Some(true) => Admits::Yes,
-            Some(false) if option_guard || quantified => Admits::Guarded,
+            Some(false) if option_guard || quantified => {
+                // GEN-5i, GEN-5j: a failed guard can settle R3 only if
+                // the types alone do not rule out the integer reading.
+                // The written signature distinguishes sizes from options.
+                if !widening
+                    && literals::has_literals(given)
+                    && self.types_told((module, declaration), written, (generics, type_packs))
+                        == literals::TypeCondition::Fails
+                {
+                    Admits::No
+                } else {
+                    Admits::Guarded
+                }
+            }
             Some(false) => Admits::No,
             None => {
                 // One rejected where it is written is not reported again
@@ -3736,16 +3737,20 @@ impl<'a> Typer<'a> {
             let (Key::Generic(name), Some(node)) = (key, node) else {
                 continue;
             };
-            let Ok(value) = self.source_constant(node, None) else {
+            // GEN-7l, ERR-9: retain the operation until we have checked
+            // it. Reading with the instance already in place loses both
+            // the parameter reference and the cause of a failed operation.
+            let Ok(read) = self.typed_written_value(node.view(), None) else {
                 continue;
             };
+            let value = read.value;
             if !value.names_one_of(&own) || matches!(value, ConstantValue::Parameter { .. }) {
                 continue;
             }
-            if crate::constant::worked_out(&value.substituted(&given)) {
+            let known = (program, &self.constants);
+            let Some(fails) = crate::constant::unvalued_when_given(&value, &given, known) else {
                 continue;
-            }
-            let fails = crate::constant::fails_when_given(&value, &given);
+            };
             let (code, why) = crate::constant::Refused::for_a_call(fails);
             let operator_name =
                 &program.modules[operator.module].declarations[operator.declaration].name;
@@ -4050,6 +4055,13 @@ impl Given {
         } else {
             self.explicit.as_ref().unwrap_or(&self.value.ty)
         }
+    }
+
+    /// The written numeric type still supplies context when the selected
+    /// candidate takes the resulting value through a wider parameter.
+    pub(super) fn reread_place<'t>(&'t self, candidate: &'t Type) -> &'t Type {
+        let written = self.explicit.as_ref().filter(|_| !self.by_place);
+        written.unwrap_or(candidate)
     }
 
     /// An argument that contributes a type when resolving a bare callback.
@@ -5101,7 +5113,11 @@ fn candidate_bindings(
             let fixed;
             let held;
             let input = if given.by_place {
-                fixed = super::inference::counted(&parameter.ty, &given.value, actual.clone());
+                // EXPR-9, GEN-2: a candidate supplies the collection
+                // reading before its element parameters are known.
+                let collection =
+                    super::inference::collected(&parameter.ty, &given.value, actual.clone());
+                fixed = super::inference::counted(&parameter.ty, &given.value, collection);
                 &fixed
             } else if value_candidate
                 && matches!(actual.omission_removed(), Type::RollingWindow { .. })

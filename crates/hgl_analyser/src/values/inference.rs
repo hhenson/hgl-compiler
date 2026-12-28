@@ -23,12 +23,12 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, typed_by_place};
-use super::dependent_packs::{PackTypes, pack_and_callback};
+use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{
     display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
 };
 use super::forms::Taken;
-use super::held::{publications, takes_ticks, trace_input_type, trace_pack_type};
+use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::quantifiers;
@@ -1902,7 +1902,7 @@ impl<'a> Typer<'a> {
         });
         let assigning = self.results.diagnostics.len();
         let (assigned, computed) =
-            self.assign_dependent(name, list, places.slots, takes, places.aside, dependent);
+            self.assign_inferred((name, list), places, found, takes, dependent);
         // FN-8: an argument the assignment rejected, given twice for
         // one, is not in the pack declared for the callback either.
         let rejected_dependent = dependent.is_some() && self.results.diagnostics.len() != assigning;
@@ -2130,6 +2130,13 @@ impl<'a> Typer<'a> {
             places.generics,
             &learned.found,
         );
+        // TYPE-9, TST-5: known parts of a provisional constructor field
+        // shape an ordinary trace value while the other parts are inferred.
+        let read_as = if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
+            ordinary_place(self.env.program, &read_as)
+        } else {
+            Cow::Borrowed(read_as.as_ref())
+        };
         // TST-16: what a trace is where a `const fn` is given it
         // says what the parameter is, as any value's type does.
         let as_given = |value: hir::Expr| {
@@ -2773,6 +2780,7 @@ impl<'a> Typer<'a> {
             .forwarded_from
             .is_some()
             .then(|| tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program));
+        let callback_names = names_pack(places.patterns.iter().copied(), generic.at).is_some();
         for (slot, input) in places.slots.iter().enumerate() {
             if input.type_pack == Some(pack.parameter) {
                 let entries = || {
@@ -2810,19 +2818,24 @@ impl<'a> Typer<'a> {
                 // A pack a function argument reflects keeps the names
                 // that function gave it (GEN-2, GEN-17).
                 if input.pack == Some(Pack::Named)
+                    && !callback_names
+                    && !given.computed
                     && pack.reflected.is_none()
                     && Some(sites.len() as u64) == length
                 {
-                    pack.keys = entries()
-                        .enumerate()
-                        .map(|(position, entry)| {
-                            entry
-                                .name_text()
-                                .map_or(hir::PackKey::Position(position), |name| {
-                                    hir::PackKey::Name(name.to_string())
-                                })
-                        })
-                        .collect();
+                    super::arguments::capture_named_pack_keys(&mut pack, entries());
+                }
+                if input.pack == Some(Pack::Named)
+                    && !callback_names
+                    && (given.computed || self.env.inputs.pack_inputs.is_none())
+                {
+                    pack.keys_forwarded |= self.forwards_named_spread(
+                        list,
+                        places.slots,
+                        &given.assigned,
+                        slot,
+                        &pack,
+                    );
                 }
             }
         }
@@ -5304,20 +5317,15 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
 /// field selects the collection "whether or not its element types are bound
 /// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 /// What this says is held to the place when the value is read again there.
-fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
-    // The entries are of one type, as an `if`'s branches are, and the first
-    // that is written out as another collection says which each of them is.
-    fn each<'e>(pattern: &Type, mut entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
+pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    // Entries or branches share one type. An empty sequence can select
+    // a collection without supplying the shape of its nested entries.
+    fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
         let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
         if !pattern.any_part(&selects, &|_| false) {
             return ty;
         }
-        entries
-            .find_map(|entry| {
-                let entry = collected(pattern, entry, ty.clone());
-                (entry != ty).then_some(entry)
-            })
-            .unwrap_or(ty)
+        entries.fold(ty, |ty, entry| collected(pattern, entry, ty))
     }
     let dictionary = |key: Type, value: Type| Type::Dict {
         key: Box::new(key),
@@ -5341,24 +5349,32 @@ fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
             Type::List { element, size },
         ) => Type::list(each(pattern, entries.iter(), *element), size),
         // Pairs are read as a list's abbreviated tuples.
+        (Type::Dict { .. }, hir::ExprKind::Sequence(_), Type::List { element, size }) => {
+            match *element {
+                Type::Tuple(sides) if sides.len() == 2 => {
+                    let [first, second] =
+                        <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
+                    collected(pattern, value, dictionary(first, second))
+                }
+                element => Type::list(element, size),
+            }
+        }
         (
             Type::Dict { key, value },
             hir::ExprKind::Sequence(entries),
-            Type::List { element, size },
-        ) => match *element {
-            Type::Tuple(sides) if sides.len() == 2 => {
-                let pair = |side: usize| {
-                    entries.iter().filter_map(move |entry| match &entry.kind {
-                        hir::ExprKind::Tuple(sides) => sides.get(side),
-                        _ => None,
-                    })
-                };
-                let [first, second] =
-                    <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
-                dictionary(each(key, pair(0), first), each(value, pair(1), second))
-            }
-            element => Type::list(element, size),
-        },
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => {
+            let pair = |side: usize| {
+                entries.iter().filter_map(move |entry| match &entry.kind {
+                    hir::ExprKind::Tuple(sides) => sides.get(side),
+                    _ => None,
+                })
+            };
+            dictionary(each(key, pair(0), *first), each(value, pair(1), *second))
+        }
         (
             Type::Dict { key, value },
             hir::ExprKind::Pairs(entries),

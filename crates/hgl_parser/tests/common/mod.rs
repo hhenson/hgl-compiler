@@ -149,6 +149,9 @@ pub fn entry_for(text: &str) -> Entry {
         // UNIT-14: `application` is a name; it heads a file when a name
         // follows it.
         (Some((TokenKind::Ident, "application")), Some((TokenKind::Ident, _))) => Entry::SourceFile,
+        // LEX-10, GEN-39, GEN-40, ERR-16: declaration fragments in the corpus.
+        (Some((TokenKind::Ident, "dispatch" | "mesh")), Some((TokenKind::Ident, _)))
+        | (Some((TokenKind::Ident, "errors")), Some((TokenKind::LBrace, _))) => Entry::Declarations,
         (
             Some((
                 TokenKind::KwUse

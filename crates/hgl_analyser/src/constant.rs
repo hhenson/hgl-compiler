@@ -3261,6 +3261,17 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
+/// Whether a constant is an unknown placeholder or holds one in a list or tuple.
+pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Unknown => true,
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+            values.iter().any(contains_unknown)
+        }
+        _ => false,
+    }
+}
+
 /// Why the constant written at `used` of `owner`, which is not
 /// [`worked_out`], is no compile-time constant, for a report.
 pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'static str {
@@ -3351,6 +3362,22 @@ fn constructed<'m>(
         _ => return None,
     };
     Some(named.map(|(name, _)| name.as_str()))
+}
+
+/// GEN-8c: an operation on a named constant's field or entry can
+/// become concrete after substitution. Keep a direct read by name
+/// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
+pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -> ConstantValue {
+    if !matches!(value, ConstantValue::Unary(..) | ConstantValue::Binary(..))
+        || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
+    {
+        return value;
+    }
+    let read = parts::read_out(&value, program, &Constants::default());
+    if fails_when_given(&read, &|_| None) {
+        return value;
+    }
+    read.substituted(&|_| None)
 }
 
 /// Whether `value`, with what `given` gives each generic value parameter in

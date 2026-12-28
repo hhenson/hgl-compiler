@@ -1,0 +1,14 @@
+module sheet.reserved_codes
+
+# ERR-16, GEN-42, TIME-9a, MESH-10: a module cannot declare these execution codes.
+# TST-13 keeps this rejected block separate from the registry in sheet.failures.
+errors {
+    # expect-error(name, "error_code.duplicate")
+    "impl.unmatched",
+    # expect-error(name, "error_code.duplicate")
+    "graph.instance_limit",
+    # expect-error(name, "error_code.duplicate")
+    "struct.unknown",
+    # expect-error(name, "error_code.duplicate")
+    "mesh.circle",
+}

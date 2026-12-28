@@ -1820,8 +1820,8 @@ impl<'a> RefUseAnalysis<'a> {
             Wired::Read { of, other, reads } => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
-                    // ERR-12: a refined local is still the connection it
-                    // names, on either route.
+                    // ERR-12, TIME-9: follow demand through a projection
+                    // of the present payload.
                     && let ([read], Some(dst)) = (reads.as_slice(), target)
                     && read.kind == wire::ReadKind::Present
                 {
@@ -2350,7 +2350,7 @@ impl<'a> RefUseAnalysis<'a> {
                     );
                 }
             }
-            ExprKind::Widen(inner) => {
+            ExprKind::Widen(inner) | ExprKind::NullableValue(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
                 let val = value_target.unwrap_or_else(|| demand.fresh_node());
                 demand.seed_proj(val);

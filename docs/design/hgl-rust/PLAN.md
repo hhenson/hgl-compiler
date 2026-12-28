@@ -118,22 +118,25 @@ The generated program still has to match hgraph.
 | 4a | M | `Template` whole, ports, links; `switch` and `if` with fixed members | Pack CTRL; `branch_samples`; a selector apart from the input (the uncaught fault of `children test`); `direct` and `arm` of hgl_spec#643: a host that holds a sink stays, and its unread result runs (`arm`); without a child graph only the sink stays (`direct`) | G2 for a branch | R1b.1 and #3357 for fixed scalar branches by hand (#3277), 3c for generated branches |
 | 4b | M | `map` over dict, set and `list<V>` (over `list<V, N>` it is wiring: nodes of the graph around it); the result column; the many-member workload in HGL | Pack MAP; `keyed_map_key_changes.hgl`; its checksum (6,705,000 events) on both | G2, G3, G4; times beside hgraph's and that workload's own engine | 4a, 3b |
 | 4c | M | `reduce`, tree and ordered | Pack RED; the reduce programs of the many-member workload (two keys in different subtrees, 1 % burst, remove and restore) | <= 16 B a key; calls of `f` for one change <= levels | Dictionary slots for the engine trial (#3570), 4b for generated programs |
-| 4d | S | `capture`: the end of a part, its new start, `restart`, `.value` and `.error` held by the host; failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program; `examples.captured_lifetimes` (ERR-8); a restart by an input that the part reads only passively; a new part whose `dict` result lacks an old key | no scan in a cut-short walk; a `map` finishes its due members (MAP-12); `restart: false`: a million later ticks evaluate nothing (count) | 4b |
-| 4e.1 to 4e.4 | S each | References through a scalar resolver, selections and keys, whole structs and lists, then `switch` and `if` with collections and references | `reference_ticks.hgl`, `reference_children.hgl`, the row tests, random graphs against the model; `examples.changed_endpoint` in 4e.2 to 4e.4; the four tests of references 4.1 in 4e.3 and 4e.4 | ns a reader reported; watch 24 B | 4a, R1b.2 |
+| 4d | S | By hand in `runtime/rust` (#3856), scalar and dictionary results and sinks. `capture`: the end of a part, its new start, `restart`, `.value` and `.error` held by the host; failures in members, a cut-short walk through hosts | Pack ERR, CAP; lifecycle L2's program; `examples.captured_lifetimes` (ERR-8); a restart by an input that the part reads only passively; a new part whose `dict` result lacks an old key | no scan in a cut-short walk; a `map` finishes its due members (MAP-12); `restart: false`: a million later ticks evaluate nothing (count) | 4b |
+| 4e.1 | S | Scalar resolver | `reference_ticks.hgl`, rows 1, 8, 9, 14 and random graphs against the model | ns a reader reported | 4a, R1b.2 |
+| 4e.2 (#3860) | S | Hand-wired selections by integer key or position, saved entries and recursive field deltas on a key change | Rows 4, 5, 11, 12, `reference_children.hgl` positions, expiry in `reference_ticks.hgl`, `examples.changed_endpoint.by_key` and a snapshot model in `graph::selections` | ns a reader reported; watch 24 B | 4e.1, 3b.4 |
+| 4e.3 to 4e.4 | S each | Whole structs and lists, then `switch` and `if` with collections and references | Remaining rows, `reference_children.hgl` fields, the rest of `examples.changed_endpoint` and the four tests of references 4.1 | ns a reader reported; watch 24 B | 4e.2 |
 | 4f | M | References in members of `map` and `reduce`; `reduce(map)`, `map` in `map`, a result of designations | Row 6; the composed programs before any host figure is quoted | bytes a member of five nodes with one reference | 4c, 4e.4 |
+| Mesh by hand (#3857) | M | One host for joined meshes. Keyed feeds choose reads before stateful computation. Outside requests, inline creation, changing ranks, circles and retirement. Nested graph walks and service wiring follow separately | [mesh.md](mesh.md) §2 traces and a recursive model, including reversals, handovers and repairs | Three computations per sparse tick at 1,000 and 100,000 members. One visit per member per pass to count holds on a ring, one membership list per ring. Times in the graph bench | R1b.2 |
 
 **Stages 5 to 9.**
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
 | 5 | M | Windows: ring, the value that left, an exit cycle only where read | Pack windows (END-9); with 4d: a window in the `.value` of a `capture` that empties while the part is ended | no cycle for an unread exit | 3a for the ring alone (#3571), 3b and 4d for the full slice |
-| 6a | M | Service books, gather and post; `feed`, `subscribe` | Pack SVC, CSVC with simulated channels; record | 10,000 members calling in a cycle make one tick | 4f |
+| 6a (#3858) | M | Hand-wired `feed` and `subscribe` in graphs and `map` members, direct and feedback key books (`i64` keys) | Simulated SVC and CSVC traces, hgraph activity records for shared and keyed reads | 10,000 members make one keys tick, one changed entry wakes one of 10,000 distinct readers. Times in the graph bench | R1b.2 by hand, 4f for generation |
 | 6b | M | `request`, `publish`, clients in members, ids, time-outs | Pack; late client, removed client | post O(answers) by counter; a feed read by every member reported | 6a |
 | 6c | M | Channels and `Connector`; HGL adaptors; the connector pack (scripted offers and cycles) | The connector pack on both targets | offer at the bound refused; nothing allocated a tick | 6b |
 | T | M | Tenors as HGL over four primitives; the remaining value natives. **Every case of core and std passes** | The whole pack on both; nightly random programs | all gates | 5, 6c, V3b |
 | 7a | M | The loop, clock rules and one wait for wakes and I/O. Vendor adaptors have their own threads | Live tier, path-gated: a busy graph still reads; nothing queued is lost at the peer's end | arrival to observation reported | Engine loop by hand with 7b (#3578), 6c for channels |
 | 7b | M, M | Our network uses a proactor on the engine thread. Use io_uring on Linux when available and a readiness wait otherwise. Then the TCP client, file and line readers | Bytes equal to hgraph's adaptors; a task that wakes itself delays no cycle | one kernel entry a turn | With 7a for socket I/O, then the adaptors |
 | 7c | M | Native providers: `<module>.decl.rs` from `hgl prepare`, the traits, a vendor thread behind a C interface | NATIVE pack; a missing provider fails by name | none | native note, 7a |
-| 8a | M | Library `link` over TCP: IMAGE, DELTA, END; late reader, restart | No hgraph counterpart: the service bench's 19 tests, two processes, laws | none | Protocol and TCP trial under #3527, 7b for integration |
+| 8a (#3859, first part) | M | TCP sessions on the engine wait. Crossed dials and 17 channels in both directions. IMAGE, DELTA, END, slow reader and restarts follow | No hgraph counterpart. Virtual time and [two processes](tcp-pair.md) by hand. Service bench's 19 tests and laws for the full slice | Count bytes and interleaved deliveries, report turns and elapsed time | Protocol and TCP trial under #3527, 7a and 7b |
 | 8b | M, M | The shared-memory queue: the log, its model, kill tests, mutants | as 8a; the model | append and roll reported (bench: 30 ns, 2 to 3 ms) | Prototype under #3527, 8a for integration |
 | 8c | M | Typed values read in place over the one layout | A delta of `dict<str, f64>` read where it lies; another definition refused | copies a key only where the result lacks it | 8b, 3a |
 | 9 | M each | Status page, event ring, `hgl ps`, trace and profile readers | none | observation off costs nothing in generated code | R4 |
@@ -203,7 +206,7 @@ landed on main. Frame (#3536) merged into `operator/net-base`. Until it reaches 
 in the stack for both the simulated session (#3546) and the single-thread TCP trial (#3547).
 Exercise link, mux, image and locator in virtual time. The session joins frame, link and mux.
 The TCP trial can start with frame and mux. It and the shared-memory prototype (#3548) precede
-service binding. Generating HGL `feed` and `subscribe` remains in 6a.
+service binding. Generating HGL `feed` and `subscribe` follows the hand-wired 6a runtime.
 
 ## 7. The four costs, where each is first measured
 | Cost | By hand | On generated code | Acceptance |
@@ -225,4 +228,4 @@ service binding. Generating HGL `feed` and `subscribe` remains in 6a.
 
 ## 9. Not in this plan
 A checkpoint; threads in a graph; merging (after its note); giving chunks back and compaction of a slab; a proactor for macOS
-and Windows; narrow stamps; users' observers; `mesh`, which will come later. Each is kept possible by section 4.
+and Windows; narrow stamps; users' observers; generated `mesh`. Each is kept possible by section 4.

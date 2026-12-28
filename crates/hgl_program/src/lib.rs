@@ -127,6 +127,12 @@ pub mod codes {
     pub const IMPL_PACK: &str = "impl.pack";
     /// A candidate disagrees with a parameter in its operator's declaration (GEN-6).
     pub const IMPL_PARAMETER: &str = "impl.parameter";
+    /// GEN-39a: the selector must be the atomic of an abstract struct.
+    pub const DISPATCH_SELECTOR: &str = "dispatch.selector";
+    /// GEN-39b: only the dispatch itself may declare the default.
+    pub const IMPL_DEFAULT: &str = "impl.default";
+    /// GEN-39b: a dispatch takes temporal candidates only.
+    pub const IMPL_ROLE: &str = "impl.role";
     /// A candidate's result disagrees with its operator's result for its parameters (GEN-6).
     pub const IMPL_RESULT: &str = "impl.result";
     /// A candidate's parameter types fall outside its operator's stated type set (GEN-6).

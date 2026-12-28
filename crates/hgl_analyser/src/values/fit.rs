@@ -469,9 +469,11 @@ impl<'a> Typer<'a> {
                 let condition = self.env.declaration.written_condition(self.env.program);
                 let own = self.env.generic_locations();
                 let has_bound = |part: &Type| {
-                    let stated_struct = self.flow.stated_structs().iter().any(
-                    |(of, _)| matches!(of, StatedOf::Type(of) if same_type(of, part) == Some(true)),
-                );
+                    let stated_struct = self
+                        .flow
+                        .stated_structs()
+                        .iter()
+                        .any(|(of, _)| Self::stated_subject(of, part, None));
                     let finite = match part {
                         Type::Parameter { at, .. } if own.contains(at) => {
                             condition.as_ref().is_some_and(|condition| {
@@ -601,13 +603,15 @@ impl<'a> Typer<'a> {
                 &self.without_empty_splices_in(ty),
             );
         }
-        // A delayed declaration query has no identity until this body is
-        // checked at its making call. Keep checking the known parts here.
+        // TYPE-18, GEN-17: a delayed query or forwarded struct pack
+        // member is decided when the making call supplies its arguments.
+        let deferred = |ty: &Type| {
+            crate::constant::type_has_instance_query(ty) || crate::declared::has_pack_projection(ty)
+        };
         if !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && self.env.inputs.pack_inputs.is_none()
-            && (crate::constant::type_has_instance_query(expected)
-                || crate::constant::type_has_instance_query(ty))
+            && (deferred(expected) || deferred(ty))
             && crate::declared::same_type(expected, ty) != Some(false)
         {
             self.results.defer_type_fit();
@@ -749,15 +753,45 @@ impl<'a> Typer<'a> {
     pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
         let over = (self.flow.field_names().iter())
             .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
-        let stated_of = |of: &StatedOf| match (of, over) {
-            (StatedOf::Type(of), None) => same_type(of, ty) == Some(true),
-            (StatedOf::Fields(at), Some(Type::Parameter { at: over, .. })) => at == over,
+        self.flow.stated_structs().iter().any(|(of, stated)| {
+            Self::stated_subject(of, ty, over)
+                && is_or_inherits(self.env.program, stated, expected) == Some(true)
+        })
+    }
+
+    /// Match a retained struct fact to its subject, including a pack
+    /// element whose position is guaranteed by the minimum (GEN-10).
+    fn stated_subject(of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
+        match (of, over, ty) {
+            (StatedOf::Type(of), None, Type::Parameter { .. } | Type::PackMember { .. }) => {
+                same_type(of, ty) == Some(true)
+            }
+            (
+                StatedOf::Fields(at),
+                Some(Type::Parameter { at: over, .. }),
+                Type::Parameter { .. } | Type::PackMember { .. },
+            ) => at == over,
+            (
+                StatedOf::PackElements {
+                    pack,
+                    minimum,
+                    positional,
+                },
+                None,
+                Type::PackMember {
+                    pack: read,
+                    key,
+                    by_position,
+                    sequence: None,
+                    ..
+                },
+            ) if pack == read && (*by_position || *positional) => match key.value {
+                ConstantValue::Int(index) if index >= 0 => (index as u64) < *minimum,
+                ConstantValue::Int(index) => index.unsigned_abs() <= *minimum,
+                _ => false,
+            },
             _ => false,
-        };
-        matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
-            && self.flow.stated_structs().iter().any(|(of, stated)| {
-                stated_of(of) && is_or_inherits(self.env.program, stated, expected) == Some(true)
-            })
+        }
     }
 }
 
@@ -1530,9 +1564,9 @@ pub(super) fn arithmetic(value: &Expr) -> Option<(BinaryOperator, &Expr, &Expr)>
     value.kind.binary().filter(|_| is_plain(&value.kind, 2))
 }
 
-/// True when two types are applications of one struct, whatever their
+/// True when two named types refer to one declaration, whatever their
 /// generic arguments.
-fn same_declaration(left: &Type, right: &Type) -> bool {
+pub(super) fn same_declaration(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (
             Type::Named {

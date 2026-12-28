@@ -20,6 +20,8 @@
 //! the same time. So 1 and 2 run once per turn and 4 when no member is due,
 //! and what a later step needs of an earlier one is kept in [`State`].
 
+pub mod mesh;
+
 use std::sync::Arc;
 
 use crate::branch::{Nested, Saved};
@@ -829,8 +831,7 @@ impl<K: Key> Template<K> {
             } else {
                 own.members.len()
             };
-            own.hints
-                .reserve_for_flip(plan.nodes(), plan.starts.len(), frames);
+            own.hints.reserve_for_flip(plan.nodes(), frames);
         }
         let member = &mut own.members[slot as usize];
         let number = number(slot, turn.keys.generation(slot));
@@ -839,6 +840,7 @@ impl<K: Key> Template<K> {
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         cx.walk = turn.walk;
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
+            own.hints.retire(number);
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
                 own.unstopped.get_or_insert(self.of_member(*stop, key));
@@ -864,6 +866,7 @@ impl<K: Key> Template<K> {
         let started = turn.started(slot);
         let own = &mut *turn.own;
         own.due.remove(slot);
+        own.hints.retire(number(slot, turn.keys.generation(slot)));
         own.wants.leave(slot);
         own.members[slot as usize].flags &= !Member::LIVE;
         let (frame, _) = turn.slab.one(slot);
@@ -903,7 +906,7 @@ impl<K: Key> Template<K> {
     ) -> Option<Result<Walked, Box<Failure>>> {
         #[cfg(test)]
         self.disturb_for_trial(turn);
-        let slot = turn.own.due.take()?;
+        let slot = turn.own.due.next_member()?;
         let started = turn.started(slot);
         let own = &mut *turn.own;
         #[cfg(test)]
@@ -1006,7 +1009,13 @@ impl<K: Key> Template<K> {
             keys.reserve_for_flip();
             wants.reserve_for_flip();
         }
-        let first = hints.first_wake(|at, hint| find(&self.plan, (keys, slab), members, at, hint));
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.member_hints = counts.member_hints.max(hints.len()));
+        let first = hints.first_wake(|at, hint| {
+            #[cfg(test)]
+            crate::trial::count(|counts| counts.hint_lookups += 1);
+            find(&self.plan, (keys, slab), members, at, hint)
+        });
         wakes.pending = first.unwrap_or(NEVER);
         wakes.after(turn.now + 1, cx);
     }
@@ -1265,6 +1274,18 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
             Job::Describe(node) => *node = Some(self.template.desc),
         }
         Flow::Idle
+    }
+}
+
+/// Step 3 has one choice of order per host kind. Static dispatch keeps rank
+/// storage and comparisons out of a map.
+trait MemberOrder {
+    fn next_member(&mut self) -> Option<u32>;
+}
+
+impl MemberOrder for Due {
+    fn next_member(&mut self) -> Option<u32> {
+        self.take()
     }
 }
 

@@ -84,6 +84,7 @@ sdk_tests! {
     the_2026_12_14_release_note_runs_as_shown: "docs/releases/2026.12.14.md";
     the_2026_12_15_release_note_runs_as_shown: "docs/releases/2026.12.15.md";
     the_2026_12_16_release_note_runs_as_shown: "docs/releases/2026.12.16.md";
+    the_2026_12_17_release_note_runs_as_shown: "docs/releases/2026.12.17.md";
     the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
 }
 
@@ -94,7 +95,9 @@ const UNIX_GATE_TESTS: &[&str] = &[
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
     "build_reuse::named_tests_extend_partial_builds",
     "build_reuse::runs_extend_the_application_inventory",
+    "build_reuse::build_debug_reports_the_application_launch",
     "hgraph_0_9_36::the_runtime_takes_only_the_sdk_of_the_locked_commit",
+    "progress::child_output_leaves_the_running_end_on_its_own_json_line",
     "providers::a_projects_own_provider_is_built_reused_and_built_again",
 ];
 

@@ -41,7 +41,7 @@ use super::fit::{
     is_integer_literal, not_null, nullable, open, whole,
 };
 use super::held::{held_type, ordinary_place};
-use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
 use super::{Fact, Typer};
 use crate::hir::{
@@ -58,7 +58,7 @@ pub(super) use super::read_state::ExpressionFit;
 impl ExpressionFit {
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
-            Self::Value => None,
+            Self::Value | Self::NullTest => None,
             Self::ListParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {
@@ -481,11 +481,12 @@ impl<'a> Typer<'a> {
             }
             // A block or an `if` whose value is used.
             _ if node.block() || node.conditional() => {
-                let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
+                let (value, outcome, source) =
+                    self.flow_for_expression(node, expected, value_use, fit);
                 // CTRL-10: "A block whose last statement is an
                 // expression has that expression's value and type; any
                 // other block has none."
-                if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
+                if value_use == ValueUse::Required && matches!(outcome, Some(Outcome::Nothing)) {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
@@ -498,7 +499,7 @@ impl<'a> Typer<'a> {
                 }
                 // TYPE-14: what is null alone is of the type its place
                 // expects, and rejects where nothing gives it one.
-                if matches!(outcome, Outcome::Null) {
+                if matches!(outcome, Some(Outcome::Null)) {
                     let mut value = value;
                     match expected {
                         // An `any` place makes it an `any?` (TYPE-8), and a
@@ -1285,7 +1286,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// EXPR-33: a set with an entry that is a connection, and a dictionary
+    /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
     /// with a key that is one, are calls of core's `make_set_` and
     /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
     /// which hold for it. Where core's own candidate is selected it stays
@@ -1926,10 +1927,14 @@ impl<'a> Typer<'a> {
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
+        // EXPR-9: defer empty brackets when another entry can supply a
+        // type. Otherwise read them now so the missing type is reported
+        // at the empty brackets, including in `[[]]`.
+        let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
             .map(|item| {
-                if branch_takes_its_type(item) {
+                if branch_takes_its_type(item) || has_typed_sibling && branch_needs_context(item) {
                     return None;
                 }
                 if !ordered {
