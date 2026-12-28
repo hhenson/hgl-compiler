@@ -15,7 +15,7 @@ use crate::values::written::OperandUses;
 pub(super) enum MemberName {
     /// The member's name.
     Field(String),
-    /// GEN-8c: a generic value parameter gives it, in each instance.
+    /// GEN-8c, CTRL-15: a generic value parameter or field pass gives it.
     Instance(ConstantValue),
 }
 
@@ -27,14 +27,30 @@ impl<'a> Typer<'a> {
     pub(super) fn member_call(&self, call: Written<'_>) -> Option<(Written<'a>, MemberName)> {
         let (value, name) = self.projection_call(call, CoreName::GetAttr)?;
         let read = self.member_name(name).or_else(|| {
-            let local = self.local_use(name.ungrouped())?;
-            self.flow
-                .fields()
-                .iter()
-                .any(|field| field.name == local)
-                .then_some(MemberName::Instance(ConstantValue::Unknown))
+            let (_, selector) = self.loop_field_selector(name)?;
+            Some(MemberName::Instance(selector))
         })?;
         Some((value, read))
+    }
+
+    /// CTRL-15, GEN-19b: keep the name binder as the deferred selector.
+    /// A two-name loop binds the field type at a different location.
+    pub(super) fn loop_field_selector(
+        &self,
+        name: Written<'_>,
+    ) -> Option<(&super::read_flow::FieldBinding, ConstantValue)> {
+        let local = self.local_use(name.ungrouped())?;
+        let field = self
+            .flow
+            .fields()
+            .iter()
+            .find(|field| field.name == local)?;
+        let binder = &self.flow.locals()[local];
+        let selector = ConstantValue::Parameter {
+            name: binder.name.clone(),
+            at: binder.at,
+        };
+        Some((field, selector))
     }
 
     /// GEN-19d: the base and key of a written core index, in slot order.

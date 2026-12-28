@@ -140,6 +140,9 @@ fn declares_candidates(module: &Module) -> bool {
 /// A production command still diagnoses all written bodies. When a module's
 /// tests have a view of their own, only its production roots reach the target.
 pub fn omit_test_artifacts(program: &mut Program) {
+    program
+        .dispatch_tables
+        .retain(|table| table.program.1.is_none());
     let viewed: Vec<bool> = program
         .modules
         .iter()

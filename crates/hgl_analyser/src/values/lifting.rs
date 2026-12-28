@@ -1109,6 +1109,7 @@ pub(super) fn record_with(
                         name,
                         at,
                         variant_proven,
+                        instance_name: None,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {

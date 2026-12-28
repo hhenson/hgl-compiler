@@ -473,10 +473,6 @@ fn a_field_value_satisfies_a_callee_by_what_the_each_states() {
             ("X == i64", "v == 1"),
         ),
         (
-            "each T in field_types(S) { leaf(T) -> bool }",
-            ("leaf(X) -> bool", "leaf(v)"),
-        ),
-        (
             "each T in field_types(S) { T in struct }",
             ("X in struct", "true"),
         ),
@@ -495,6 +491,19 @@ fn a_field_value_satisfies_a_callee_by_what_the_each_states() {
             "{outer}: {inner:?}"
         );
     }
+}
+
+/// GEN-7c.6, GEN-16i.1/3: only the helper calls leaf. The call is
+/// admitted, and the caller's redundant operator requirement warns.
+#[test]
+fn a_helpers_operator_use_does_not_count_as_a_field_loop_use() {
+    assert_eq!(
+        field_given(
+            "each T in field_types(S) { leaf(T) -> bool }",
+            ("leaf(X) -> bool", "leaf(v)"),
+        ),
+        ["m.hgl:15:73 warning/requires.unused GEN-16i"]
+    );
 }
 
 /// GEN-7c: where the `each` admits a type the callee does not, or makes

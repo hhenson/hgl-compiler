@@ -204,16 +204,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.dispatch_covered",
-        "GEN-39d: coverage of the program’s structs (#3845)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.dispatch_generic",
-        "GEN-39d: coverage per generic instance (#3845)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_of_callee",
         "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
     ),

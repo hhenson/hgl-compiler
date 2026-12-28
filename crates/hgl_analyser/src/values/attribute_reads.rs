@@ -17,7 +17,7 @@ use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
 use crate::program::LocalKind;
-use crate::types::{Argument, CallArguments, ConstantValue, Scalar, Signature, Type};
+use crate::types::{Argument, CallArguments, Constant, ConstantValue, Scalar, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
@@ -75,12 +75,7 @@ impl<'a> Typer<'a> {
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
         // the read of the value looped over is that pass's field value.
-        let local = self.local_use(name.ungrouped())?;
-        let field = self
-            .flow
-            .fields()
-            .iter()
-            .find(|field| field.name == local)?;
+        let (field, selector) = self.loop_field_selector(name)?;
         let (over, item) = (field.over.clone(), field.ty());
         let base = self.expression_use(value, None);
         // GEN-8: each instance holds the second to its pass's field.
@@ -96,7 +91,7 @@ impl<'a> Typer<'a> {
         } else {
             Type::Unknown
         };
-        let (kind, _) = self.awaited_member(base, name, at);
+        let (kind, _) = self.awaited_member(base, name, selector);
         Some((kind, ty))
     }
 
@@ -123,8 +118,9 @@ impl<'a> Typer<'a> {
         if !self.owner_as_written(&base, owner.as_ref(), &read, at) {
             return (ExprKind::Unread, Type::Unknown);
         }
-        let MemberName::Field(field) = read else {
-            return self.awaited_member(base, name, at);
+        let field = match read {
+            MemberName::Field(field) => field,
+            MemberName::Instance(selector) => return self.awaited_member(base, name, selector),
         };
         let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
         // GEN-8: V is the type of the field. The read stays as the dot
@@ -534,16 +530,30 @@ impl<'a> Typer<'a> {
     /// GEN-8c: the member of `base` whose name each instance gives. Of a
     /// struct a hook reads the children of, the read keeps its base, so what
     /// holds of every child is judged where it is declared (TIME-5, FN-16).
-    fn awaited_member(&self, base: Expr, name: Written<'_>, at: Location) -> (ExprKind, Type) {
-        let kind = if self.modes.hook().is_some()
-            && (self.input_of(&base).is_some() || self.whole_input_origin(&base).is_some())
-        {
+    fn awaited_member(
+        &self,
+        base: Expr,
+        name: Written<'_>,
+        selector: ConstantValue,
+    ) -> (ExprKind, Type) {
+        let at = name.at();
+        let name = name.text().to_string();
+        let member = Expr::unsettled(
             ExprKind::DeferredMember {
                 base: Box::new(base),
-                name: name.text().to_string(),
+                name: name.clone(),
+                instance_name: Some(Constant {
+                    text: name,
+                    value: selector,
+                }),
                 at,
                 variant_proven: false,
-            }
+            },
+            Type::Unknown,
+            at,
+        );
+        let kind = if self.modes.hook().is_some() && self.input_of(&member).is_some() {
+            member.kind
         } else {
             ExprKind::Unread
         };
