@@ -24,6 +24,26 @@ test the_count_starts_when_the_window_is_ready {
     assert eval sample_count(readings: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
 }
 
+/** The last three prices of a feed that can say it has none (TYPE-11). */
+fn last_three_quoted(price: f64?) -> rolling_window<f64?, 3, 1> {
+    when { return price }
+}
+
+/** How many of `prices` are there. */
+const fn count_quoted(prices: list<f64?>) -> i64 {
+    var count = 0
+    for price in prices {
+        if price != null { count += 1 }
+    }
+    return count
+}
+
+fn quoted(price: f64?) -> i64 => count_quoted(last_three_quoted(price))
+
+test a_missing_price_takes_its_place_in_the_window {
+    assert eval quoted(price: [1.0, null, 2.0, null]) == [1, 1, 2, 1]
+}
+
 /** The readings of the last five seconds. */
 fn last_5s(reading: f64) -> rolling_window<f64, 5s, 0s> {
     when { return reading }
@@ -86,6 +106,11 @@ fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> 
 export fn sensor_average(name: str, reading: f64) -> f64 =>
     latest_average(name, by_sensor(name, reading))
 
+/** FN-12, TYPE-11. The hall average once every sensor has warmed up. */
+const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hall"])
+
+fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
+
 test the_average_waits_for_two_readings {
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
@@ -116,4 +141,7 @@ test each_sensor_warms_up_independently {
     assert eval sensor_average(
         name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
     ) == [_, _, 3.0, 12.0]
+    assert eval hall_average(
+        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
+    ) == [_, _, _, 3.0]
 }

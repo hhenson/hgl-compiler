@@ -6,6 +6,7 @@
 
 analyser: partial
 
+- An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
@@ -283,8 +284,9 @@ analyser: partial
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
 - A constructor in an eval trace cell takes ordinary values for fields that hold atomics, including literal and bound dictionaries and lists (TST-5, #3838, analyser `evals` tests).
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
-- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
+- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic position in a tuple field of a struct
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
+- A standalone tuple can hold an atomic struct position. Its child schema supplies the whole struct as its delta, and lifting reads the position as the struct (FN-12, TYPE-16).
 - A lifted value helper's parameter that takes the complete ordinary V of an
   `atomic<V>` takes the atomic's payload read whole, one invocation per
   publication (FN-12, #962); in value code an atomic value is its payload.
@@ -381,8 +383,8 @@ hgraph: partial
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's or window's element,
-  bundles with unsupported field or type argument schemas, atomic children of
-  tuples, a nullable list, set or
+  bundles with unsupported field or type argument schemas, atomic positions
+  in tuple fields of structs, a nullable list, set or
   dictionary (#2351, #2587), nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
@@ -460,6 +462,7 @@ hgraph: partial
 analyser: partial
 
 - Size kind and bounds (`rolling_window.size_kind`, `rolling_window.size_bounds`) of sizes read by the one reader (`constant`): literals, generic value parameters, constants of a module and constant expressions of those, a duration and an `i64` multiplied in either order among them; a size of a type other than `i64` or `duration` is of the wrong kind; an omitted minimum is the maximum in identity. A graph local annotation's size read as a live connection has its resolved type's kind, so a runtime `i64` minimum under a duration maximum is rejected (`rolling_window.size_kind`; `values::sizes`), as is a live connection of neither kind, such as a `str` maximum or minimum. Constant size expressions whose operator pairing has no candidate (`duration // i64`, OPS-1) are diagnosed at the declaration (`operator.no_candidate`).
+- A window inside a dictionary passed to a lifted function contributes its list and holds the call back while valid but below its minimum (FN-11, FN-12).
 - `all_valid` takes a window (TIME-9), and a window's value read in a hook, of an input, of `out` or of a child of either, and given to a value function in composition, is a `list<V>` (FN-12, END-9); that list indexed is no child (TIME-9)
 - Read where the place takes a `result<list<V>, error>`, returned, bound or given, it is of that result (`CheckedWindow`, or `CheckedChild` where it is a child known when the program runs), as ERR-14 has it
 - Its delta is the V that arrived (TYPE-16), and of a nullable V `delta<atomic<V>>` (`delta<V>` for a scalar V by TYPE-9, and the atomic's optional delta for a composite V), which its result takes as well (TIME-7). A duration window's delta takes a result or nullable place and rejects a plain place (`payload.unguarded`); a tick-count window's delta can also take a plain place.
@@ -483,6 +486,10 @@ hgraph: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A window of a nullable scalar or enum, a list, a fixed list, a set, a dictionary or a
+  tuple holds each value whole, as an `atomic<V>` does. A published null is an
+  arrival and counts, and the window's delta is the nullable's own (#4073). The nullable
+  scalars `timezone?` and `zoned_time?` are excepted: see Left.
   A lifted `len` on an optional window input waits for the minimum and
   gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
@@ -504,8 +511,12 @@ hgraph: partial
   A generic struct's window field whose value type or tick count is a
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
-- Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (an atomic tuple position, say) are declined. A generic
+- Left: Windows of `timezone?` and `zoned_time?` are declined, though those of `timezone` and
+  `zoned_time` are written. Windows of nullable composites and nullable native
+  types, of `any`, of structs whose TYPE-9 bundle is declined (an atomic tuple
+  position, say) and of tuples and fixed lists that hold either are declined. So is a
+  temporal struct with a field that holds a window of a nullable, a collection
+  or a tuple: its bundle has another form of the samples (#4092). A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
@@ -646,7 +657,9 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected. A nullable of a tuple with a collection or an atomic
+  `T?` is expected. A tuple input with an atomic struct position can be
+  omitted. Its `?` marks omission, and hgraph still declines a comparison
+  of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, a delta published to a nonempty nullable tuple or to a value that
   holds one, or written as a trace cell, even one that leaves the nonempty
   nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`

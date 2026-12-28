@@ -17,12 +17,20 @@ hgraph: done
 
 analyser: partial
 
-- `ok(value)` and `err(value)` take one value by position and no generic argument (`generic.argument_count`), and both types from the complete `result<T, E>` the place expects, a nullable one included; with none it is `result.context_type`
+- `ok(value)` and `err(value)` take one value by position and no generic argument (`generic.argument_count`), and both types from the complete `result<T, E>` the place expects, a nullable one included; with none, including a place of type `any`, it is `result.context_type`
 - The payload is read as its side's type. This includes a named function argument whose result parameter type is completed by another argument in the graph instance (GEN-2, GEN-7). An inferred constructor field also keeps its scoped payload
   until an earlier field completes the result type.
+- A binary operator candidate can supply the result type (GEN-5). In `==` and `!=`, a result on either side gives a constructor on the other side its type. The comparison takes both results whole (ERR-15). Each constructor left without a context reports `result.context_type`.
 - Another argument or a solvable equality can complete the expected result type
-  while a generic call is being inferred (GEN-2). An unconstrained generic call
-  can report `generic.unresolved` when no type completes the expected result.
+  while a generic call is being inferred (GEN-2). When the result contains
+  a tuple pack, the graph instance uses the selected payload as evidence
+  alongside the pack before checking the constraint (GEN-2b, GEN-7, GEN-10).
+  A direct constructor reports `result.context_type` if an ordinary type
+  parameter remains unconstrained.
+  An inferred type pack that needs the constructor to supply its entry type
+  remains unresolved at the call (`generic.unresolved`, GEN-8).
+- Left: when inference leaves a generic call unresolved, the call can still
+  report `generic.unresolved` for contexts outside these direct arguments.
 
 hgraph: done
 
@@ -49,6 +57,9 @@ analyser: done
 - `is_ok` and `is_err` take one result by position and give a `bool`. A graph instance checks the argument when its type first settles (GEN-7).
 - An instance checks a direct tag test or a test of an inferred `let` against the operator's selected result. A written result place still guides selection (GEN-5, GEN-7).
 - A direct guard on an immutable result binding proves its tag: in the branch it holds for, across `!` and the Boolean connectives, and after a branch that returns
+- A block passes on proofs about outer bindings. After an `if` or `switch`, a tag, non-null fact or validity guard holds if every surviving path proves it (ERR-12, TIME-4). An omitted selector value contributes only its selector facts (CTRL-11).
+- When the named cases cover every enum member or both Boolean values, the `default` is unreachable and contributes no path to the merge. This includes generic labels that must cover every value in each valid instance (CTRL-6, GEN-7 I8).
+- A `while` proves its condition false on exit. A loop body alone proves nothing after the loop.
 - `binding.value` and `binding.error` need the matching fact (`result.required_variant`), and have the T and the E
 - A tag proof for a child held by an inferred `let` applies to that binding. The read still has the child admission and validity checks (ERR-14, TIME-1).
 - In a graph a test of a connection gives no fact. A deferred projection checks its
@@ -279,12 +290,12 @@ parser: done
 
 analyser: partial
 
-- `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit. It shows a typed binding for each and can be acknowledged on the declaration.
+- `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit, with a typed binding for each. The chapter lists it no more (hgl_spec#699): it is the compiler's own warning until #4064, and `@suppress_warning` does not take it.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
 - A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
 - A dropped expression with no call, assignment or `return` gets `statement.no_effect` at the outermost such expression. The check covers functions, adaptors, tests and application statements. A call inside `type(e)` does not count (TYPE-18). An expression with an error (ERR-9) and the last expression of an `assert raises` block (TST-10) are exempt. Independent dropped statements inside a rejected expression still warn.
-- In a graph, a standalone call with an unread result also gets `statement.no_effect` when the statement has no assignment or `return` and its calls reach no sink, service or adaptor send, wiring-time value computation or wiring-time `expect` (ERR-10, FN-3, FN-20). The warning suggests removing the call or passing its result to `null_sink` (`hgl_lower::sinks`, `hgl_lower::dropped_calls`). The mesh ask exclusion awaits mesh calls (#3899).
+- In a graph, a standalone call with an unread result also gets `statement.no_effect` when the statement has no assignment or `return` and its calls reach no sink, service or adaptor send, wiring-time value computation or wiring-time `expect` (ERR-10, FN-3, FN-20). The warning suggests removing the call or passing its result to `null_sink` (`hgl_lower::sinks`, `hgl_lower::dropped_calls`). Excluding unread mesh asks from this warning is pending (MESH-3.5, #3901).
 - Calls that need no instance entry keep the dropped statements of the declaration and its `expect` conditions (GEN-7, FN-20). An instance can reuse the body and check the conditions separately.
 - When one instance rejects a statement, another can support a warning if its caller's arguments fit (EXPR-5). This includes qualified calls (UNIT-10). The result of a block argument must fit, even when the analyser recovers the expected type after a mismatch (CTRL-10). One fitting caller suffices, including when a later branch reveals a rejected caller (GEN-7, CTRL-16).
 - For a folded conditional, the selected arm must give a value to support the warning. The warning covers the written conditional, including parentheses (CTRL-10, CTRL-16, EXPR-1).

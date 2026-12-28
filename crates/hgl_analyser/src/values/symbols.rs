@@ -728,7 +728,8 @@ impl<'a> Typer<'a> {
 
     /// EXPR-10, EXPR-13: `left &&{option: value} right`: the left operand,
     /// the configuration's entries and then the right operand. `read` is the
-    /// left operand where it has been read.
+    /// left operand where it has been read. EXPR-20: the call evaluates both
+    /// operands, so what the left one tests is not proved in the right one.
     fn configured_logic(
         &mut self,
         (operator, at): (BinaryOperator, Location),
@@ -755,11 +756,8 @@ impl<'a> Typer<'a> {
         };
         let first = self.fit(first, &BOOL, &what);
         let (entries, faulty) = self.configuration(operator.symbol(), config, identity);
-        let second = if self.modes.graph() {
-            self.configured_operand(operator, &first, &right, &what)
-        } else {
-            self.guarded_operand(operator, &first, &right, &what)
-        };
+        let second = self.read_source(&right, Some(&BOOL));
+        let second = self.fit(second, &BOOL, &what);
         let given = vec![Given::read(0, left, first), Given::read(1, right, second)];
         let faulty = faulty || self.results.diagnostics.len() != reported;
         self.configured_call(
@@ -767,47 +765,6 @@ impl<'a> Typer<'a> {
             (identity, at),
             (given, entries, faulty),
         )
-    }
-
-    /// The right operand of a configured connective in a graph. EXPR-6:
-    /// only a link of two values skips it, so `left` guards it only where
-    /// both are values. The call of a link with a connection evaluates
-    /// both. As in [`Typer::graph_logic`], a probe learns the category,
-    /// and a tree of links is read again once, not once for each level.
-    /// The guarded reading must be a value too, or it is taken back.
-    fn configured_operand(
-        &mut self,
-        operator: BinaryOperator,
-        left: &Expr,
-        right: &SourceUse,
-        what: &str,
-    ) -> Expr {
-        let probing = self.modes.probing_logic();
-        if !probing && self.category(left) == ValueCategory::Value {
-            let mark = self.mark();
-            let probe = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
-                typer.read_source(right, Some(&BOOL))
-            });
-            let guarded = self.category(&probe) == ValueCategory::Value;
-            if !self.may_reread() {
-                return self.fit(probe, &BOOL, what);
-            }
-            self.take_back(mark, false);
-            if guarded {
-                let mark = self.mark();
-                let second = self.guarded_operand(operator, left, right, what);
-                // GEN-5: a narrowed operand may select another candidate,
-                // one that gives a connection. The link then evaluates both
-                // operands, so the guard's reading does not stand. With the
-                // allowance spent the construct is rejected already.
-                if self.category(&second) == ValueCategory::Value || !self.may_reread() {
-                    return second;
-                }
-                self.take_back(mark, false);
-            }
-        }
-        let second = self.read_source(right, Some(&BOOL));
-        self.fit(second, &BOOL, what)
     }
 
     /// EXPR-13: `!{option: value} operand`, the configuration first.
@@ -843,25 +800,16 @@ impl<'a> Typer<'a> {
     }
 
     /// The call of `identity` that a configured Boolean symbol is, its
-    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20).
-    ///
-    /// Among connections it is the call by name with the same options. A
-    /// link of values short-circuits (EXPR-6), and only a candidate a
-    /// program declares has an option to configure: nothing says yet what
-    /// that one gives where the left operand decides, so once it is
-    /// selected the form is left unread, which no target writes.
+    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20). In value
+    /// code as in a graph it is the call by name with the same options,
+    /// which evaluates every operand.
     fn configured_call(
         &mut self,
         form: Form,
         (identity, at): (OperatorRef, Location),
         (mut operands, entries, faulty): (Vec<Given>, Vec<Given>, bool),
     ) -> (ExprKind, Type) {
-        let values = !self.modes.graph()
-            || operands
-                .iter()
-                .all(|given| self.category(&given.value) == ValueCategory::Value);
-        let reported = self.results.diagnostics.len();
-        let (kind, ty) = match form {
+        match form {
             Form::Unary(operator) => self.negation(
                 (operator, at),
                 Some(identity),
@@ -882,18 +830,7 @@ impl<'a> Typer<'a> {
             Form::Named | Form::Slice => {
                 unreachable!("a Boolean symbol has an operator token")
             }
-        };
-        let selected = matches!(
-            kind,
-            ExprKind::Call {
-                callee: Callee::Candidate { .. },
-                ..
-            }
-        );
-        if values && selected && !faulty && self.results.diagnostics.len() == reported {
-            return (ExprKind::Unread, BOOL);
         }
-        (kind, ty)
     }
 
     /// EXPR-6 and OPS-5: a graph gives every operand to the selected
@@ -1220,12 +1157,9 @@ impl<'a> Typer<'a> {
         let presence = equality && !configured;
         let beside_null =
             configured && (written_null(left.source()) || written_null(right.source()));
-        let stands_alone = |operand: &Given| {
-            let source = operand.source();
-            source.needs_place()
-                && !source.ungrouped().implied()
-                && (presence || !written_null(source))
-        };
+        // ERR-2: a tag takes its type from the candidate just like a
+        // contextual literal. Only a written null tests presence.
+        let stands_alone = |operand: &Given| presence && written_null(operand.source());
         let as_written = |operand: &Given| {
             stands_alone(operand)
                 || !operand.by_place
@@ -1288,7 +1222,8 @@ impl<'a> Typer<'a> {
         let Some(identity) = identity.filter(|_| !blocked) else {
             let (left_node, right_node) = (left.source().clone(), right.source().clone());
             // `==` or `!=` of two values that are no test of presence.
-            let compared = equality && !faulty && !is_null(&left_node) && !is_null(&right_node);
+            let compared =
+                equality && !faulty && !written_null(&left_node) && !written_null(&right_node);
             // OPS-12, GEN-5: a candidate a program declares for the pair
             // as it stands, a `T?` or a result whole, is selected before
             // the payloads are compared (EXPR-19, ERR-15).
@@ -1336,8 +1271,8 @@ impl<'a> Typer<'a> {
             {
                 return self.called_as_given(mark, symbol, identity, given, entries);
             }
-            let left = self.operand_form(left, &right_type, is_null(&right_node));
-            let right = self.operand_form(right, &left_type, is_null(&left_node));
+            let left = self.operand_form(left, &right_type, written_null(&right_node));
+            let right = self.operand_form(right, &left_type, written_null(&left_node));
             // TYPE-14: beside a value that is never null this is no presence
             // check, and the `null` is an argument of `eq_` or `ne_`.
             if presence
@@ -1752,7 +1687,7 @@ impl<'a> Typer<'a> {
         left: (&SourceUse, &Expr, &Type),
         right: (&SourceUse, &Expr, &Type),
     ) -> bool {
-        let (_, operand, written) = match (is_null(left.0), is_null(right.0)) {
+        let (_, operand, written) = match (written_null(left.0), written_null(right.0)) {
             (true, false) => right,
             (false, true) => left,
             _ => return false,
@@ -1777,7 +1712,11 @@ impl<'a> Typer<'a> {
         // one may select a candidate that gives a `T?` or a result.
         match self.provisional_type(operand, 0) {
             Some(settled) if !never_null(&settled) => {
-                let node = if is_null(left.0) { right.0 } else { left.0 };
+                let node = if written_null(left.0) {
+                    right.0
+                } else {
+                    left.0
+                };
                 self.leave_result_use(node, at);
                 false
             }
@@ -1816,8 +1755,8 @@ impl<'a> Typer<'a> {
     /// first reading was taken back is read again with the other's
     /// type before it.
     fn operands_as_written(&mut self, left: Given, right: Given, presence: bool) -> (Expr, Expr) {
-        let left_null = presence && is_null(left.source());
-        let right_null = presence && is_null(right.source());
+        let left_null = presence && written_null(left.source());
+        let right_null = presence && written_null(right.source());
         // An operand read again: as the other's type where it takes its
         // type from it, and with nothing expected of it where it does
         // not, so that what it leaves unresolved is reported
@@ -1837,7 +1776,9 @@ impl<'a> Typer<'a> {
                 && (inner.block() || inner.conditional())
             {
                 this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
-            } else if super::operands::takes_its_type(operand.source()) {
+            } else if inner.result_tag().is_some() {
+                this.read_source(operand.source(), result_beside(presence, other))
+            } else if takes_its_type(operand.source()) {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
             } else if operand.by_place
@@ -1880,10 +1821,7 @@ impl<'a> Typer<'a> {
                 (left, right.value)
             }
             // One that takes its type from the other is read after it.
-            (true, true)
-                if super::operands::takes_its_type(left.source())
-                    && !super::operands::takes_its_type(right.source()) =>
-            {
+            (true, true) if takes_its_type(left.source()) && !takes_its_type(right.source()) => {
                 let right = reread(self, &right, None, left_null);
                 let left = reread(self, &left, Some(&right.ty), right_null);
                 (left, right)
@@ -2475,6 +2413,12 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
+        // ERR-2, ERR-9: after selection fails, report a tag's missing
+        // context or incompatible payload at the operand itself.
+        let mut given = given;
+        if selected.is_empty() && self.rejected_tags(symbol.form, &mut given) {
+            return (self.unselected(given, symbol.form), Type::Unknown);
+        }
         if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
             // GEN-7b: a generic argument or field type decides selection.
             self.report_branch_admission(diagnostic);
@@ -2489,6 +2433,35 @@ impl<'a> Typer<'a> {
             None => symbol.unjudged,
         };
         (self.unselected(given, symbol.form), ty)
+    }
+
+    /// GEN-5, ERR-2: a rejected binary call supplies no parameter types.
+    /// Equality can still check a tag against the other operand's result.
+    fn rejected_tags(&mut self, form: Form, given: &mut [Given]) -> bool {
+        let Form::Binary(operator) = form else {
+            return false;
+        };
+        let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+        let before = self.results.diagnostics.len();
+        for index in 0..given.len() {
+            let operand = &given[index];
+            if !operand.retried
+                || !matches!(operand.key, Key::Position(_))
+                || operand.source().ungrouped().result_tag().is_none()
+            {
+                continue;
+            }
+            let other = if index == 0 {
+                given.last()
+            } else {
+                given.first()
+            };
+            let expected = result_beside(equality, other.map(|other| &other.value.ty));
+            let value = self.read_source(operand.source(), expected);
+            given[index].value = value;
+            given[index].retried = false;
+        }
+        self.results.diagnostics.len() != before
     }
 }
 
@@ -2656,9 +2629,14 @@ fn written_collection(node: &SourceUse, ty: &Type) -> bool {
         )
 }
 
-/// True when an expression is the literal `null`, in parentheses or not.
-pub(super) fn is_null(node: &SourceUse) -> bool {
-    takes_its_type(node) && !is_implied_member(node)
+/// ERR-2, ERR-15: equality compares whole results, including a constructor
+/// beside a result. Other symbols need a candidate to supply its type.
+fn result_beside(equality: bool, other: Option<&Type>) -> Option<&Type> {
+    if equality && matches!(super::fit::not_null(other), Some(Type::Result { .. })) {
+        other
+    } else {
+        None
+    }
 }
 
 /// True when an expression is `.member`, in parentheses or not.

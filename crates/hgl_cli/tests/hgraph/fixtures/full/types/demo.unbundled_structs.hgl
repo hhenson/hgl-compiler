@@ -75,6 +75,19 @@ fn first_cell(xs: atomic<list<Packed<2, i64, str>>>) -> i64 {
 }
 fn through_packs(x: i64) -> i64 => first_cell(packs(x))
 
+# TYPE-9, TYPE-1: a set of tuples in the struct (#2851).
+struct Asked {
+    keys: set<tuple<i64, i64>>
+    to: i64
+}
+fn asked(n: i64) -> atomic<list<Asked>> {
+    when modified(n) { return [Asked(keys: [(n, n)], to: n)] }
+}
+fn first_asked(all: atomic<list<Asked>>) -> i64 {
+    when modified(all) { for one in all { return one.to } }
+}
+fn through_asked(n: i64) -> i64 => first_asked(asked(n))
+
 fn told(xs: atomic<list<Told>>) -> atomic<list<Told>> {
     when { return xs }
 }
@@ -97,4 +110,7 @@ test an_abstract_struct_that_holds_itself {
 test a_list_of_structs_of_a_value_and_a_pack {
     assert eval through_packs(x: [1, 2]) == [1, 2]
 }
-# eval-run: compiler, 6 tests: C++ names of structs with no nominal bundle in atomic collections and tuples (TYPE-9, #2906)
+test a_list_of_structs_with_a_set_of_tuples {
+    assert eval through_asked(n: [1, 2]) == [1, 2]
+}
+# eval-run: compiler, 7 tests: C++ names of structs with no nominal bundle in atomic collections and tuples (TYPE-9, #2906, #2851)

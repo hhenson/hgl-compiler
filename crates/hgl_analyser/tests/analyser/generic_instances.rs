@@ -1,11 +1,8 @@
-//! How a `requires`, an operator's candidate and a generic argument are
-//! judged for each concrete instance of a generic function (GEN-3,
-//! GEN-5, GEN-6, GEN-8, ERR-9, UNIT-13). A condition that is not known
-//! where the generic is declared is neither accepted nor rejected there:
-//! it is judged where an instance makes it known. Each test cites its
-//! rule.
+//! Analyser tests for generic declarations and instances. GEN-7 checks
+//! declarations first and defers only what needs concrete arguments.
 
 mod admitted_uses;
+mod declaration_checks;
 mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
@@ -5444,8 +5441,7 @@ fn settled_pack_fits_a_sized_constant_after_an_ordinary_input() {
     );
 }
 
-/// GEN-2, TYPE-5, ERR-2 and EXPR-9: a contextual aggregate can
-/// supply a generic through its fields, keys, or selected payload.
+/// GEN-2, TYPE-5, ERR-2, EXPR-9: infer a generic from a field, key or selected payload.
 #[test]
 fn settled_pack_infers_from_contextual_children() {
     for (ty, value) in [
@@ -5455,6 +5451,7 @@ fn settled_pack_infers_from_contextual_children() {
         ),
         ("dict<U, tuple<...Ps>?>", "[chosen: null]"),
         ("result<U, tuple<...Ps>>", "ok(chosen)"),
+        ("result<tuple<...Ps>, U>", "err(chosen)"),
         ("set<tuple<U, tuple<...Ps>?>>", "{(chosen, null),}"),
     ] {
         let declaration = format!(
@@ -6424,8 +6421,9 @@ fn graph_instances_follow_completed_function_calls_for_admission() {
         "impl const fn predicate<T>(input: T) -> bool => true\n",
         "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
         "struct OnlyText<U> requires U in {str} { value: U }\n",
+        "struct Wrapped<U> { value: U\n proof: OnlyText<U>? }\n",
         "const fn through<U>(value: U) -> U {\n",
-        "    let held = OnlyText<U>(value: value)\n",
+        "    let held = Wrapped<U>(value: value)\n",
         "    return held.value\n",
         "}\n",
         "fn wrapped<T>(const input: T) -> i64 {\n",
@@ -6447,10 +6445,10 @@ fn graph_instances_follow_completed_function_calls_for_admission() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:15:21 constraint/requires.unmet GEN-3",
-            "m.hgl:16:23 constraint/requires.unmet GEN-3",
-            "m.hgl:23:30 constraint/requires.unmet GEN-3",
-            "m.hgl:24:32 constraint/requires.unmet GEN-3",
+            "m.hgl:17:21 constraint/requires.unmet GEN-3",
+            "m.hgl:18:23 constraint/requires.unmet GEN-3",
+            "m.hgl:25:30 constraint/requires.unmet GEN-3",
+            "m.hgl:26:32 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report
@@ -6474,12 +6472,14 @@ impl const fn predicate<T>(input: T) -> bool => true
 impl fn predicate(input: i64) -> bool { when { return input > 0 } }
 struct Box<U> { value: U }
 struct OnlyText<U> requires U in {str} { value: U }
+struct Wrapped<U> { value: U
+ proof: OnlyText<U>? }
 impl const fn add_<U>(lhs: Box<U>, rhs: Box<U>) -> U {
-    let held = OnlyText<U>(value: lhs.value)
+    let held = Wrapped<U>(value: lhs.value)
     return held.value
 }
 impl const fn neg_<U>(value: Box<U>) -> U {
-    let held = OnlyText<U>(value: value.value)
+    let held = Wrapped<U>(value: value.value)
     return held.value
 }
 fn binary<T>(const input: T) -> i64 {
@@ -6512,10 +6512,10 @@ fn admitted() -> str => text("s")"#,
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:26:12 constraint/requires.unmet GEN-3",
-            "m.hgl:30:12 constraint/requires.unmet GEN-3",
-            "m.hgl:38:32 constraint/requires.unmet GEN-3",
-            "m.hgl:39:31 constraint/requires.unmet GEN-3",
+            "m.hgl:28:12 constraint/requires.unmet GEN-3",
+            "m.hgl:32:12 constraint/requires.unmet GEN-3",
+            "m.hgl:40:32 constraint/requires.unmet GEN-3",
+            "m.hgl:41:31 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report

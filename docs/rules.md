@@ -127,7 +127,7 @@ for tests and [RUN-1](rules/program-execution.md) for applications.
 | Tokens: `source-text.md`, less `literal`, `NL` and `EOF` | lexer | done |
 | `expect_error`, `gap`, `error_category`: a comment's form | runner | done |
 | `dispatch_decl` in a module or test (GEN-39a) | parser | done |
-| `mesh_decl` in a module or test (MESH-1, #3899) | parser | planned |
+| `mesh_decl` in a module or test (MESH-1) | parser | done |
 | `as` at comparison precedence (EXPR-34, #3868) | parser | done |
 | `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | planned |
 | All others | parser | partial |
@@ -185,7 +185,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | A test against `null`, and what it proves | ERR-12 |
 | A default, and a `T?` left out | UNIT-7, UNIT-8 |
 | Arguments evaluated in the order written | EXPR-2, EXPR-13 |
-| `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function | ERR-2, ERR-3, ERR-4, ERR-5 |
+| `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function, including tag proofs where paths meet | ERR-2, ERR-3, ERR-4, ERR-5 |
 | A failure with its code, reported at the statement of the test that ran | ERR-1, EXPR-3 |
 | `assert`; `assert raises` | TST-4, TST-10, TST-11 |
 | A call of core's native candidates and functions, the library's | NATIVE-7, OPS-4 |

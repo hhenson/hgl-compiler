@@ -127,13 +127,15 @@ fn an_independent_alternative_settles_a_tied_repeat() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-15b, GEN-16f: a candidate that holds independently of its
-/// repeat participates in an ordinary tie in either order.
+/// GEN-15b, GEN-16f: only a necessary repeat turns a tie into a cycle.
+/// A resolved strip_null operand denotes the same repeat as the plain type.
 #[test]
-fn an_independent_candidate_guard_does_not_turn_a_tie_into_a_cycle() {
-    for guard in [
-        "(p(i64, i64) -> i64) || A == i64",
-        "A == i64 || (p(i64, i64) -> i64)",
+fn a_tied_guard_depends_on_the_resolved_repeat_in_either_order() {
+    for (guard, cycle) in [
+        ("(p(i64, i64) -> i64) || A == i64", false),
+        ("A == i64 || (p(i64, i64) -> i64)", false),
+        ("(p(A, i64) -> i64) || A == str", true),
+        ("(p(strip_null(A), i64) -> i64) || A == str", true),
     ] {
         let checked = module(&format!(
             "operator p<A, B>(a: A, b: B) -> i64\n\
@@ -142,8 +144,9 @@ fn an_independent_candidate_guard_does_not_turn_a_tie_into_a_cycle() {
              const fn direct() -> i64 => p(1, 2)\n"
         ));
         let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
-        assert!(codes.contains(&"operator/operator.ambiguous"), "{codes:?}");
-        assert!(!codes.contains(&"constraint/requires.cycle"), "{codes:?}");
+        let ambiguous = codes.contains(&"operator/operator.ambiguous");
+        let cyclic = codes.contains(&"constraint/requires.cycle");
+        assert_eq!((ambiguous, cyclic), (!cycle, cycle), "{guard}: {codes:?}");
     }
 }
 
@@ -7585,7 +7588,7 @@ fn a_struct_applied_in_a_generic_argument_is_held_to_its_requires() {
             "m.hgl:11:36 constraint/requires.unmet GEN-3",
             "m.hgl:12:30 constraint/requires.unmet GEN-3",
             "m.hgl:14:25 constraint/requires.unmet GEN-3",
-            "m.hgl:16:41 constraint/requires.unmet GEN-3",
+            "m.hgl:15:39 constraint/requires.unmet GEN-7",
         ],
         "{}",
         checked.report

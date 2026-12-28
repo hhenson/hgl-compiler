@@ -4,7 +4,7 @@
 use super::*;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
-use crate::values::candidates::GivenOperands;
+use crate::values::candidates::{Chosen, GivenOperands};
 use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::operands::DeclarationOperands;
@@ -92,7 +92,7 @@ pub(super) struct MemberReads<'a> {
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
     /// GEN-15b: leave a direct repeat untold when checking if a guard needs it.
-    pub(super) without: Option<&'a Tested>,
+    pub(super) without: Option<&'a Testing>,
     /// GEN-18 answers supplied by the call's static function arguments.
     pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
     /// GEN-6 options supplied by the call, including defaults.
@@ -314,38 +314,18 @@ impl<'a> Typer<'a> {
         // condition are, so that a relation compares its two sides alike:
         // `atomic<strip_null(bool?)>` is a `bool` on either.
         let generics = resolved_arguments(generics);
-        let owner = (module, declaration);
-        let judge = |typer: &mut Self, without: Option<&Tested>| {
-            typer.requires_for_trial(
-                owner,
-                (&generics, type_packs),
-                member_fault.filter(|_| without.is_none()),
-                TrialFacts {
-                    without,
-                    laws,
-                    options,
-                    stated,
-                    supplied_packs: true,
-                    ..TrialFacts::default()
-                },
-            )
-        };
-        let result = judge(self, None)?;
-        // GEN-15b, GEN-16f: a successful first arm can hide an
-        // independent alternative. Only attribute a tie to the repeat
-        // if the guard needs it, regardless of evaluation order.
-        if result.1 == Some(true)
-            && result.0.condition_term().predicate() != Some(Predicate::Call)
-            && let Some(key) = self.solver.held_by(owner)
-        {
-            let mark = self.mark();
-            let probe = judge(self, Some(&key));
-            self.take_back(mark, false);
-            if matches!(probe, Some((_, Some(true), _))) {
-                self.solver.clear_held_repeat();
-            }
-        }
-        Some(result)
+        self.requires_for_trial(
+            (module, declaration),
+            (&generics, type_packs),
+            member_fault,
+            TrialFacts {
+                laws,
+                options,
+                stated,
+                supplied_packs: true,
+                ..TrialFacts::default()
+            },
+        )
     }
 
     /// ERR-9, GEN-15: preserve an evaluated failure through an enclosing
@@ -355,24 +335,15 @@ impl<'a> Typer<'a> {
         (operator, operands, result, asking): Read,
         node: &SourceUse,
         (unvalued, nested_member): (&Cell<Option<Unvalued>>, &Cell<Option<Unjudged>>),
-        without: Option<&Tested>,
+        without: Option<&Testing>,
     ) -> Option<bool> {
-        if let Some((op, types, output, options)) = without
-            && operator == *op
-            && asking == *options
-            && operands.iter().map(|(_, ty)| ty).eq(types)
-        {
-            let asked = self.requested_result((operator, &asking), &operands, result.as_ref());
-            if asked.as_ref() == Some(output) {
-                return None;
-            }
-        }
         let earlier = self.solver.replace_unjudged(None);
         let held = self.callable(
             (operator, &asking),
             (node.at().file, operands),
             result.as_ref(),
             node,
+            without,
         );
         if let Some(why) = self.solver.replace_unjudged(earlier) {
             if why.unvalued == Some(Unvalued::FailedOption) {
@@ -419,6 +390,10 @@ impl<'a> Typer<'a> {
         let nested_member = Cell::new(None);
         let faults = (&unvalued, &nested_member);
         let without = trial.without;
+        #[cfg(test)]
+        if without.is_some() {
+            tests::GUARD_PROBES.set(tests::GUARD_PROBES.get() + 1);
+        }
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = trial.laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
@@ -857,6 +832,7 @@ impl<'a> Typer<'a> {
             result.as_ref(),
             predicate,
             file,
+            None,
         );
         let at = self.solver.root();
         if let Step::Done(verdict) = step {
@@ -1002,6 +978,7 @@ impl<'a> Typer<'a> {
         mut supplied: (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         site: &SourceUse,
+        without: Option<&Testing>,
     ) -> Option<bool> {
         // GEN-3, GEN-7, GEN-16: the types supplied and the arrow are
         // asked resolved, so `strip_null(C)` of a `bool` is that `bool`,
@@ -1024,8 +1001,14 @@ impl<'a> Typer<'a> {
             .solver
             .root_if_idle(Location::new(supplied.0, site.span()));
         let cycles_before = self.solver.cycles();
-        let (testing, step) =
-            self.requirement_step((operator, asking), &supplied.1, result, site, supplied.0);
+        let (testing, step) = self.requirement_step(
+            (operator, asking),
+            &supplied.1,
+            result,
+            site,
+            supplied.0,
+            without,
+        );
         // Where a repeat flips a requirement, the whole test reports
         // here (GEN-10, GEN-16).
         let at = self
@@ -1110,15 +1093,58 @@ impl<'a> Typer<'a> {
 
     /// GEN-16f: counting an admitted candidate turns its successful
     /// direct repeat into a tie. Report at the start of the whole test.
-    pub(in crate::values) fn tied_repeat(&mut self, operator: OperatorRef, site: Location) {
+    pub(in crate::values) fn tied_repeat(
+        &mut self,
+        operator: OperatorRef,
+        frame: Option<AdmissionFrame>,
+        selected: &[Chosen<'_>],
+    ) {
         let Some(at) = self.solver.root() else {
             return;
         };
         // GEN-15b: the enclosing condition may still settle independently.
         // Recording evidence revisits even the arms it did not need.
-        if !self.solver.answering() {
+        if !self.solver.answering()
+            && let Some(site) = selected.iter().find_map(|c| self.needed_repeat(frame, c))
+        {
             self.report_flip(operator, at, site, "GEN-16", false);
         }
+    }
+
+    /// GEN-15b: only a tied finalist needs this probe. Withholding the
+    /// repeat can reach alternatives that ordinary admission never reads.
+    fn needed_repeat(
+        &mut self,
+        frame: Option<AdmissionFrame>,
+        chosen: &Chosen<'_>,
+    ) -> Option<Location> {
+        let test = chosen.test.as_deref()?;
+        let site = test.held?;
+        let owner = (chosen.module, chosen.declaration);
+        let (_, condition) = required(self.env.program, owner)?;
+        if condition.condition_term().predicate() == Some(Predicate::Call) {
+            return Some(site);
+        }
+        let guard = chosen.guard.as_ref()?;
+        let generics = resolved_arguments(&chosen.generics);
+        let mark = self.mark();
+        // Ranking may have tested another candidate last.
+        self.solver.testing_candidate(frame, owner);
+        let probe = self.requires_for_trial(
+            owner,
+            (&generics, &chosen.type_packs),
+            None,
+            TrialFacts {
+                without: Some(test),
+                laws: &guard.laws,
+                options: &guard.options,
+                stated: &guard.stated,
+                supplied_packs: true,
+                ..TrialFacts::default()
+            },
+        );
+        self.take_back(mark, false);
+        (!matches!(probe, Some((_, Some(true), _)))).then_some(site)
     }
 
     fn report_flip(
@@ -1213,6 +1239,7 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SourceUse,
         file: FileId,
+        without: Option<&Testing>,
     ) -> (Testing, Step) {
         let requested = self.requested_result((operator, asking), operands, result);
         let testing = Testing {
@@ -1232,6 +1259,11 @@ impl<'a> Typer<'a> {
             candidate: None,
             held: None,
         };
+        // GEN-16f: withhold exactly the repeat that admission saw, after
+        // resolving the operands, arrow and result defaults in both reads.
+        if requested.is_some() && without.is_some_and(|test| test.same_requirement(&testing)) {
+            return (testing, Step::Done(None));
+        }
         // A mismatched arrow cannot hold through a cycle (GEN-16).
         if requested.is_some()
             && let Some((step, report_at)) = self.solver.repeat(&testing)
@@ -2020,5 +2052,32 @@ fn member_calls(node: &SourceUse, in_pack: bool, sites: &mut Vec<crate::body::Si
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    thread_local! {
+        /// Guard readings with a successful repeat withheld.
+        pub(super) static GUARD_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    // GEN-15b, GEN-16f: the fallback settles the first arm. Probing the
+    // unique winner would branch into two larger requirements at every level.
+    #[test]
+    fn a_unique_winner_needs_no_guard_probe() {
+        let source = concat!(
+            "operator p<A, B>(a: A, b: B) -> i64\n",
+            "impl const fn p<A, B>(a: A, b: B) -> i64 => 1\n",
+            "impl const fn p<B>(a: i64, b: B) -> i64\n",
+            "    requires (p(i64, B) -> i64) || ((p(i64, list<B>) -> i64) && ",
+            "(p(i64, tuple<B, i64>) -> i64)) => 2\n",
+            "const fn probe() -> i64 => p(1, \"x\")\n",
+        );
+        let reset = || GUARD_PROBES.set(0);
+        let measure = || GUARD_PROBES.get();
+        let (diagnostics, work) = crate::tests::analyse_with_core(source, reset, measure);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        assert_eq!(work, 0, "{diagnostics:?}");
     }
 }

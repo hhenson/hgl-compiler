@@ -952,18 +952,11 @@ impl Solver {
             .then(|| Box::new(test.clone()))
     }
 
-    /// GEN-15b: which direct repeat to withhold when checking whether
-    /// this candidate depends on it.
-    pub(super) fn held_by(&self, owner: (usize, usize)) -> Option<Tested> {
-        let test = self.requirements_testing.last()?;
-        (test.candidate == Some(owner) && test.held.is_some()).then(|| test.key())
-    }
-
-    /// An independent guard alternative justified the candidate.
-    pub(super) fn clear_held_repeat(&mut self) {
-        if let Some(test) = self.requirements_testing.last_mut() {
-            test.held = None;
-        }
+    /// GEN-16f: keep guard inputs only for a candidate whose repeat held.
+    pub(super) fn held_by(&self, owner: (usize, usize)) -> bool {
+        self.requirements_testing
+            .last()
+            .is_some_and(|test| test.candidate == Some(owner) && test.held.is_some())
     }
 
     /// GEN-16f: remember a successful direct repeat until the guard
@@ -1130,7 +1123,7 @@ pub(super) struct Testing {
 
 impl Testing {
     /// GEN-10: "the same requirement of the same types".
-    fn same_requirement(&self, other: &Testing) -> bool {
+    pub(super) fn same_requirement(&self, other: &Testing) -> bool {
         self.asking.temporal == other.asking.temporal && self.same_inputs(other)
     }
 

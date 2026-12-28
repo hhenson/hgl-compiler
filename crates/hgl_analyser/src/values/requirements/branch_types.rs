@@ -36,7 +36,7 @@ use crate::values::pack_entries::{pack_key_argument, pack_operand};
 use crate::values::read_state::BoundPack;
 use crate::values::tables::{BranchTypes, Tables};
 use crate::values::{
-    BOOL, Env, Fact, PackInputs, SourceUse, Typer, candidates, instance_types, sizes, tables,
+    BOOL, Env, PackInputs, SourceUse, Typer, candidates, instance_types, sizes, tables,
 };
 
 use super::instances::{Made, MakingCall, MakingPath, applied_in};
@@ -1062,12 +1062,14 @@ impl BranchReader<'_> {
                 },
                 Edge::Input(index) => {
                     // EXPR-6, ERR-12: the right operand is reached on
-                    // the true side of && and the false side of ||.
+                    // the true side of && and the false side of ||. A
+                    // configured link always evaluates it (EXPR-20).
                     if let Term::Apply {
                         head: Head::Identity(CoreName::Binary(op)),
                         inputs,
                     } = parent.term()
                         && matches!(op, BinaryOperator::And | BinaryOperator::Or)
+                        && !parent.configured()
                         && matches!(inputs[index].role, Role::Operand(Operand::Right))
                         && let Some(left) = parent.operand(Operand::Left)
                     {
@@ -1190,17 +1192,14 @@ impl Replay {
                 }
             }
             Self::Preceding(statement) => {
-                // ERR-12, EXPR-34: let normal flow join the surviving
-                // paths. Only facts about enclosing locals escape this read.
+                // ERR-3, ERR-12, EXPR-34, TIME-4: replay the same surviving
+                // proofs as a block, without keeping the statement's locals.
                 let mark = typer.mark();
-                let frame = typer.flow.present().len();
-                let locals = typer.flow.locals().len();
+                let frame = typer.flow.proof_frame();
                 typer.lexical_read(|typer| typer.statement(&statement));
-                let facts = typer.flow.proved_since(frame);
+                let facts = typer.flow.take_proofs(frame);
                 typer.take_back(mark, false);
-                typer.flow.prove(facts.into_iter().filter(
-                    |fact| matches!(fact, Fact::Present(id) | Fact::Struct(id, _) if *id < locals),
-                ));
+                typer.flow.prove(facts);
             }
             Self::Link(left, right, holds) => {
                 // EXPR-6/20: a connection makes both operands eager. Probe

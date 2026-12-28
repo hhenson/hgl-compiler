@@ -1047,7 +1047,7 @@ impl<'a> Typer<'a> {
         let argument = node.ungrouped();
         let resolved = self.function_target(&argument, template, inputs);
         let (kind, ty) = resolved.map_or((ExprKind::Unread, Type::Unknown), |(callee, actual)| {
-            if !matches_template(template, &actual) {
+            if !matches_template(self.env.program, template, &actual) {
                 self.template_mismatch(at, template, &actual);
                 return (ExprKind::Unread, Type::Unknown);
             }
@@ -1268,7 +1268,7 @@ impl<'a> Typer<'a> {
             .all(|&declaration| {
                 matches!(
                     self.env.program.modules[module].declarations[declaration].kind,
-                    DeclarationKind::Function(_) | DeclarationKind::Dispatch
+                    DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
                         // SVC-3a: a service is what a function is.

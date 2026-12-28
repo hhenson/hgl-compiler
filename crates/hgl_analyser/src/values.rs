@@ -140,7 +140,7 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
-pub(crate) use held::held_type;
+pub use held::held_type;
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
 // How many positions a node's lists have since then (TYPE-16e).
@@ -586,6 +586,7 @@ pub(crate) fn check(
                 // the phase pass holds it to.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _),
                     Some(Detail::Callable(signature)),
@@ -621,6 +622,7 @@ pub(crate) fn check(
                 // SVC-10: an adaptor's body is one too.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::Adaptor,
@@ -988,6 +990,7 @@ pub(crate) fn check(
         read,
         diagnostics,
     );
+    requirements::check_constant_calls(program, &source, diagnostics);
     application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.

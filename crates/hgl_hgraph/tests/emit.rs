@@ -76,6 +76,8 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/meshes.rs"]
+mod meshes;
 #[path = "emit/negative_indices.rs"]
 mod negative_indices;
 #[path = "emit/no_result_maps.rs"]
@@ -118,6 +120,8 @@ mod unlisted_natives;
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
 mod whole_windows;
+#[path = "emit/window_elements.rs"]
+mod window_elements;
 
 /// What the target makes of a program.
 struct Emitted {
@@ -2283,8 +2287,8 @@ fn a_direct_window_value_index_reads_the_held_list() {
 }
 
 /// A window the target does not write yet is reported where its type is
-/// written, and blocks what reaches it: one of a nullable V, whose delta
-/// is the nullable's own (TYPE-11). Direct window invalidation is supported (END-4).
+/// written, and blocks what reaches it: one of a nullable list, whose delta
+/// is the atomic's own (TYPE-11). Direct window invalidation is supported (END-4).
 #[test]
 fn a_window_not_written_yet_is_reported() {
     let emitted = emit_with(
@@ -2293,8 +2297,8 @@ fn a_window_not_written_yet_is_reported() {
             concat!(
                 "module m\n",
                 "\n",
-                "fn kept(reading: f64) -> rolling_window<f64?, 3> {\n",
-                "    when { return reading }\n",
+                "fn kept(reading: f64) -> rolling_window<list<f64>?, 3> {\n",
+                "    when { return [reading] }\n",
                 "}\n",
                 "\n",
                 "fn counted(readings: rolling_window<i64, 2>) -> i64 {\n",
@@ -2302,7 +2306,7 @@ fn a_window_not_written_yet_is_reported() {
                 "}\n",
                 "\n",
                 "test a_nullable_window {\n",
-                "    assert eval kept(reading: [1.0, 2.0]) == [1.0, 2.0]\n",
+                "    assert eval kept(reading: [1.0, 2.0]) == [[1.0], [2.0]]\n",
                 "}\n",
                 "\n",
                 "fn cleared(reading: i64) -> rolling_window<i64, 2> {\n",
@@ -2323,11 +2327,13 @@ fn a_window_not_written_yet_is_reported() {
     );
     assert_eq!(
         emitted.blocked("a_nullable_window").as_deref(),
-        Some("m.hgl:12:12 the hgraph target does not write the type `rolling_window<f64?, 3>` yet")
+        Some(
+            "m.hgl:12:12 the hgraph target does not write the type `rolling_window<list<f64>?, 3>` yet"
+        )
     );
     assert!(
         emitted.reported.contains(
-            &"m.hgl:3:4 the hgraph target does not write a temporal value of `rolling_window<f64?, 3>` yet"
+            &"m.hgl:3:4 the hgraph target does not write a temporal value of `rolling_window<list<f64>?, 3>` yet"
                 .to_string()
         ),
         "{:?}",
@@ -2620,10 +2626,10 @@ fn a_held_list_literal_port_names_its_type() {
 /// `values[index]`, is a node of its own (`element_port` of the index's
 /// port), which a reader follows as the index ticks (TIME-10). Where the
 /// list and the index may both fail, the list is wired first, held as a
-/// port (EXPR-2). A child of a growing list at a live index is the
-/// #1096 lane's, and stays reported.
+/// port (EXPR-2). A growing list's child at a live index is a node that
+/// resolves the index against the current length (GEN-21, #2171).
 #[test]
-fn a_live_index_selects_a_fixed_lists_child() {
+fn a_live_index_selects_a_lists_child() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -2645,12 +2651,7 @@ fn a_live_index_selects_a_fixed_lists_child() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:11:57 the hgraph target does not write a child of a connection at a connection yet"
-        ]
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
     let unit = &emitted
         .output
         .files
@@ -2666,6 +2667,9 @@ fn a_live_index_selects_a_fixed_lists_child() {
         "const auto port_00_ = ::hgl::m_hgl::m_::w_::keep_hgl(wiring_, values_hgl);",
         "const auto port_01_ = ::hgl::m_hgl::m_::w_::pick_hgl(wiring_, index_hgl);",
         "return ::hglrt::element_port(port_00_, port_01_);",
+        // The growing list's child, by a node on the list and the index.
+        "::hglrt::select_element(list_, index_, out_);",
+        "(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -4664,13 +4668,16 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one with an atomic position or a
+/// whose delta the held value cannot take, one with a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
 /// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
-/// or null (TIME-7, ERR-7).
+/// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
+/// tuple non-ordinary. Its `?` marks omission, so the input has a tuple
+/// schema (TYPE-9, TYPE-14). The comparison still requires a nullable
+/// schema and is reported at `x != null` (OPS-2).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     let emitted = emit_with(
@@ -4733,7 +4740,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
+            "m.hgl:9:54 the hgraph target does not write this connection yet",
         ]
     );
 }
@@ -6093,8 +6100,8 @@ fn temporal_structs_and_nullables_are_written() {
 
 /// Report temporal shapes still beyond the target: a struct whose field
 /// has no form of its own (a set of sets), a struct with an
-/// unsupported generic value argument kind (`str`), and a tuple with an
-/// atomic position.
+/// unsupported generic value argument kind (`str`). A standalone tuple
+/// with an atomic struct position has a schema (TYPE-9, FN-12).
 #[test]
 fn temporal_structs_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -6126,7 +6133,6 @@ fn temporal_structs_not_written_yet_are_reported() {
         [
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
-            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
         ]
     );
 }
