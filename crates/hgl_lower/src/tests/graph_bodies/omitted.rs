@@ -3,6 +3,7 @@
 use super::{LIMITS, PASSES, graph, program};
 use crate::runs::Given;
 use crate::selection::Step;
+use crate::services::BodyId;
 use crate::wire::{Lifted, Operand, Wired};
 use hgl_analyser::hir::ExprKind;
 use hgl_analyser::{Argument, Scalar, Type};
@@ -193,4 +194,48 @@ fn defaulted(mark: Mark, k: i64) -> i64 => mark[::k]
     assert_eq!(left_out("nullable"), [false, true]);
     // What is sliced has its candidate's default (FN-11).
     assert_eq!(left_out("defaulted"), [true, false]);
+}
+
+/// UNIT-8, TYPE-9, TYPE-12: a null written for a type the caller still
+/// decides is judged in the instance: a constant where that is an ordinary
+/// `V?`, and an input that never ticks where the `?` marks omission, which
+/// the fields of a struct may say (#2064).
+#[test]
+fn a_null_waits_for_the_callers_instance() {
+    for (shape, argument, left_out) in [
+        ("atomic<T>?", "i64", false),
+        ("atomic<T>?", "list<i64>?", true),
+        ("list<T>?", "Saved", false),
+        ("list<T>?", "Live", true),
+    ] {
+        let source = format!(
+            r#"module m
+struct Live {{ w: rolling_window<i64, 2> }}
+struct Saved {{ w: delta<list<rolling_window<i64, 2>>> }}
+fn seen<T>(p: i64, a: {shape}) -> bool {{ when valid([]) {{ return valid(a) }} }}
+fn pass<U>(p: i64) -> bool => seen<U>(p, null)
+fn root(p: i64) -> bool => pass<{argument}>(p)
+"#
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let lowered = lower(&program);
+        // Of the instances, `pass` is the one graph: it wires the null and
+        // calls `seen`.
+        let bodies = lowered.graphs.bodies();
+        let nulls: Vec<bool> = bodies
+            .filter(|(id, _)| matches!(id, BodyId::Instance(_)))
+            .filter_map(|(_, body)| body.as_ref().ok())
+            .flat_map(|body| &body.graph.body)
+            .flat_map(|statement| &statement.steps)
+            .filter_map(|step| match step {
+                Step::Wire(wire) => match &wire.what {
+                    Wired::Silent { .. } => Some(true),
+                    Wired::Constant { .. } => Some(false),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nulls, [left_out], "{shape} of {argument}");
+    }
 }

@@ -37,6 +37,10 @@ impl Typer<'_> {
         let Type::Nullable(payload) = ty else {
             return ty;
         };
+        // TYPE-12: the fields of a struct may make it non-ordinary.
+        if super::super::omission_removed(self.env.program, ty) != ty {
+            return payload;
+        }
         let projections = self.atomic_input_projections(ty);
         if !projections.is_empty()
             && projections

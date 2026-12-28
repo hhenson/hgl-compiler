@@ -1,0 +1,242 @@
+//! Where the `?` of an input only marks that it may be left out, by the whole
+//! shape of its type: a window or an atomic inside a collection, or in a field
+//! of a struct inside one. What an eval's null then is, and what the input's
+//! delta is (TYPE-12, TYPE-14, TYPE-16a, TST-5, UNIT-8, #2064).
+
+use crate::common;
+
+use common::marked;
+
+/// Structs whose fields decide what they are (TYPE-12). A delta is ordinary
+/// whatever it is of, and so is a struct that writes an `atomic` itself.
+const SHARED: &str = r#"module m
+struct Quote { w: rolling_window<i64, 2> }
+struct Box<T> { member: T }
+struct Receipt { w: delta<dict<i64, rolling_window<i64, 2>>> }
+struct Live<T> { levels: dict<i64, rolling_window<T, 2>> }
+struct Saved<T> { levels: delta<dict<i64, rolling_window<T, 2>>> }
+abstract struct Base<T> { levels: dict<i64, rolling_window<T, 2>> }
+struct Child<T> : Base<T> { more: i64 }
+struct Link<T> { value: T
+    next: atomic<Link<T>>? }
+struct LiveLink<T> { value: rolling_window<T, 2>
+    next: LiveLink<T>? }
+"#;
+
+/// What a written null may be for an input.
+#[derive(Clone, Copy)]
+enum Null {
+    /// A published null, `[null]`: the type is an ordinary `V?`.
+    Published,
+    /// The input left out, a bare `null`.
+    LeftOut,
+    /// Either: an `atomic<W?>?` publishes a null and may be left out.
+    Either,
+}
+
+impl Null {
+    /// The marks of an eval given `[null]`, and of one given `null`.
+    fn marks(self) -> [&'static str; 2] {
+        const REJECTED: &str = " #! type/type.mismatch TYPE-14";
+        match self {
+            Null::Published => ["", REJECTED],
+            Null::LeftOut => [REJECTED, ""],
+            Null::Either => ["", ""],
+        }
+    }
+}
+
+/// TYPE-12, TYPE-14, TST-5: only an ordinary `V?` publishes a null, and only
+/// a `?` that marks omission takes a bare one.
+#[test]
+fn the_shape_of_an_input_says_what_its_null_is() {
+    use Null::{Either, LeftOut, Published};
+
+    let mut source = SHARED.to_string();
+    for (index, (ty, null)) in [
+        ("list<rolling_window<i64, 2>>?", LeftOut),
+        ("dict<i64, rolling_window<i64, 2>>?", LeftOut),
+        ("tuple<i64, rolling_window<i64, 2>>?", LeftOut),
+        ("list<atomic<list<i64>>>?", LeftOut),
+        ("list<i64>?", Published),
+        ("list<delta<dict<i64, rolling_window<i64, 2>>>>?", Published),
+        ("atomic<list<i64>?>?", Either),
+        ("Quote?", LeftOut),
+        ("list<Box<Quote>>?", LeftOut),
+        ("list<Box<i64>>?", Published),
+        ("list<Box<Receipt>>?", Published),
+        ("Box<rolling_window<i64, 2>>?", LeftOut),
+        ("Box<atomic<list<i64>>>?", LeftOut),
+        ("list<Live<i64>>?", LeftOut),
+        ("list<Saved<i64>>?", Published),
+        ("list<Child<i64>>?", LeftOut),
+        ("list<Link<i64>>?", Published),
+        ("list<LiveLink<i64>>?", LeftOut),
+        ("tuple<Box<i64>, Box<Quote>>?", LeftOut),
+        ("tuple<Box<Quote>, Box<i64>>?", LeftOut),
+        ("tuple<Box<i64>, Box<str>>?", Published),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let [cell, bare] = null.marks();
+        source.push_str(&format!(
+            "fn seen{index}(xs: {ty}) -> bool {{ when valid([]) {{ return valid(xs) }} }}\n\
+             test cell{index} {{\n    assert eval seen{index}(xs: [null]) == [true]{cell}\n}}\n\
+             test bare{index} {{\n    assert eval seen{index}(xs: null) == [_]{bare}\n}}\n"
+        ));
+    }
+    marked(&[("m.hgl", &source)]);
+}
+
+/// TYPE-9, TYPE-14, GEN-2b: a generic input's null is read once the call's
+/// generic arguments are known, written or inferred, in either order.
+#[test]
+fn a_generic_input_takes_the_null_of_its_instance() {
+    use Null::{Either, LeftOut, Published};
+
+    let mut source = SHARED.to_string();
+    for (index, (shape, argument, null)) in [
+        ("list<T>?", "i64", Published),
+        ("list<T>?", "rolling_window<i64, 2>", LeftOut),
+        ("T?", "i64", Published),
+        ("T?", "rolling_window<i64, 2>", LeftOut),
+        ("atomic<T>?", "i64", Published),
+        ("atomic<T>?", "list<i64>", LeftOut),
+        ("atomic<T>?", "list<i64>?", Either),
+        ("list<T>?", "Live<i64>", LeftOut),
+        ("list<T>?", "Saved<i64>", Published),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let [cell, bare] = null.marks();
+        source.push_str(&format!(
+            "fn seen{index}<T>(p: i64, a: {shape}) -> bool {{ when valid([]) {{ return valid(a) }} }}\n\
+             test cell{index} {{\n    assert eval seen{index}<{argument}>([_, 1], [null, _]) == [true, true]{cell}\n}}\n\
+             test bare{index} {{\n    assert eval seen{index}<{argument}>([_, 1], null) == [_, false]{bare}\n}}\n"
+        ));
+    }
+    source.push_str(
+        "fn inferred<T>(p: i64, const sample: T, a: atomic<T>?) -> bool { when valid([]) { return valid(a) } }\n",
+    );
+    for (index, (sample, null)) in [("1", Published), ("[7, 8]", LeftOut)]
+        .into_iter()
+        .enumerate()
+    {
+        let [cell, bare] = null.marks();
+        for (order, (given, mark)) in [("[null, _]", cell), ("null", bare)]
+            .into_iter()
+            .enumerate()
+        {
+            source.push_str(&format!(
+                "test placed{index}{order} {{\n    assert eval inferred([_, 1], {sample}, {given}) == [true]{mark}\n}}\n\
+                 test named{index}{order} {{\n    assert eval inferred(a: {given}, sample: {sample}, p: [_, 1]) == [true]{mark}\n}}\n"
+            ));
+        }
+    }
+    marked(&[("m.hgl", &source)]);
+}
+
+/// TYPE-16a, TYPE-16e: a `?` that marks omission is no part of the delta, so
+/// a list's keeps its size. An ordinary
+/// list's `?` stays, and its delta has the one property `value`.
+#[test]
+fn a_mark_of_omission_is_no_part_of_the_delta() {
+    let source = format!(
+        "{SHARED}{}",
+        r#"struct Held { count: i64
+    xs: list<Live<i64>>? }
+fn windows(xs: list<rolling_window<i64, 2>>?) -> i64? {
+    when modified(xs) {
+        let change: delta<list<rolling_window<i64, 2>>> = delta_value(xs)
+        return change.size_modified
+    }
+}
+fn atomics(xs: list<atomic<list<i64>>>?) -> i64? {
+    when modified(xs) { return delta_value(xs).size_modified }
+}
+fn structs(xs: list<Box<Quote>>?) -> i64? {
+    when modified(xs) {
+        let change: delta<list<Box<Quote>>> = delta_value(xs)
+        return change.size_modified
+    }
+}
+fn field(held: Held) -> i64? {
+    when modified(held.xs) { return delta_value(held.xs).size_modified }
+}
+fn ordinary(xs: list<Box<i64>>?) -> i64? {
+    when modified(xs) {
+        return delta_value(xs).size_modified #! name/member.unknown TYPE-16
+    }
+}
+fn saved(xs: list<Saved<i64>>?) -> i64? {
+    when modified(xs) {
+        return delta_value(xs).size_modified #! name/member.unknown TYPE-16
+    }
+}
+"#
+    );
+    marked(&[("m.hgl", &source)]);
+}
+
+/// TYPE-9, TYPE-16a: an `atomic<T>?` is an `i64?` where T is an `i64`, whose
+/// delta may hold a null, so it is no `atomic<T>` to publish. A struct stays
+/// atomic, and its `?` marks omission.
+#[test]
+fn the_delta_of_an_optional_atomic_waits_for_its_payload() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { id: i64 }
+fn open<T>(a: atomic<T>?) -> atomic<T> {
+    when {
+        return delta_value(a) #! type/type.mismatch EXPR-5
+    }
+}
+fn bounded<T>(a: atomic<T>?) -> atomic<T> requires T is Shape {
+    when { return delta_value(a) }
+}
+"#,
+    )]);
+}
+
+/// GEN-7, TYPE-16a: where the instance makes the `?` a mark of omission, the
+/// delta has the properties of what is under it, and no `value`.
+#[test]
+fn an_instance_judges_a_property_of_an_optional_delta() {
+    let source = format!(
+        "{SHARED}{}",
+        r#"fn listed<T>(xs: list<T>?) -> bool {
+    when modified(xs) { return delta_value(xs).value != null }
+}
+fn whole<T>(xs: atomic<T>?) -> bool {
+    when modified(xs) { return delta_value(xs).value != null }
+}
+const fn built<T>(x: list<T>) -> i64 {
+    let change = delta<list<T>?>()
+    return 1
+}
+fn ordinary(a: list<i64>, b: list<Box<i64>>, c: i64) -> bool => listed(a) && listed(b) && whole<i64>(c)
+fn published(a: atomic<list<i64>?>) -> bool => whole<list<i64>?>(a)
+fn windows(a: list<rolling_window<i64, 2>>) -> bool => listed(a) #! name/member.unknown TYPE-16
+fn structs(a: list<Live<i64>>) -> bool => listed(a) #! name/member.unknown TYPE-16
+fn atomics(a: atomic<Saved<i64>>) -> bool => whole<Saved<i64>>(a) #! name/member.unknown EXPR-7
+"#
+    );
+    marked(&[("m.hgl", &source)]);
+}
+
+/// EXPR-2: an argument given twice is reported, whatever its null is.
+#[test]
+fn a_repeated_null_is_reported() {
+    let source = format!(
+        "{SHARED}{}",
+        r#"fn seen(xs: list<Box<Quote>>?) -> bool { when valid([]) { return valid(xs) } }
+test twice {
+    assert eval seen(xs: null, xs: null) == [_] #! name/argument.duplicate EXPR-2
+}
+"#
+    );
+    marked(&[("m.hgl", &source)]);
+}

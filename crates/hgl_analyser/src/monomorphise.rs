@@ -1227,7 +1227,7 @@ fn wiring(
             // parameter's.
             // TYPE-14: a `?` that says the input may be left out is no part of
             // what a trace gives it.
-            let declared = parameter.ty.omission_removed();
+            let declared = crate::values::omission_removed(program, &parameter.ty);
             let windowed = matches!(declared, Type::RollingWindow { .. });
             Some(replayed(if known || windowed {
                 declared.clone()

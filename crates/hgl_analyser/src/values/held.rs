@@ -8,7 +8,8 @@ use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
 use crate::layout_queries::LayoutChecks;
 use crate::types::{
-    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, StructType, Type,
+    Argument, Detail, GenericKind, GenericParameter, NamedKind, Parameter, Scalar, Signature,
+    StructType, Type,
 };
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
@@ -92,6 +93,44 @@ pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
         },
         &|asked| has_outside_a_delta(program, asked),
     )
+}
+
+/// The type under a `?` that marks what may be left out, as
+/// [`Type::omission_removed`] has it, where the fields of a struct may be
+/// what says so. TYPE-12: "A struct is an ordinary value type by its
+/// fields", so the `?` of a `list<Recent>?`, with a window in a field of
+/// `Recent`, is no part of what is published (TYPE-14). A type is left as it
+/// is while a generic parameter still decides.
+pub fn omission_removed<'t>(program: &Program, ty: &'t Type) -> &'t Type {
+    match ty.omission_removed() {
+        Type::Nullable(payload)
+            if payload.any_part(&|part| declared(program, part).is_some(), &|_| false)
+                && (connection_in_ordinary(program, payload)
+                    || struct_with_a_window(program, payload).is_some()) =>
+        {
+            payload
+        }
+        other => other,
+    }
+}
+
+/// UNIT-8: "For an optional signal input, writing `null` is equivalent to
+/// omission (TYPE-14), and so it is for any temporal parameter whose type is
+/// a `V?` of a V that is no ordinary value type". Such an argument takes its
+/// place, so that one after it keeps its own, and then gives no value. For
+/// an ordinary `T?` a written `null` is a value.
+pub(super) fn null_is_omission(program: &Program, parameter: &Parameter) -> bool {
+    !parameter.constant
+        && parameter.pack.is_none()
+        && (marks_omission(program, &parameter.ty)
+            || parameter.ty == Type::Signal && parameter.has_default)
+}
+
+/// True for a `V?` whose `?` marks only that the input may be left out
+/// (TYPE-14). TYPE-9: a generic atomic can normalize to an ordinary
+/// type after substitution, so its null has to wait.
+pub(super) fn marks_omission(program: &Program, ty: &Type) -> bool {
+    omission_removed(program, ty) != ty && !names_parameter(ty)
 }
 
 /// True where a part of `ty` that `test` finds stands outside every
@@ -494,11 +533,12 @@ pub(super) fn publications(value: hir::Expr) -> hir::Expr {
 
 /// TST-5: an eval gives the publications of its input. A type that
 /// still names a generic parameter stands for its cells during inference.
-pub(super) fn trace_input_type(ty: Type) -> Type {
+/// TYPE-14, TYPE-16a: a `?` that marks omission is no part of a cell.
+pub(super) fn trace_input_type(program: &Program, ty: Type) -> Type {
     let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown) {
         ty
     } else {
-        Type::trace_cell(ty)
+        Type::trace_cell(omission_removed(program, &ty).clone())
     };
     Type::Trace {
         cell: Box::new(cell),

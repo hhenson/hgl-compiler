@@ -30,13 +30,14 @@ use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
+use super::held::null_is_omission;
 use super::inference::{ExplicitGenerics, mentions};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
 use super::slice_constants::Part;
-use super::slots::{Takes, null_is_omission};
+use super::slots::Takes;
 use super::{Candidate, Typer, Written};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -3023,9 +3024,9 @@ impl<'a> Typer<'a> {
         // a position of its own, so the arguments after it keep theirs.
         arguments.retain(|(key, node, forwarded)| {
             forwarded.is_some()
-                || !key
-                    .public_parameter(public)
-                    .is_some_and(|index| null_is_omission(&public.parameters[index]))
+                || !key.public_parameter(public).is_some_and(|index| {
+                    null_is_omission(self.env.program, &public.parameters[index])
+                })
                 || !written_null(node)
         });
         // The complete pack determines its cardinality (FN-8, FN-19).

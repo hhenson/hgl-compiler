@@ -288,7 +288,10 @@ if only.sequence() && only.view().entries().next().is_none());
         {
             let reported = self.results.diagnostics.len();
             if let Some(found) = self.read_child_endpoint(only.view(), true, false) {
-                return self.child_operation(operation, at, only.view(), found, reported);
+                let published = (found.as_ref()).map(|child| self.omission_removed(&child.ty));
+                let published = published.cloned();
+                let given = only.view();
+                return self.child_operation(operation, at, given, (found, published), reported);
             }
         }
         // END-11: `invalidate` takes a place in `out` too.
@@ -409,8 +412,9 @@ if only.sequence() && only.view().entries().next().is_none());
                 if let Some(input) = input.filter(|&input| self.designates(input)) {
                     self.ref_read(input, None, RefRead::Delta, at);
                     Type::Unknown
-                } else if let Some(delta) =
-                    of.as_ref().and_then(|of| self.endpoint_delta_type(of, at))
+                } else if let Some(delta) = of
+                    .as_ref()
+                    .and_then(|of| self.endpoint_delta_type(self.omission_removed(of), at))
                 {
                     // END-3, TIME-1, TIME-4: reading a direct input's
                     // delta requires its admission, including in a result
@@ -558,7 +562,7 @@ if only.sequence() && only.view().entries().next().is_none());
             self.ref_read(pack, Some(argument.text()), RefRead::Delta, at);
             return Type::Unknown;
         }
-        let Some(delta) = self.endpoint_delta_type(&input.ty, at) else {
+        let Some(delta) = self.endpoint_delta_type(self.omission_removed(&input.ty), at) else {
             return Type::Unknown;
         };
         if self.modes.hook() != Some(Hook::Start) {

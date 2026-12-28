@@ -847,6 +847,8 @@ impl KeyFault {
     }
 }
 
+/// The types written directly inside `ty`, in which a set or a dictionary
+/// can stand. An `atomic` or a window does not hide one (TYPE-1).
 fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
         Type::Named { arguments, .. } => arguments
@@ -861,6 +863,10 @@ fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Set(element)
         | Type::Nullable(element)
         | Type::StripNull(element)
+        | Type::Atomic(element)
+        | Type::RollingWindow { value: element, .. }
+        | Type::Endpoint(element)
+        | Type::Trace { cell: element, .. }
         | Type::Expansion {
             pattern: element, ..
         } => {
@@ -873,11 +879,7 @@ fn parts(ty: &Type) -> Vec<&Type> {
         Type::Dict { key, value } => vec![key, value],
         Type::Result { value, error } => vec![value, error],
         Type::Function(function) => function.types().collect(),
-        Type::Atomic(_)
-        | Type::RollingWindow { .. }
-        | Type::Endpoint(_)
-        | Type::Trace { .. }
-        | Type::TypeValue
+        Type::TypeValue
         | Type::Scalar(_)
         | Type::Parameter { .. }
         | Type::PackMember { .. }

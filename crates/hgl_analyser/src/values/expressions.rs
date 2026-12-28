@@ -2511,7 +2511,10 @@ impl<'a> Typer<'a> {
         }
         let written = self.written_type_at(node.owner, node.used);
         let properties = match written.as_deref() {
-            Some(Type::Delta(of)) => self.env.program.delta_properties(of),
+            Some(Type::Delta(of)) => {
+                self.defer_optional_delta(of, Some((node.owner, node.used)), node.at());
+                self.env.program.delta_properties(of)
+            }
             _ => None,
         };
         if let Some(ty) = written.as_deref()

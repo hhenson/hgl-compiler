@@ -350,7 +350,8 @@ impl<'a> Typer<'a> {
     }
 
     /// END-3, TYPE-16: the type published by an endpoint in this cycle.
-    /// Signals, also when omissible, have no delta.
+    /// Signals, also when omissible, have no delta. A `?` of `of` is one that
+    /// is published: the caller removes a mark of omission (TYPE-14, TYPE-16a).
     pub(super) fn endpoint_delta_type(&mut self, of: &Type, at: Location) -> Option<Type> {
         if matches!(not_null(Some(of)), Some(Type::Signal)) {
             self.results.diagnostics.emit(

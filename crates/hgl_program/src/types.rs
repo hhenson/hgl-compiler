@@ -672,11 +672,12 @@ impl Type {
             // for a published null"; where V is none, "the `?` marks an
             // argument or a field that may be left out, and is no part
             // of what is published".
-            Type::Nullable(inner) => match *inner {
-                inner @ (Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal) => {
-                    Type::delta(inner)
-                }
-                inner => Type::Delta(Box::new(Type::Nullable(Box::new(inner)))),
+            // The shape alone says so here; the analyser asks a struct for its
+            // fields. An `atomic<T>` waits for its T, which can make it an
+            // ordinary value (TYPE-9).
+            Type::Nullable(_) => match of.omission_removed() {
+                Type::Nullable(_) => Type::Delta(Box::new(of)),
+                published => Type::delta(published.clone()),
             },
             // A type of its own; one not yet known; and one that has no
             // delta, a `signal`, which is reported where it is written

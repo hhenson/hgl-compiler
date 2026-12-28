@@ -617,12 +617,38 @@ impl<'a> Typer<'a> {
         ) {
             return false;
         }
+        self.defer_member(origin, at);
+        true
+    }
+
+    /// GEN-7, TYPE-16a: a property of the delta of a `V?`, read or given to its
+    /// constructor. Where a generic parameter can make V no ordinary value,
+    /// the `?` marks omission and the delta has V's own properties, so each
+    /// instance judges the use again.
+    pub(super) fn defer_optional_delta(
+        &self,
+        of: &Type,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) {
+        // A bare T is left to the shape of the input it is read from
+        // (`node_endpoint_reads`).
+        if let Type::Nullable(payload) = of
+            && !matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. })
+            && crate::declared::names_parameter(payload)
+        {
+            self.defer_member(origin, at);
+        }
+    }
+
+    /// Leaves the member written at `at` to the instances of the declaration.
+    fn defer_member(&self, origin: Option<(crate::body::OwnerId, crate::body::Use)>, at: Location) {
         if self.env.signature.generics.is_empty()
             || !self.env.instance().is_empty()
             || self.modes.reading_default()
             || self.modes.type_query()
         {
-            return true;
+            return;
         }
         let declaration = self.env.declaration.typing_owner();
         if self.modes.expecting() {
@@ -634,7 +660,7 @@ impl<'a> Typer<'a> {
                     at,
                 );
             }
-            return true;
+            return;
         }
         match origin {
             Some(origin) => self.env.program.defer_to_instances(
@@ -649,7 +675,6 @@ impl<'a> Typer<'a> {
                 at,
             ),
         }
-        true
     }
 
     /// Resolve a member against a known value, retaining its implicit reads.
@@ -705,6 +730,7 @@ impl<'a> Typer<'a> {
                 }
                 Type::Delta(of) => {
                     let of = of.clone();
+                    self.defer_optional_delta(&of, origin, at);
                     return self.delta_property(base, name, at, &of);
                 }
                 _ => break,

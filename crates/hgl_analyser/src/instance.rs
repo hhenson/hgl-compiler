@@ -1309,7 +1309,7 @@ fn place_hook_read(program: &Program, locals: &[Local], expression: &mut Expr) {
     let omitted = |value: &Expr| {
         let local = value.local_read()?;
         let declared = &locals[local].ty;
-        let published = declared.omission_removed();
+        let published = crate::values::omission_removed(program, declared);
         (published != declared && (value.ty == *declared || value.ty == *published))
             .then_some((local, published))
     };

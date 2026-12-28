@@ -29,7 +29,9 @@ use super::fit::{
     collected, display_sized_type, fixed_list_for_unsized, not_null, open, placed, whole,
 };
 use super::forms::Taken;
-use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
+use super::held::{
+    marks_omission, ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type,
+};
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::quantifiers;
@@ -39,7 +41,7 @@ use super::shared_packs::{
     open_callback_places, open_pack, packed_value_pattern, partial_packs, reopen, waiting_for_part,
     without_later_parts, without_partial_packs,
 };
-use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
+use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
@@ -1699,7 +1701,7 @@ impl<'a> Typer<'a> {
             && self.may_reread()
         {
             let typed = Slot {
-                ty: trace_input_type(ty.clone()),
+                ty: trace_input_type(self.env.program, ty.clone()),
                 ..*slot
             };
             self.take_back(mark, false);
@@ -2564,7 +2566,7 @@ impl<'a> Typer<'a> {
             let mark = self.mark();
             let value = if matches!(places.patterns[index], Type::Trace { .. }) {
                 let slot = Slot {
-                    ty: trace_input_type(Type::Unknown),
+                    ty: trace_input_type(self.env.program, Type::Unknown),
                     ..*slot
                 };
                 let place = Some((&slot, true));
@@ -3319,6 +3321,7 @@ impl<'a> Typer<'a> {
         reflected_trace: bool,
         may_omit: bool,
     ) -> Option<Type> {
+        let program = self.env.program;
         let Assigned {
             pack, value: node, ..
         } = &placing.assigned[position];
@@ -3353,11 +3356,18 @@ impl<'a> Typer<'a> {
         // trace cell then has only the arrival type (GEN-17b).
         if may_omit
             && whole(&ty)
-            && (marks_omission(&ty) || ty.trace_payload().as_ref().is_some_and(marks_omission))
+            && (marks_omission(program, &ty)
+                || (ty.trace_payload().as_ref()).is_some_and(|ty| marks_omission(program, ty)))
         {
             return None;
         }
-        let ty = if form_trace { trace_input_type(ty) } else { ty };
+        // TST-5, TYPE-16a: a cell of a generic input was a stand-in for its
+        // type, whose `?` the call's arguments may make a mark of omission.
+        let ty = match ty.trace_payload() {
+            _ if form_trace => trace_input_type(program, ty),
+            Some(of) if marks_omission(program, &of) => trace_input_type(program, of),
+            _ => ty,
+        };
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body

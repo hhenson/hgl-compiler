@@ -1067,7 +1067,7 @@ impl<'a> Typer<'a> {
     /// TST-5: a signal "takes a trace of ticks, written out where it is
     /// given", so a trace that is bound is none. A `null` is no trace for
     /// any parameter (TYPE-14); one that leaves its input out has not come
-    /// this far (UNIT-8, [`null_is_omission`](super::slots::null_is_omission)).
+    /// this far (UNIT-8, [`null_is_omission`](super::held::null_is_omission)).
     pub(super) fn written_trace(&mut self, node: &SourceUse, slot: &Slot) -> Expr {
         let ticks = takes_ticks(&slot.ty);
         if written_null(node) {

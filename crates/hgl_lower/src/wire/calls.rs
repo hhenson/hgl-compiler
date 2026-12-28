@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
-    DeclarationKind, Detail, INTERFACE_PATH, InterfaceKind, Parameter, REQUEST_TIMEOUT, Type,
-    interface_signature,
+    DeclarationKind, Detail, INTERFACE_PATH, InterfaceKind, Parameter, Program, REQUEST_TIMEOUT,
+    Type, interface_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
 
@@ -250,7 +250,7 @@ impl Builder<'_, '_> {
                 Ok(of)
             } else if parameter.constant {
                 Ok(self.ordinary(value))
-            } else if leaves_out(&parameter.ty, value) {
+            } else if leaves_out(program, &parameter.ty, value) {
                 let ty = parameter.ty.clone();
                 Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
             } else if reading.is_some() {
@@ -434,8 +434,8 @@ impl Builder<'_, '_> {
 /// True where `value`, written for a temporal parameter of `ty`, is the
 /// argument left out (UNIT-8): a `null` where the type is a `V?` of a V that
 /// is no ordinary value, whose `?` says only that (TYPE-14).
-fn leaves_out(ty: &Type, value: &Expr) -> bool {
-    !std::ptr::eq(ty, ty.omission_removed()) && matches!(value.kind, ExprKind::Literal(Value::Null))
+fn leaves_out(program: &Program, ty: &Type, value: &Expr) -> bool {
+    omission_removed(program, ty) != ty && matches!(value.kind, ExprKind::Literal(Value::Null))
 }
 
 impl Input {
