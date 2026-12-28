@@ -19,6 +19,7 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
         | ConstantValue::Entry(..)
         | ConstantValue::Unary(..)
         | ConstantValue::Binary(..)
+        | ConstantValue::Choice(..)
         | ConstantValue::Unevaluated
         | ConstantValue::Unknown => false,
         _ => true,
@@ -96,6 +97,7 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             unworked(left) || unworked(right)
         }
+        ConstantValue::Choice(parts) => parts.iter().any(unworked),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(unworked),
         _ => false,
     }

@@ -403,7 +403,11 @@ impl<'a> Typer<'a> {
                 }
             }
         } else if input && !entries.is_empty() {
-            self.input_read(pack, at, super::children::read_whole_all_valid(&element));
+            self.input_read(
+                pack,
+                at,
+                super::children::read_whole_all_valid(&parameter.ty),
+            );
             self.signal_read(pack, at, Some((&element, node.text())));
         }
         // CTRL-15: a graph composes a pass for each fitted entry. The
@@ -538,11 +542,15 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Recognize a known runtime name through grouping or operators.
-    /// Calls and per-key reads still need the selected pass to type them.
+    /// Follow value operands, including fields, indices and call arguments.
+    /// Type inputs and the symbolic key of a pack pass can stay unresolved.
     fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
         let expression = expression.ungrouped();
+        if expression.type_input() || self.is_pack_member_type_argument(&expression) {
+            return false;
+        }
         match expression.term() {
+            Term::Ref(_) => self.is_runtime_guard_name(&expression),
             Term::Apply {
                 head: Head::Identity(CoreName::Binary(_)),
                 ..
@@ -557,7 +565,20 @@ impl<'a> Typer<'a> {
             } => expression
                 .operand(Operand::Sole)
                 .is_some_and(|operand| self.reads_runtime_binding(&operand)),
-            Term::Ref(_) => self.is_runtime_guard_name(&expression),
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+                ..
+            } => expression
+                .parts()
+                .any(|part| self.reads_runtime_binding(&part)),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => expression
+                .view()
+                .arguments()
+                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain())),
+            // In particular, a cold type query reads no value (TYPE-18).
             _ => false,
         }
     }
@@ -1127,6 +1148,7 @@ impl ForwardingInstance {
                         | crate::ConstantValue::Entry(..)
                         | crate::ConstantValue::Unary(..)
                         | crate::ConstantValue::Binary(..)
+                        | crate::ConstantValue::Choice(..)
                 ),
             })
         {
@@ -1251,21 +1273,9 @@ fn line_body(unit: &crate::program::Module, declaration: usize) -> Option<crate:
         .map(crate::hir::Expectations::as_body)
 }
 
-/// Check pack spreads and reads under the concrete shapes that reach them
-/// (FN-19). A pack error belongs to the call that supplies its shape.
-/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
-pub(super) fn check_instances(
-    program: &crate::Program,
-    discovered: &mut Vec<super::requirements::Made>,
-    source: &IndependentSourceBodies,
-    store_keys: &mut crate::store_keys::KeyUses,
-    diagnostics: &mut hgl_diagnostics::Diagnostics,
-) {
-    use super::requirements::{
-        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
-        past_the_limit, rejected_instance,
-    };
-    use std::collections::{HashMap, HashSet, VecDeque};
+/// Find declarations that can reach pack or capture checks (FN-19, ERR-7).
+fn forwarding_sites(program: &crate::Program) -> HashSet<(usize, usize)> {
+    use std::collections::VecDeque;
 
     let mut forwarding = program.callback_phase_bodies.clone();
     forwarding.extend(&program.deferred_list_sizes);
@@ -1323,9 +1333,6 @@ pub(super) fn check_instances(
             }
         }
     }
-    if forwarding.is_empty() {
-        return;
-    }
     let mut waiting: VecDeque<_> = forwarding.iter().copied().collect();
     while let Some(called) = waiting.pop_front() {
         for &owner in callers.get(&called).into_iter().flatten() {
@@ -1333,6 +1340,29 @@ pub(super) fn check_instances(
                 waiting.push_back(owner);
             }
         }
+    }
+    forwarding
+}
+
+/// Check pack spreads and reads under the concrete shapes that reach them
+/// (FN-19). A pack error belongs to the call that supplies its shape.
+/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
+pub(super) fn check_instances(
+    program: &crate::Program,
+    discovered: &mut Vec<super::requirements::Made>,
+    source: &IndependentSourceBodies,
+    store_keys: &mut crate::store_keys::KeyUses,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    use super::requirements::{
+        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
+        past_the_limit, rejected_instance,
+    };
+    use std::collections::VecDeque;
+
+    let forwarding = forwarding_sites(program);
+    if forwarding.is_empty() {
+        return;
     }
     let mut roots = Vec::new();
     let mut independent = HashMap::<Location, Vec<ForwardingInstance>>::new();
@@ -1360,7 +1390,8 @@ pub(super) fn check_instances(
                     record(value, in_forwarding_body)
                 });
             }
-            if let Some(lines) = line_body(unit, declaration) {
+            let lines = source.lines(owner).cloned();
+            if let Some(lines) = lines.or_else(|| line_body(unit, declaration)) {
                 let in_forwarding_body = forwarding.contains(&owner);
                 crate::instance_set::walk_body_calls(&lines, &mut |value| {
                     record(value, in_forwarding_body)

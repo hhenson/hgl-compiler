@@ -241,7 +241,8 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)
                 | ConstantValue::Unary(..)
-                | ConstantValue::Binary(..) => {
+                | ConstantValue::Binary(..)
+                | ConstantValue::Choice(..) => {
                     // FN-17d: the template may still supply a size used
                     // as a key, even when the pack is already complete.
                     return template.then_some(Type::Unknown);

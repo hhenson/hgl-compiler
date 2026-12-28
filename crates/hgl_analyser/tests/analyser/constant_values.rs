@@ -1944,7 +1944,7 @@ fn an_enum_construction_takes_an_integer_or_a_string() {
 /// each instance. Where the body states nothing, or a membership with a
 /// member the callee does not admit, it rejects where it is declared.
 /// "Not told" is never "holds": a constant this compiler does not work
-/// out is rejected.
+/// out, by a generic function's call, is rejected.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_requires_is_told_where_a_passed_on_parameter_is_given() {
@@ -1955,8 +1955,8 @@ fn a_requires_is_told_where_a_passed_on_parameter_is_given() {
         "fn temporal_outer<const Y: f64>(v: f64) -> f64 requires Y == 1.0 => one_only<Y>(v)\n",
         "const fn int_only<const X: i64>(v: i64) -> i64 requires X == 1 => v * X\n",
         "const fn int_outer<const Y: i64>(v: i64) -> i64 requires Y in {1} => int_only<Y>(v)\n",
-        "const fn two() -> f64 => 2.0\n",
-        "const C: f64 = two()\n",
+        "const fn two<T>(x: T) -> T => x\n",
+        "const C: f64 = two(2.0)\n",
         "struct FBox<const X: f64> { v: i64 }\n",
         "const fn not_two<T>(x: T) -> i64 requires !(T == FBox<2.0>) => 1\n",
         "const fn wrap<const X: f64>(fb: FBox<X>) -> i64 requires X in {1.0, 3.0} => not_two(fb)\n",

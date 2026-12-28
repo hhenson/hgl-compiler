@@ -353,16 +353,30 @@ fn member_base_shape(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// GEN-7 D1, TIME-1: require whole admission in the declaration
+    /// where every type the requirement permits needs it.
+    pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
+        super::children::read_whole_all_valid(ty)
+            || (matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+                && (self.has_struct_requirement(ty)
+                    || self.declared_type_bound(ty).is_some_and(|types| {
+                        !types.is_empty() && types.iter().all(super::children::read_whole_all_valid)
+                    })))
+    }
+
     /// GEN-19b, TIME-1: a struct requirement can identify a projection
     /// while its receiver type and field name both await fitting.
     pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
-        self.continues_child_chain(node, ty, || {
-            super::requirements::category_holds(
-                self.env.program,
-                ty,
-                super::requirements::Categories::ANY_STRUCT,
-            ) == Some(true)
-        })
+        self.continues_child_chain(node, ty, || self.has_struct_requirement(ty))
+    }
+
+    /// GEN-3: a category requirement can prove that a type is a struct.
+    fn has_struct_requirement(&self, ty: &Type) -> bool {
+        super::requirements::category_holds(
+            self.env.program,
+            ty,
+            super::requirements::Categories::ANY_STRUCT,
+        ) == Some(true)
     }
 
     /// TIME-1: check the child when the projection ends.
@@ -370,7 +384,7 @@ impl Typer<'_> {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
-        self.read_child_leaf(node, value)
+        self.read_child_leaf(node, value, Self::requires_whole_admission)
     }
 
     /// FN-1: only a reread with substituted inputs can need the original
@@ -493,7 +507,66 @@ impl<'a> Typer<'a> {
                 Type::Unknown,
             );
         }
-        self.member_value(base, name, at, variant_proven, origin)
+        let checked_delta = self.rechecks_nullable_delta_member(&base.ty, name, origin, at)
+            && !matches!(base.kind, ExprKind::Unread)
+            && whole(&base.ty);
+        let delta_type = checked_delta.then(|| base.ty.clone());
+        let reported = self.results.diagnostics.len();
+        let resolved = self.member_value(base, name, at, variant_proven, origin);
+        // The ordinary member reader handles known fields and its own
+        // diagnostics. Close its silent fallback for this GEN-7 I9 read.
+        if let Some(ty) = delta_type
+            && matches!(resolved.0, ExprKind::Unread)
+            && self.results.diagnostics.len() == reported
+        {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`{ty}` has no field `{name}`"),
+                "EXPR-7",
+            ));
+        }
+        resolved
+    }
+
+    /// GEN-7 I9, TYPE-16a: record a hook's provisional optional delta
+    /// selection, or recognize that same selection in an instance.
+    fn rechecks_nullable_delta_member(
+        &self,
+        ty: &Type,
+        name: &str,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) -> bool {
+        use crate::obligations::Entry::DeltaMember;
+        if self.modes.hook().is_none() || name != "value" {
+            return false;
+        }
+        let Some(origin) = origin else {
+            return false;
+        };
+        let program = self.env.program;
+        let owner = self.env.declaration.typing_owner();
+        if self.env.instance().is_empty() {
+            if matches!(ty, Type::Delta(of)
+                if matches!(of.as_ref(), Type::Nullable(payload)
+                    if matches!(payload.as_ref(), Type::Parameter { .. } | Type::PackMember { .. })))
+            {
+                program.defer_to_instances(owner, origin, DeltaMember, at);
+            }
+            return false;
+        }
+        program
+            .deferred_uses
+            .borrow()
+            .of(owner)
+            .is_some_and(|uses| {
+                uses.iter().any(|obligation| {
+                    obligation.entry == DeltaMember
+                        && obligation.origin == (origin.0, Some(origin.1))
+                })
+            })
     }
 
     /// Replay a projection when its input becomes concrete. A saved
@@ -1430,6 +1503,7 @@ fn named_key(value: &ConstantValue) -> bool {
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             named_key(left) || named_key(right)
         }
+        ConstantValue::Choice(parts) => parts.iter().any(named_key),
         _ => false,
     }
 }

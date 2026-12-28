@@ -15,6 +15,7 @@ use super::held::holds_trace;
 use super::slots::Takes;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
+use crate::body::terms::Operand;
 use crate::declared::substitute_within;
 use crate::hir::{Callee, Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role};
@@ -900,18 +901,7 @@ impl<'a> Typer<'a> {
             ExprKind::Pairs(entries) => entries
                 .iter()
                 .all(|(key, value)| constant(key) && constant(value)),
-            // The parts of a date or a time among them. A native
-            // type's property is the runtime's to give (NATIVE-6).
-            ExprKind::Field { base, .. } => {
-                !matches!(
-                    base.ty,
-                    Type::Named {
-                        kind: NamedKind::Native,
-                        ..
-                    }
-                ) && constant(base)
-            }
-            ExprKind::Index { base, index } => constant(base) && constant(index),
+            ExprKind::Field { .. } | ExprKind::Index { .. } => self.is_constant_read(value),
             // A part of a time, `closes.hour`, is left to a later part
             // (#2499): what it reads says whether it is fixed.
             ExprKind::Unread => self.names_what_is_fixed(value.at),
@@ -919,14 +909,55 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Whether each local the expression written at `at` names is a generic
-    /// parameter, or a `const` parameter of the enclosing function.
+    /// Whether `value` is a read FN-1 admits: of a field or a part of a time
+    /// of, or of an entry at a constant index of, a named fixed value or such
+    /// a read. What is written in place is no base of one, `[1][0]`.
+    fn is_constant_read(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Constant { .. } | ExprKind::GenericValue { .. } => true,
+            ExprKind::Field { base, .. } => {
+                let payload = match &base.ty {
+                    Type::Atomic(payload) => &**payload,
+                    other => other,
+                };
+                // A native type's property is the runtime's to give (NATIVE-6).
+                let native = matches!(
+                    payload,
+                    Type::Named {
+                        kind: NamedKind::Native,
+                        ..
+                    }
+                );
+                !native && self.is_constant_read(base)
+            }
+            ExprKind::Index { base, index } => {
+                self.is_constant_read(base) && self.is_constant_expression(index)
+            }
+            ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => {
+                self.is_constant_read(result)
+            }
+            ExprKind::NullRead { value, .. } => self.is_constant_read(value),
+            ExprKind::Unread => self.names_what_is_fixed(value.at),
+            _ => self.is_fixed_name(value, &[]),
+        }
+    }
+
+    /// Whether the expression written at `at` reads parts of a name, and each
+    /// local it names is a generic parameter, or a `const` parameter of the
+    /// enclosing function.
     fn names_what_is_fixed(&self, at: Location) -> bool {
         let program = self.env.program;
         let owner = program.body_tree.owner(self.env.read_root().owner);
         let Some(node) = (owner.sites.at(at)).and_then(|site| program.at_site(site)) else {
             return false;
         };
+        let mut base = node.own();
+        while let Some(of) = base.operand(Operand::Base) {
+            base = of.ungrouped().own();
+        }
+        if !matches!(base.term(), crate::body::Term::Ref(_)) {
+            return false;
+        }
         crate::body::walk::references(node.body(), node.used).all(|used| {
             match program.binding_of(node.owner, used) {
                 Some(Binding::Local { at, kind }) => {
@@ -953,32 +984,36 @@ impl<'a> Typer<'a> {
     /// the enclosing function's own `const` parameters." CTRL-16 also
     /// supplies constants from active unrolled passes to range bounds.
     pub(super) fn is_fixed(&self, value: &Expr, range_bindings: &[LocalId]) -> bool {
-        fixed_expression(value, &|read| {
-            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind {
-                return range_bindings.contains(&local)
-                    || self
-                        .env
-                        .signature
-                        .parameters
-                        .get(local)
-                        .is_some_and(|parameter| parameter.constant);
-            }
-            // A reread substitutes the aggregate at the const parameter's
-            // use. Its lexical binding still identifies that fixed base.
-            !self.env.inputs.const_inputs.is_empty()
-                && self
-                    .retained_operand(Read::Projection, read.at)
-                    .map(Written::retain)
-                    .filter(|node| node.is_name())
-                    .and_then(|node| self.source_local(&node))
-                    .is_some_and(|local| {
-                        self.env
-                            .inputs
-                            .const_inputs
-                            .iter()
-                            .any(|(parameter, _)| *parameter == self.flow.locals()[local].at)
-                    })
-        })
+        fixed_expression(value, &|read| self.is_fixed_name(read, range_bindings))
+    }
+
+    /// True when `read` is a name that is fixed: one of `range_bindings`, or a
+    /// `const` parameter of the enclosing function.
+    fn is_fixed_name(&self, read: &Expr, range_bindings: &[LocalId]) -> bool {
+        if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind {
+            return range_bindings.contains(&local)
+                || self
+                    .env
+                    .signature
+                    .parameters
+                    .get(local)
+                    .is_some_and(|parameter| parameter.constant);
+        }
+        // A reread substitutes the aggregate at the const parameter's
+        // use. Its lexical binding still identifies that fixed base.
+        !self.env.inputs.const_inputs.is_empty()
+            && self
+                .retained_operand(Read::Projection, read.at)
+                .map(Written::retain)
+                .filter(|node| node.is_name())
+                .and_then(|node| self.source_local(&node))
+                .is_some_and(|local| {
+                    self.env
+                        .inputs
+                        .const_inputs
+                        .iter()
+                        .any(|(parameter, _)| *parameter == self.flow.locals()[local].at)
+                })
     }
 
     /// TIME-8: "giving one to a parameter of its type [is a use]". A

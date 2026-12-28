@@ -998,3 +998,152 @@ fn a_part_of_a_time_stands_in_a_constant_expression() {
         ["36 type/argument.constant"]
     );
 }
+
+/// UNIT-13, GEN-13: a constant that a value function computes is its value,
+/// so an instance and a size given it are those given the value or the call
+/// written in place. One whose computation fails is `constant.failure` where
+/// it is declared (ERR-9), and a part of a struct it gives is known too
+/// (#2414).
+#[test]
+fn a_computed_constant_is_its_value() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const D: i64 = double(K)\n\
+             const E: i64 = double(D) + 1\n\
+             const built: Settings = Settings(width: double(1))\n\
+             const fn a() -> list<f64, 4> => wide<f64, D>(1.0)\n\
+             const fn b(x: list<f64, D>) -> list<f64, 4> => x\n\
+             const fn c() -> list<f64, 9> => wide<f64, E>(1.0)\n\
+             const fn d() -> list<f64, 2> => wide<f64, built.width>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    let checked = case(&format!(
+        "{COMPUTED}const D: i64 = double(K)\nconst fn a() -> i64 => \
+         sized<f64, D>(1.0) + sized<f64, double(K)>(1.0) + sized<f64, 4>(1.0)\n"
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let mut given = Vec::new();
+    walk_statement_nodes(&body(&checked, "a").statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && let ExprKind::Call {
+                callee: Callee::Function { generics, .. },
+                ..
+            } = &value.kind
+            && let [_, Argument::Constant(size)] = &generics[..]
+        {
+            given.push(size.value.key());
+        }
+    });
+    assert_eq!(given, vec![ConstantValue::Int(4).key(); 3]);
+    assert_eq!(
+        found(&format!("{COMPUTED}const F: i64 = over(0)\n")),
+        ["36 type/constant.failure"]
+    );
+}
+
+/// GEN-8c, UNIT-8: a default that leads back to its own function is
+/// `default.cycle` and nothing else, and what waits for a generic value
+/// parameter is not copied without bound (#2414).
+#[test]
+fn following_a_call_ends() {
+    assert_eq!(
+        found(
+            "const fn f(x: i64 = f()) -> i64 => x\nconst fn a() -> i64 => sized<f64, f()>(1.0)\n"
+        ),
+        ["24 name/default.cycle"]
+    );
+    let nested = |depth: usize| {
+        let (open, close) = ("twice(".repeat(depth), ")".repeat(depth));
+        found(&format!(
+            "const fn twice(x: i64) -> i64 => x + x\n\
+             const fn a<const m: i64>() -> i64 => sized<f64, {open}m{close}>(1.0)\n"
+        ))
+    };
+    assert_eq!(nested(3), [""; 0]);
+    assert_eq!(nested(40), ["25 type/generic.argument_constant"]);
+}
+
+/// GEN-7a, GEN-8c, CTRL-10: an `if` whose guard names a generic value
+/// parameter is worked out in each instance, in place and inside a function
+/// that is followed. The value the guard does not take is not evaluated, and
+/// one that names a value of the run is refused, taken or not (#2414).
+#[test]
+fn a_conditional_waits_for_its_instance() {
+    let shared = format!(
+        "{COMPUTED}const fn sign(x: i64) -> i64 {{\n    \
+         if x > 0 {{ return 1 }}\n    if x < 0 {{ return 2 }}\n    return 3\n}}\n\
+         const fn placed<const N: i64>() -> i64 => \
+         sized<f64, (if N > 0 {{ 10 // (N - 1) }} else {{ 10 // (N + 1) }})>(1.0)\n\
+         const fn called<const N: i64, const M: i64>() -> i64 => \
+         sized<f64, 10 // (sign(N) - M)>(1.0)\n"
+    );
+    // The cases start on line 43. Each value is seen by the divisor that is
+    // zero for it alone.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => placed<5>() + placed<0>() + placed<-5>()\n\
+             const fn b() -> i64 => called<5, 2>() + called<-5, 3>() + called<0, 1>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => placed<1>()\n\
+             const fn b() -> i64 => placed<-1>()\n\
+             const fn c() -> i64 => called<5, 1>()\n\
+             const fn d() -> i64 => called<-5, 2>()\n\
+             const fn e() -> i64 => called<0, 3>()\n\
+             const fn f(x: i64) -> i64 => sized<f64, (if true {{ 4 }} else {{ x }})>(1.0)\n"
+        )),
+        [
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+            "46 type/constant.failure",
+            "47 type/constant.failure",
+            "48 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// FN-1, ERR-9: what a constructor or a call given to a `const` parameter
+/// evaluates fails there, and a read's base is a name or another read, and
+/// nothing written in place (#2414).
+#[test]
+fn a_const_argument_is_judged_in_its_parts() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> i64 => depth_of(Settings(width: 4 // 0))\n\
+             const fn b() -> i64 => depth_of({{width: over(0)}})\n\
+             const fn c() -> i64 => pick([1][0])\n\
+             const fn d() -> i64 => pick(Settings(width: 1).width)\n\
+             const fn e() -> i64 => pick(XS[double(0)]) + pick(outer.inner.width + 1)\n"
+        )),
+        [
+            "36 type/constant.failure",
+            "37 type/constant.failure",
+            "38 type/argument.constant",
+            "39 type/argument.constant",
+        ]
+    );
+}
+
+/// GEN-3, GEN-7, TYPE-7: two generic value parameters of one enum that the
+/// `requires` equates are one member, so a type of the one is a type of the
+/// other in the body, as with `i64` (#2514). Without it they are two.
+#[test]
+fn equated_enum_parameters_are_one_member() {
+    let source = |condition: &str| {
+        module(&format!(
+            "enum Mode {{ fast, slow }}\n\
+             struct Tag<const m: Mode> {{ v: i64 }}\n\
+             const fn same<const a: Mode, const b: Mode>(x: Tag<a>) -> Tag<b>{condition} => x\n"
+        ))
+    };
+    let checked = source(" requires a == b");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let checked = source("");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}

@@ -9,7 +9,7 @@
 use super::Written;
 use super::inference::mentions;
 use crate::body::terms::Predicate;
-use crate::body::{Slot, walk};
+use crate::body::{OwnerId, Slot, Use, walk};
 use crate::constant::ConstantSubstitution;
 use crate::declared::same_type;
 use crate::layout_queries::LayoutChecks;
@@ -36,6 +36,23 @@ use crate::{codes, error};
 
 /// EXPR-7: lists and tuples both take an `i64` index.
 pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
+
+/// The type of a constant bound at this location, including a pack key (GEN-17).
+pub(super) fn bound_constant_type<'a>(
+    program: &Program,
+    at: Location,
+    arguments: impl IntoIterator<Item = (Location, &'a Argument)>,
+) -> Option<Type> {
+    arguments.into_iter().find_map(|(binding, argument)| {
+        if binding == at
+            && let Argument::Constant(constant) = argument
+        {
+            crate::constant::given_type(program, &constant.value)
+        } else {
+            None
+        }
+    })
+}
 
 /// The type of the generic value parameter declared at `at`, one of
 /// `generics`, with the arguments `given` in place (GEN-13).
@@ -115,9 +132,9 @@ impl<'a> Typer<'a> {
         what: &str,
     ) {
         let expected = Some(expected).filter(|expected| whole(expected));
-        let failed = self
-            .computed_value(node, expected)
-            .is_ok_and(|constant| constant.evaluation_failed());
+        let failed = self.value_scope(node, |used, scope| {
+            crate::constant::fails_in_part(used, expected, scope)
+        });
         if failed {
             self.results.diagnostics.emit(failed_constant(at, what));
         }
@@ -181,39 +198,45 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
-        // GEN-7: an instance read gives each generic value parameter its
-        // argument, as a field pass gives the field it is given; a
-        // lexical read has neither.
-        let arguments: Vec<_> = self
-            .flow
-            .field_passes()
-            .iter()
-            .chain(self.env.instance())
-            .map(|(at, value)| (*at, value))
-            .collect();
-        self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
+        self.value_scope(node, |used, scope| {
+            crate::constant::typed(used, expected, scope)
+        })
     }
 
     /// [`Self::typed_value`], with the value functions the constant calls
     /// evaluated (UNIT-13): what a call gives a generic value parameter may
     /// be written so (GEN-8c).
-    fn computed_value(&self, node: Written<'_>, expected: Option<&Type>) -> Result<Typed, Fault> {
+    pub(super) fn computed_value(
+        &self,
+        node: Written<'_>,
+        expected: Option<&Type>,
+    ) -> Result<Typed, Fault> {
+        self.value_scope(node, |used, scope| {
+            crate::constant::computed(used, expected, scope)
+        })
+    }
+
+    /// Runs `read` on `node` in the scope a constant of the body being read
+    /// has.
+    fn value_scope<R>(
+        &self,
+        node: Written<'_>,
+        read: impl FnOnce((OwnerId, Use), &Scope<'_>) -> R,
+    ) -> R {
+        // GEN-7: an instance read gives each generic value parameter its
+        // argument. CTRL-16 and GEN-17: an active pass supplies its
+        // field name or pack key.
         let arguments: Vec<_> = self
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .chain(self.env.instance())
             .map(|(at, value)| (*at, value))
             .collect();
-        let scope = Scope {
-            program: self.env.program,
-            file: node.at().file,
-            parameter: &|at| self.value_parameter(at),
-            arguments: &arguments,
-            type_packs: &[],
-            constants: &self.constants,
-        };
-        crate::constant::computed((node.owner, node.used), expected, &scope)
+        self.in_constant_scope(node, &|at| self.value_parameter(at), &arguments, |scope| {
+            read((node.owner, node.used), scope)
+        })
     }
 
     /// [`Self::source_constant`] of what a call gives a function's generic
@@ -246,6 +269,7 @@ impl<'a> Typer<'a> {
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .map(|(at, value)| (*at, value))
             .collect();
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
@@ -324,6 +348,10 @@ impl<'a> Typer<'a> {
                     .any(|declared| declared == at)
                     .then_some(Type::Scalar(Scalar::Str))
             })
+            .or_else(|| {
+                let arguments = self.flow.bound().iter().map(|(at, value)| (*at, value));
+                bound_constant_type(self.env.program, at, arguments)
+            })
     }
 
     /// The field names that an instance's struct layout will supply (CTRL-16).
@@ -341,15 +369,28 @@ impl<'a> Typer<'a> {
         parameter: &dyn Fn(Location) -> Option<Type>,
         arguments: &[(Location, &Argument)],
     ) -> Result<Typed, Fault> {
-        let scope = Scope {
+        self.in_constant_scope(node, parameter, arguments, |scope| {
+            crate::constant::typed((node.owner, node.used), expected, scope)
+        })
+    }
+
+    /// Runs `read` in the scope of a constant written in the file of `node`,
+    /// with the types and the arguments of the parameters it may name.
+    fn in_constant_scope<R>(
+        &self,
+        node: Written<'_>,
+        parameter: &dyn Fn(Location) -> Option<Type>,
+        arguments: &[(Location, &Argument)],
+        read: impl FnOnce(&Scope<'_>) -> R,
+    ) -> R {
+        read(&Scope {
             program: self.env.program,
             file: node.at().file,
             parameter,
             arguments,
             type_packs: &[],
             constants: &self.constants,
-        };
-        crate::constant::typed((node.owner, node.used), expected, &scope)
+        })
     }
 
     /// UNIT-8: a generic argument can make an omitted default's evaluation

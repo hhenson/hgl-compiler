@@ -861,19 +861,20 @@ fn a_generic_collection_sizes_each_composition_loop_instance() {
 }
 
 /// EXPR-9, UNIT-13, EXPR-17: only known member and key identities
-/// justify counting the written entries. A list keeps both positions.
+/// justify counting the written entries. A list keeps both positions. The
+/// constant reader does not follow a generic function's call.
 #[test]
 fn a_module_collection_counts_positions_or_distinct_keys() {
     let checked = module(
         r#"
-const fn one() -> i64 => 1
-const fn k() -> str => "a"
-const ONE: i64 = one()
-const S: set<i64> = [one(), 1]
+const fn one<T>(x: T) -> T => x
+const fn k<T>(x: T) -> T => x
+const ONE: i64 = one(1)
+const S: set<i64> = [one(1), 1]
 const ALIAS: set<i64> = S
 const INDIRECT: set<i64> = [ONE, 1]
-const D: dict<str, i64> = {k(): 1, "a": 2}
-const L: list<i64> = [one(), 1]
+const D: dict<str, i64> = {k("a"): 1, "a": 2}
+const L: list<i64> = [one(1), 1]
 const DISTINCT: set<i64> = [1, 2]
 const KNOWN: set<i64> = DISTINCT
 fn shifted(x: i64) -> list<i64, 2> => [for item in L: item + x]
@@ -906,8 +907,8 @@ fn a_named_argument_cannot_defer_the_instances_size_check() {
     let checked = module(
         r#"
 const D: dict<str, i64> = {"a": 1, "b": 2}
-const fn make() -> list<i64> => [10, 20]
-const L: list<i64> = make()
+const fn make<T>(x: T) -> list<T> => [x, x]
+const L: list<i64> = make(10)
 fn pairs<const d: dict<str, i64>>(x: i64) -> list<i64, 2> => [for k, v in d: v + x]
 fn triple<const d: dict<str, i64>>(x: i64) -> list<i64, 3> => [for k, v in d: v + x]
 fn items<const xs: list<i64>>(x: i64) -> list<i64, 3> => [for v in xs: v + x]

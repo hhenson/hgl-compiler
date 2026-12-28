@@ -42,6 +42,36 @@ fn a_value_function_returns_through_generic_labels() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// ERR-3, CTRL-6, GEN-7 I8: only a reachable default needs its own guard.
+#[test]
+fn generic_labels_can_make_an_unguarded_default_unreachable() {
+    let price = |second: &str| {
+        format!(
+            "const fn price<const Key: bool>(b: bool, q: result<i64, str>) -> i64 {{\n\
+                 switch b {{\n\
+                     case Key: if is_err(q) {{ return 0 }}\n\
+                     {second}\n\
+                     default: {{}}\n\
+                 }}\n\
+                 return q.value\n\
+             }}\n"
+        )
+    };
+    let mut both = price("case !Key: if is_err(q) { return 1 }");
+    both.push_str("const fn first() -> i64 => price<true>(true, ok(5))\n");
+    both.push_str("const fn second() -> i64 => price<false>(true, ok(5))\n");
+    let checked = module(&both);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let partial = module(&price(""));
+    let summary = partial.summary();
+    assert!(
+        summary.len() == 1 && summary[0].ends_with("type/result.required_variant ERR-3"),
+        "{}",
+        partial.report
+    );
+}
+
 /// CTRL-6, GEN-7: an arm that returns for good takes no part in the type of
 /// an `if` (CTRL-10), and what follows such a `switch` is not reached.
 #[test]
@@ -295,7 +325,7 @@ fn an_anonymous_function_returns_through_generic_labels() {
 #[test]
 fn what_no_instance_completes_rejects_at_its_declaration() {
     let checked = module(concat!(
-        "const fn same_bool(b: bool) -> bool => b\n",
+        "const fn same_bool<T>(b: T) -> T => b\n",
         "const C: bool = same_bool(true)\n",
         "enum Side { buy, sell, hold }\n",
         "fn unworked<T>(u: T, const b: bool, x: i64) -> i64 {\n",
@@ -372,7 +402,7 @@ fn an_instance_whose_labels_repeat_rejects() {
 #[test]
 fn an_instance_that_leaves_a_label_unworked_rejects() {
     let checked = module(concat!(
-        "const fn same_bool(b: bool) -> bool => b\n",
+        "const fn same_bool<T>(b: T) -> T => b\n",
         "const C: bool = same_bool(true)\n",
         "const fn joined<const Key: bool>(b: bool) -> i64 {\n",
         "    switch b {\n        case Key: return 1\n        case Key && C: return 2\n    }\n",
@@ -398,7 +428,7 @@ const PICK: &str = concat!(
     "operator side<T, R>(value: T) -> R\n",
     "impl const fn side<T>(value: T) -> Wide => Wide.buy\n",
     "impl const fn side(value: i64) -> Side => Side.buy\n",
-    "const fn same_bool(b: bool) -> bool => b\n",
+    "const fn same_bool<T>(b: T) -> T => b\n",
     "const C: bool = same_bool(true)\n",
 );
 
@@ -532,7 +562,7 @@ fn type_query_labels_are_settled_by_the_instance() {
         "operator pick<T, R>(value: T) -> R\n",
         "impl const fn pick<T>(value: T) -> bool => true\n",
         "impl const fn pick(value: i64) -> i64 => 1\n",
-        "const fn size(x: i64) -> i64 => x\n",
+        "const fn size<T>(x: T) -> T => x\n",
         "const M: i64 = size(2)\n",
         "fn typed<T>(const input: T, const b: bool, x: i64) -> i64 {\n",
         "    switch b {\n        case type(input) == type(0): return x\n        case type(input) != type(0): return -x\n    }\n",

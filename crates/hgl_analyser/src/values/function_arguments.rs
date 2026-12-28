@@ -6,8 +6,8 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, matches_template, missing_callback_configuration, open, operator_callback_type,
-    plain_parameter, takes_input_count, whole,
+    function_type, lifted_template, matches_template, missing_callback_configuration, open,
+    operator_callback_type, plain_parameter, takes_input_count, whole,
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
@@ -30,7 +30,7 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
-use super::unification::{infer, type_pack};
+use super::unification::{infer, infer_whole_packs, revisit_tuple_inputs, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
@@ -68,10 +68,12 @@ impl<'a> Typer<'a> {
         // FN-17 resolves the callback's template before dependent
         // arguments supply evidence (GEN-2, GEN-3). In particular, a
         // concrete input stays fixed even in a generic function.
+        let value = declared.kind.role() == Some(Role::Value);
+        let read = lifted_template(program, template, value);
         let known = inputs
             .evidence
             .filter(|_| node.bare_function())
-            .map(|_| ReferenceShape::new(signature, template));
+            .map(|_| ReferenceShape::new(signature, &read));
         let given = inputs
             .supplied
             .map(|_| {
@@ -154,8 +156,8 @@ impl<'a> Typer<'a> {
             ));
             return None;
         }
-        let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
-        let matched = matches_template(template, &actual);
+        let actual = function_type(&taken, value);
+        let matched = matches_template(program, template, &actual);
         let reported = self.results.diagnostics.len();
         // Whether the callback's `requires` was tested here.
         let mut tested = false;
@@ -387,8 +389,9 @@ impl<'a> Typer<'a> {
                 typer.with_env(env, |typer| {
                     let mark = typer.mark();
                     let read = typer.operator_target(node, name, operator, (&listed, inputs));
-                    let selects =
-                        read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
+                    let selects = read.is_some_and(|(_, actual)| {
+                        matches_template(typer.env.program, &listed, &actual)
+                    });
                     typer.take_back(mark, false) && selects
                 })
             })
@@ -663,7 +666,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(template, &actual) && !self.modes.defer_parts() {
+            if matches_template(self.env.program, template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -878,7 +881,9 @@ impl<'a> Typer<'a> {
             (
                 selected,
                 untold || typer.solver.cycles() > cycles_before,
-                unjudged.filter(|why| why.unvalued == Some(Unvalued::FailedOption)),
+                unjudged.filter(|why| {
+                    why.member_report.is_some() || why.unvalued == Some(Unvalued::FailedOption)
+                }),
             )
         })
     }
@@ -970,7 +975,7 @@ impl<'a> Typer<'a> {
             value: true,
             ..signature.clone()
         };
-        if !matches_template(template, &candidate) {
+        if !matches_template(self.env.program, template, &candidate) {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -1008,15 +1013,9 @@ impl<'a> Typer<'a> {
         (template, given, anonymous_entries): (&FunctionType, Option<&[Given]>, &[&SourceUse]),
     ) -> Option<ReferenceArguments> {
         let mut found = bindings.explicit.fixed.clone();
-        // GEN-3, GEN-10: a later input can settle a pack that an earlier
-        // tuple could not split, so the equations are read to a fixed
-        // point. A split nothing decides stays open.
-        let mut equations = reference_equations(signature, template);
-        equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
-            let index = callback_parameter(signature, &given.key)?;
-            Some((&signature.parameters[index].ty, given.inference_type()))
-        }));
-        infer_equations(&equations, &signature.generics, &mut found);
+        let value = declared.kind.role() == Some(Role::Value);
+        let read = lifted_template(self.env.program, template, value);
+        infer_from_template(signature, &read, given.unwrap_or_default(), &mut found);
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
             .iter()
@@ -1099,14 +1098,7 @@ impl<'a> Typer<'a> {
             &bindings.explicit.sources,
         );
         let reported = self.results.diagnostics.len();
-        self.generic_values(
-            name,
-            declared,
-            &signature.generics,
-            (&public_options, &[]),
-            &type_packs,
-            &mut found,
-        );
+        self.generic_values(name, signature, &public_options, &type_packs, &mut found);
         if self.results.diagnostics.len() != reported {
             return None;
         }
@@ -1507,6 +1499,9 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let result = signature.result.as_ref().map_or(Type::Unknown, project);
+        // FN-19, GEN-39g.2: the resolved target replaces the parameter here,
+        // so placement will not see a Callee::Parameter at this call.
+        self.results.record_forwarded_call(list.at());
         let mut kind = ExprKind::Call {
             callee: target,
             arguments,
@@ -1572,6 +1567,29 @@ struct ReferenceArguments {
     generics: Vec<Argument>,
     type_packs: Vec<TypePackArgument>,
     defaulted: Vec<usize>,
+}
+
+/// What the receiving `template` and the operands `given` say of the generic
+/// arguments of a function given by reference (FN-17d).
+fn infer_from_template(
+    signature: &Signature,
+    template: &FunctionType,
+    given: &[Given],
+    found: &mut [Option<Argument>],
+) {
+    // GEN-3, GEN-10: a later input can settle a pack that an earlier
+    // tuple could not split, so the equations are read to a fixed
+    // point. A split nothing decides stays open.
+    let mut equations = reference_equations(signature, template);
+    equations.extend(given.iter().filter_map(|given| {
+        let index = callback_parameter(signature, &given.key)?;
+        Some((&signature.parameters[index].ty, given.inference_type()))
+    }));
+    // GEN-2b, item 4: a result known in part leaves a pack to an input
+    // that is whole, also one that a later input makes it possible to
+    // split. What no equation gives whole keeps its width below.
+    revisit_tuple_inputs(&equations, &signature.generics, found, infer_whole_packs);
+    infer_equations(&equations, &signature.generics, found);
 }
 
 /// FN-17c, condition 2: whether `place`, what is asked of the function's

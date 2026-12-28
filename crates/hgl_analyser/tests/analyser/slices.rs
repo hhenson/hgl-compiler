@@ -441,8 +441,8 @@ fn designated(ref xs: list<i64>) -> i64 {
 }
 
 /// UNIT-13: a slice in a constant and in a default. One of a tuple calls
-/// nothing. An end that a call computes is a constant whose value this
-/// compiler does not work out, so it decides no tuple.
+/// nothing. An end that a call computes is its value, and one whose call this
+/// compiler does not follow, a loop's, decides no tuple.
 #[test]
 fn a_slice_stands_in_a_constant_and_a_default() {
     sliced(
@@ -455,11 +455,18 @@ const TWO: list<i64, 2> = THREE[1:]
 const ENDS: tuple<i64, i64> = (1, 2)
 const fn one() -> i64 => 1
 const ONE: i64 = one()
+const fn counted() -> i64 {
+    var n = 0
+    while n < 1 { n += 1 }
+    return n
+}
+const COUNTED: i64 = counted()
 struct Options { row: tuple<str> = ROW[1:2] }
 const fn given(row: tuple<i64> = ROW[2:], name: str = NAME[1:]) -> str => name
 const fn defaults() -> str => given() + Options().row[0]
 const fn by_part() -> tuple<str> => ROW[ENDS[0]:ENDS[1]]
-const fn by_call() -> tuple<str, i64> => ROW[ONE:] #! type/tuple.index EXPR-35
+const fn by_call() -> tuple<str, i64> => ROW[ONE:]
+const fn by_loop() -> tuple<str, i64> => ROW[COUNTED:] #! type/tuple.index EXPR-35
 const fn failing() -> tuple<str, i64> => ROW[THREE[7]:] #! type/constant.failure ERR-9; type/list.index EXPR-7
 "#,
     );

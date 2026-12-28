@@ -34,7 +34,7 @@ use super::{
     At, ConstantValue, Constants, DeclarationKind, Fault, Scope, Typed, bound, fit, fits,
     module_constant, name, names_constant_of, operand, value, written_inputs, written_type,
 };
-use crate::body::terms::{Binder, CoreName, Head, Match, NameKey, Operand, Policy, Role};
+use crate::body::terms::{Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Role};
 use crate::body::walk::{self, own};
 use crate::body::{Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
@@ -435,6 +435,10 @@ pub(super) fn read_out(
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
             return ConstantValue::Binary(*operator, boxed(left), boxed(right));
+        }
+        ConstantValue::Choice(parts) => {
+            let [guard, then, otherwise] = &**parts;
+            return ConstantValue::Choice(Box::new([part(guard), part(then), part(otherwise)]));
         }
         ConstantValue::RangeLength(lower, upper) => {
             return ConstantValue::RangeLength(boxed(lower), boxed(upper));
@@ -1019,6 +1023,17 @@ fn supplied_value<'s>(at: At<'s>, given: &Given<'s>, scope: &Scope<'s>) -> Optio
 fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
     let read = match value(at, Some(ty), scope) {
         Ok(read) => read,
+        // UNIT-13: a part that a value function computes has its value.
+        Err(Fault::NotConstant) if scope.constants.followed.is_none() => {
+            match super::computed((at.owner, at.used), Some(ty), scope) {
+                Ok(read) if read.failed => read,
+                Ok(read) => match super::computed::settled(read, ty, scope) {
+                    Some(value) => Typed::of(value, Some(ty.clone())),
+                    None => return Ok(None),
+                },
+                Err(_) => return Ok(None),
+            }
+        }
         Err(Fault::NotConstant) => return Ok(None),
         // What is wrong with it is reported where it is written.
         Err(Fault::Failed) => return Err(Fault::Failed),
@@ -1050,6 +1065,81 @@ pub(super) enum Selected<T> {
     Untold,
 }
 
+/// The application the expression `at` is. GEN-14: `S<1>()` is written as two
+/// comparisons are, and resolution has left the constructor alone among its
+/// readings.
+pub(super) fn constructor(mut at: At<'_>) -> At<'_> {
+    while let Term::Select {
+        subject: None,
+        arms,
+    } = at.term()
+        && let [arm] = arms.as_slice()
+        && matches!(arm.test, Match::Static(_))
+    {
+        at = at.to(arm.body);
+    }
+    at
+}
+
+/// The fields `{width: 3}` writes, each with its value. `None` where `at` is
+/// no such.
+fn keyed_fields<'s>(at: At<'s>) -> Option<Vec<(&'s str, Use)>> {
+    let fields = |entry: &Input| {
+        let entry = at.to(entry.value);
+        let label = walk::name(at.body, operand(entry, Operand::Key)?.value)?;
+        Some((&*label.text, operand(entry, Operand::Value)?.value))
+    };
+    (at.form() == WrittenForm::Keyed)
+        .then(|| written_inputs(at).into_iter().filter_map(fields).collect())
+}
+
+/// Each field the constructor `at` of a struct writes, with the type it is
+/// declared with where that is known here: `{width: 3}` constructs what
+/// `expected`, the type of its place, is. `None` where `at` constructs none.
+pub(super) fn constructed_fields<'s>(
+    at: At<'s>,
+    expected: Option<&Type>,
+    scope: &Scope<'s>,
+) -> Option<Vec<(At<'s>, Option<Type>)>> {
+    let program = scope.program;
+    let Term::Apply { head, inputs } = at.term() else {
+        return None;
+    };
+    let (of, written): (_, Vec<(&str, Use)>) = match head {
+        Head::Callable(callee) => {
+            let of = struct_of(at, program).or_else(|| struct_of(at.to(*callee), program))?;
+            let labelled = inputs.iter().filter_map(|input| match &input.role {
+                Role::Labelled(label) => Some((&*label.text, input.value)),
+                _ => None,
+            });
+            (of, labelled.collect())
+        }
+        _ => {
+            let entries = keyed_fields(at)?;
+            let Some(Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            }) = expected
+            else {
+                return None;
+            };
+            ((*module, *declaration), entries)
+        }
+    };
+    let declared = |name: &str| {
+        let written = field_annotation(of, Rc::default(), name, program)?;
+        place_type(&written, scope).filter(|ty| !names_parameter(ty))
+    };
+    Some(
+        written
+            .into_iter()
+            .map(|(name, used)| (at.to(used), declared(name)))
+            .collect(),
+    )
+}
+
 /// What the constructor `at` gives the field `name`: its argument, or the
 /// field's default, or null (TYPE-5). `within` is what the generic
 /// parameters that the constructor's own arguments may name are given.
@@ -1061,18 +1151,7 @@ fn argument<'s>(
     scope: &Scope<'s>,
 ) -> Selected<Source<'s>> {
     let program = scope.program;
-    // GEN-14: `S<1>()` is written as two comparisons are. Resolution has
-    // left the constructor alone among its readings.
-    let mut at = at;
-    while let Term::Select {
-        subject: None,
-        arms,
-    } = at.term()
-        && let [arm] = arms.as_slice()
-        && matches!(arm.test, Match::Static(_))
-    {
-        at = at.to(arm.body);
-    }
+    let at = constructor(at);
     let Term::Apply { head, inputs } = at.term() else {
         return Selected::Untold;
     };
@@ -1094,21 +1173,13 @@ fn argument<'s>(
             struct_of(at, program).or_else(|| struct_of(at.to(*callee), program))
         }
         // `{width: 3}`, a struct where its place expects one.
-        _ if at.form() == WrittenForm::Keyed => {
-            for entry in written_inputs(at) {
-                let entry = at.to(entry.value);
-                let labelled = operand(entry, Operand::Key).is_some_and(|key| {
-                    walk::name(at.body, key.value).is_some_and(|label| &*label.text == name)
-                });
-                if labelled {
-                    given = given.or(operand(entry, Operand::Value).map(|value| value.value));
-                }
-            }
+        _ => keyed_fields(at).and_then(|fields| {
+            let mut labelled = fields.into_iter().filter(|(label, _)| *label == name);
+            given = labelled.next().map(|(_, value)| value);
             place
                 .as_ref()
                 .and_then(|place| struct_of(place.at, program))
-        }
-        _ => None,
+        }),
     };
     let Some(of) = of else {
         return Selected::Untold;
@@ -1452,6 +1523,7 @@ impl ConstantValue {
                 | ConstantValue::Constructed { .. }
                 | ConstantValue::Unary(..)
                 | ConstantValue::Binary(..)
+                | ConstantValue::Choice(..)
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)
                 | ConstantValue::Octets { .. }

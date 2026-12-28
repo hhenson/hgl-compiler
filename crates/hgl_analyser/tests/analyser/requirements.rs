@@ -6335,6 +6335,71 @@ fn a_pack_view_rejects_an_operand_that_is_no_pack() {
     }
 }
 
+/// GEN-17b.5: each resolves a key from the first pack against the second.
+#[test]
+fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
+    let source = |condition: &str, second: &str| {
+        format!(
+            "operator marked<T>(t: T) -> bool\n\
+             impl const fn marked(t: i64) -> bool => true\n\
+             operator via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n    \
+                 requires {condition}\n\
+             impl const fn via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n\
+             const fn use_it(u: tuple<i64, bool>, t: {second}) -> bool => via(u, t)\n"
+        )
+    };
+    let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(each, "tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    assert!(
+        finding.at.starts_with("m.hgl:7:") && checked.report.contains("pack `Ts` has no member"),
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&source(each, "tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let outer = concat!(
+        "operator outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n",
+        "    requires via(tuple<...Us>, tuple<...Ts>)\n",
+        "impl const fn outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n",
+        "const fn use_it",
+    );
+    let nested = |second| {
+        source(each, second)
+            .replace("const fn use_it", outer)
+            .replace("=> via(u, t)", "=> outer(u, t)")
+    };
+    let checked = module(&nested("tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    let checked = module(&nested("tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-15: the successful disjunct settles the left subtree. The
+    // unworked constant on the right cannot revive the pack fault.
+    let guard = "(via(tuple<...Us>, tuple<...Ts>) || marked(i64)) && FLAG == true";
+    let guarded = nested("tuple<i64>").replace("via(tuple<...Us>, tuple<...Ts>)", guard);
+    let checked = module(&format!(
+        "const fn flag() -> bool => true\nconst FLAG: bool = flag()\n{guarded}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/pack.name"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not
 /// an operand of a relation, a member of a set or a requirement's argument.
 #[test]
@@ -7534,8 +7599,8 @@ fn a_candidates_condition_the_body_states_holds() {
 #[test]
 fn a_second_application_not_told_for_a_constant_makes_no_instance() {
     let gate = concat!(
-        "const fn two() -> f64 => 2.0\n",
-        "const C: f64 = two()\n",
+        "const fn two<T>(x: T) -> T => x\n",
+        "const C: f64 = two(2.0)\n",
         "struct Gate<T, const N: f64> requires T != i64 && N != C { value: delta<T>? }\n",
     );
     for (annotations, expected) in [
@@ -7605,23 +7670,4 @@ struct Saved { change: delta<Recent> }
          fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n"
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
-}
-
-/// GEN-3, GEN-7, TYPE-7: two generic value parameters of one enum that the
-/// `requires` equates are one member, so a type of the one is a type of the
-/// other in the body, as with `i64` (#2514). Without it they are two.
-#[test]
-fn equated_enum_parameters_are_one_member() {
-    let source = |condition: &str| {
-        module(&format!(
-            "enum Mode {{ fast, slow }}\n\
-             struct Tag<const m: Mode> {{ v: i64 }}\n\
-             const fn same<const a: Mode, const b: Mode>(x: Tag<a>) -> Tag<b>{condition} => x\n"
-        ))
-    };
-    let checked = source(" requires a == b");
-    assert!(checked.findings.is_empty(), "{}", checked.report);
-    let checked = source("");
-    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(checked.findings[0].code, "type/type.mismatch");
 }

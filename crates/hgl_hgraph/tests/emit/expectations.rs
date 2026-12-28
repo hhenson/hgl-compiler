@@ -565,34 +565,13 @@ fn an_instance_reads_its_lines_with_its_inputs() {
 /// A generic `result<U, E>` whose E is `str` takes no `expect`
 /// (`result.propagation_type`), and two labels a generic value gives
 /// one value are `switch.duplicate_label` (CTRL-6, GEN-13), each at the
-/// call that makes the instance (GEN-7p), which is declined.
+/// call that makes the instance (GEN-7p), which is declined. The analyser's
+/// `expectations` tests read the same program.
 #[test]
 fn an_instance_judges_its_lines() {
     let (faults, emitted) = emit_rejected(&[(
         "demo.expects.hgl",
-        concat!(
-            "module demo.expects\n",
-            "errors { \"order.floor\" }\n",
-            "const fn guarded<E>(value: i64, failure: E) -> result<i64, E>\n",
-            "    expect value > 0 raises \"order.floor\"\n",
-            "=> ok(value)\n",
-            "const fn picked<const A: i64, const B: i64>(x: i64) -> i64\n",
-            "    expect {\n",
-            "        var hit = false\n",
-            "        switch x {\n",
-            "            case A: hit = true\n",
-            "            case B: hit = true\n",
-            "        }\n",
-            "        hit\n",
-            "    } raises \"order.floor\"\n",
-            "=> x\n",
-            "test bad_result {\n",
-            "    assert is_ok(guarded(1, \"x\"))\n",
-            "}\n",
-            "test bad_labels {\n",
-            "    assert picked<1, 1>(1) == 1\n",
-            "}\n",
-        ),
+        include_str!("../../../hgl_analyser/tests/analyser/fixtures/demo.expects_judged.hgl"),
     )]);
     let declined = |line| {
         format!(

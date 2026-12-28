@@ -64,6 +64,15 @@ fn module(rest: &str) -> String {
     format!("module m\nerrors {{ \"order.floor\", \"order.price\", \"order.lot\" }}\n{rest}")
 }
 
+/// Each finding of the checks as `file:line:column category/code`.
+fn codes(checked: &common::Checked) -> Vec<String> {
+    checked
+        .judged()
+        .iter()
+        .map(|found| found.rsplit_once(' ').expect("a rule").0.to_string())
+        .collect()
+}
+
 /// FN-20: the accepted fragments check, in a module that "declares
 /// `errors { "order.floor", "order.price", "order.lot" }`", and each line
 /// is kept, in the order written, with its code.
@@ -1424,6 +1433,27 @@ fn a_line_with_no_condition_keeps_no_text() {
     assert_eq!(written_of(&checked.program, "g"), [""]);
 }
 
+/// FN-20 and TIME-9: a node's condition cannot ask whether its wake is due.
+#[test]
+fn a_nodes_condition_cannot_read_its_schedule() {
+    for service in ["scheduler", "alarm"] {
+        let checked = check(&[(
+            "m.hgl",
+            &module(&format!(
+                "fn sample(x: i64) -> i64\n\
+                 expect !scheduled() raises \"order.floor\"\n\
+                 {{\n\
+                     inject {service}\n\
+                     when modified(x) {{ return x }}\n\
+                 }}\n"
+            )),
+        )]);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "phase/endpoint.argument");
+        assert_eq!(checked.findings[0].primary, "scheduled()");
+    }
+}
+
 /// FN-20, GEN-7: a call an `expect` line makes makes its instance as a call
 /// of the body does, so a fault in it is told at the line's call, in a
 /// declaration that is not generic and through a generic one (#1915).
@@ -1485,67 +1515,99 @@ fn the_checks_follow_the_calls_of_a_line() {
     );
 }
 
+/// The program the hgraph target's `expectations` tests decline, with two
+/// instances that only their lines reject.
+const JUDGED: &str = include_str!("fixtures/demo.expects_judged.hgl");
+
 /// FN-20, GEN-7: what only a line leaves to an instance is judged there by
 /// the checks, at the call that makes it: a generic failure that is no
 /// `error` (`result.propagation_type`), and two labels one value gives
 /// (CTRL-6). An instance that meets them is accepted (#1915).
 #[test]
 fn the_checks_judge_what_only_a_line_leaves_to_an_instance() {
-    let source = |calls: &str| {
-        module(&format!(
-            "{}{calls}",
-            concat!(
-                "const fn guarded<E>(value: i64, failure: E) -> result<i64, E>\n",
-                "    expect value > 0 raises \"order.floor\"\n",
-                "=> ok(value)\n",
-                "const fn picked<const A: i64, const B: i64>(x: i64) -> i64\n",
-                "    expect {\n",
-                "        var hit = false\n",
-                "        switch x {\n",
-                "            case A: hit = true\n",
-                "            case B: hit = true\n",
-                "        }\n",
-                "        hit\n",
-                "    } raises \"order.floor\"\n",
-                "=> x\n",
-                "const fn shown<const P: str, T>(x: T) -> T\n",
-                "    expect format(P, x) != \"\" raises \"order.floor\"\n",
-                "=> x\n",
-            )
-        ))
-    };
-    let checked = check(&[(
-        "m.hgl",
-        &source(concat!(
-            "test bad_result { assert is_ok(guarded(1, \"x\")) }\n",
-            "test bad_labels { assert picked<1, 1>(1) == 1 }\n",
-            "test bad_pattern { assert shown<\"{:q}\">(1) == 1 }\n",
-        )),
-    )]);
-    let found: Vec<_> = checked
-        .judged()
-        .into_iter()
-        .map(|found| found.rsplit_once(' ').expect("a rule").0.to_string())
-        .collect();
+    let checked = check(&[("m.hgl", JUDGED)]);
     assert_eq!(
-        found,
+        codes(&checked),
         [
-            "m.hgl:19:32 type/result.propagation_type",
-            "m.hgl:20:26 type/switch.duplicate_label",
-            "m.hgl:21:27 type/format.specifier",
+            "m.hgl:17:18 type/result.propagation_type",
+            "m.hgl:20:12 type/switch.duplicate_label",
         ],
         "{}",
         checked.report
     );
-    let checked = check(&[(
-        "m.hgl",
-        &source(concat!(
+    let (declarations, _) = JUDGED.split_once("test ").expect("the tests");
+    let accepted = format!(
+        "{declarations}{}",
+        concat!(
             "test good_result { assert is_ok(guarded(1, error(message: \"x\"))) }\n",
             "test good_labels { assert picked<1, 2>(1) == 1 }\n",
-            "test good_pattern { assert shown<\"{}\">(1) == 1 }\n",
+        )
+    );
+    let checked = check(&[("m.hgl", &accepted)]);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+}
+
+/// FN-20, FMT-3, GEN-21: a pattern and an index that a generic value gives are
+/// a line's alone here, and each instance judges its own (#1915).
+#[test]
+fn a_lines_pattern_and_index_are_judged_in_each_instance() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn shown<const P: str, T>(x: T) -> T\n",
+            "    expect format(P, x) != \"\" raises \"order.floor\"\n",
+            "=> x\n",
+            "const fn entry<const I: i64>(xs: list<i64, 2>) -> i64\n",
+            "    expect xs[I] > 0 raises \"order.floor\"\n",
+            "=> 0\n",
+            "test good { assert shown<\"{}\">(1) == 1 && entry<1>([1, 2]) == 0 }\n",
+            "test bad_pattern { assert shown<\"{:q}\">(1) == 1 }\n",
+            "test bad_index { assert entry<2>([1, 2]) == 0 }\n",
         )),
     )]);
-    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+    assert_eq!(
+        codes(&checked),
+        [
+            "m.hgl:10:27 type/format.specifier",
+            "m.hgl:11:25 type/list.index",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7a, condition 4, FN-20: a call in a line that takes nothing of the
+/// generic parameters is judged where it is written, though no call makes an
+/// instance and another call of the same condition selects in each (#1915).
+#[test]
+fn an_independent_call_of_a_line_is_judged_where_it_is_written() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> {\n",
+            "    let s = value + zero == value\n",
+            "    value\n",
+            "}\n",
+            "const fn guard<T>(x: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect {\n",
+            "        let held = summed(Money(cents: 1), Money(cents: 2))\n",
+            "        x + x == x\n",
+            "    } raises \"order.floor\"\n",
+            "=> x\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:15:20 operator/operator.no_candidate OPS-2"],
+        "{}",
+        checked.report
+    );
 }
 
 /// FN-20, TIME-12: a generic helper that only a condition calls uses a key

@@ -288,7 +288,7 @@ pub(in crate::values) fn instances_hold(
             let declared = own((index, position));
             // FN-20, GEN-7: a call an `expect` line makes makes its instance
             // as a call of the body does.
-            let lines = LineCalls::of(program, (index, position));
+            let lines = LineCalls::of(program, source, (index, position));
             if let Some(lines) = &lines {
                 made_in(program, Some((index, position)), &lines.body, &mut made);
             }
@@ -368,7 +368,10 @@ pub(in crate::values) fn instances_hold(
                         .as_ref()
                         .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)))
                 } else {
-                    !declared.is_empty() && of_line.is_some_and(|lines| lines.provisional(call.at))
+                    !declared.is_empty()
+                        && of_line.is_some_and(|lines| {
+                            lines.provisional(&source_call_key(program, &call))
+                        })
                 };
                 if call.required.is_some()
                     || needs_instance
@@ -852,12 +855,7 @@ pub(in crate::values) fn instances_hold(
                 }
             }
             if recheck_endpoints {
-                lifting::report_instance_checks(
-                    &body_reports,
-                    &from,
-                    diagnostics,
-                    "this endpoint read in the generic hook is checked for this instance",
-                );
+                chain.report_endpoint_reads(program, &body_reports, diagnostics);
             }
             // TIME-12: an instance not read, or read for its keys alone and
             // not typed, still gives the declared body's uses their types.
@@ -1448,6 +1446,31 @@ impl InstanceChain<'_> {
             }
         }
         reports.has_errors()
+    }
+
+    /// GEN-7p: name the instance path from each outside call to an
+    /// endpoint read that rejects in the generic hook.
+    fn report_endpoint_reads(
+        &self,
+        program: &Program,
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) {
+        if reports.as_slice().is_empty() {
+            return;
+        }
+        let paths = self.paths(program, self.from);
+        let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+        for report in reports.as_slice() {
+            if !diagnostics.as_slice().contains(report) {
+                emit_labeled_instance_report(
+                    report.clone(),
+                    &paths,
+                    diagnostics,
+                    "this endpoint read in the generic hook is checked for this instance",
+                );
+            }
+        }
     }
 
     /// One path per supplying call, starting at the innermost instance.
@@ -2464,35 +2487,35 @@ struct LineCalls {
     body: hir::Body,
     /// Whether a line reads or forwards a pack's entries (FN-19).
     forwarding: bool,
-    /// The conditions with a call whose candidate, and so whose result,
-    /// each instance selects (GEN-7 I3): the types of any other call in one
-    /// can follow from that result.
-    selecting: Vec<Location>,
+    /// Where a result in them is provisional, the calls whose types do not
+    /// follow from it (GEN-7a, condition 4): any other is an instance's.
+    independent: Option<HashSet<(Location, InstanceKey)>>,
 }
 
 impl LineCalls {
     /// The lines of `declaration`, or `None` where it writes none.
-    fn of(program: &Program, (module, declaration): (usize, usize)) -> Option<Self> {
-        let unit = &program.modules[module];
-        let lines = unit
+    fn of(
+        program: &Program,
+        source: &IndependentSourceBodies,
+        (module, declaration): (usize, usize),
+    ) -> Option<Self> {
+        let lines = program.modules[module]
             .expectations
             .get(declaration)
             .filter(|lines| !lines.lines.is_empty())?;
-        let sites = unit
-            .expect_selecting
-            .get(declaration)
-            .map_or(&[][..], Vec::as_slice);
-        let selecting = lines
-            .lines
-            .iter()
-            .map(|line| line.condition.at)
-            .filter(|&line| sites.iter().any(|site| contains_location(line, site.at)))
-            .collect();
         let body = lines.as_body();
+        let independent = source.lines((module, declaration)).map(|lines| {
+            let mut calls = Vec::new();
+            made_in(program, Some((module, declaration)), lines, &mut calls);
+            calls
+                .iter()
+                .map(|call| source_call_key(program, call))
+                .collect()
+        });
         Some(Self {
             forwarding: crate::instance_set::has_forwarded_calls(&body),
             body,
-            selecting,
+            independent,
         })
     }
 
@@ -2509,8 +2532,12 @@ impl LineCalls {
         (replaced, made): (&mut HashSet<Location>, &mut Vec<Made>),
     ) {
         let placed = instance.expectations.as_ref();
+        let settled = |at: Location| {
+            (self.independent.as_ref())
+                .is_none_or(|calls| calls.iter().any(|(independent, _)| *independent == at))
+        };
         crate::instance_set::walk_body_calls(&self.body, &mut |call| {
-            if placed.is_some() || self.provisional(call.at) {
+            if placed.is_some() || !settled(call.at) {
                 replaced.insert(call.at);
             }
         });
@@ -2521,12 +2548,10 @@ impl LineCalls {
         }
     }
 
-    /// Whether the call at `at` can have other types in an instance than
+    /// Whether the call `key` is can have other types in an instance than
     /// where its generic declaration is.
-    fn provisional(&self, at: Location) -> bool {
-        self.selecting
-            .iter()
-            .any(|&line| contains_location(line, at))
+    fn provisional(&self, key: &(Location, InstanceKey)) -> bool {
+        (self.independent.as_ref()).is_some_and(|calls| !calls.contains(key))
     }
 }
 
@@ -2563,58 +2588,78 @@ pub(crate) fn has_generic_value_label(body: &hir::Body) -> bool {
     found
 }
 
-/// The body as declared, read with provisional operator and pack results
-/// unknown. Calls whose arguments still resolve can be checked at their
-/// written sites, including in a generic declaration that is never made.
-pub(in crate::values) struct IndependentSourceBodies(Vec<Vec<Option<hir::Body>>>);
+/// The bodies and the `expect` lines as declared, read with provisional
+/// operator and pack results unknown. Calls whose arguments still resolve can
+/// be checked at their written sites, including in a generic declaration that
+/// is never made.
+pub(in crate::values) struct IndependentSourceBodies {
+    bodies: HashMap<(usize, usize), hir::Body>,
+    lines: HashMap<(usize, usize), hir::Body>,
+}
 
 impl IndependentSourceBodies {
-    pub(in crate::values) fn body(
-        &self,
-        (module, declaration): (usize, usize),
-    ) -> Option<&hir::Body> {
-        self.0.get(module)?.get(declaration)?.as_ref()
+    /// The body of `declaration` read so, where a result in it is
+    /// provisional.
+    pub(in crate::values) fn body(&self, declaration: (usize, usize)) -> Option<&hir::Body> {
+        self.bodies.get(&declaration)
+    }
+
+    /// The `expect` lines of `declaration` read so, as one body, where a
+    /// result in them is provisional (FN-20).
+    pub(in crate::values) fn lines(&self, declaration: (usize, usize)) -> Option<&hir::Body> {
+        self.lines.get(&declaration)
     }
 }
 
 pub(in crate::values) fn independent_source_bodies(program: &Program) -> IndependentSourceBodies {
-    IndependentSourceBodies(
-        program
-            .modules
-            .iter()
-            .enumerate()
-            .map(|(index, module)| {
-                module
-                    .bodies
+    let mut read = IndependentSourceBodies {
+        bodies: HashMap::new(),
+        lines: HashMap::new(),
+    };
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, declaration) in module.declarations.iter().enumerate() {
+            let owner = declaration.typing_owner();
+            let sites = &program.body_tree.owner(owner).sites;
+            // The calls of `body` whose result an instance or a pack gives.
+            let unsettled = |body: &hir::Body, selecting: &[values::candidates::Selecting]| {
+                let mut unsettled: HashSet<_> = selecting
                     .iter()
-                    .zip(&module.selecting)
-                    .enumerate()
-                    .map(|(position, (body, selecting))| {
-                        let body = body.as_ref()?;
-                        let owner = module.declarations[position].typing_owner();
-                        let sites = &program.body_tree.owner(owner).sites;
-                        let mut unsettled: HashSet<_> = selecting
-                            .iter()
-                            .filter(|call| call.result.is_some())
-                            .filter_map(|call| sites.at(call.at))
-                            .collect();
-                        crate::instance_set::walk_body_calls(body, &mut |value| {
-                            if matches!(called_or_referenced(value), Some(Callee::DeferredPackCall))
-                            {
-                                unsettled.extend(sites.at(value.at));
-                            }
-                        });
-                        if unsettled.is_empty()
-                            && !program.callback_phase_bodies.contains(&(index, position))
-                        {
-                            return None;
-                        }
-                        values::independent_source_body(program, module, position, &unsettled)
-                    })
-                    .collect()
-            })
-            .collect(),
-    )
+                    .filter(|call| call.result.is_some())
+                    .filter_map(|call| sites.at(call.at))
+                    .collect();
+                crate::instance_set::walk_body_calls(body, &mut |value| {
+                    if matches!(called_or_referenced(value), Some(Callee::DeferredPackCall)) {
+                        unsettled.extend(sites.at(value.at));
+                    }
+                });
+                unsettled
+            };
+            let key = (index, position);
+            let selecting = |sites: &[Vec<values::candidates::Selecting>]| {
+                sites.get(position).cloned().unwrap_or_default()
+            };
+            let independent = |part, unsettled: &HashSet<_>| {
+                values::independent_source(program, module, position, part, unsettled)
+            };
+            if let Some(Some(body)) = module.bodies.get(position) {
+                let unsettled = unsettled(body, &selecting(&module.selecting));
+                if !unsettled.is_empty() || program.callback_phase_bodies.contains(&key) {
+                    let body = independent(crate::body::Slot::Body, &unsettled);
+                    read.bodies.extend(body.map(|body| (key, body)));
+                }
+            }
+            if let Some(lines) = module.expectations.get(position)
+                && !lines.lines.is_empty()
+            {
+                let unsettled = unsettled(&lines.as_body(), &selecting(&module.expect_selecting));
+                if !unsettled.is_empty() {
+                    let lines = independent(crate::body::Slot::Expect(0), &unsettled);
+                    read.lines.extend(lines.map(|lines| (key, lines)));
+                }
+            }
+        }
+    }
+    read
 }
 
 fn source_call_key(program: &Program, call: &Made) -> (Location, InstanceKey) {
