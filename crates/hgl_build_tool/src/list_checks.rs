@@ -3,8 +3,8 @@
 //!
 //! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
 //! these early, including ignored tests. The tester runs the same tests from
-//! packed programs in a step that each long step needs (#3954). Only the analyser's layer table needs
-//! the base revision for comparison (#1957).
+//! packed programs in a step that each long step needs (#3954).
+//! `check-source-lists` runs just the static checks without Git (#4015).
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -15,6 +15,8 @@ use std::process::{Command, Stdio};
 use crate::{Result, analyser_layers, packed::children};
 
 mod checkout;
+#[cfg(all(test, unix))]
+mod source_tests;
 
 /// The analyser's layer table, from the workspace's root.
 const LAYER_TABLE: &str = "crates/hgl_analyser/layers.toml";
@@ -341,7 +343,12 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         }
     }
     let run_group = |checks| match source {
-        Source::Cargo(options) => run_cargo(&root, checks, options),
+        Source::Cargo(options) => {
+            // The formal checks use the features of the whole workspace.
+            let mut command = cargo_test();
+            command.current_dir(&root).arg("--workspace");
+            run_cargo(command, checks, options)
+        }
         Source::Built(directory) => run_built(&root, checks, directory),
     };
     match selection {
@@ -363,9 +370,58 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     }
 }
 
-/// Runs `checks` in one `cargo test`, which builds what they are in with the
-/// features that `cargo test --workspace` gives it.
-fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool> {
+/// List or run source checks in the caller's tree, even if its Git store is absent.
+pub(crate) fn check_sources(list: bool, names: &[String]) -> Result<bool> {
+    if list {
+        for name in STATIC.iter().flat_map(|check| check.tests) {
+            println!("{name}");
+        }
+        return Ok(true);
+    }
+    run_sources(cargo_test(), names)
+}
+
+/// Select exact names before starting Cargo so an unknown name cannot pass
+/// by running zero tests. A shared name selects each of its programs.
+fn run_sources(mut command: Command, names: &[String]) -> Result<bool> {
+    let mut wanted: BTreeSet<_> = names.iter().map(String::as_str).collect();
+    let mut selected = Vec::new();
+    let mut packages = BTreeSet::new();
+    for check in STATIC {
+        for name in check.tests {
+            if names.is_empty() || names.iter().any(|n| n == name) {
+                wanted.remove(name);
+                packages.insert(check.krate);
+                // Borrow one name as a slice and keep its original crate and program.
+                selected.push(Check {
+                    tests: std::slice::from_ref(name),
+                    ..*check
+                });
+            }
+        }
+    }
+    if let Some(name) = wanted.first() {
+        return Err(format!("unknown source check `{name}`: see check-source-lists --list").into());
+    }
+    println!(
+        "check-source-lists: skipping pin verification, pin tests, tracked Python file check and base comparison (no Git)"
+    );
+    for package in packages {
+        command.args(["-p", package]);
+    }
+    run_cargo(command, &selected, &[])
+}
+
+fn cargo_test() -> Command {
+    // Cargo sets `CARGO` for a program that `cargo run` starts.
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command.args(["test", "--locked", "--no-fail-fast"]);
+    command
+}
+
+/// Run the selected programs in one Cargo invocation.
+fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Result<bool> {
     let mut targets = BTreeSet::new();
     let (mut lib, mut bins) = (false, BTreeSet::new());
     for check in checks {
@@ -379,11 +435,6 @@ fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool
             }
         }
     }
-    // Cargo sets `CARGO` for a program that `cargo run` starts.
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
-    command.current_dir(root);
-    command.args(["test", "--locked", "--workspace", "--no-fail-fast"]);
     if lib {
         command.arg("--lib");
     }

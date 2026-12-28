@@ -116,6 +116,15 @@ enum Mode {
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
     },
+    /// Run list checks from sources without Git, skipping pins and base comparison.
+    CheckSourceLists {
+        /// Print the available check names and exit.
+        #[arg(long, conflicts_with = "names")]
+        list: bool,
+        /// Exact test names. Omit to run all source checks.
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+    },
     /// Verify every Rust file under `crates/` stays within its line limit: one for
     /// source files, one for files under a `tests` directory.
     CheckFileLength {
@@ -244,6 +253,9 @@ fn run(mode: Mode) -> Result<u8> {
                 None => list_checks::Source::Cargo(cargo_options),
             };
             return list_checks::check(selection, &base, &source).map(check_status);
+        }
+        Mode::CheckSourceLists { list, names } => {
+            return list_checks::check_sources(list, &names).map(check_status);
         }
         Mode::CheckFileLength {
             root,
