@@ -28,7 +28,7 @@ fn clean(source: &str) {
 fn inferred_keys_with_a_fixed_float_component_reject_at_the_literal() {
     for literal in [
         "{(1.0, x), (2.0, x)}",
-        "[(1.0, x): 1]",
+        "{(1.0, x): 1}",
         "{K(a: 1.0, b: x), K(a: 2.0, b: x)}",
     ] {
         once(
@@ -40,7 +40,9 @@ fn inferred_keys_with_a_fixed_float_component_reject_at_the_literal() {
             literal,
         );
     }
-    let declaration = "const fn f<T>(x: T) -> i64 {\n let s = {x}\n return 1\n}";
+    // EXPR-9: brackets alone give a sequence of pairs.
+    clean("const fn pairs<T>(x: T) -> i64 {\n let s = [(1.0, x): 1]\n return 1\n}\n");
+    let declaration = "const fn f<T>(x: T) -> i64 {\n let s = {x,}\n return 1\n}";
     clean(declaration);
     let checked = module(&format!(
         "{declaration}\nconst fn used() -> i64 => f(1.0)\n"
@@ -137,7 +139,7 @@ fn failures_at_required_constants_wait_only_for_the_values_they_need() {
         clean(&source);
         clean(&format!("{source}const fn good() -> i64 => relay<2>()\n"));
         let checked = module(&format!("{source}const fn bad() -> i64 => relay<0>()\n"));
-        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings.len(), 1, "{body}\n{}", checked.report);
         assert_eq!(
             checked.findings[0].code, "type/constant.failure",
             "{}",
@@ -179,18 +181,26 @@ const fn good() -> i64 => relay<1>()\n",
 // GEN-7p, ERR-9
 #[test]
 fn an_instance_error_precedes_the_enclosing_constant_check() {
-    once(
+    let checked = module(
         "operator amb<A, B>(a: A, b: B) -> i64
 impl const fn amb<B>(a: i64, b: B) -> i64 => 1
 impl const fn amb<A>(a: A, b: i64) -> i64 => 2
 impl const fn amb<A, B>(a: A, b: B) -> i64 => 3
 const fn pair<T>(a: T, b: T) -> i64 => amb(a, b)
 const fn id<const N: i64>() -> i64 => N
-const fn wrong() -> i64 => id<pair(1, 1)>()",
-        "",
-        "operator/operator.ambiguous",
-        "pair(1, 1)",
+const fn wrong() -> i64 => id<pair(1, 1)>()\n",
     );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:4:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:8:31 operator/operator.ambiguous GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[2].primary, "pair(1, 1)");
 }
 
 // GEN-9, GEN-9a

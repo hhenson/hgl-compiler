@@ -628,7 +628,7 @@ fn late_graph_nested_calls() {
          const fn show{const p: str = \"{:x}\"}(v: f64) -> str => format(p, v)\n\
          const fn apply<V>(f: const fn(V) -> str, v: V) -> str => f(v)\n\
          struct One<V> requires V == i64 { v: V }\n\
-         const fn wrap_one<V>(v: V) -> One<V> => One(v: v)\n\
+         const fn wrap_one<V>(v: V) -> One<V> requires V == i64 => One(v: v)\n\
          const fn takes<V>(a: V) -> bool => true",
         "bool",
         "let x = if predicate(input) { 1.5 }\n\

@@ -567,6 +567,7 @@ impl<'a> Typer<'a> {
                 return passes_on(generics, &own) || reflects(generics, &own);
             }
             self.env.declaration.kind != DeclarationKind::Struct
+                && !packed_struct(program, callee)
                 && self.env.signature.generics.iter().any(|parameter| {
                     !matches!(parameter.kind, GenericKind::Pack { .. })
                         && passes_on(generics, &[parameter.at])
@@ -4656,17 +4657,16 @@ pub(super) fn rejected_where_written(diagnostics: &Diagnostics, condition: &Sour
 /// compiler cannot judge: every argument is known. The check of a struct
 /// is not given the types of its type pack, so what its `requires` says
 /// of them is not checked (GEN-3, GEN-10, #2101).
-fn judgeable(
-    program: &Program,
-    (module, declaration): (usize, usize),
-    generics: &[Argument],
-) -> bool {
-    let packed = matches!(
+fn judgeable(program: &Program, callee: (usize, usize), generics: &[Argument]) -> bool {
+    !packed_struct(program, callee) && all_known(generics)
+}
+
+fn packed_struct(program: &Program, (module, declaration): (usize, usize)) -> bool {
+    matches!(
         program.modules[module].details.get(declaration),
         Some(Detail::Struct(read))
             if read.generics.iter().any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-    );
-    !packed && all_known(generics)
+    )
 }
 
 /// The rejection of a call or an application whose generic arguments are

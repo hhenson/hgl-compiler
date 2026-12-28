@@ -736,31 +736,9 @@ pub(in crate::values) fn instances_hold(
             let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs);
             let judged = |key| branches.leave_to_each_instance(program, key);
             let project = |ty: &Type| enclosing_packs.project(ty, &map).ok();
-            if chain.rejects_types(program, judged, project, diagnostics) {
-                continue;
-            }
-            let mut key_reports = Diagnostics::new();
-            crate::key_types::instance_key_types(
-                program,
-                made.callee,
-                judged,
-                project,
-                made.via.is_some(),
-                &mut key_reports,
-            );
-            if key_reports.has_errors() {
-                let paths = chain.paths(program, &root_calls);
-                for report in key_reports.as_slice() {
-                    if !diagnostics.as_slice().iter().any(|existing| {
-                        existing.code == report.code
-                            && paths
-                                .iter()
-                                .flatten()
-                                .any(|call| existing.primary == call.at)
-                    }) {
-                        emit_instance_report(report.clone(), &paths, diagnostics);
-                    }
-                }
+            if chain.rejects_types(program, judged, project, diagnostics)
+                || chain.rejects_keys(program, judged, project, diagnostics)
+            {
                 continue;
             }
             let branch_reports = branches.reports(program, made.callee, &map, &enclosing_packs);
@@ -1484,6 +1462,41 @@ impl InstanceChain<'_> {
             emit_type_reports(&reports, &self.paths(program, self.from), diagnostics);
         }
         reports.has_errors()
+    }
+
+    /// TYPE-1, GEN-7p: check keys left to this instance, suppressing a
+    /// repeat if a supplying call already reports the key fault.
+    fn rejects_keys(
+        &self,
+        program: &Program,
+        judged: impl Fn(TermKey) -> bool,
+        project: impl Fn(&Type) -> Option<Type>,
+        diagnostics: &mut Diagnostics,
+    ) -> bool {
+        let mut key_reports = Diagnostics::new();
+        crate::key_types::instance_key_types(
+            program,
+            self.made.callee,
+            judged,
+            project,
+            self.made.via.is_some(),
+            &mut key_reports,
+        );
+        if key_reports.has_errors() {
+            let paths = self.paths(program, self.from);
+            for report in key_reports.as_slice() {
+                if !diagnostics.as_slice().iter().any(|existing| {
+                    existing.code == report.code
+                        && paths
+                            .iter()
+                            .flatten()
+                            .any(|call| existing.primary == call.at)
+                }) {
+                    emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+            }
+        }
+        key_reports.has_errors()
     }
 
     /// Reports what rejects this instance at each supplying call that does not
@@ -2664,7 +2677,19 @@ pub(crate) fn instance_name(
     let mut arguments = generics.iter().map(Argument::to_string).collect::<Vec<_>>();
     for pack in packs {
         if let Some(argument) = arguments.get_mut(pack.parameter) {
-            let types = pack.types.iter().map(Type::to_string).collect::<Vec<_>>();
+            let types = pack
+                .types
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    // GEN-17, GEN-39d.2: named keys can change admission even
+                    // when every entry has the same type.
+                    match pack.keys.get(index) {
+                        Some(hir::PackKey::Name(name)) => format!("{name}: {ty}"),
+                        _ => ty.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>();
             *argument = format!("[{}]", types.join(", "));
         }
     }

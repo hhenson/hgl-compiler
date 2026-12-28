@@ -26,7 +26,7 @@ use crate::body::{
 };
 use crate::declared::names_parameter;
 use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
-use crate::program::{Declaration, DeclarationKind, Module, Program, Role};
+use crate::program::{Binding, Declaration, DeclarationKind, Module, Program, Role};
 use crate::selections::Part;
 use crate::types::{
     Argument, Detail, FieldRef, GenericKind, Parameter, Scalar, Signature, StructType, Type,
@@ -375,10 +375,17 @@ impl<'a> Typer<'a> {
             let value = self.expression_use(identity, Some(expected));
             self.fit(value, expected, "the identity's domain");
             if self.results.diagnostics.len() == before {
-                if matches!(
-                    self.typed_value(identity, Some(expected)),
-                    Err(crate::constant::Fault::NotConstant)
-                ) {
+                // A cold call can be constant even when the evaluator
+                // cannot fold it. An operator input has no value here.
+                let body = self.env.tree().owner(identity.owner);
+                if walk::references(body, identity.used).any(|used| {
+                    matches!(
+                        self.env.program.binding_of(identity.owner, used),
+                        Some(Binding::Local { at, .. })
+                            if self.env.signature.parameters.iter().any(|p| p.at == *at)
+                                || self.env.signature.generics.iter().any(|p| p.at == *at)
+                    )
+                }) {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
