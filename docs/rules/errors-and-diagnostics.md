@@ -307,11 +307,14 @@ analyser: done
   that can never hold is `type.mismatch`, and in an instance is false where
   either type names a generic parameter.
 - A scalar Boolean category probe retains its value category after an unrefined constrained call fails, including under negation, so an outer short-circuit guard can reread it with the binding’s presence fact. The failed probe grants no fact to a separate temporal operand (EXPR-6, FN-6).
+- An intrinsic comparison with a written null needs only presence. A block
+  or conditional operand that yields only null needs no inferred payload
+  type for that comparison (CTRL-10, TYPE-14, #3813).
 - A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
 
 lowering: done
 
-- Hook values distinguish testing the declared optional, reading a proved binding and taking a checked payload (#3556).
+- Shared value lowering distinguishes testing the declared optional, reading a proved binding and taking a checked payload (#3556). A comparison with null also classifies blocks and conditionals whose only result is null (CTRL-10, TYPE-14, #3813).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
 - Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
 
@@ -320,6 +323,10 @@ hgraph: partial
 - C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
+- A null test evaluates a compound operand and preserves a return from
+  it where the operand's statements can be emitted before the enclosing
+  statement (#3813). The right operand of `&&` or `||` still cannot
+  return from the enclosing body (EXPR-6, CTRL-10).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
 - Left: a guarded nullable field of an atomic struct in a graph (#3826).
 
@@ -327,7 +334,8 @@ hgl-rust: partial
 
 - Written nodes test nullable scalar locals for null and read the narrowed
   binding only in the selected branch. Checked reads of folded nulls keep
-  the operand's optional type and raise `value.null` when evaluated.
+  the operand's optional type and raise `value.null` when evaluated. Null
+  tests preserve evaluation and early returns for compound operands (#3813).
 - Left: nullable connections, reference and composite payloads, and shape tests.
 
 ## ERR-13
