@@ -107,7 +107,16 @@ fn the_warning_codes_are_the_chapters_rows() {
         })
         .collect();
     assert!(!warnings.is_empty());
-    assert_eq!(catalogue::WARNING_CODES, warnings);
+    // GEN-5g has no warning for brackets any more. The compiler gives this
+    // one until brackets are always a list (#4062, #4064).
+    const WITHDRAWN: &str = "operator.sequence_reading";
+    assert!(!warnings.iter().any(|code| code == WITHDRAWN));
+    let given: Vec<&str> = catalogue::WARNING_CODES
+        .iter()
+        .copied()
+        .filter(|code| *code != WITHDRAWN)
+        .collect();
+    assert_eq!(given, warnings);
     for code in warnings {
         assert!(catalogue::is_warning(&code));
         assert_eq!(catalogue::category_of(&code), None, "{code}");
