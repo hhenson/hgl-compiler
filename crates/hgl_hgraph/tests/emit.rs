@@ -2529,10 +2529,10 @@ fn child_designations_are_written() {
         // A position of a tuple, as a field is.
         "::hgraph::In<\"designated:data.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
         "::hglrt::field_port<1>(data_hgl)",
-        // FN-16, END-4, MAP-8: a missing position can be invalid without
-        // reporting either event. Only the chosen path may withdraw out.
+        // FN-16, MAP-8, TIME-10: a missing position can be invalid without
+        // reporting either event. The chosen path publishes an empty reference.
         "if (designates_ == 0 && (::hglrt::ticked(designated_00_f1_) || !designated_00_f1_.valid()))",
-        "::hglrt::follow_designation(designated_00_f1_, out_);",
+        "out_.set(::hglrt::designation(designated_00_f1_));",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
         "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx_hgl), state_.modify().designated_01_elem_, out_);",
