@@ -630,7 +630,9 @@ impl AnswerKey {
                         format!("{}:{}", declaration.0, declaration.1),
                     ),
                 };
-                Some(format!("{operator}:{declaration}:{generics:?}:{requirements:?}"))
+                Some(format!(
+                    "{operator}:{declaration}:{generics:?}:{requirements:?}"
+                ))
             }
             AnswerKey::Unread => Some("unread".to_string()),
             AnswerKey::Stated(_) => None,
