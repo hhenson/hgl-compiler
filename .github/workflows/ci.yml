@@ -221,8 +221,9 @@ jobs:
       HGL_CPP_FLAGS: ${{ matrix.mode == 'sanitize' && '-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined' || '' }}
       # What `hgl` builds and keeps, where the last step below shows its size.
       HGL_NATIVE_CACHE: ${{ github.workspace }}/target/hgl-native
-      # Compiles at once for core's sanitized cases. One can take 2.8 GB, and
-      # four of them took a runner of 16 GB away from its job (#4033).
+      # Compiles at once for core's sanitized cases: a precaution. That job
+      # lost its runner twice for an unknown cause (#4033), and four compiles
+      # of up to 2.8 GB each would nearly fill a runner's 16 GB.
       SANITIZED_CORE_JOBS: ${{ vars.HGL_SANITIZED_CORE_JOBS || '3' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

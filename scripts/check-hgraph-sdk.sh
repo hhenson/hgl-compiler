@@ -17,7 +17,7 @@ case "${1:-}" in --gate|--gate-runtime|--gate-rest|--full) mode=$1; shift ;; esa
 part=
 if [[ ${1:-} = --part ]]; then
     part=${2:-}
-    [[ $mode = --full && $part =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ && ${BASH_REMATCH[1]} -le ${BASH_REMATCH[2]} ]] ||
+    [[ $mode = --full && $part =~ ^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$ && ${BASH_REMATCH[1]} -le ${BASH_REMATCH[2]} ]] ||
         { echo 'SDK needs --full and 1 <= I <= N for --part I/N' >&2; exit 2; }
     shift 2
 fi
