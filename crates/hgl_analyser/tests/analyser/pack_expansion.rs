@@ -487,6 +487,23 @@ impl const fn op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bo
 }
 
 #[test]
+fn an_operators_own_requirement_reads_the_keys_of_a_named_pack() {
+    // GEN-10, GEN-17, GEN-32 (proposed), #2498: the tuple gives the types
+    // and the named arguments the keys, for the operator's `requires` too.
+    let declared = "operator sample<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires \"size\" in arg_keys(Ks)
+impl const fn sample<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool => true
+";
+    accepts(&format!(
+        "{declared}test named {{ assert sample((0, \"\"), size: 2, side: \"bid\") }}"
+    ));
+    rejects_with(
+        &format!("{declared}test named {{ assert sample((0, \"\"), count: 2, side: \"bid\") }}"),
+        "operator/operator.no_candidate",
+    );
+}
+
+#[test]
 fn a_pattern_given_for_a_value_parameter_is_a_type() {
     // GEN-14, GEN-30 (proposed): a pattern's expansion stands for types.
     assert_eq!(

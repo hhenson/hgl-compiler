@@ -191,7 +191,7 @@ impl<'a> Typer<'a> {
             given,
         );
         let operator = (reading.operator.module, reading.operator.declaration);
-        let told = self.types_told(operator, reading.public, (&arguments, &packs));
+        let told = self.types_told(operator, reading.public, (&arguments, &packs), &[]);
         matches!(told, TypeCondition::Holds | TypeCondition::Open)
     }
 
@@ -236,6 +236,7 @@ impl<'a> Typer<'a> {
             (search.module, search.declaration),
             search.signature,
             (search.generics, type_packs),
+            &[],
         )
     }
 
@@ -248,6 +249,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         signature: &Signature,
         generics: (&[Argument], &[hir::TypePackArgument]),
+        laws: &[(crate::body::Site, Option<bool>)],
     ) -> TypeCondition {
         let program = self.env.program;
         let declaration = &program.modules[callee.0].declarations[callee.1];
@@ -262,7 +264,7 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .collect();
         let mark = self.mark();
-        let told = self.type_condition_part(callee, generics, &condition, &options);
+        let told = self.type_condition_part(callee, generics, &condition, &options, laws);
         self.take_back(mark, false);
         told
     }
@@ -274,6 +276,7 @@ impl<'a> Typer<'a> {
         generics: (&[Argument], &[hir::TypePackArgument]),
         part: &SourceUse,
         options: &[Location],
+        laws: &[(crate::body::Site, Option<bool>)],
     ) -> TypeCondition {
         use TypeCondition::{Fails, Holds, Open, Untold};
         let program = self.env.program;
@@ -281,7 +284,7 @@ impl<'a> Typer<'a> {
         if part.operations().all(|node| node.quantifier().is_none())
             && !part.generic_reads(program).any(|at| options.contains(&at))
         {
-            return match self.condition_part_holds(callee, generics, (&[], &[]), &part) {
+            return match self.condition_part_holds(callee, generics, (laws, &[]), &part) {
                 Some(true) => Holds,
                 Some(false) => Fails,
                 None => Untold,
@@ -295,7 +298,7 @@ impl<'a> Typer<'a> {
                 let Some(side) = part.operand(Operand::Sole) else {
                     return Untold;
                 };
-                return match self.type_condition_part(callee, generics, &side, options) {
+                return match self.type_condition_part(callee, generics, &side, options, laws) {
                     Holds => Fails,
                     Fails => Holds,
                     other => other,
@@ -306,7 +309,7 @@ impl<'a> Typer<'a> {
         let mut sides = [Untold; 2];
         for (told, slot) in sides.iter_mut().zip([Operand::Left, Operand::Right]) {
             if let Some(side) = part.operand(slot) {
-                *told = self.type_condition_part(callee, generics, &side, options);
+                *told = self.type_condition_part(callee, generics, &side, options, laws);
             }
         }
         [settles, Untold, Open]

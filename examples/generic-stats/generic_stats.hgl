@@ -6,11 +6,18 @@ abstract struct Reading { unit: str }
 abstract struct Measurement : Reading { value: f64 }
 struct Temperature : Measurement {}
 struct Count : Reading { value: i64 }
+struct Scaled : Reading {
+    factor: f64
+    source_reading: atomic<Reading?> = null
+}
 
 dispatch magnitude(sample: atomic<Reading>) -> f64
 # GEN-39c. A candidate for a parent covers Temperature too.
 impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+# GEN-39g. Each call strips off one scale factor.
+impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
+    sample.factor * magnitude(not_null(sample.source_reading))
 
 /** An amount of money in one currency, in minor units. */
 export struct Money {
@@ -411,6 +418,19 @@ test a_ratio_check_runs_alongside_raw_fills {
     }
 }
 
+# FN-19, TIME-4 and END-3. Only the primary reading's update is published.
+fn primary_update(readings: ...i64) -> i64 {
+    when valid([]) {
+        if modified(readings[0]) { return delta_value(readings[0]) }
+    }
+}
+
+fn updates(primary: i64, backup: i64) -> i64 => primary_update(primary, backup)
+
+test an_update_to_the_backup_does_not_publish_the_primary {
+    assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
+}
+
 /** Publish a named field as soon as it becomes valid. */
 fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
     when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
@@ -431,4 +451,19 @@ test a_pair_fixes_the_type_of_its_totals {
     let pair: list<f64, 2> = [2.0, 5.0]
     let totals = opening_totals(pair)
     assert batch_total(totals) == 0.0
+}
+
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+
+test audits_only_the_chosen_amount_field {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert amount_field_changed<"minor">(before, after)
+    assert !amount_field_changed<"currency">(before, after)
 }

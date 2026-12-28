@@ -2882,6 +2882,35 @@ fn a_constraint_follows_the_line_rules_of_an_expression() {
 }
 
 #[test]
+fn blank_lines_separate_constraint_results_and_injected_names() {
+    // LEX-5: one break can continue either form, and parentheses ignore
+    // even a blank line in a constraint.
+    let plain = "const fn twice<T>(x: T) -> T requires add_(T, T) -> T => x + x";
+    same_tree(
+        Entry::Declarations,
+        &plain.replace(") -> T =>", ")\n-> T =>"),
+        plain,
+    );
+    accepted(
+        Entry::Declarations,
+        "const fn twice<T>(x: T) -> T requires (add_(T, T)\n\n-> T) => x + x",
+    );
+    for gap in ["\n\n", "\n# comment\n"] {
+        let text = plain.replace(") -> T =>", &format!("){gap}-> T =>"));
+        assert!(!rejected(Entry::Declarations, &text).is_empty());
+    }
+    same_tree(
+        Entry::Declarations,
+        "fn f() { inject\nclock }",
+        "fn f() { inject clock }",
+    );
+    assert!(
+        rejected(Entry::Declarations, "fn f() { inject\n\nclock }")[0]
+            .contains("expected a name, found end of line")
+    );
+}
+
+#[test]
 fn a_blank_line_after_in_separates_a_constraint_category() {
     // LEX-5, GEN-3: a category operand cannot follow `in` across a blank line.
     for category in ["abstract struct", "struct", "enum"] {
