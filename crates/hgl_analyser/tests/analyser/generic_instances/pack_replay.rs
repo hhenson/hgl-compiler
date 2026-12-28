@@ -772,10 +772,12 @@ fn settled_pack_leaves_a_callback_result_to_decide_another() {
 fn undecided_pack_keeps_the_fixed_types_beside_it() {
     let declaration = "const fn made<T>(u: tuple<i64>) -> tuple<list<T>, f64> => ([], 1.5)\n\
         const fn taken<T>(t: tuple<list<T>, f64>, u: tuple<i64>) -> bool => true\n\
+        const fn beside<T, ...Us>(u: tuple<...Us>) -> tuple<list<T>, f64> => ([], 1.5)\n\
         const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true\n\
         const fn g<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<list<i64>, ...Ps>, tuple<...Qs>) -> bool, b: tuple<...Ps>) -> bool => true";
     for call in [
         "f((1,), made, (1,))",
+        "f((1,), beside, (1,))",
         "f((1,), fn(u) => ([], 1.5), (1,))",
         "f((1,), fn(u) { return ([], 1.5) }, (1,))",
         "g((1,), taken, (1,))",
@@ -795,6 +797,29 @@ fn undecided_pack_keeps_the_fixed_types_beside_it() {
             ("1", "f((1,), made, (true,))", &[MISMATCH]),
         ],
     );
+}
+
+/// GEN-10, FN-17d: a pack of the callback's own that the settled types decide
+/// gives its result a width, beside a type that only the result decides (#2100).
+#[test]
+fn settled_pack_gives_a_callbacks_own_pack_its_width() {
+    let declaration = "native const fn after<T, ...Us>(u: tuple<...Us>) -> tuple<list<T>, ...Us>\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true";
+    let call = "f((1.5,), after, (1,))";
+    let early = early_pack_call(declaration, "1", call);
+    assert_eq!(early.summary(), NONE, "{}", early.report);
+    assert_eq!(pack_types(body(&early, "run_it")), [["f64"], ["f64"]]);
+}
+
+/// GEN-2, GEN-2b (item 4), FN-17: an input that has only a width leaves the
+/// pack to the callback's result, with no later argument to decide it (#2100).
+#[test]
+fn callback_result_decides_a_pack_its_input_leaves_open() {
+    let declaration =
+        "const fn f<...Ps>(cb: const fn(tuple<...Ps>) -> tuple<...Ps>) -> bool => true";
+    let early = early_pack_call(declaration, "1", "f(fn(t) => (1.5,))");
+    assert_eq!(early.summary(), NONE, "{}", early.report);
+    assert_eq!(pack_types(body(&early, "run_it")), [["f64"]]);
 }
 
 /// GEN-2, GEN-7, GEN-17, FN-17: the instance holds a callback to the pack

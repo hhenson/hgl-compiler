@@ -27,10 +27,11 @@ use super::Typer;
 use super::dependent_packs::{
     PackTypes, bind, dependent_slot, pack_exclusions, reflected_argument,
 };
-use super::inference::{mentions, unsaid};
+use super::inference::{mentions, reference_equations, unsaid};
 use super::operands::generic_default;
 use super::requirements::{conjoined_terms, pack_view};
 use super::selection::{Specific, alternative_specificity};
+use super::shared_packs::open_callback_places;
 use super::unification::{infer, infer_equations, same_argument, tuple_pack_bindings, type_pack};
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_with_packs, substitute_within,
@@ -1327,8 +1328,8 @@ impl Typer<'_> {
     /// writes for each pack of `pattern` nothing has decided, its types
     /// unknown. The fixed types beside such a pack then keep their places, as
     /// the `list<i64>` of `tuple<list<i64>, ...Ps>`, and can give a generic
-    /// function its own arguments. A pack whose width it does not write is
-    /// left as it is.
+    /// function its own arguments. A pack whose width it does not write, nor
+    /// takes from what is settled, is left as it is.
     pub(super) fn callback_widths(
         &mut self,
         node: &SourceUse,
@@ -1353,39 +1354,57 @@ impl Typer<'_> {
         }
         let node = node.ungrouped();
         let program = self.env.program;
-        let written = if node.lambda() {
-            self.written_callback(&node, template.value)
+        // The type as it is written, the same with what is known of the
+        // function's own generics, and the packs that have no width in it.
+        let (declared, written, unsized_packs) = if node.lambda() {
+            let written = self.written_callback(&node, template.value);
+            let enclosing: Vec<_> = (self.env.signature.generics.iter())
+                .filter(|generic| is_pack(generic))
+                .map(|generic| generic.at)
+                .collect();
+            (written.clone(), written, enclosing)
         } else if (node.is_name() || node.reference())
             && self.source_local(&node).is_none()
             && let Some((module, declaration)) = self.named_callback(&node, template.value)
             && let Detail::Callable(signature) = &program.modules[module].details[declaration]
+            && let Type::Function(mut place) = self.callback_template(pattern, generics, found)
         {
-            // GEN-10: a pack of the function's own has no width yet.
-            let own: Vec<_> = signature
-                .generics
-                .iter()
-                .filter(|generic| is_pack(generic))
-                .map(|generic| generic.at)
+            // GEN-10: what is settled of the template can decide a pack of
+            // the function's own, and so the width of its other types.
+            open_callback_places(pattern, generics, found, &mut place);
+            let mut own = vec![None; signature.generics.len()];
+            let equations = reference_equations(signature, &place);
+            infer_equations(&equations, &signature.generics, &mut own);
+            let undecided: Vec<_> = (signature.generics.iter().zip(&own))
+                .filter(|(generic, value)| is_pack(generic) && value.is_none())
+                .map(|(generic, _)| generic.at)
                 .collect();
-            let written = function_type(signature, template.value);
-            if written.types().any(|ty| mentions(ty, &own)) {
+            let declared = function_type(signature, template.value);
+            let written = Type::Function(Box::new(declared.clone()));
+            let Type::Function(written) =
+                self.callback_template(&written, &signature.generics, &own)
+            else {
                 return known;
-            }
-            written
+            };
+            (declared, *written, undecided)
         } else {
             return known;
         };
-        // Nor has a pack of the enclosing declaration.
-        let enclosing: Vec<_> = (self.env.signature.generics.iter())
-            .filter(|generic| is_pack(generic))
-            .map(|generic| generic.at)
+        let inputs = (template.ordinary_parameters())
+            .zip(declared.ordinary_parameters())
+            .zip(written.ordinary_parameters())
+            .map(|((place, declared), written)| ((place.ty(), declared.ty()), written.ty()));
+        let results = (template.result.iter())
+            .zip(&declared.result)
+            .zip(&written.result);
+        // Only a type that names a pack with no width says none itself.
+        let equations: Vec<_> = inputs
+            .chain(results)
+            .filter(|((_, declared), _)| !mentions(declared, &unsized_packs))
+            .map(|((place, _), written)| (place, written))
             .collect();
-        if node.lambda() && written.types().any(|ty| mentions(ty, &enclosing)) {
-            return known;
-        }
-        let written = Type::Function(Box::new(written));
         let mut trial = known.clone();
-        infer_equations(&[(pattern, &written)], generics, &mut trial);
+        infer_equations(&equations, generics, &mut trial);
         for index in open {
             if let Some(Argument::Type(Type::Tuple(types))) = &trial[index] {
                 let types = vec![Type::Unknown; types.len()];

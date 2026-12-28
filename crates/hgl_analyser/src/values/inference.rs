@@ -4,8 +4,8 @@
 //! ([`super`]).
 
 use super::unification::{
-    bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
-    value_position,
+    bare_parameter, expanded_pack, infer, infer_callback_parts, infer_whole_packs,
+    tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
@@ -125,14 +125,7 @@ impl<'a> Typer<'a> {
                     },
                 );
         let actual = self.function_argument(node, &template);
-        let undecided: Vec<_> = found.iter().map(Option::is_none).collect();
-        infer(pattern, &actual.ty, generics, found);
-        // GEN-2b, item 4: a type known in part decides no pack.
-        for (value, undecided) in found.iter_mut().zip(undecided) {
-            if undecided && open_pack(value) {
-                *value = None;
-            }
-        }
+        infer_whole_packs(pattern, &actual.ty, generics, found);
         let reusable = can_reuse
             && self.results.diagnostics.len() == reported
             && matches!(actual.kind, hir::ExprKind::StaticCallable(_))
