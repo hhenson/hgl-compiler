@@ -36,8 +36,8 @@ use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
-    open_callback_inputs, open_pack, partial_packs, reopen, waiting_for_part, without_later_parts,
-    without_partial_packs,
+    open_callback_inputs, open_pack, packed_value_pattern, partial_packs, reopen, waiting_for_part,
+    without_later_parts, without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
 use super::{Fact, Typer, Written};
@@ -615,6 +615,7 @@ impl<'a> Typer<'a> {
         declaration: &Declaration,
         generics: &[GenericParameter],
         (named, defaulted): (&[(usize, SourceUse)], &[usize]),
+        packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) {
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
@@ -633,7 +634,12 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let place = format!("the generic value parameter `{}`", generics[*index].name);
-            let expected = generic_value_place(pattern, &own, found);
+            let expanded = packed_value_pattern(pattern, generics, packs);
+            let expected = generic_value_place(&expanded, &own, found);
+            if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
+                found[*index] = Some(Argument::Constant(value));
+                continue;
+            }
             if self
                 .env
                 .program
@@ -659,8 +665,8 @@ impl<'a> Typer<'a> {
                 // Its type names a parameter nothing has said anything
                 // of: what it is given says.
                 let value = self.read_source(node, Some(&Type::Unknown));
-                infer(pattern, &value.ty, generics, found);
-                let expected = generic_value_place(pattern, &own, found);
+                infer(&expanded, &value.ty, generics, found);
+                let expected = generic_value_place(&expanded, &own, found);
                 self.fit(value, &expected, &place);
                 expected
             };
@@ -1283,22 +1289,7 @@ impl<'a> Typer<'a> {
                     }
                 })
                 .collect();
-            let mut written = hir::TypePackArgument::positional(index, types);
-            // GEN-29a (proposed): a pack of the caller's among the written
-            // types is a marker its types take the place of (GEN-10).
-            let enclosing = &self.env.signature.generics;
-            for ty in &written.types {
-                if let Type::Parameter { at, .. } = ty
-                    && enclosing.iter().any(|generic| {
-                        generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
-                    })
-                    && !written.tuple_sources.contains(at)
-                {
-                    written.tuple_sources.push(*at);
-                }
-            }
-            written.forwarded_from = written.tuple_sources.first().copied();
-            pack = Some(written);
+            pack = Some(self.written_type_pack(index, types));
         }
         // GEN-7, GEN-8: what the declared body settled for the result of
         // this call is its argument in the instance, as if written there.

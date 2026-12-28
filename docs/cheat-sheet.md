@@ -334,6 +334,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `kind(Square(name: "b", sides: 4))`, with candidates for `Flat` and `Shape` | When `Square` inherits from `Flat` and `Flat` inherits from `Shape`, the call takes the `Flat` candidate | The selected candidate | [GEN-41][gen] |
 | `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `const offset: tuple<...Ts> = (0, 0)`, `origin(point)` | When `point` binds `Ts` to two `f64` types, the lifted call takes `(0.0, 0.0)` for `offset` | none | [GEN-10d][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
+| `fixed_origin<Saved>((1, "east"))` | The point gives the receiving slot type `tuple<i64, str>`, which admits `Saved` declared with that type | none | [GEN-10][gen], [GEN-13a][gen], [EXPR-5][expr] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
 | `requires N in {-1, -2}`, `from_end<-1>([3.0, 5.0])` | The negative numbers make `N` a value parameter. Here `-1` selects the last reading | none | [GEN-13a][gen], [EXPR-7][expr] |
@@ -384,6 +385,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `Marked<i64>(value: 5, ticked: true)` | In value code, what `{*}` writes as `*5` | none | [FMT-9][fmt] |
 | `status: channel_status`, `events: dict<requestor_id, Event>` | `.not_connected`, `.connecting`, `.connected` or `.failed`; the client that published. A `request_id` is one request | none | [CSVC-4][csvc], [CSVC-6][csvc] |
 | `# expect-error(type, "for.sequence")` | The next line must be refused with this code, and the module still tests | none | [TST-12][tst] |
+| `null_sink(charge(x))` | Pass a result to a sink to keep the node. A bare `charge(x)` with no effect warns in a graph | none | [ERR-10][err], [FN-3][fn] |
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function | none | [ERR-10][err] |
 | `test {` | With no name: functions, types and tests that no program has | none | [TST-2][tst] |
 | `integration_test live {`, `@timeout(5s)` | A real-time test run on request, with a five-second limit. An interrupt of `hgl test --target hgraph` while test executables run stops them all and exits 130 | none | [TST-17][tst] |
