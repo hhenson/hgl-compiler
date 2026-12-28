@@ -46,6 +46,7 @@ pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
+use crate::services::{callable_value_pattern, callable_value_patterns, inferred_value_place};
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
@@ -492,13 +493,20 @@ impl<'a> Typer<'a> {
             // Read as a value of the parameter's type where that names
             // no other parameter: one that does is held to it once that
             // is known (`generic_values`), and its type reported there.
-            let expected = match &generics[index].kind {
-                GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
-                _ => None,
-            };
+            let pattern = callable_value_pattern(self.env.program, signature, index);
+            let expected = pattern.as_ref().filter(|ty| !names_parameter(ty));
             self.remember_type_queries_in(&value);
-            let read = self.source_constant(&value, expected);
-            if let Some(why) = self.not_constant(&read, value.view(), expected) {
+            let mut read = self.source_constant(&value, expected);
+            if expected.is_none()
+                && pattern
+                    .as_ref()
+                    .is_some_and(|ty| inferred_value_place(signature, index, ty))
+                && self
+                    .typed_value(value.view(), None)
+                    .is_ok_and(|read| read.evaluation_failed())
+            {
+                read = Ok(ConstantValue::Unevaluated);
+            } else if let Some(why) = self.not_constant(&read, value.view(), expected) {
                 let report = why.report(value.at(), &format!("`{}`", name.text));
                 self.results.diagnostics.emit(report);
             }
@@ -511,11 +519,7 @@ impl<'a> Typer<'a> {
         named
     }
 
-    /// GEN-8/13: keep the source of a dependent written constant until
-    /// the call supplies its parameter type. A field name is read in the
-    /// current pass; an operator reference checks its public options
-    /// here, and an ordinary written constant is held to its parameter's
-    /// type once the call resolves it (EXPR-5).
+    /// GEN-8, GEN-13a: retain sources whose expected types need call checking.
     pub(super) fn dependent_written_values(
         &self,
         written: Option<&CallArguments>,
@@ -534,12 +538,13 @@ impl<'a> Typer<'a> {
             .zip(&written.arguments)
             .enumerate()
             .filter_map(|(index, (slot, (_, argument)))| {
-                let (GenericKind::Value(ty), Argument::Constant(value)) =
-                    (&signature.generics[slot].kind, argument)
-                else {
+                let Argument::Constant(value) = argument else {
                     return None;
                 };
-                if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
+                let ty = callable_value_pattern(self.env.program, signature, slot)?;
+                if (!inferred_value_place(signature, slot, &ty) && !names_parameter(&ty))
+                    || matches!(value.value, ConstantValue::Unknown)
+                {
                     return None;
                 }
                 sources[index].map(|node| (slot, node.retain()))
@@ -547,10 +552,7 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// GEN-7/8: when a written constant's place still names one of the
-    /// caller's type parameters, its type must fit throughout the caller's
-    /// declared domain. The declaration constant reader leaves those places
-    /// open until the ordinary call knows which caller bound is in scope.
+    /// GEN-7, GEN-8: a field constant must fit throughout the caller's domain.
     fn field_constant_in_place(
         &mut self,
         node: &SourceUse,
@@ -602,97 +604,128 @@ impl<'a> Typer<'a> {
         ConstantValue::Unknown
     }
 
-    /// What the generic value parameters of a function are at a call,
-    /// once its arguments are read: supplied constants that need a body
-    /// context are held to their parameters' types, and each one nothing
-    /// says anything of takes its default.
-    ///
-    /// GEN-13: a generic value parameter has an ordinary type, which
-    /// may name a type parameter, the `T` of `<T, const fallback: T>`:
-    /// what the call gives `fallback` says what `T` is where the
-    /// parameters have not. GEN-8: "A generic value parameter the call
-    /// does not give takes its default, when it has one."
+    /// GEN-13a, EXPR-5: fit written generic values after their places settle.
     pub(super) fn generic_values(
         &mut self,
         callee: &TokenSite,
-        declaration: &Declaration,
-        generics: &[GenericParameter],
-        (named, defaulted): (&[(usize, SourceUse)], &[usize]),
+        signature: &Signature,
+        named: &[(usize, SourceUse)],
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
     ) {
+        let generics = &signature.generics;
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         // GEN-12: in the order they are declared, whatever order the
         // call writes them in.
         let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
-            let GenericKind::Value(pattern) = &generics[*index].kind else {
+            let patterns: Vec<_> = callable_value_patterns(self.env.program, signature, *index)
+                .iter()
+                .map(|ty| packed_value_pattern(ty, generics, packs))
+                .collect();
+            let Some(first) = patterns.first() else {
                 continue;
             };
-            // ERR-9: a parameter passed on that does not fit has been reported.
             if self.results.diagnostics.as_slice().iter().any(|report| {
                 report.primary == node.at() && report.code.as_str() == codes::TYPE_MISMATCH
             }) {
                 continue;
             }
-            let place = format!("the generic value parameter `{}`", generics[*index].name);
-            let expanded = packed_value_pattern(pattern, generics, packs);
-            let expected = generic_value_place(&expanded, &own, found);
-            if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
-                found[*index] = Some(Argument::Constant(value));
-                continue;
-            }
+            let slot_type = |pattern: &Type, found: &[_]| generic_value_place(pattern, &own, found);
+            let pattern = patterns
+                .iter()
+                .find(|ty| whole(&slot_type(ty, found)))
+                .unwrap_or(first);
+            let expected = slot_type(pattern, found);
             if self
                 .env
                 .program
                 .is_field_name_argument(node.owner, node.used)
             {
-                // CTRL-12, GEN-8: a written field-dependent constant now has
-                // its final place, even if its type parameter came later.
-                if whole(&expected)
-                    && let Some(Argument::Constant(constant)) = &mut found[*index]
-                    && !matches!(constant.value, ConstantValue::Unknown)
-                {
-                    let place =
-                        format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
-                    constant.value = self.field_constant_in_place(node, &expected, &place);
+                let place = format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
+                for ty in &patterns {
+                    let expected = slot_type(ty, found);
+                    if whole(&expected)
+                        && let Some(Argument::Constant(constant)) = &mut found[*index]
+                        && !matches!(constant.value, ConstantValue::Unknown)
+                    {
+                        constant.value = self.field_constant_in_place(node, &expected, &place);
+                    }
                 }
                 continue;
             }
-            let expected = if whole(&expected) {
-                let value = self.read_source(node, Some(&expected));
-                self.fit(value, &expected, &place);
-                expected
+            let place = format!("the generic value parameter `{}`", generics[*index].name);
+            let mut symbolic = None;
+            let mut fixed = Vec::new();
+            for ty in &patterns {
+                let expected = slot_type(ty, found);
+                if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
+                    symbolic = Some(value);
+                } else if whole(&expected) {
+                    fixed.push(expected);
+                }
+            }
+            if let Some(value) = symbolic {
+                let mismatch = fixed.iter().find_map(|expected| {
+                    match self.typed_value(node.view(), Some(expected)) {
+                        Ok(actual) => {
+                            self.conformance_fault(actual.ty()?, expected, node.at(), &place)
+                        }
+                        Err(fault @ Fault::Mismatch(_)) => {
+                            fault.report(node.at(), &place, expected)
+                        }
+                        Err(_) => None,
+                    }
+                });
+                if let Some(report) = mismatch {
+                    self.report_branch_admission(report);
+                }
+                found[*index] = Some(Argument::Constant(value));
+                continue;
+            }
+            let reported = self.results.diagnostics.len();
+            let context = if whole(&expected) {
+                &expected
             } else {
-                // Its type names a parameter nothing has said anything
-                // of: what it is given says.
-                let value = self.read_source(node, Some(&Type::Unknown));
-                infer(&expanded, &value.ty, generics, found);
-                let expected = generic_value_place(&expanded, &own, found);
-                self.fit(value, &expected, &place);
-                expected
+                &Type::Unknown
             };
-            // The constant as a value of that type (EXPR-5): `fallback:
-            // 1` is the `f64` one where `T` is an `f64`.
+            let value = self.read_source(node, Some(context));
+            for ty in &patterns {
+                infer(ty, &value.ty, generics, found);
+            }
+            let expected = slot_type(pattern, found);
+            let value = self.fit(value, &expected, &place);
+            for ty in patterns.iter().filter(|&ty| ty != pattern) {
+                let expected = slot_type(ty, found);
+                if self.results.diagnostics.len() == reported
+                    && whole(&expected)
+                    && let Some(report) =
+                        self.conformance_fault(&value.ty, &expected, value.at, &place)
+                {
+                    self.results.diagnostics.emit(report);
+                }
+            }
+            // Store the constant in its fitted type (EXPR-5).
             if whole(&expected) {
-                let value = self
-                    .source_constant(node, Some(&expected))
-                    .unwrap_or(ConstantValue::Unknown);
+                let value = if inferred_value_place(signature, *index, pattern)
+                    && self.results.diagnostics.len() == reported
+                {
+                    self.resolve_deferred_constant(
+                        node.at(),
+                        Some(node.view()),
+                        Some(&expected),
+                        Some(&place),
+                    )
+                } else {
+                    self.source_constant(node, Some(&expected))
+                        .unwrap_or(ConstantValue::Unknown)
+                };
                 found[*index] = Some(Argument::Constant(Constant {
                     text: constant_text(node),
                     value,
                 }));
             }
-        }
-        if !defaulted.is_empty() {
-            self.generic_defaults(
-                Location::new(self.env.file, callee.span),
-                declaration,
-                generics,
-                defaulted,
-                found,
-            );
         }
     }
 
@@ -1243,7 +1276,8 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|&index| generics[index].clone())
             .collect();
-        let (read, mut faulty) = self.generic_arguments(name, &written, prefix, &sources)?;
+        let (read, mut faulty) =
+            self.generic_arguments(name, &written, prefix, &sources, (signature, &fixed_slots))?;
         let mut fixed = vec![None; generics.len()];
         for (index, argument) in fixed_slots.into_iter().zip(read) {
             fixed[index] = argument;
@@ -1491,6 +1525,7 @@ impl<'a> Typer<'a> {
         generics: &[GenericParameter],
         given: Option<&[(Location, Argument)]>,
         sources: &[Option<Written<'_>>],
+        (signature, slots): (&Signature, &[usize]),
     ) -> Option<(Vec<Option<Argument>>, bool)> {
         let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
         let Some(given) = given else {
@@ -1606,6 +1641,10 @@ impl<'a> Typer<'a> {
                             value: ConstantValue::Unevaluated,
                             ..
                         }) = argument
+                            && !callable_value_pattern(self.env.program, signature, slots[position])
+                                .is_some_and(|ty| {
+                                    inferred_value_place(signature, slots[position], &ty)
+                                })
                             && let Some(node) = sources[position].map(Written::retain)
                             && let read = self.source_constant(&node, None)
                             && let Some(why) = self.not_constant(&read, node.view(), None)
@@ -1667,10 +1706,7 @@ impl<'a> Typer<'a> {
         argument
     }
 
-    /// GEN-12, GEN-13: a written value can supply a type the other
-    /// inputs left open. In `pick(null, fallback: 1)`, the fallback
-    /// gives the null its place. Read in declaration order, before
-    /// fitting ordinary arguments to their places.
+    /// GEN-12, GEN-13: let written values bind types before fitting ordinary inputs.
     fn infer_written_values(
         &mut self,
         places: &Places,
@@ -1678,30 +1714,29 @@ impl<'a> Typer<'a> {
         late: &HashSet<Location>,
         found: &mut [Option<Argument>],
     ) {
+        let Some((module, declaration, signature)) = places.callable else {
+            return;
+        };
         let generics = places.generics;
         let mut ordered: Vec<&(usize, SourceUse)> = places.values.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
-            let GenericKind::Value(pattern) = &generics[*index].kind else {
-                continue;
-            };
+            let patterns = callable_value_patterns(self.env.program, signature, *index);
             let unfound: Vec<Location> = generics
                 .iter()
                 .zip(found.iter())
                 .filter(|(_, found)| found.is_none())
                 .map(|(generic, _)| generic.at)
                 .collect();
-            if !mentions(pattern, &unfound) {
+            if !patterns.iter().any(|ty| mentions(ty, &unfound)) {
                 continue;
             }
-            // GEN-10b, GEN-13: a literal cannot settle its own place
-            // ahead of a witness in an unfinished pack.
+            // GEN-10b, GEN-13: an unfinished pack can still set the literal's type.
             if self.modes.graph()
                 && !self.env.signature.generics.is_empty()
                 && generics
                     .iter()
                     .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-                && let Some((module, declaration, _)) = places.callable
             {
                 let evidence: Vec<_> = generics
                     .iter()
@@ -1723,9 +1758,7 @@ impl<'a> Typer<'a> {
                         (default.is_none() && unfound.contains(&generic.at)).then_some(generic.at)
                     })
                     .collect();
-                // GEN-2b: defer only the components an ordinary input
-                // or a pack can still decide. The others can already
-                // give a sibling argument its context (EXPR-9).
+                // GEN-2b, EXPR-9: keep bindings that do not depend on late inputs.
                 let mut reserved = pack_bindings(
                     program,
                     &program.modules[module].declarations[declaration],
@@ -1733,37 +1766,36 @@ impl<'a> Typer<'a> {
                     &evidence,
                 );
                 reserved.extend(late.iter().copied());
-                if mentions(pattern, &reserved) || !evidence.is_empty() && takes_its_type(node) {
+                if patterns.iter().any(|ty| mentions(ty, &reserved))
+                    || !evidence.is_empty() && takes_its_type(node)
+                {
                     let mut trial = found.to_vec();
-                    self.probe_written_value(node, pattern, generics, &mut trial);
+                    self.probe_written_value(node, &patterns, generics, &mut trial);
                     for ((slot, binding), generic) in found.iter_mut().zip(trial).zip(generics) {
                         if slot.is_none() && !reserved.contains(&generic.at) {
                             *slot = binding;
                         }
                     }
-                    // An implied member has a name, but no enum yet.
-                    // Do not propagate that tentative value through
-                    // source equalities before the instance fits it.
+                    // Do not propagate a provisional value through equalities.
                     if let Some(Argument::Constant(constant)) = &mut found[*index] {
                         constant.value = ConstantValue::Unevaluated;
                     }
                     continue;
                 }
             }
-            self.probe_written_value(node, pattern, generics, found);
+            self.probe_written_value(node, &patterns, generics, found);
         }
     }
 
-    /// GEN-2, GEN-13: learn what a written constant supplies on its
-    /// own. Roll back the read so only the final fit issues diagnostics.
+    /// GEN-2, GEN-13: infer bindings from a provisional read without diagnostics.
     pub(super) fn probe_written_value(
         &mut self,
         node: &SourceUse,
-        pattern: &Type,
+        patterns: &[Type],
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
     ) {
-        if takes_its_type(node) || !self.may_reread() {
+        if patterns.is_empty() || takes_its_type(node) || !self.may_reread() {
             return;
         }
         if self
@@ -1771,33 +1803,29 @@ impl<'a> Typer<'a> {
             .program
             .is_field_name_argument(node.owner, node.used)
         {
-            // A bare value generic can have type-position syntax.
             if let Ok(value) = self.typed_value(node.view(), None)
                 && let Some(ty) = value.ty()
             {
-                infer_complete(pattern, ty, generics, found);
+                for pattern in patterns {
+                    infer_complete(pattern, ty, generics, found);
+                }
             }
             return;
         }
         let mark = self.mark();
-        let value = self.read_source(node, Some(&Type::Unknown));
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let expected = patterns
+            .iter()
+            .map(|ty| generic_value_place(ty, &own, found))
+            .find(whole);
+        let value = self.read_source(node, expected.as_ref().or(Some(&Type::Unknown)));
         self.take_back(mark, false);
-        infer_complete(pattern, &value.ty, generics, found);
+        for pattern in patterns {
+            infer_complete(pattern, &value.ty, generics, found);
+        }
     }
 
-    /// Reads the arguments of a call into places whose types name
-    /// generic parameters, finding what those stand for from the values
-    /// given (GEN-2). `found` is what is known of each parameter
-    /// before; what comes back is every argument, each fitted to its
-    /// place with what was found put in, and what is known after.
-    ///
-    /// The value of a place whose type names a parameter not yet found
-    /// says what the parameter is: `1` for `first: T`, `[1]` for
-    /// `values: list<T>`. Such values are read first, in the order the
-    /// parameters of a call (GEN-12) or the fields of a construction
-    /// (GEN-2e) are declared in, with nothing expected of them, but for
-    /// `null` and `.member`, which take their type from the place and say
-    /// nothing of it.
+    /// GEN-2, GEN-12: infer bindings in declaration order and fit the inputs.
     pub(super) fn infer_arguments(
         &mut self,
         name: &TokenSite,
@@ -1806,8 +1834,7 @@ impl<'a> Typer<'a> {
         mut found: Vec<Option<Argument>>,
         takes: Takes,
     ) -> Inferred {
-        // The parameters being resolved. A place's type that still
-        // names one once what was found is in place is not known.
+        // The declarations still named by an unresolved place.
         let own: Vec<Location> = places.generics.iter().map(|generic| generic.at).collect();
         if let Some((parameter, types)) = places.written_pack {
             found[parameter] = Some(Argument::Type(Type::Tuple(types.to_vec())));

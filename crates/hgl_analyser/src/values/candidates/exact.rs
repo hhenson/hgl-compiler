@@ -241,13 +241,15 @@ impl<'a> Typer<'a> {
             ),
             // CTRL-10: an `if` has the one type of its branches' values,
             // and a null among them makes it a `T?`.
-            ExprKind::Block { .. } | ExprKind::If { .. } => match (&value.ty, expected) {
-                (Type::Nullable(_), Type::Nullable(expected)) => {
-                    self.branch_widening(value, expected, widening)
-                }
-                (Type::Nullable(_), _) => self.type_widening(&value.ty, expected, false),
-                _ => self.branch_widening(value, expected, widening),
-            },
+            ExprKind::Block { .. } | ExprKind::If { .. } => self
+                .type_widening(&value.ty, expected, false)
+                .or_else(|| match (&value.ty, expected) {
+                    (Type::Nullable(_), Type::Nullable(expected)) => {
+                        self.branch_widening(value, expected, widening)
+                    }
+                    (Type::Nullable(_), _) => None,
+                    _ => self.branch_widening(value, expected, widening),
+                }),
             // TYPE-7, TYPE-14: `null` and `.member` have no type to compare.
             _ => None,
         }

@@ -1312,11 +1312,23 @@ impl Reader<'_> {
                         value: ConstantValue::Unevaluated,
                     }));
                 } else {
-                    arguments.push(Argument::Constant(self.constant(
-                        argument,
-                        expected.as_ref(),
-                        place.as_deref(),
-                    )));
+                    let read = self.typed_constant(argument, expected.as_ref());
+                    // GEN-13a, EXPR-5: a bare callable value slot may get
+                    // its type from a struct in the completed signature.
+                    let awaits_signature = target.is_none()
+                        && raw_expected.is_none()
+                        && known_at.is_some_and(|slot| given.parameters[slot].1 == Kind::Value)
+                        && read.as_ref().is_ok_and(Typed::evaluation_failed);
+                    let constant = if awaits_signature {
+                        Constant {
+                            text: self.text(argument),
+                            value: ConstantValue::Unevaluated,
+                        }
+                    } else {
+                        self.held(argument, read, expected.as_ref(), place.as_deref())
+                    };
+                    self.note_values_in(argument);
+                    arguments.push(Argument::Constant(constant));
                 }
             } else if let Some(found_name) =
                 self.resolve_value_name(argument, want, type_slot.is_some())
