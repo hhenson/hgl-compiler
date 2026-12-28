@@ -2083,8 +2083,11 @@ pub struct TypePackArgument {
     pub reflected: Option<ReflectedInputs>,
     /// Each type's name or position in the same order (GEN-17).
     pub keys: Vec<PackKey>,
+    /// A complete key list supplied by the call while tuple types still
+    /// contain a splice marker (GEN-32).
+    pub keys_from_arguments: bool,
     /// The types are one pack of the enclosing declaration's, whole, and the
-    /// call gives on the function that names its entries: this pack has the
+    /// call passes on its named values or the function that names its entries: this pack has the
     /// same keys as that one (GEN-17a).
     pub keys_forwarded: bool,
 }
@@ -2115,6 +2118,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_from_arguments: false,
             keys_forwarded: false,
         }
     }
@@ -2131,6 +2135,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_from_arguments: false,
             keys_forwarded: false,
         }
     }

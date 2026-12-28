@@ -399,6 +399,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
 
@@ -408,6 +409,13 @@ tuple of the positions it takes, here one of the pack's types
 
 ```hgl
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+```
+
+`amount_cells` forwards the currency and amount as connections. A null
+row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
+
+```hgl
+export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 ```
 
 `audit_row` makes the row of a change to an amount. Called with
@@ -719,7 +727,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:250 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:254 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -738,8 +746,9 @@ passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_d
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
+passed   executable  examples.generic_stats::publishes_the_named_field
 rejection cases: 1 passed, 0 failed
-executable cases: 18 passed, 0 failed, 0 not run
+executable cases: 19 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

@@ -11,6 +11,7 @@ analyser: partial
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
+- Rejection and execution failure for unstable whole abstract-struct keys, and the `key.unstable_struct` warning at their written types, remain pending (#3878).
 
 optimiser: done
 
@@ -154,6 +155,7 @@ hgraph: partial
 analyser: partial
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
+- Cycles through another module's struct inside an `atomic`, and unsized lists or dictionaries of atomic elements outside it, remain pending (#3865).
 
 lowering: partial
 
@@ -579,6 +581,7 @@ analyser: partial
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - An atomic element that can normalize to an ordinary scalar leaves the enclosing nullable type intact until substitution. A hook reading such a list keeps its nullable value type, and a scalar-list connection widens where the concrete parameter asks for it. A finite membership, struct category or struct bound can prove that the suffix marks omission when reading a hook input, keying a dictionary or lifting a value call. A written null rejects where any admitted held shape of its inferred hook local is non-nullable (TYPE-9, GEN-3, GEN-7d, GEN-21a, FN-12, #3294).
+- Reading or substituting a nullable type collapses an outer `?` when its payload is already nullable. For example, `atomic<i64?>?` has the same type descriptor and collection key as `i64?` (TYPE-9, TYPE-18, EXPR-9, #3150).
 - A literal `null` needs a nullable place. A generic parameter can provide one when its finite choices are nonempty and all nullable (GEN-7d, #2743).
 - `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`
 - A conditional combines a null branch with an ordinary result to give `T?`,
@@ -840,3 +843,13 @@ hgl-rust: partial
 - The flat byte value helper preserves both the octets and their allocation
   through `contiguous`. The shared cases test both. Segmented byte storage,
   constants and `is_contiguous` emission still wait.
+
+## TYPE-25
+
+parser: planned
+
+- `with key {type, .field}` on a key and within nested tuple, list, dictionary or result keys. A field part can be a path such as `.what.id` (#3884).
+
+analyser: planned
+
+- Key parts, their type and duplicate checks (`key.form`), and the keyed collection's identity (#3884).
