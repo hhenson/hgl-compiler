@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::mesh::Limit;
+use crate::reserve::{Limit, reserve};
 
 /// A layout, by its place in the table of its round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +39,7 @@ pub struct Layouts<O, T> {
     bound: usize,
     numbers: HashMap<(usize, O), LayoutNumber>,
     made: Vec<Option<T>>,
+    failed: bool,
 }
 
 impl<O: Eq + Hash, T> Layouts<O, T> {
@@ -48,6 +49,7 @@ impl<O: Eq + Hash, T> Layouts<O, T> {
             bound,
             numbers: HashMap::new(),
             made: Vec::new(),
+            failed: false,
         }
     }
 
@@ -64,28 +66,35 @@ impl<O: Eq + Hash, T> Layouts<O, T> {
         at: &'static str,
         make: impl FnOnce(&mut Self, LayoutNumber) -> Result<T, Limit>,
     ) -> Result<LayoutNumber, Limit> {
+        let laid = self.lay(implementation, given, at, make);
+        self.failed |= laid.is_err();
+        laid
+    }
+
+    fn lay(
+        &mut self,
+        implementation: usize,
+        given: O,
+        at: &'static str,
+        make: impl FnOnce(&mut Self, LayoutNumber) -> Result<T, Limit>,
+    ) -> Result<LayoutNumber, Limit> {
         let key = (implementation, given);
-        if let Some(&number) = self.numbers.get(&key) {
-            return Ok(number);
+        let next = LayoutNumber(self.made.len());
+        let (number, new) = reserve(&mut self.numbers, self.bound, key, at, || next)?;
+        if new {
+            self.made.push(None);
+            let layout = make(self, number)?;
+            self.made[number.0] = Some(layout);
         }
-        if self.made.len() >= self.bound {
-            return Err(Limit {
-                code: "graph.instance_limit",
-                at,
-            });
-        }
-        // Numbered before it is made, so that a call inside it finds it.
-        let number = LayoutNumber(self.made.len());
-        self.numbers.insert(key, number);
-        self.made.push(None);
-        let layout = make(self, number)?;
-        self.made[number.0] = Some(layout);
         Ok(number)
     }
 
     /// The layouts in the order of their numbers, once the call into the round
-    /// is wired. `None` where making one failed.
+    /// is wired. `None` where any call for one failed.
     pub fn finish(self) -> Option<Vec<T>> {
+        if self.failed {
+            return None;
+        }
         self.made.into_iter().collect()
     }
 }
@@ -170,6 +179,11 @@ mod tests {
                 at: "on a part",
             })
         );
+        assert!(layouts.finish().is_none());
+        // At the call into the round no layout is being made.
+        let mut layouts = Layouts::new(1);
+        layouts.refer(0, 1, "first", |_, _| Ok(())).unwrap();
+        assert!(layouts.refer(0, 2, "second", |_, _| Ok(())).is_err());
         assert!(layouts.finish().is_none());
     }
 }

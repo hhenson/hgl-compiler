@@ -294,6 +294,44 @@ test given {
     });
 }
 
+/// GEN-39g.2, GEN-39d.5, CTRL-16: a generic function that is given and never
+/// called leads on by the branch that its type composes, and by what a nested
+/// dispatch chooses for that type. The graph of a round is not read here for
+/// `dispatch.recursive`, which refuses a call in a named helper (#3847).
+#[test]
+fn an_ignored_generic_function_leads_by_its_type() {
+    let source = r#"
+struct Left : Instrument {}
+struct Right : Instrument {}
+struct Third : Instrument {}
+dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 { return spot }
+dispatch sized<T>(what: atomic<Instrument>, v: T) -> f64 => worth(what, 2.0)
+fn again<T>(what: atomic<Instrument>, v: T) -> f64 =>
+    if T is i64 { worth(what, 1.0) } else { 0.0 }
+fn through<T>(what: atomic<Instrument>, v: T) -> f64 => sized(what, v)
+fn ignores<T>(step: fn(atomic<Instrument>, T) -> f64, v: T, spot: f64) -> f64 => spot
+impl fn worth(what: atomic<Left>, spot: f64) -> f64 => ignores<i64>(again, 1, spot)
+impl fn worth(what: atomic<Right>, spot: f64) -> f64 => ignores<str>(again, "a", spot)
+impl fn worth(what: atomic<Third>, spot: f64) -> f64 => ignores<str>(through, "a", spot)
+fn left(what: atomic<Left>, spot: f64) -> f64 => worth(what, spot)
+fn right(what: atomic<Right>, spot: f64) -> f64 => worth(what, spot)
+fn third(what: atomic<Third>, spot: f64) -> f64 => worth(what, spot)
+test each {
+    assert eval left(what: [Left(id: "a")], spot: [5.0]) == [5.0]
+    assert eval right(what: [Right(id: "a")], spot: [5.0]) == [5.0]
+    assert eval third(what: [Third(id: "a")], spot: [5.0]) == [5.0]
+}
+"#;
+    with_lowered(source, |lowered| {
+        let program = (unit(lowered.program), Some(0));
+        for (name, enters) in [("left", true), ("right", false), ("third", true)] {
+            let found = dispatched(lowered, graph(lowered, name));
+            let plan = found.plan(program).expect("a plan");
+            assert_eq!(plan.enters.contains(&program), enters, "{name}");
+        }
+    });
+}
+
 /// GEN-39d.1, FN-3, FN-9: what only one program can choose holds a sink, and
 /// defers the branch around it, in that program alone.
 #[test]

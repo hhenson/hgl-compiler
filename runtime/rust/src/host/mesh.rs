@@ -6,8 +6,9 @@
 
 mod order;
 mod plans;
+pub use crate::reserve::Limit;
 pub(crate) use plans::{Access, Lease, Retention, SnapshotField, wake};
-pub use plans::{Alias, Graphs, InstanceKey, Instances, Limit, Moving, Work};
+pub use plans::{Alias, Graphs, InstanceKey, Instances, Moving, Work};
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 

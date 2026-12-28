@@ -164,7 +164,9 @@ pub use service_instances::{AdaptorChannel, ServedInstance, adaptor_channel};
 pub use store_keys::StoreKeys;
 pub use substitution::substitute_within;
 pub use type_values::TypeValues;
-pub use values::dispatch::{DispatchArm, DispatchChoice, dispatch_choices, dispatch_selector};
+pub use values::dispatch::{
+    DispatchArm, DispatchChoice, checked_graph, dispatch_choices, dispatch_selector,
+};
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };

@@ -96,6 +96,7 @@ mod refs;
 #[cfg(doctest)]
 mod refused;
 mod replay;
+mod reserve;
 mod run;
 mod sched;
 mod scheduler;

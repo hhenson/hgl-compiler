@@ -11,7 +11,7 @@ use crate::declared::MemberTypes;
 use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
 };
-use crate::instance_set::{InstanceKey, called_or_referenced, walk_nested_calls};
+use crate::instance_set::{InstanceId, InstanceKey, called_or_referenced, walk_nested_calls};
 use crate::pack_types::PackTypes;
 use crate::services::signature_of;
 use crate::{
@@ -265,6 +265,30 @@ pub fn dispatch_choices(
         });
     }
     found
+}
+
+/// GEN-39d.5, GEN-39g.2: the checked body of the graph that `value` calls or
+/// gives as a function, where no target asks for an instance of it: nothing
+/// calls a function that is given to a helper that ignores it. CTRL-16 has
+/// left out the branches that its arguments do not compose. `None` where the
+/// call makes no instance.
+pub fn checked_graph(program: &Program, value: &Expr) -> Option<InstanceId> {
+    let instance = ForwardingInstance::resolved(program, value)?;
+    let bounded = crate::instance_set::bounded_instance_key(
+        instance.declaration,
+        &instance.generics,
+        &instance.type_packs,
+        &instance.requirements,
+    );
+    if instance.constants.outgrown || bounded.is_none() {
+        return None;
+    }
+    program.make_instance(
+        instance.declaration,
+        &instance.generics,
+        &instance.requirements,
+        instance.inputs(),
+    )
 }
 
 struct Judged {
