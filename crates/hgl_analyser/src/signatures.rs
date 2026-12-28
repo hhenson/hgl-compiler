@@ -242,6 +242,7 @@ fn ref_marks(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics
                     Some("a value candidate of an operator")
                 }
                 DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Mesh
                 | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _) => {
                     (phase == Some(Phase::Graph)).then_some("a graph")
@@ -1008,7 +1009,9 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                 .iter()
                 .zip(public.candidate_parameters(signature))
             {
-                if !parameter.configuration {
+                // MESH-9: the implicit path identifies the instance. Only
+                // written configuration parameters belong to the candidate.
+                if !parameter.configuration || parameter.unwritten() {
                     continue;
                 }
                 let (at, message) = match place {

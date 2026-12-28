@@ -65,6 +65,7 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
     let body = store.owner(declaration.owner?);
     match declaration.kind {
         DeclarationKind::Function(Role::Temporal)
+        | DeclarationKind::Mesh
         | DeclarationKind::Dispatch
         | DeclarationKind::Implementation(Role::Temporal, _) => {}
         // SVC-10 item 2: an adaptor's body is composition whatever is in
