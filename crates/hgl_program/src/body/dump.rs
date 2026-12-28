@@ -495,6 +495,7 @@ fn primitive_text(primitive: Primitive) -> String {
                 TypeConstructor::Result => "Result",
                 TypeConstructor::Delta => "Delta",
                 TypeConstructor::Nullable => "Nullable",
+                TypeConstructor::Keyed => "Keyed",
                 TypeConstructor::StripNull => "StripNull",
                 TypeConstructor::PackMember => "PackMember",
                 TypeConstructor::Pack => "Pack",

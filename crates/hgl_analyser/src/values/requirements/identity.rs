@@ -286,6 +286,7 @@ pub(super) fn types_meet_under(
             };
             sizes && meet(element, other_element)
         }
+        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && meet(left, right),
         (Type::Set(left), Type::Set(right))
         | (Type::Endpoint(left), Type::Endpoint(right))
         | (Type::Delta(left), Type::Delta(right)) => meet(left, right),

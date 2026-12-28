@@ -46,6 +46,7 @@ impl Lower<'_> {
             K::ResultType => self.constructed(node, TypeConstructor::Result),
             K::DeltaType => self.constructed(node, TypeConstructor::Delta),
             K::NullableType => self.constructed(node, TypeConstructor::Nullable),
+            K::KeyedType => self.constructed(node, TypeConstructor::Keyed),
             K::StripNullType => {
                 if let Some(word) = tokens(node).next() {
                     self.retag(site, word.span(), TokenRole::Keyword);

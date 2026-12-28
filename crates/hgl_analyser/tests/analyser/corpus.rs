@@ -149,16 +149,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.key_parts",
-        "TYPE-25: `with key` (#3884)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.key_places",
-        "TYPE-25: nested key types and dotted key parts (#3884)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.whole_keys",
         "TYPE-1: unstable whole abstract-struct keys (#3878)",
     ),

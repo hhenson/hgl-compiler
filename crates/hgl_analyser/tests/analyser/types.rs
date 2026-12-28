@@ -1855,3 +1855,94 @@ fn an_inferred_or_substituted_key_is_never_nullable() {
     ));
     assert!(admitted.summary().is_empty(), "{}", admitted.report);
 }
+
+/// TYPE-25.3,6,7,10. A key can omit unstable fields, and a loop
+/// receives the underlying struct, including the fields that were omitted.
+#[test]
+fn a_struct_key_selects_fields_and_keeps_the_member_type() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "struct Leg { what: Bond? }\n",
+        "const fn rates(held: set<Bond with key {.id, type}>) -> f64 {\n",
+        "    for bond in held { return bond.rate }\n",
+        "    return 0.0\n",
+        "}\n",
+        "const fn legs(a: Leg, b: Leg) -> set<Leg with key {.what.id}> => {a, b}\n",
+        "const fn book(a: Bond) -> dict<tuple<str, Bond with key {.id}>, i64> => {(\"a\", a): 1}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(signature(&checked, "rates").contains("set<Bond with key {type, .id}>"));
+}
+
+/// TYPE-25.3,6,10 and TYPE-14. Invalid selections are diagnosed before
+/// evaluating stability. The key's parts belong to collection identity.
+#[test]
+fn invalid_struct_key_parts_and_distinct_keys() {
+    for (key, code) in [
+        ("str with key {type}", "type/key.form"),
+        ("Bond with key {.id, .id}", "type/key.form"),
+        ("Bond with key {type, type}", "type/key.form"),
+        ("Leg with key {.what, .what.id}", "type/key.form"),
+        ("Bond with key {.id.length}", "type/key.form"),
+        ("Bond with key {.absent}", "name/member.unknown"),
+        ("Leg with key {.what.rate}", "type/key.unstable"),
+        ("Bond? with key {.id}", "type/nullable.key"),
+        ("atomic<Bond> with key {.id}", "type/type.not_ordinary"),
+    ] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str\n rate: f64 }}\nstruct Leg {{ what: Bond? }}\nfn bad(x: set<{key}>) {{}}\n"
+        ));
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        assert_eq!(
+            checked
+                .findings
+                .iter()
+                .map(|finding| finding.code.as_str())
+                .collect::<Vec<_>>(),
+            [code],
+            "{key}: {}",
+            checked.report
+        );
+    }
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "const fn wrong(x: set<Bond with key {.id}>) -> set<Bond with key {type, .id}> => x\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// TYPE-25, EXPR-9. A rate outside the key cannot distinguish constants.
+#[test]
+fn constant_dictionary_keys_use_the_selected_fields() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn book() -> dict<Bond with key {.id}, i64> => {\n",
+        "    Bond(id: \"A\", rate: 1.0): 1, Bond(id: \"A\", rate: 2.0): 2\n",
+        "}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/dict.duplicate_key");
+}
+
+/// TYPE-25.7-8 and GEN-2b. Infer a keyed T from the set and return
+/// the ordinary T. Explicit key parts on T select the same set.
+#[test]
+fn generic_members_lose_parts_only_outside_a_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn first<T>(held: set<T>, fallback: T) -> T {\n",
+        "    for item in held { return item }\n",
+        "    return fallback\n",
+        "}\n",
+        "const fn keep<T>(held: set<T with key {.id}>) -> set<T with key {.id}> => held\n",
+        "const fn sample(held: set<Bond with key {.id}>, fallback: Bond) -> Bond {\n",
+        "    let bond: Bond = first(keep(held), fallback)\n",
+        "    return first<Bond with key {.id}>(held, bond)\n",
+        "}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

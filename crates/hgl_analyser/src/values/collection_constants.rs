@@ -8,10 +8,53 @@ use super::Written;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use crate::types::{ConstantValue, Type};
+use crate::types::{ConstantValue, Detail, Type};
 use crate::{codes, error};
 
 impl Typer<'_> {
+    /// EXPR-9, EXPR-22, TYPE-25: for a literal constructor whose fields
+    /// are all constants, compare just the declared parts. In particular
+    /// a runtime argument outside the projection still makes the entry
+    /// nonconstant. Leave defaults and unresolved paths to evaluation.
+    fn constant_key(&self, node: Written<'_>, ty: &Type) -> Option<ConstantValue> {
+        let Type::Keyed(_, paths) = ty else {
+            return self.read_value(node, Some(ty)).ok();
+        };
+        let call = node.ungrouped().retain();
+        let (module, &[declaration]) = self.named_declarations(&call.callee()?)? else {
+            return None;
+        };
+        let Detail::Struct(read) = self.env.program.modules[module].details.get(declaration)?
+        else {
+            return None;
+        };
+        let mut fields = HashMap::new();
+        for (label, value) in super::operands::arguments_of(&call) {
+            let name = label?.text;
+            let field = read
+                .members
+                .iter()
+                .find(|field| field.name == name.as_ref())?;
+            let constant = self.read_value(value.view(), Some(&field.ty)).ok()?;
+            if !crate::constant::worked_out(&constant) {
+                return None;
+            }
+            fields.insert(name, constant);
+        }
+        if fields.len() != read.members.len() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for path in paths {
+            parts.push(if path == "type" {
+                ConstantValue::Str(format!("{module}.{declaration}"))
+            } else {
+                fields.get(path.strip_prefix('.')?)?.clone()
+            });
+        }
+        Some(ConstantValue::Tuple(parts))
+    }
+
     pub(super) fn check_collection_constants<'a>(
         &mut self,
         nodes: impl Iterator<Item = Written<'a>>,
@@ -33,7 +76,7 @@ impl Typer<'_> {
         let mut known = HashMap::new();
         let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
         for node in nodes {
-            let Ok(value) = self.read_value(node, Some(ty)) else {
+            let Some(value) = self.constant_key(node, ty) else {
                 continue;
             };
             // EXPR-9, GEN-7l: a key or a member that a generic argument

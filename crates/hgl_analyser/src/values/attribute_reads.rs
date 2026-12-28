@@ -337,8 +337,9 @@ impl<'a> Typer<'a> {
             self.written_mismatch(written, &base.ty, base.at);
             return false;
         }
-        super::members::index_operand(shape)
-            .is_none_or(|(expected, _)| self.check_written(index, expected, at))
+        super::members::index_operand(shape).is_none_or(|(expected, _)| {
+            self.check_written(index, &expected.without_key_parts(), at)
+        })
     }
 
     /// GEN-7/8: a member's phase or a tuple element's type can settle

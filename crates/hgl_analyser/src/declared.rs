@@ -1674,6 +1674,7 @@ impl Structs<'_> {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Expansion { pattern: inner, .. } => {
                 self.walk(inner, in_collection, may_be_empty, found, path, budget);
@@ -2305,6 +2306,7 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. } => grown(inner, own, in_group),
         Type::Dict { key, value } => {
@@ -2697,6 +2699,7 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
             };
             sizes && agree(element, other_element)
         }
+        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && agree(left, right),
         (Type::Set(left), Type::Set(right))
         | (Type::Endpoint(left), Type::Endpoint(right))
         | (Type::Atomic(left), Type::Atomic(right))

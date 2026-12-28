@@ -4429,3 +4429,24 @@ fn broken_angle_types_leave_outer_closers_and_parameters() {
         );
     }
 }
+
+/// TYPE-25.9, GEN-2b, SVC-42. A key can occupy a nested value position.
+#[test]
+fn key_parts_follow_only_key_positions_and_generic_arguments() {
+    let tree =
+        declarations("fn prices(x: dict<tuple<str, Bond? with key {type, .what.id,}>, i64>) {}");
+    assert!(tree.contains("KeyedType[NullableType[NamedType"));
+    declarations("fn f(x: set<list<result<dict<i64, Bond with key {.type}>, error>>>) {}");
+    declarations("subscribe prices(key: atomic<Bond> with key {.id}) -> i64");
+    statements("let listed = members<Bond with key {.id}>(held)");
+    for ty in [
+        "Bond with key {.id}",
+        "list<tuple<str, Bond with key {.id}>>",
+        "dict<i64, Bond with key {.id}>",
+        "set<Bond with key {}>",
+        "set<Bond with key {id}>",
+        "set<Bond with key {.what.}>",
+    ] {
+        rejected(Entry::Declarations, &format!("fn f(x: {ty}) {{}}"));
+    }
+}

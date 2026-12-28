@@ -1624,6 +1624,8 @@ impl<'a> Typer<'a> {
             Some((key, value)) => (key, value),
             None => (&unknown, &unknown),
         };
+        let plain_key = key_type.without_key_parts();
+        let key_type = &plain_key;
         let mut key_null = false;
         let mut value_null = false;
         let entries: Vec<(Expr, Expr)> = items
@@ -1825,6 +1827,14 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         if let (Some(element), Some(expected)) = (element, expected) {
+            // TYPE-25.7: the collection keeps its key, entries are values.
+            let plain;
+            let element = if matches!(expected, Type::Set(_)) {
+                plain = element.without_key_parts();
+                &plain
+            } else {
+                element
+            };
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {

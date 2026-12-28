@@ -606,6 +606,7 @@ fn qualify(program: &Program, ty: &mut Type) {
         | Type::Delta(one)
         | Type::Trace { cell: one, .. }
         | Type::Nullable(one)
+        | Type::Keyed(one, _)
         | Type::StripNull(one)
         | Type::RollingWindow { value: one, .. } => inner(one),
         Type::Dict { key, value } => {

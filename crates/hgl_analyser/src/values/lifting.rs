@@ -1169,7 +1169,7 @@ fn settle_loop_bindings(
     if let Some(types) = iteration_types(ty, names.len()) {
         for (&local, given) in names.iter().zip(types) {
             if !whole(&locals[local].ty) {
-                changed |= fill_type(&mut locals[local].ty, given.clone());
+                changed |= fill_type(&mut locals[local].ty, given.without_key_parts());
             }
         }
     }

@@ -863,7 +863,7 @@ impl BranchReader<'_> {
                         } else {
                             item.clone()
                         };
-                        inner.push(PassBinding::Item(at, item));
+                        inner.push(PassBinding::Item(at, item.without_key_parts()));
                     }
                 }
                 next.push(inner);

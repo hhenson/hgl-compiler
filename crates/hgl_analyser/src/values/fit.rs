@@ -590,6 +590,14 @@ impl<'a> Typer<'a> {
     /// inherits from is expected; or a generic parameter that the `requires`
     /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
+        // SVC-42: the subscription declares its key parts. A client
+        // supplies the ordinary atomic payload, without those parts.
+        if let (Type::Atomic(key), Type::Atomic(payload)) = (expected, ty)
+            && key.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+            && agree(&key.without_key_parts(), payload)
+        {
+            return true;
+        }
         if open(expected) || open(ty) || agree(expected, ty) {
             return true;
         }

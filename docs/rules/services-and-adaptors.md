@@ -76,7 +76,7 @@ hgl-rust: partial
 analyser: partial
 
 - Types a `subscribe` call as a connection of its result type, its key a temporal argument (SVC-42).
-- The key types that name parts remain pending (TYPE-25, #3884).
+- Subscription key types accept named parts (TYPE-25, #3884).
 
 lowering: done
 
@@ -85,7 +85,7 @@ lowering: done
 hgraph: partial
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
-- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3884).
+- Sharing by the key's declared parts, without a new tick for changes outside them, remains pending (condition 2, TYPE-25, #3966).
 
 hgl-rust: partial
 
@@ -523,7 +523,7 @@ analyser: done
 analyser: partial
 
 - Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call, a `serves` or a `bind` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
-- Subscribe keys with named parts (TYPE-25, #3884) and checks for unstable whole abstract-struct keys (TYPE-1, #3878) remain pending.
+- Subscription keys check named parts (TYPE-25, #3884). Checks for unstable whole abstract-struct keys remain pending (TYPE-1, #3878).
 
 ## SVC-43
 

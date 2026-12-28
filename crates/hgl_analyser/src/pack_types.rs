@@ -506,6 +506,7 @@ pub(crate) fn normalize_type_pack_members(
         | Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Trace { cell: inner, .. } => normalize_type_pack_members(inner, lookup),
         Type::Dict { key, value }

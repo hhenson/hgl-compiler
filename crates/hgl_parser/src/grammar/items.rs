@@ -304,7 +304,7 @@ impl Parser<'_> {
                 self.eat(KwExport);
                 self.bump();
                 self.expect_name("a dispatch name");
-                self.callable_header();
+                self.callable_header(false);
                 self.function_body(false);
                 self.finish();
             }
@@ -572,7 +572,7 @@ impl Parser<'_> {
         }
         self.expect(KwFn);
         self.expect_name("a function name");
-        self.callable_header();
+        self.callable_header(false);
         self.expect_clauses();
         self.function_body(true);
         self.finish();
@@ -695,7 +695,7 @@ impl Parser<'_> {
     /// The part of a declaration shared by functions, operators, native
     /// functions and interfaces: `[ generic_parameters ], [ configuration_parameters ],
     /// function_signature, [ requires_clause ]`.
-    pub(super) fn callable_header(&mut self) {
+    pub(super) fn callable_header(&mut self, subscription: bool) {
         if self.at(Lt) && !self.nl() {
             self.generic_params();
         }
@@ -703,7 +703,7 @@ impl Parser<'_> {
         if self.at(LBrace) && !self.cut() {
             self.configuration_params();
         }
-        self.signature();
+        self.signature(subscription);
         // A `requires` clause may stand on its own line.
         if self.at(KwRequires) && !self.nl() {
             self.requires_clause();
@@ -722,7 +722,7 @@ impl Parser<'_> {
                 parser.expected_rule("a configuration parameter", "FN-18");
             }
             parser.list(RBrace, "a configuration parameter", true, |parser| {
-                parser.parameter();
+                parser.parameter(false);
             });
         });
         self.finish();
@@ -732,7 +732,7 @@ impl Parser<'_> {
     /// function_signature = "(", [ parameters ], ")", [ "->", [ "ref" ], type ] ;
     /// parameters = parameter, { ",", parameter }, [ "," ] ;
     /// ```
-    fn signature(&mut self) {
+    fn signature(&mut self, subscription: bool) {
         // The parameter list is required, so one line break before it is
         // ignored: the declaration is incomplete without it.
         if self.at(LParen) && !self.cut() {
@@ -742,7 +742,9 @@ impl Parser<'_> {
             self.start(ParamList);
             self.bump();
             self.nested(Context::PLAIN, |parser| {
-                parser.list(RParen, "a parameter", true, |parser| parser.parameter());
+                parser.list(RParen, "a parameter", true, |parser| {
+                    parser.parameter(subscription)
+                });
             });
             self.finish();
         } else {
@@ -805,7 +807,7 @@ impl Parser<'_> {
     /// optional default: "A `ref` parameter is neither `const` nor a
     /// pack", so no `const` and no `...` is read after the mark. Which
     /// functions may take it is for the analyser.
-    fn parameter(&mut self) {
+    fn parameter(&mut self, subscription: bool) {
         let var = self.at(KwVar);
         let reference = self.at(KwRef);
         let constant = self.at_word("const") && self.nth(1) == Ident;
@@ -843,6 +845,8 @@ impl Parser<'_> {
             }
             if !var && !reference && self.at(Ellipsis) {
                 self.pack();
+            } else if subscription {
+                self.subscription_type();
             } else {
                 self.type_();
             }
@@ -1107,7 +1111,7 @@ impl Parser<'_> {
         self.eat(KwExport);
         self.expect(KwOperator);
         self.expect_name("an operator name");
-        self.callable_header();
+        self.callable_header(false);
         self.no_expect_clauses("an operator's declaration");
         // LEX-10: `properties` is a name with a meaning only here. Like
         // `requires`, a properties clause may stand on its own line.
@@ -1300,7 +1304,7 @@ impl Parser<'_> {
         }
         self.expect(KwFn);
         self.expect_name("a function name");
-        self.callable_header();
+        self.callable_header(false);
         self.no_expect_clauses("a native declaration");
         // NATIVE-3: no body is a declaration; `{}` and `{ when; }` are
         // implementations. A brace on the next line still opens that

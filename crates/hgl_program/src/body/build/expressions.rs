@@ -36,6 +36,7 @@ pub(super) fn is_type(kind: SyntaxKind) -> bool {
             | K::ErrorType
             | K::DeltaType
             | K::NullableType
+            | K::KeyedType
             | K::FunctionType
     )
 }

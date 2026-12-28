@@ -924,7 +924,7 @@ impl<'a> Typer<'a> {
         let expected = index_operand(collection).map_or(&Type::Unknown, |(ty, _)| ty);
         self.expression_with_fit(
             &index.retain(),
-            Some(expected),
+            Some(&expected.without_key_parts()),
             ValueUse::Required,
             ExpressionFit::Value,
         )
@@ -942,6 +942,7 @@ impl<'a> Typer<'a> {
         let Some((expected, place)) = index_operand(collection) else {
             return value;
         };
+        let expected = &expected.without_key_parts();
         let received = received_type(&value.ty, |_| false);
         if matches!(atomic_payload(collection), Type::Dict { .. })
             && self.modes.graph()

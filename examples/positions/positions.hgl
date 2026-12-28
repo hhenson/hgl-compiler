@@ -352,3 +352,9 @@ test a_feed_switch_keeps_an_uninterrupted_session {
         backup: [["MSFT": 25.0, "AAPL": 10.0]],
     ) == [["AAPL": 1], ["AAPL": 1, "MSFT": 2], _, ["AAPL": 1]]
 }
+
+# TYPE-25: a set keyed by instrument still gives each loop the entire fill.
+const fn first_quantity(held: set<Fill with key {.instrument}>) -> i64 {
+    for fill in held { return fill.quantity }
+    return 0
+}

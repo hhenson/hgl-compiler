@@ -678,6 +678,7 @@ impl GraphDestinations {
                     return;
                 }
                 let settled = self.expressions.contains(at);
+                let element = &element.without_key_parts();
                 for entry in entries {
                     self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
@@ -694,6 +695,7 @@ impl GraphDestinations {
                     unreachable!("the pattern names a dictionary");
                 };
                 let settled = (self.expressions.contains(at), true);
+                let key = &key.without_key_parts();
                 for (entry_key, entry_value) in entries {
                     if whole(key) {
                         self.fit_entry(typer, entry_key, key, "a dictionary's key", settled);

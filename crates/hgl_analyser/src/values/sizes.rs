@@ -819,6 +819,7 @@ pub(super) fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. }
         | Type::RollingWindow { value: inner, .. } => vec![inner],

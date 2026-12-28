@@ -78,6 +78,7 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Expansion { pattern: inner, .. }
             | Type::RollingWindow { value: inner, .. } => inside(inner),

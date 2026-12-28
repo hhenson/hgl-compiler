@@ -1834,9 +1834,9 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .map(|ty| {
                     if reads {
-                        held_type(self.env.program, ty)
+                        held_type(self.env.program, ty).without_key_parts()
                     } else {
-                        ty.clone()
+                        ty.without_key_parts()
                     }
                 })
                 .collect();

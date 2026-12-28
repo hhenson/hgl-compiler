@@ -139,6 +139,16 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             write_canonical(program, error, out)?;
             out.push('>');
         }
+        Type::Keyed(inner, parts) => {
+            write_canonical(program, inner, out)?;
+            out.push_str(" with key {");
+            // TYPE-18, TYPE-25.6: the actual type precedes fields in
+            // declaration order, including at each step down a path.
+            let mut ordered = parts.clone();
+            ordered.sort_by_cached_key(|path| key_order(program, inner, path));
+            out.push_str(&ordered.join(", "));
+            out.push('}');
+        }
         Type::Error => out.push_str("error"),
         Type::ErrorContext => out.push_str("error context"),
         Type::Parameter { .. }
@@ -201,6 +211,35 @@ fn write_canonical_argument(
 /// written.
 fn canonical_constant(constant: &Constant) -> Option<String> {
     constant.value.key()
+}
+
+/// TYPE-25.6: a prefix of member indices orders a field path. The
+/// discriminator has an empty path and therefore comes first.
+fn key_order<'a>(program: &'a Program, mut ty: &'a Type, path: &str) -> Vec<usize> {
+    let mut order = Vec::new();
+    for name in path.split('.').skip(1) {
+        if let Type::Nullable(inner) = ty {
+            ty = inner;
+        }
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            break;
+        };
+        let Some(crate::Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+        else {
+            break;
+        };
+        let Some(index) = read.members.iter().position(|member| member.name == name) else {
+            break;
+        };
+        order.push(index);
+        ty = &read.members[index].ty;
+    }
+    order
 }
 
 #[cfg(test)]

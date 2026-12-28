@@ -363,6 +363,8 @@ pub enum TypeConstructor {
     Delta,
     /// `T?`.
     Nullable,
+    /// TYPE-25: the operand with its selected key parts.
+    Keyed,
     /// `strip_null(T)` (GEN-3).
     StripNull,
     /// `Ps[arg]` in a type position (GEN-17).

@@ -877,6 +877,9 @@ impl Type {
                 }
                 Some(size) => format!("list<{},{}>", one(element)?, size.value.key()?),
             },
+            Type::Keyed(inner, parts) => {
+                format!("{} with key {{{}}}", one(inner)?, parts.join(","))
+            }
             Type::Set(element) => format!("set<{}>", one(element)?),
             Type::Dict { key, value } => format!("dict<{},{}>", one(key)?, one(value)?),
             Type::RollingWindow {

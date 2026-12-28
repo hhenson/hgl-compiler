@@ -57,6 +57,86 @@ fn stored_parts(ty: &Type, usage: FloatUse, mut visit: impl FnMut(&Type, FloatUs
     }
 }
 
+/// TYPE-25.3,10: resolve one path against inherited, specialized fields.
+/// A nullable intermediate still has the same fields. Only the terminal
+/// type participates in the stability check.
+fn selected_part(program: &Program, base: &Type, path: &str) -> Result<Option<Type>, KeyProblem> {
+    let mut current = base.clone();
+    let mut names = path.split('.').skip(1).peekable();
+    loop {
+        if let Type::Nullable(inner) = current {
+            current = *inner;
+        }
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ref arguments,
+            ..
+        } = current
+        else {
+            return match current {
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => Ok(None),
+                _ => Err(KeyProblem::Form),
+            };
+        };
+        let Some(name) = names.next() else {
+            return Ok(None);
+        };
+        let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
+            return Ok(None);
+        };
+        let index = read
+            .members
+            .iter()
+            .position(|field| field.name == name)
+            .ok_or_else(|| KeyProblem::Missing(name.to_string()))?;
+        let Some(field) = program.specialized_member(read, arguments, index) else {
+            return Ok(None);
+        };
+        if names.peek().is_none() {
+            return Ok(Some(field));
+        }
+        current = field;
+    }
+}
+
+/// TYPE-25: check parts only after inheritance has supplied all fields.
+/// Nested collections have their own checks, including their own spans.
+fn form_problem(program: &Program, ty: &Type) -> Option<KeyProblem> {
+    match ty {
+        Type::Keyed(base, paths) => {
+            let mut seen = HashSet::new();
+            for path in paths {
+                if !seen.insert(path.as_str())
+                    || path
+                        .match_indices('.')
+                        .any(|(end, _)| seen.contains(&path[..end]))
+                {
+                    return Some(KeyProblem::Form);
+                }
+                if let Err(problem) = selected_part(program, base, path) {
+                    return Some(problem);
+                }
+            }
+            None
+        }
+        Type::Tuple(items) => items.iter().find_map(|item| form_problem(program, item)),
+        Type::List { element, .. }
+        | Type::Nullable(element)
+        | Type::Dict { value: element, .. } => form_problem(program, element),
+        Type::Result { value, error } => {
+            form_problem(program, value).or_else(|| form_problem(program, error))
+        }
+        _ => None,
+    }
+}
+
+/// SVC-42 applies the collection rules to the declared subscription key.
+pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static str> {
+    form_problem(program, ty).map(|problem| problem.code().0)
+}
+
 /// What floats a type stores.
 #[ext(StoredFloatReads)]
 impl StoredFloats {
@@ -71,6 +151,10 @@ impl StoredFloats {
         let mut result = Self::default();
         match ty {
             Type::Scalar(Scalar::F64) => result.has_float = true,
+            // TYPE-25.10: like an indexed pack, a field path needs
+            // the concrete application. Resolve it on the bounded queue
+            // below so recursive fields cannot recurse on this stack.
+            Type::Keyed(..) => result.indexed = true,
             Type::Parameter { at, .. } => {
                 result.parameters.insert((*at, usage));
             }
@@ -159,6 +243,7 @@ impl FloatStorage {
         let mut pending = VecDeque::from([(ty.clone(), Whole)]);
         let mut seen = HashSet::new();
         let mut unbound = HashSet::new();
+        let mut projections = HashSet::new();
         let mut instances = 0;
         while let Some((ty, usage)) = pending.pop_front() {
             let summary = StoredFloats::of(&ty, usage, program, self);
@@ -169,6 +254,21 @@ impl FloatStorage {
                 continue;
             }
             match ty {
+                Type::Keyed(base, paths) => {
+                    // A selected field can itself hold this collection.
+                    let id = base.identity().unwrap_or_else(|| format!("{base:?}"));
+                    if !projections.insert((id, paths.clone())) {
+                        continue;
+                    }
+                    if projections.len() > crate::INSTANCES {
+                        return Err(TypeStorageLimit);
+                    }
+                    for path in paths {
+                        if let Ok(Some(leaf)) = selected_part(program, &base, &path) {
+                            pending.push_back((leaf, Whole));
+                        }
+                    }
+                }
                 Type::Named {
                     name,
                     module,
@@ -299,8 +399,10 @@ fn key_diagnostic(at: Location, ty: &Type, dict: bool) -> Diagnostic {
 }
 
 /// Why a type is no set element and no dictionary key.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum KeyProblem {
+    Form,
+    Missing(String),
     /// It may be null (TYPE-14).
     Nullable,
     /// It is or holds an `f64` (TYPE-1).
@@ -319,18 +421,37 @@ impl KeyProblem {
         if matches!(ty, Type::Nullable(_)) && !matches!(written, Some(Type::Nullable(_))) {
             return Ok(Some(Self::Nullable));
         }
+        if let Some(problem) = form_problem(program, ty) {
+            return Ok(Some(problem));
+        }
         Ok(program.holds_unstable_float(ty)?.then_some(Self::Unstable))
     }
 
-    fn code(self) -> (&'static str, &'static str) {
+    fn category(&self) -> Category {
+        if matches!(self, Self::Missing(_)) {
+            Category::Name
+        } else {
+            Category::Type
+        }
+    }
+
+    fn code(&self) -> (&'static str, &'static str) {
         match self {
+            Self::Form => (codes::KEY_FORM, "TYPE-25"),
+            Self::Missing(_) => (codes::MEMBER_UNKNOWN, "TYPE-25"),
             Self::Nullable => (codes::NULLABLE_KEY, "TYPE-14"),
             Self::Unstable => (codes::KEY_UNSTABLE, "TYPE-1"),
         }
     }
 
-    fn message(self, ty: &Type, dict: bool) -> String {
+    fn message(&self, ty: &Type, dict: bool) -> String {
         match self {
+            Self::Form => {
+                format!("invalid key in `{ty}`: choose distinct, non-overlapping parts of a struct")
+            }
+            Self::Missing(name) => {
+                format!("the key path in `{ty}` names an unknown field `{name}`")
+            }
             Self::Nullable if dict => {
                 format!("a dictionary's key is never null, and this is `{ty}`")
             }
@@ -361,7 +482,7 @@ fn reject_key(
     };
     let (code, rule) = problem.code();
     diagnostics.emit(error(
-        Category::Type,
+        problem.category(),
         code,
         at,
         problem.message(ty, dict),
@@ -402,7 +523,25 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
             {
                 continue;
             }
-            if holds_or_report(program, &input.ty, input.at, diagnostics) {
+            if matches!(&input.ty, Type::Nullable(_))
+                && input
+                    .ty
+                    .any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false)
+            {
+                continue;
+            }
+            if let Some(problem) = form_problem(program, &input.ty) {
+                rejected.push(input.at);
+                rejected_inputs.push(input.key);
+                let (code, rule) = problem.code();
+                pending.push(error(
+                    problem.category(),
+                    code,
+                    input.at,
+                    problem.message(&input.ty, input.dict),
+                    rule,
+                ));
+            } else if holds_or_report(program, &input.ty, input.at, diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 pending.push(key_diagnostic(input.at, &input.ty, input.dict));
@@ -744,7 +883,8 @@ pub(crate) fn written_keys(
         {
             continue;
         }
-        if let Some(projected) = project(&input.ty)
+        // TYPE-25.7: substitution must see that this is a key position.
+        if let Some(Type::Set(projected)) = project(&Type::Set(Box::new(input.ty.clone())))
             && reject_key(
                 program,
                 (Some(&input.ty), &projected),
@@ -838,7 +978,7 @@ impl KeyFault {
         };
         let (code, rule) = problem.code();
         error(
-            Category::Type,
+            problem.category(),
             code,
             at,
             format!("{what} makes {place} a `{holder}`: {detail}"),
@@ -860,6 +1000,7 @@ fn parts(ty: &Type) -> Vec<&Type> {
         Type::List { element, .. }
         | Type::Set(element)
         | Type::Nullable(element)
+        | Type::Keyed(element, _)
         | Type::StripNull(element)
         | Type::Expansion {
             pattern: element, ..
@@ -1042,7 +1183,11 @@ impl KeyWalk {
     ) -> Option<KeyFault> {
         match declared {
             Type::Set(key) | Type::Dict { key, .. } if depends_on_own(key, own) => {
-                let projected = project_type(key, map, packs);
+                // A bare T here is a key, even when its other uses are plain.
+                let Type::Set(projected) = project_type(&Type::Set(key.clone()), map, packs) else {
+                    return Some(KeyFault::Limit);
+                };
+                let projected = *projected;
                 match KeyProblem::of(program, Some(key), &projected) {
                     Err(_) => return Some(KeyFault::Limit),
                     Ok(Some(problem)) => {

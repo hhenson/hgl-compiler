@@ -296,6 +296,8 @@ define_syntax_kinds! {
         DeltaType,
         /// `f64?`: the type before the `?`, made nullable
         NullableType,
+        /// TYPE-25: a type followed by `with key {type, .field}`.
+        KeyedType,
 
         // ---- Expressions (expressions-and-bindings.md) ----
         /// `42`, `1.5`, `"text"`, `1h30m`, `@2026-09-03`, `true`, `null`

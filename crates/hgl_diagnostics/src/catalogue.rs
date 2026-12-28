@@ -150,7 +150,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
     (Category::Type, "mesh.result"), // MESH-10, pending #3899
-    (Category::Type, "key.form"),    // TYPE-25, pending #3884
+    (Category::Type, "key.form"),    // TYPE-25
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
     (Category::Type, "generic.kind_conflict"),

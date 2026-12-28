@@ -584,6 +584,18 @@ impl Reader<'_> {
                         arguments
                     }
                 };
+                let mut arguments = arguments;
+                // TYPE-25.8: a struct's parameter matters to key identity
+                // only if the struct uses it in a collection key.
+                for (slot, argument) in arguments.iter_mut().enumerate() {
+                    if let Argument::Type(ty) = argument
+                        && ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+                        && let Some((_, body)) = self.body_of((*module, index))
+                        && !parameter_in_key(body, slot)
+                    {
+                        *ty = ty.without_key_parts();
+                    }
+                }
                 let ty = Type::Named {
                     name: declaration.name.clone(),
                     module: *module,
@@ -2058,4 +2070,38 @@ impl Reader<'_> {
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect()
     }
+}
+
+/// TYPE-25.8: signatures are read before the field table is built. Follow
+/// the type operands of each written key. Keep forwarded arguments until
+/// the receiving declaration can decide their positions.
+fn parameter_in_key(body: &crate::body::OwnerBody, slot: usize) -> bool {
+    use crate::body::terms::{NameKey, TypeConstructor};
+    let Some(name) = body
+        .declaration
+        .generics
+        .get(slot)
+        .and_then(|binder| binder.name.as_ref())
+    else {
+        return true;
+    };
+    let roots = body.terms.iter().filter_map(|term| match term {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Set | TypeConstructor::Dict)),
+            inputs,
+        } => inputs.first().map(|input| input.value),
+        _ => None,
+    });
+    walk::reached(body, roots).iter().any(|item| {
+        matches!(body.term(item.term), Term::Ref(NameKey::Lexical(path))
+            if matches!(path.as_slice(), [word] if word.text == name.text))
+    }) || body.terms.iter().any(|term| {
+        matches!(
+            term,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                ..
+            }
+        )
+    })
 }

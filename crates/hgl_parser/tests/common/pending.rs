@@ -31,8 +31,6 @@ const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
 const TEMPORAL: &str = "hgl_spec/spec/language/temporal-model.md";
 
-const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
-
 /// Each fragment that the parser and analyser expect to fail parsing.
 pub const PENDING: &[Pending] = &[
     Pending {
@@ -56,24 +54,9 @@ pub const PENDING: &[Pending] = &[
         reason: "EXPR-34: the `as` cast (#3868)",
     },
     Pending {
-        file: GENERICS,
-        opening: "const fn first_by<T>(a: T, b: T) -> i64 {",
-        reason: "GEN-7s, TYPE-25: `with key` on a generic parameter (#3884)",
-    },
-    Pending {
         file: TEMPORAL,
         opening: "module examples.shape_held",
         reason: "EXPR-34, TIME-9a: the `as` cast and leaf rule (#3868)",
-    },
-    Pending {
-        file: TYPES,
-        opening: "module examples.key_parts",
-        reason: "TYPE-25: `with key` (#3884)",
-    },
-    Pending {
-        file: TYPES,
-        opening: "module examples.key_places",
-        reason: "TYPE-25: nested key types and dotted key parts (#3884)",
     },
     Pending {
         file: DIAGNOSTICS,

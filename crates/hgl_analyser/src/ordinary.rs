@@ -447,6 +447,7 @@ impl Walk<'_> {
             | Type::Set(inner)
             | Type::Nullable(inner)
             | Type::Atomic(inner)
+            | Type::Keyed(inner, _)
             | Type::RollingWindow { value: inner, .. } => self.goal(inner, ask),
             Type::Dict {
                 key: one,
@@ -752,6 +753,7 @@ fn may_be_own_atomic(payload: &Type) -> bool {
         Type::Atomic(inner)
         | Type::Delta(inner)
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
             if may_be_own_atomic(inner) =>
         {

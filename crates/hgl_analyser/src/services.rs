@@ -635,6 +635,13 @@ impl ParameterFault {
         };
         let message = format!("{what} is `{}`: {why}", self.ty);
         match self.code {
+            Some(codes::MEMBER_UNKNOWN) => error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                message,
+                "TYPE-25",
+            ),
             Some(code) => error(Category::Type, code, at, message, self.rule),
             None => local_error(
                 Category::Type,
@@ -741,6 +748,12 @@ pub(crate) fn parameter_fault(
     }
     if !key {
         return None;
+    }
+    if let Some(code) = key_types::subscription_form(program, value) {
+        return fault(
+            Some(code),
+            "select distinct fields of the subscription key's struct",
+        );
     }
     match program.holds_unstable_float(value) {
         Ok(false) => None,

@@ -417,6 +417,8 @@ pub mod codes {
     /// A set's element or a dictionary's key is `f64` or holds `f64` at any
     /// depth (TYPE-1).
     pub const KEY_UNSTABLE: &str = "key.unstable";
+    /// TYPE-25: invalid key owner, repeated part or invalid field path.
+    pub const KEY_FORM: &str = "key.form";
     /// A cardinality's upper bound is below its lower (GEN-10).
     pub const PACK_CARDINALITY: &str = "pack.cardinality";
     /// A compile-time pack key names no member (GEN-17).

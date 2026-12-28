@@ -37,6 +37,26 @@ pub(crate) fn substitute(
     single: Option<Location>,
     resolve: Option<&QueryResolver<'_>>,
 ) -> Type {
+    substitute_in(ty, map, member, pack, single, resolve, false)
+}
+
+/// TYPE-25.7: follow key positions through tuple, list, dictionary and
+/// result, preserving the parts of a bound parameter only in those places.
+fn substitute_in(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    member: &PackMemberPositioned<'_>,
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    single: Option<Location>,
+    resolve: Option<&QueryResolver<'_>>,
+    in_key: bool,
+) -> Type {
+    let inside = |inner: &Type| substitute_in(inner, map, member, pack, single, resolve, in_key);
+    let key_part = |inner: &Type| {
+        Box::new(substitute_in(
+            inner, map, member, pack, single, resolve, true,
+        ))
+    };
     // `Box::new` puts the substituted part where a `Box<Type>` points.
     let part = |inner: &Type| Box::new(substitute(inner, map, member, pack, single, resolve));
     // The constant given for the generic value parameter declared at
@@ -85,7 +105,7 @@ pub(crate) fn substitute(
                         .map(|ty| expanded_each(pattern, *at, ty, map, member, pack, resolve))
                         .collect();
                 }
-                vec![substitute(element, map, member, pack, single, resolve)]
+                vec![inside(element)]
             })
             .collect()
     };
@@ -93,7 +113,11 @@ pub(crate) fn substitute(
         Type::Parameter { at, .. } => map
             .iter()
             .find_map(|(declared, argument)| match argument {
-                Argument::Type(given) if declared == at => Some(given.clone()),
+                Argument::Type(given) if declared == at => Some(if in_key {
+                    given.clone()
+                } else {
+                    given.without_key_parts()
+                }),
                 Argument::NoResult if declared == at => Some(Type::Unknown),
                 _ => None,
             })
@@ -101,6 +125,10 @@ pub(crate) fn substitute(
         // GEN-3: the strip applies where the condition is read, so the
         // walk keeps the wrapper and substitutes inside it.
         Type::StripNull(inner) => Type::StripNull(part(inner)),
+        // TYPE-25.8: the explicit parts replace any that T brought.
+        Type::Keyed(inner, parts) => {
+            Type::Keyed(Box::new(part(inner).without_key_parts()), parts.clone())
+        }
         // GEN-30: an expansion outside a list it can be spread into keeps
         // its pack; what else its pattern names takes its argument.
         Type::Expansion { pack: at, pattern } => Type::Expansion {
@@ -174,14 +202,11 @@ pub(crate) fn substitute(
                 .collect(),
         },
         Type::Tuple(elements) => Type::Tuple(sequence_of(elements)),
-        Type::List { element, size } => Type::list(
-            substitute(element, map, member, pack, single, resolve),
-            size.as_ref().map(constant),
-        ),
-        Type::Set(inner) => Type::Set(part(inner)),
+        Type::List { element, size } => Type::list(inside(element), size.as_ref().map(constant)),
+        Type::Set(inner) => Type::Set(key_part(inner)),
         Type::Dict { key, value } => Type::Dict {
-            key: part(key),
-            value: part(value),
+            key: key_part(key),
+            value: Box::new(inside(value)),
         },
         Type::RollingWindow {
             value,
@@ -207,8 +232,8 @@ pub(crate) fn substitute(
         // `atomic<T>` with `T` an `i64` is an `i64`.
         Type::Atomic(inner) => Type::atomic(*part(inner)),
         Type::Result { value, error } => Type::Result {
-            value: part(value),
-            error: part(error),
+            value: Box::new(inside(value)),
+            error: Box::new(inside(error)),
         },
         Type::Function(function) => {
             let mut function = function.as_ref().clone();
@@ -256,9 +281,7 @@ pub(crate) fn substitute(
                 style: *style,
             }
         }
-        Type::Nullable(inner) => {
-            Type::nullable(substitute(inner, map, member, pack, single, resolve))
-        }
+        Type::Nullable(inner) => Type::nullable(inside(inner)),
         Type::TypeValue
         | Type::Scalar(_)
         | Type::Signal
@@ -445,6 +468,7 @@ pub(crate) fn weight(ty: &Type) -> usize {
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. }
         | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(weight(inner))),
@@ -853,6 +877,7 @@ fn substituted_weight(
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. }
         | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(own(inner))),

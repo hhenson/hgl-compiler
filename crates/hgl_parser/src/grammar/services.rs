@@ -99,9 +99,10 @@ impl Parser<'_> {
         self.start(InterfaceDecl);
         self.eat(KwExport);
         // `item_kind` has seen the word and the name after it.
+        let subscription = self.at_word("subscribe");
         self.bump();
         self.expect_name("an interface's name");
-        self.callable_header();
+        self.callable_header(subscription);
         self.finish();
     }
 

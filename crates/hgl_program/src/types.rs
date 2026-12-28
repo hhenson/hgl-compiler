@@ -282,6 +282,9 @@ pub enum Type {
     /// judges the condition. `values::requirements::strip_null` reads
     /// it; outside a `requires` the read pass reports `type.not_a_type`.
     StripNull(Box<Type>),
+    /// TYPE-25: a struct in a key and the sorted parts selecting its
+    /// identity. A field starts with a dot, unlike the actual `type`.
+    Keyed(Box<Type>, Vec<String>),
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
@@ -290,14 +293,18 @@ pub enum Type {
 /// GEN-13: each requirement can wrap the previous instance's type in
 /// another list. Copy the whole run with one stack frame while the
 /// requirement tests themselves are still on the stack.
-fn clone_lists(mut ty: &Type) -> Type {
+fn clone_lists(mut ty: &Type, plain: bool) -> Type {
     let mut sizes = Vec::new();
     while let Type::List { element, size } = ty {
         sizes.push(size);
         ty = element;
     }
     // TYPE-10: rebuild from the inside out with each list's own size.
-    let mut copy = ty.clone();
+    let mut copy = if plain {
+        ty.without_key_parts()
+    } else {
+        ty.clone()
+    };
     for size in sizes.into_iter().rev() {
         copy = Type::List {
             element: Box::new(copy),
@@ -348,7 +355,7 @@ impl Clone for Type {
                 pattern: pattern.clone(),
             },
             Self::List { element, .. } if matches!(**element, Self::List { .. }) => {
-                clone_lists(self)
+                clone_lists(self, false)
             }
             Self::List { element, size } => Self::List {
                 element: element.clone(),
@@ -384,6 +391,7 @@ impl Clone for Type {
             },
             Self::Function(function) => Self::Function(function.clone()),
             Self::Nullable(inner) => Self::Nullable(inner.clone()),
+            Self::Keyed(inner, parts) => Self::Keyed(inner.clone(), parts.clone()),
             Self::StripNull(inner) => Self::StripNull(inner.clone()),
             Self::Unknown => Self::Unknown,
         }
@@ -546,7 +554,9 @@ impl Type {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner) => part(inner),
-            Type::StripNull(inner) | Type::Expansion { pattern: inner, .. } => part(inner),
+            Type::Keyed(inner, _)
+            | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. } => part(inner),
             Type::Dict { key, value } => part(key) || part(value),
             Type::RollingWindow {
                 value,
@@ -573,6 +583,26 @@ impl Type {
         match payload {
             nullable @ Type::Nullable(_) => nullable,
             other => Type::Nullable(Box::new(other)),
+        }
+    }
+
+    /// TYPE-25.7: a value taken out of a key loses the parts at each
+    /// position except those of collections which remain keys themselves.
+    pub fn without_key_parts(&self) -> Type {
+        match self {
+            Self::Keyed(inner, _) => inner.without_key_parts(),
+            Self::Tuple(items) => Self::Tuple(items.iter().map(Self::without_key_parts).collect()),
+            Self::List { .. } => clone_lists(self, true),
+            Self::Nullable(inner) => Self::nullable(inner.without_key_parts()),
+            Self::Dict { key, value } => Self::Dict {
+                key: key.clone(),
+                value: Box::new(value.without_key_parts()),
+            },
+            Self::Result { value, error } => Self::Result {
+                value: Box::new(value.without_key_parts()),
+                error: Box::new(error.without_key_parts()),
+            },
+            _ => self.clone(),
         }
     }
 
@@ -697,6 +727,7 @@ impl Type {
             | Type::Endpoint(_)
             | Type::Trace { .. }
             | Type::Function(_)
+            | Type::Keyed(_, _)
             | Type::StripNull(_)
             | Type::Expansion { .. }
             | Type::Unknown => Type::Delta(Box::new(of)),
@@ -1108,6 +1139,7 @@ impl fmt::Display for Type {
                 Ok(())
             }
             Type::Nullable(inner) => write!(f, "{inner}?"),
+            Type::Keyed(inner, parts) => write!(f, "{inner} with key {{{}}}", parts.join(", ")),
             Type::StripNull(inner) => write!(f, "strip_null({inner})"),
             Type::Expansion { pattern, .. } => write!(f, "...{pattern}"),
             Type::Unknown => f.write_str("_"),

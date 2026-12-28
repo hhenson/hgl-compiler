@@ -226,6 +226,10 @@ pub(super) fn infer_with_parts(
                 _ => {}
             }
         }
+        // TYPE-25.8: explicit parts constrain the key but do not bind T.
+        (Type::Keyed(pattern, wanted), Type::Keyed(actual, parts)) if wanted == parts => {
+            infer_with_parts(pattern, actual, generics, found, partial)
+        }
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
         | (Type::Atomic(pattern), Type::Atomic(actual))
@@ -504,6 +508,17 @@ fn find(
     found: &mut [Option<Argument>],
 ) {
     let position = generics.iter().position(|generic| generic.at == at);
+    // TYPE-25.7: a plain occurrence may already have supplied the
+    // underlying type before a collection decides its key parts.
+    if let Some(position) = position
+        && let (Some(Argument::Type(previous)), Argument::Type(actual)) =
+            (&found[position], &argument)
+        && actual.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+        && *previous == actual.without_key_parts()
+    {
+        found[position] = Some(argument);
+        return;
+    }
     if let Some(position) = position
         && found[position].is_none()
         && (!matches!(argument, Argument::NoResult) || generics[position].result_only)

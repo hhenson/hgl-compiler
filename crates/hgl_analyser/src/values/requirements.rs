@@ -3993,6 +3993,7 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
             element: part(*element)?,
             size,
         }),
+        Type::Keyed(inner, parts) => Some(Type::Keyed(part(*inner)?, parts)),
         Type::Set(inner) => Some(Type::Set(part(*inner)?)),
         Type::Expansion { pack, pattern } => Some(Type::Expansion {
             pack,
@@ -4686,6 +4687,7 @@ fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
         Type::Dict { key, value } => {

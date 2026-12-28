@@ -131,7 +131,7 @@ impl Parser<'_> {
             let errors = parser.errors;
             let ends_argument = |parser: &Self| parser.at(Comma) || parser.at(Gt);
 
-            parser.type_();
+            parser.key_type();
             let type_clean = parser.errors == errors;
             let type_end = parser.position;
             if type_clean && ends_argument(parser) {
@@ -158,7 +158,7 @@ impl Parser<'_> {
             }
         });
         if verdict == Verdict::Yes {
-            self.type_();
+            self.key_type();
             true
         } else {
             self.expression();

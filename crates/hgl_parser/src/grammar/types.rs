@@ -31,6 +31,20 @@ impl Parser<'_> {
     /// The grammar's `value_type` is parsed as `type` as well: which types
     /// are value types is a question of meaning, for the analyser.
     pub(crate) fn type_(&mut self) {
+        self.type_in(false, false);
+    }
+
+    /// TYPE-25, GEN-2b: generic arguments can supply a key.
+    pub(super) fn key_type(&mut self) {
+        self.type_in(true, false);
+    }
+
+    /// SVC-42 permits parts inside a subscription's atomic payload.
+    pub(super) fn subscription_type(&mut self) {
+        self.type_in(true, true);
+    }
+
+    fn type_in(&mut self, key: bool, subscription: bool) {
         // LEX-5: a type is always something required, and nothing required
         // is taken across a blank line.
         if !self.goes_on("a type") || !self.enter() {
@@ -40,8 +54,33 @@ impl Parser<'_> {
         // TYPE-14: `T?` is a T or null. TYPE-15: the `?` covers the whole
         // type before it, so it is taken after the base, generic arguments
         // included; `list<f64?>` has its `?` taken by the inner call.
-        if self.type_base() && self.eat(Question) {
+        if self.type_base(key, subscription) && self.eat(Question) {
             self.wrap(mark, NullableType);
+        }
+        // TYPE-25: the suffix belongs to the whole type, including a
+        // possible nullable marker. The two words are contextual.
+        if key && self.at_word("with") && self.nth_word(1, "key") {
+            self.bump();
+            self.bump();
+            if self.expect(LBrace) {
+                self.nested(Context::PLAIN, |parser| {
+                    if parser.at(RBrace) {
+                        parser.expected("a key part");
+                    }
+                    parser.list(RBrace, "a key part", true, |parser| {
+                        if parser.at_word("type") {
+                            parser.bump();
+                        } else {
+                            while parser.eat(Dot) {
+                                if !parser.expect_member_name() {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+            self.wrap(mark, KeyedType);
         }
         self.leave();
     }
@@ -58,7 +97,7 @@ impl Parser<'_> {
     /// a mode of a parameter and of a result (FN-16), read with them.
     ///
     /// False, with a report, when no type starts at the cursor.
-    fn type_base(&mut self) -> bool {
+    fn type_base(&mut self, key: bool, subscription: bool) -> bool {
         let kind = self.current();
         if is_scalar_type(kind) {
             self.leaf(ScalarType);
@@ -74,7 +113,7 @@ impl Parser<'_> {
             return true;
         }
         if let Some(node) = built_in(kind) {
-            self.built_in_type(node);
+            self.built_in_type(node, key, subscription);
             return true;
         }
         if kind != Ident {
@@ -170,11 +209,11 @@ impl Parser<'_> {
     }
 
     /// GEN-10: `tuple_member` and `value_tuple_member` both admit expansions.
-    fn tuple_member(&mut self) {
+    fn tuple_member(&mut self, key: bool) {
         if self.at(Ellipsis) {
             self.type_expansion();
         } else {
-            self.type_();
+            self.type_in(key, false);
         }
     }
 
@@ -192,7 +231,7 @@ impl Parser<'_> {
     /// ```
     ///
     /// The cursor is on the reserved word.
-    fn built_in_type(&mut self, kind: SyntaxKind) {
+    fn built_in_type(&mut self, kind: SyntaxKind, key: bool, subscription: bool) {
         self.start(kind);
         self.bump();
         if !self.at(Lt) || self.nl() {
@@ -210,14 +249,14 @@ impl Parser<'_> {
                 // EXPR-8: `tuple<>` is the empty tuple type, so the
                 // element list may be empty.
                 if !parser.at(Gt) && !parser.at(GtEq) {
-                    parser.tuple_member();
+                    parser.tuple_member(key);
                     while parser.eat_type_comma() {
-                        parser.tuple_member();
+                        parser.tuple_member(key);
                     }
                 }
             }
             ListType => {
-                parser.type_();
+                parser.type_in(key, false);
                 if parser.eat_type_comma() {
                     if parser.at_word("unbounded") && matches!(parser.nth(1), Gt | GtEq) {
                         parser.leaf(UnboundedSize);
@@ -227,9 +266,9 @@ impl Parser<'_> {
                 }
             }
             DictType | ResultType => {
-                parser.type_();
+                parser.type_in(key || kind == DictType, false);
                 parser.expect(Comma);
-                parser.type_();
+                parser.type_in(key, false);
             }
             RollingWindowType => {
                 parser.type_();
@@ -239,7 +278,12 @@ impl Parser<'_> {
                     parser.expression();
                 }
             }
-            // `set`, `endpoint`, `atomic` and `delta` take one type.
+            SetType => parser.key_type(),
+            AtomicType if subscription => {
+                // Only a key holder can carry inner parts here.
+                let holder = matches!(parser.current(), KwTuple | KwList | KwDict | KwResult);
+                parser.type_in(holder, false);
+            }
             _ => parser.type_(),
         });
         self.close_angle();

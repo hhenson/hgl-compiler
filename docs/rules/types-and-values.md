@@ -846,10 +846,15 @@ hgl-rust: partial
 
 ## TYPE-25
 
-parser: planned
+parser: partial
 
-- `with key {type, .field}` on a key and within nested tuple, list, dictionary or result keys. A field part can be a path such as `.what.id` (#3884).
+- Collection keys, nested holders, generic and materialization arguments and subscription keys accept `with key {type, .what.id}` (#3884). Mesh declarations await #3899.
 
-analyser: planned
+analyser: partial
 
-- Key parts, their type and duplicate checks (`key.form`), and the keyed collection's identity (#3884).
+- Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
+- EXPR-9 and EXPR-22 check projected duplicates of direct constructors with explicit constant fields. Left: nested constant projections and defaults, full generic forwarding and subscription coverage, and the mesh warning (#3900).
+
+hgraph: planned
+
+- Compare and hash by the selected parts, retain the first value, and carry those rules through deltas, traces and subscriptions (#3966).
