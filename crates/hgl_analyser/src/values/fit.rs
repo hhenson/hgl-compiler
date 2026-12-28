@@ -26,9 +26,7 @@ use super::read_state::{
 use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
-use crate::declared::{
-    agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
-};
+use crate::declared::{agree, agree_with_input_pattern, names_one_of, same_type};
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
     ExprKind, LocalId, UnaryOperator, Value, ValueCategory,

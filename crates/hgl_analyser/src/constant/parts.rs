@@ -802,7 +802,7 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
 }
 
 /// What a step selects.
-pub(super) enum Selected<T> {
+pub(crate) enum Selected<T> {
     /// This.
     Value(T),
     /// Nothing: the read, or what it reads, fails where it is evaluated
