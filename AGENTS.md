@@ -42,6 +42,15 @@
   minimum supported Rust version.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
+- Before each Ready, run `cargo test --locked -p CRATE` for each changed
+  crate except `hgl_analyser`. For analyser changes, run only the programs
+  covering the change. Use `cargo test --locked -p hgl_analyser --lib` for
+  unit tests and `cargo test --locked -p hgl_analyser --test PROGRAM` for
+  each relevant integration program (for example `analyser_calls` for calls).
+  See `crates/hgl_analyser/Cargo.toml` and `crates/hgl_analyser/tests/`.
+- Also run `cargo run -p hgl_build_tool -- check-source-lists` and the cases
+  named in the issue before each Ready. The source checks need no Git store.
+  Report unavailable checks and unrelated failures in Ready.
 - Before saying a change can join a train, run
   `cargo run -p hgl_build_tool -- check-lists`: every check of a hand-kept
   count or list (#2694). Name a new such check in
