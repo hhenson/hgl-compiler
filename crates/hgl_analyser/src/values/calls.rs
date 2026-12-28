@@ -21,7 +21,6 @@ use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::written::OperandUses;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location};
@@ -40,7 +39,9 @@ use super::inference::{
 };
 use super::lifting::{fill_type, settle_type};
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
-use super::unification::{bare_parameter, expanded_pack, tuple_pack_cardinality, type_pack};
+use super::unification::{
+    TupleSplit, bare_parameter, expanded_pack, tuple_pack_cardinality, tuple_split, type_pack,
+};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -191,7 +192,7 @@ struct Judgement {
     judged: bool,
     /// True where every generic parameter is resolved.
     resolved: bool,
-    /// True where the unresolved ones were reported here.
+    /// True where this read already reported the unresolved call or its tuple mismatch.
     reports_unresolved: bool,
 }
 
@@ -1210,9 +1211,8 @@ impl<'a> Typer<'a> {
             && !unresolved.is_empty()
             && !requires_rejects
             && self.report_unfitting_tuple(call, read, packs);
-        let reports_unresolved =
-            judged && !unresolved.is_empty() && !requires_rejects && !tuple_rejects;
-        if reports_unresolved {
+        let reports_unresolved = judged && !unresolved.is_empty() && !requires_rejects;
+        if reports_unresolved && !tuple_rejects {
             let without: Vec<_> = (0..generics.len())
                 .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
                 .collect();
@@ -1274,44 +1274,31 @@ impl<'a> Typer<'a> {
             {
                 continue;
             }
-            let mut fixed = 0;
-            let mut unbound = Vec::new();
-            for pattern in patterns {
-                match expanded_pack(pattern, generics) {
-                    Some(index) => match known(index) {
-                        Some(types) => fixed += types.len(),
-                        None => unbound.push(index),
-                    },
-                    None => fixed += 1,
+            let split = tuple_split(
+                patterns,
+                elements.len(),
+                |pattern| expanded_pack(pattern, generics),
+                |index| known(index).map(<[Type]>::len),
+            );
+            let inferred = match split {
+                TupleSplit::Known => None,
+                TupleSplit::Inferred { index, width } => Some((index, width)),
+                TupleSplit::Ambiguous => continue,
+                TupleSplit::Impossible => {
+                    self.report_tuple_mismatch(argument.value.at, &actual, pattern);
+                    return true;
                 }
-            }
-            let fits = if elements.len() < fixed {
-                false
-            } else {
-                let width = elements.len() - fixed;
-                let inferred = match unbound.as_slice() {
-                    [] => None,
-                    [first, ..] if unbound.iter().all(|index| index == first) => {
-                        if !width.is_multiple_of(unbound.len()) {
-                            self.report_tuple_mismatch(argument.value.at, &actual, pattern);
-                            return true;
-                        }
-                        Some((*first, width / unbound.len()))
-                    }
-                    // GEN-31 leaves a split between two unknown packs unresolved.
-                    _ => continue,
-                };
-                let pack = |at| {
-                    let index = generics.iter().position(|generic| generic.at == at)?;
-                    known(index).map(|types| types.to_vec()).or_else(|| {
-                        let (inferred, length) = inferred?;
-                        (index == inferred).then(|| vec![Type::Unknown; length])
-                    })
-                };
-                let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
-                self.admits(&expected, &actual) || fits_declared_input_pattern(&actual, &expected)
             };
-            if !fits {
+            let pack = |at| {
+                let index = generics.iter().position(|generic| generic.at == at)?;
+                known(index).map(|types| types.to_vec()).or_else(|| {
+                    let (inferred, length) = inferred?;
+                    (index == inferred).then(|| vec![Type::Unknown; length])
+                })
+            };
+            let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
+            if !self.admits(&expected, &actual) && !fits_declared_input_pattern(&actual, &expected)
+            {
                 self.report_tuple_mismatch(argument.value.at, &actual, pattern);
                 return true;
             }
@@ -1397,12 +1384,15 @@ impl<'a> Typer<'a> {
         {
             return (unread_call_kind(arguments), ty);
         }
-        // GEN-13, TYPE-18: settlement also follows dependencies inside
-        // descriptor constants. Any of these parameters may be left open.
+        // GEN-13, GEN-32: graph settlement can read dependent defaults or
+        // blame a written named pack entry at its label.
         if self.modes.graph()
-            && generics.iter().any(
+            && (signature.parameters.iter().any(|parameter| {
+                parameter.pack == Some(crate::types::Pack::Named)
+                    && type_pack(parameter, generics).is_some()
+            }) || generics.iter().any(
                 |generic| matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &own)),
-            )
+            ))
         {
             self.retain_read(Read::Defaults, list.at(), list.view());
         }
@@ -2913,15 +2903,11 @@ impl<'a> Typer<'a> {
                     let Some(hir::PackKey::Name(key)) = &extra.pack else {
                         return extra.value.at;
                     };
-                    let body = self.env.tree().owner(self.env.read_root().owner);
-                    body.sites
-                        .all_at(at.span)
-                        .filter_map(|site| self.env.program.at_site(site))
-                        .filter(|call| call.at().file == at.file)
-                        .find_map(|call| {
-                            call.arguments().find_map(|(name, value)| {
+                    self.retained_operand(Read::Defaults, at)
+                        .and_then(|call| {
+                            call.arguments().find_map(|(name, _)| {
                                 let name = name?;
-                                (value.at() == extra.value.at && name.text.as_ref() == key.as_str())
+                                (name.text.as_ref() == key.as_str())
                                     .then(|| Location::new(at.file, name.span))
                             })
                         })
@@ -2951,18 +2937,10 @@ impl<'a> Typer<'a> {
     /// `unresolved` without a value. `laws` has a note for each that is left
     /// so for want of a law.
     fn report_unresolved(&mut self, name: &TokenSite, unresolved: &[&str], laws: Vec<String>) {
-        let names: Vec<String> = unresolved.iter().map(|name| format!("`{name}`")).collect();
-        let report = error(
-            Category::Type,
-            codes::GENERIC_UNRESOLVED,
+        let report = super::reports::unresolved_call(
+            name.text.as_ref(),
             Location::new(self.env.file, name.span),
-            format!(
-                "this call of `{}` leaves {} unresolved: no argument and no expected \
-                 type says what it is",
-                name.text.as_ref(),
-                names.join(", ")
-            ),
-            "GEN-8",
+            unresolved.iter().copied(),
         )
         .with_note(format!(
             "a call may write its generic arguments: `{}<...>(...)`",
@@ -3475,7 +3453,7 @@ impl<'a> Typer<'a> {
                 .zip(found)
                 .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
                 .collect();
-            let names: Vec<String> = signature
+            let names = signature
                 .generics
                 .iter()
                 .filter(|generic| missing.contains(&generic.at))
@@ -3484,20 +3462,10 @@ impl<'a> Typer<'a> {
                     if mentions(ty, &missing)
                     && generic_default(self.env.program, declared, generic).is_some())
                 })
-                .map(|generic| format!("`{}`", generic.name))
-                .collect();
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                at,
-                format!(
-                    "this call of `{}` leaves {} unresolved: no argument and no expected \
-                     type says what it is",
-                    declared.name,
-                    names.join(", ")
-                ),
-                "GEN-8",
-            ));
+                .map(|generic| generic.name.as_str());
+            self.results
+                .diagnostics
+                .emit(super::reports::unresolved_call(&declared.name, at, names));
         }
     }
 

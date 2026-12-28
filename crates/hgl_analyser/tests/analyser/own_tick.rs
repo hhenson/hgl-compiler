@@ -211,3 +211,30 @@ fn a_part_of_a_value_is_no_place_of_its_own() {
         );
     }
 }
+
+/// FN-16: reading a child's tick after assigning a ref result still
+/// reports the reference read alone.
+#[test]
+fn reads_of_a_designated_result_child_report_once() {
+    for (ty, read, primary) in [
+        ("Quote", "delta_value(out.bid)", "out.bid"),
+        ("list<i64, 2>", "delta_value(out[0])", "out[0]"),
+        ("Quote", "removed_value(out.prices)", "out.prices"),
+    ] {
+        let checked = module(&format!(
+            "struct Quote {{ bid: i64\n prices: rolling_window<i64, 2> }}\n\
+             fn node(ref input: {ty}) -> ref {ty} {{\n\
+                 inject out\n\
+                 when modified(input) {{\n\
+                     out = input\n\
+                     let value = {read}\n\
+                 }}\n\
+             }}"
+        ));
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, "phase/ref.read");
+        assert_eq!(finding.primary, primary);
+    }
+}

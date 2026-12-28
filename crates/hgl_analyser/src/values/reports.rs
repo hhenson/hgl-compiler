@@ -732,3 +732,25 @@ impl<'a> Typer<'a> {
         }
     }
 }
+
+/// GEN-8: report the generic parameters a call leaves unresolved.
+pub(super) fn unresolved_call<'n>(
+    name: &str,
+    at: Location,
+    unresolved: impl IntoIterator<Item = &'n str>,
+) -> hgl_diagnostics::Diagnostic {
+    let names: Vec<_> = unresolved
+        .into_iter()
+        .map(|name| format!("`{name}`"))
+        .collect();
+    crate::error(
+        hgl_diagnostics::Category::Type,
+        crate::codes::GENERIC_UNRESOLVED,
+        at,
+        format!(
+            "this call of `{name}` leaves {} unresolved: no argument and no expected type says what it is",
+            names.join(", ")
+        ),
+        "GEN-8",
+    )
+}

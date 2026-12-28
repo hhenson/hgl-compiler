@@ -295,6 +295,58 @@ pub(super) fn infer_with_parts(
     }
 }
 
+/// GEN-31: the width equation for a tuple with expanded type packs.
+pub(super) enum TupleSplit {
+    /// All widths are known and fit.
+    Known,
+    /// The width of the only unknown pack is determined.
+    Inferred { index: usize, width: usize },
+    /// No distribution of the remaining entries fits.
+    Impossible,
+    /// Several unknown packs can share the remaining entries.
+    Ambiguous,
+}
+
+/// Solve the tuple's width equation without binding any types (GEN-31).
+pub(super) fn tuple_split(
+    patterns: &[Type],
+    count: usize,
+    pack: impl Fn(&Type) -> Option<usize>,
+    width: impl Fn(usize) -> Option<usize>,
+) -> TupleSplit {
+    let mut unknown = Vec::new();
+    let mut fixed = 0usize;
+    for pattern in patterns {
+        if let Some(index) = pack(pattern) {
+            if let Some(width) = width(index) {
+                fixed = fixed.saturating_add(width);
+            } else {
+                unknown.push(index);
+            }
+        } else {
+            fixed = fixed.saturating_add(1);
+        }
+    }
+    let Some(remaining) = count.checked_sub(fixed) else {
+        return TupleSplit::Impossible;
+    };
+    match unknown.as_slice() {
+        [] if remaining == 0 => TupleSplit::Known,
+        [] => TupleSplit::Impossible,
+        [first, ..] if unknown.iter().all(|index| index == first) => {
+            if remaining.is_multiple_of(unknown.len()) {
+                TupleSplit::Inferred {
+                    index: *first,
+                    width: remaining / unknown.len(),
+                }
+            } else {
+                TupleSplit::Impossible
+            }
+        }
+        _ => TupleSplit::Ambiguous,
+    }
+}
+
 /// GEN-10: a pack in a tuple captures a sequence, while an ordinary
 /// type parameter captures one element. A repeated pack keeps one length
 /// and one binding; unresolved distinct packs do not guess a partition.
@@ -308,29 +360,14 @@ fn infer_tuple(
     partial: &mut dyn FnMut(Location, &Type),
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
-    let mut unknown = Vec::new();
-    let mut fixed = 0usize;
-    for pattern in patterns {
-        if let Some(index) = pack(pattern) {
-            if let Some(Argument::Type(Type::Tuple(types))) = &found[index] {
-                fixed = fixed.saturating_add(types.len());
-            } else {
-                unknown.push(index);
-            }
-        } else {
-            fixed = fixed.saturating_add(1);
-        }
-    }
-    let count = match unknown.first() {
-        Some(first)
-            if unknown.iter().all(|index| index == first)
-                && actuals.len() >= fixed
-                && (actuals.len() - fixed).is_multiple_of(unknown.len()) =>
-        {
-            (actuals.len() - fixed) / unknown.len()
-        }
-        None if actuals.len() == fixed => 0,
-        _ => return,
+    let width = |index| match &found[index] {
+        Some(Argument::Type(Type::Tuple(types))) => Some(types.len()),
+        _ => None,
+    };
+    let count = match tuple_split(patterns, actuals.len(), pack, width) {
+        TupleSplit::Known => 0,
+        TupleSplit::Inferred { width, .. } => width,
+        TupleSplit::Impossible | TupleSplit::Ambiguous => return,
     };
     let mut position = 0;
     for pattern in patterns {

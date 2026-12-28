@@ -584,7 +584,8 @@ pub enum Read {
     EnumInput,
     /// GEN-12: an argument that needs a settled parameter type.
     Contextual,
-    /// GEN-13: a named call whose dependent defaults can be omitted.
+    /// GEN-13, GEN-32: a named call with dependent defaults or pack labels
+    /// that graph settlement may need again.
     Defaults,
     /// FN-1: a projected value read with substituted const inputs.
     Projection,

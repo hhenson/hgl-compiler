@@ -254,25 +254,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-3: a false public requirement excludes every candidate of
-    /// a call whose reflected arguments have already settled.
-    pub(in crate::values) fn public_requirement_rejection(
-        &self,
-        name: &str,
-        requirement: Diagnostic,
-    ) -> Diagnostic {
-        let mut report = error(
-            Category::Operator,
-            codes::OPERATOR_NO_CANDIDATE,
-            requirement.primary,
-            format!("no candidate of operator `{name}` admits this call"),
-            "GEN-3",
-        )
-        .with_note(requirement.message);
-        report.related = requirement.related;
-        report
-    }
-
     /// Why the call at `at`, which selects `chosen`, rejects. A default it
     /// takes fails (GEN-2d). ERR-15: equally few result reads in different operands leave no
     /// way to choose which values the candidate takes. Nor does a literal

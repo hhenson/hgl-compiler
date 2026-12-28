@@ -2215,3 +2215,18 @@ fn a_requires_compares_a_pack_key_with_any_constant() {
         );
     }
 }
+
+/// GEN-32: graph settlement keeps the primary span of a written pack key.
+#[test]
+fn a_late_tuple_pack_reports_the_excess_key() {
+    let checked = late_pack_call(
+        "const fn f<...Ps>(tag: tuple<...Ps>, named: ...{Ps}) -> bool => true",
+        "(1, 2)",
+        "f(chosen, first: 1, second: 2, excess: 3)",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/pack.cardinality");
+    assert_eq!(finding.primary, "excess");
+}

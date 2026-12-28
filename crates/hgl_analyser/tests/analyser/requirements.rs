@@ -7615,6 +7615,19 @@ impl const fn same<A, B>(a: A, b: B) -> i64 => 1
         };
         assert_eq!(finding.code, "operator/operator.no_candidate");
         assert_eq!(finding.primary, primary);
+        assert!(finding.message.contains("takes"), "{}", checked.report);
+        if primary == "app" {
+            assert!(
+                finding.message.contains("dict<str, f64>"),
+                "{}",
+                checked.report
+            );
+            assert!(
+                checked.report.contains("the condition that does not hold"),
+                "{}",
+                checked.report
+            );
+        }
     }
 }
 

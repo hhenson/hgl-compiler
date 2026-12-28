@@ -846,6 +846,18 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
         laws: &[LawAnswer],
     ) -> bool {
+        self.check_pack_requirements(at, callee, (generics, type_packs), laws, |_, report| report)
+    }
+
+    /// Check a pack requirement with the call site's reporter for a false condition.
+    pub(super) fn check_pack_requirements(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        laws: &[LawAnswer],
+        rejected: impl FnOnce(&mut Self, Diagnostic) -> Diagnostic,
+    ) -> bool {
         if type_packs
             .iter()
             .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
@@ -894,22 +906,12 @@ impl<'a> Typer<'a> {
         }
         let program = self.env.program;
         let own: Vec<_> = self.env.generic_locations();
-        let declared = &program.modules[callee.0].declarations[callee.1];
-        let operator = declared.kind == DeclarationKind::Operator;
         let report = match held {
             Some(true) => {
                 self.leave_provisional(provisional, &condition, at);
                 return true;
             }
-            Some(false) if operator => {
-                let requirement = unmet(program, callee, at, &condition);
-                self.record_rejected(at, callee, generics, type_packs);
-                self.report_branch_admission(
-                    self.public_requirement_rejection(&declared.name, requirement),
-                );
-                return true;
-            }
-            Some(false) => unmet(program, callee, at, &condition),
+            Some(false) => rejected(self, unmet(program, callee, at, &condition)),
             None if passes_on(generics, &own)
                 || reflects(generics, &own)
                 || packs_pass_on(type_packs, &own) =>
@@ -973,21 +975,10 @@ impl<'a> Typer<'a> {
                     && matches!(argument, Argument::Type(Type::Unknown))
                     && mentions(result, &[generic.at])
             })
-            .map(|(generic, _)| format!("`{}`", generic.name))
+            .map(|(generic, _)| generic.name.as_str())
             .collect();
-        (!unresolved.is_empty()).then(|| {
-            error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                at,
-                format!(
-                    "this call of `{}` leaves {} unresolved",
-                    declared.name,
-                    unresolved.join(", ")
-                ),
-                "GEN-8",
-            )
-        })
+        (!unresolved.is_empty())
+            .then(|| super::reports::unresolved_call(&declared.name, at, unresolved))
     }
 
     /// Reports `report`, which rejects the call or application of
@@ -1003,7 +994,10 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
     ) {
         self.record_rejected(report.primary, callee, generics, type_packs);
-        if report.code == Code::Catalogued(codes::REQUIRES_UNMET) {
+        if matches!(
+            report.code,
+            Code::Catalogued(codes::REQUIRES_UNMET | codes::OPERATOR_NO_CANDIDATE)
+        ) {
             self.report_branch_admission(report);
         } else {
             self.results.diagnostics.emit(report);

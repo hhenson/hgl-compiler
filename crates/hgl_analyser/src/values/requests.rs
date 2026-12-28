@@ -826,11 +826,31 @@ impl<'a> Typer<'a> {
             return Err(Vec::new());
         }
         let before = self.results.diagnostics.len();
-        self.pack_requires_met(
+        self.check_pack_requirements(
             at,
             (operator.module, operator.declaration),
-            generics,
-            &resolved.packs,
+            (generics, &resolved.packs),
+            &[],
+            |typer, requirement| {
+                let wanted = Wanted {
+                    place: request.place.as_ref(),
+                    among: request.among.clone(),
+                    explicit_result: said,
+                    said: None,
+                    callback: None,
+                };
+                let any = !typer.value_candidates(operator).is_empty();
+                let mut report = typer
+                    .no_one_candidate(
+                        (name.text.as_ref(), at),
+                        public,
+                        (given, &wanted),
+                        (any, &[]),
+                    )
+                    .with_note(requirement.message);
+                report.related.extend(requirement.related);
+                report
+            },
         );
         if self.results.diagnostics.len() != before {
             return Err(Vec::new());

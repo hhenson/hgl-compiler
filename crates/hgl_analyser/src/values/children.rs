@@ -2342,19 +2342,18 @@ impl Typer<'_> {
                 return true;
             }
             // A window is typed as the list it holds: its declared type says.
-            let own = self.own_place(&place);
             let removes =
                 read != OwnTick::Removed || self.child_type(&place).is_none_or(|ty| window(&ty));
-            // FN-16: once the place is known, report the reference read
-            // before checking what an ordinary endpoint operation takes.
-            if own
+            // FN-16: a typed projection rooted at a ref designation is
+            // rejected before ordinary endpoint admission.
+            if let Some(read) = reference
+                && self.rooted_at_out(&place)
                 && removes
-                && let Some(read) = reference
             {
                 self.ref_read(out, child.as_deref(), read, named.at());
                 return true;
             }
-            if !own || !removes {
+            if !self.own_place(&place) || !removes {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,

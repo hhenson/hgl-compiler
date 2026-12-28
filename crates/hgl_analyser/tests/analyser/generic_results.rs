@@ -720,3 +720,21 @@ fn a_call_under_an_equality_has_the_result_its_candidate_gives() {
         checked.report
     );
 }
+
+/// GEN-2b, ERR-9: a tuple mismatch also suppresses the follow-on fit of
+/// the unresolved fallible result to a nullable place.
+#[test]
+fn a_tuple_mismatch_in_a_nullable_result_place_reports_once() {
+    let checked = module(concat!(
+        "const fn fetch<T>(tag: tuple<bool, T>) -> result<T, error> => err(error(message: \"absent\"))\n",
+        "const fn read() -> i64? {\n",
+        "    let saved: i64? = fetch((true, 2, 3))\n",
+        "    return saved\n",
+        "}\n",
+    ));
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch");
+    assert_eq!(finding.primary, "(true, 2, 3)");
+}
