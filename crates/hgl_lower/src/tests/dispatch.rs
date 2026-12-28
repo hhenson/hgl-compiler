@@ -345,8 +345,8 @@ test with_one {
 #[test]
 fn a_captured_dispatch_needs_no_block() {
     let source = r#"
-dispatch total<T>(what: atomic<Instrument>, start: T, xs: ...f64) -> T
-impl fn total<T>(what: atomic<Instrument2>, start: T, xs: ...f64) -> T => start
+dispatch total<T>(what: atomic<Instrument>, first: T, xs: ...f64) -> T
+impl fn total<T>(what: atomic<Instrument2>, first: T, xs: ...f64) -> T => first
 fn held(what: atomic<Instrument>, a: f64, b: f64) -> i64 => capture(total, what, 3, a, b).value
 test captured {
     assert eval held(what: [Bond(id: "a")], a: [1.0], b: [2.0]) == [3]
@@ -356,8 +356,8 @@ test captured {
 struct Bond : Instrument2 {}
 ";
     // Every concrete struct of these tests is to be covered (GEN-39d.2).
-    let rest = "impl fn total<T>(what: atomic<Share>, start: T, xs: ...f64) -> T => start
-                impl fn total<T>(what: atomic<Derivative>, start: T, xs: ...f64) -> T => start
+    let rest = "impl fn total<T>(what: atomic<Share>, first: T, xs: ...f64) -> T => first
+                impl fn total<T>(what: atomic<Derivative>, first: T, xs: ...f64) -> T => first
 ";
     with_lowered(&format!("{types}{source}{rest}"), |lowered| {
         let program = (unit(lowered.program), Some(0));
