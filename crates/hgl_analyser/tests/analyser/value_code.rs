@@ -1069,7 +1069,7 @@ fn read_call<T>(const input: T) -> str {
 }
 fn instance() -> str => read(1)
 fn call_instance() -> str => read_call(1)
-const fn write(input: i64) -> i64 {
+const fn assign_member(input: i64) -> i64 {
     var n = input
     n.foo = "x" #! name/member.unknown EXPR-7
     return n
