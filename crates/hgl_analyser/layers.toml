@@ -107,7 +107,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 85
 functions_over_400 = 2
-largest_cycle = 103
+largest_cycle = 104
 largest_cycle_without_doors = 54
 modes_writers = 1
 program_writers = 22
@@ -157,6 +157,7 @@ results_writers = 1
 "values/list_extent" = 7
 # 8 Typing: type relations
 "values/fit" = 8
+"values/entry_counts" = 8
 "values/held" = 8
 "values/forms" = 8
 "values/deltas" = 8
@@ -249,6 +250,7 @@ results_writers = 1
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
+"denied" = 15
 "values/dispatch" = 15
 "values/dispatch/rounds" = 15
 "channel_sites" = 15

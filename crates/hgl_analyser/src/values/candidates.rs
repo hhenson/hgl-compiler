@@ -4883,10 +4883,10 @@ fn infer_option_bindings(
                 && let Some(node) = &option.node
             {
                 let mut actual = option.ty().clone();
-                super::inference::counted_option(ty, node.view(), &mut actual);
+                super::entry_counts::counted_option(ty, node.view(), &mut actual);
                 actual
             } else {
-                super::inference::counted(ty, &option.value, option.ty().clone())
+                super::entry_counts::counted(ty, &option.value, option.ty().clone())
             };
             infer(ty, &actual, generics, found);
         } else if let Some(option) = callback.and_then(|request| {
@@ -5136,7 +5136,7 @@ fn candidate_bindings(
                 // EXPR-9, GEN-2: a candidate supplies the collection
                 // reading before its element parameters are known.
                 let collection = super::fit::collected(&parameter.ty, &given.value, actual.clone());
-                fixed = super::inference::counted(&parameter.ty, &given.value, collection);
+                fixed = super::entry_counts::counted(&parameter.ty, &given.value, collection);
                 &fixed
             } else {
                 actual
