@@ -13,7 +13,7 @@ use crate::program::{LocalKind, Naming};
 use crate::type_facts::mentions_any;
 use crate::types::{Argument, ConstantValue, Scalar, Type};
 use crate::values::fit::{is_or_inherits, whole};
-use crate::values::modes::Modes;
+use crate::values::modes::{ArmAdmission, Modes};
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
@@ -252,7 +252,7 @@ impl Typer<'_> {
         parts: impl IntoIterator<Item = SourceUse>,
         read: impl Fn(&mut Self, &SourceUse),
     ) {
-        self.read_deferred_arms(parts, false, read);
+        self.read_deferred_arms(parts, ArmAdmission::Nothing, read);
     }
 
     /// Read an arm once for its value-test names and, where D2–D4 still
@@ -260,21 +260,25 @@ impl Typer<'_> {
     pub(in crate::values) fn read_deferred_arms(
         &mut self,
         parts: impl IntoIterator<Item = SourceUse>,
-        admit: bool,
+        admission: ArmAdmission,
         read: impl Fn(&mut Self, &SourceUse),
     ) {
         if !self.env.instance().is_empty() {
             return;
         }
-        let admit = admit && self.env.inputs.arguments.is_none();
-        let memberships = admit.then(|| {
+        let declared = self.env.inputs.arguments.is_none();
+        let admit = declared && admission == ArmAdmission::Whole;
+        let loops = declared && admission == ArmAdmission::FieldLoops;
+        let choices = (admit || loops).then(|| {
             self.modes.branch_memberships().cloned().unwrap_or_else(|| {
                 self.finite_domains()
                     .parameter_memberships()
                     .map(|(at, _)| at)
-                    .collect()
+                    .collect::<std::rc::Rc<[Location]>>()
             })
         });
+        let memberships = choices.clone().filter(|_| admit);
+        let in_loops = choices.filter(|_| loops);
         for part in parts {
             let tests_value = |inner: SourceUse| {
                 matches!(inner.predicate(), Some(Predicate::Is | Predicate::Cast))
@@ -285,6 +289,7 @@ impl Typer<'_> {
                 .and_then(|parent| parent.guard())
                 .is_some_and(|guard| guard.ungrouped().predicate() == Some(Predicate::Membership));
             let asked = admit
+                || loops && part.operations().any(|inner| inner.iteration_domain().is_some())
                 || (part.operations())
                     .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner));
             // CORE-11: the calls of a part no instance has read yet are asked
@@ -298,7 +303,7 @@ impl Typer<'_> {
             let reports = self.results.diagnostics.len();
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
-            if admit
+            if (admit || loops)
                 && let Some(parent) = part.parent()
                 && let Some(guard) = parent.guard()
                 && let Some(then) = parent.branch(true)
@@ -307,8 +312,10 @@ impl Typer<'_> {
                     .assume_admission_guard(guard, then.used == part.used);
             }
             self.with_position(Modes::NAMING_TESTS, true, |typer| {
-                typer.with_position(Modes::BRANCH_MEMBERSHIPS, memberships.clone(), |typer| {
-                    read(typer, &part);
+                typer.with_position(Modes::FIELD_LOOPS, in_loops.clone(), |typer| {
+                    typer.with_position(Modes::BRANCH_MEMBERSHIPS, memberships.clone(), |typer| {
+                        read(typer, &part);
+                    });
                 });
             });
             let mut kept = self.results.branch_admissions_since(&mark.results);
@@ -334,6 +341,10 @@ impl Typer<'_> {
             program.keep_rejected(rejected);
             for report in kept.into_iter().filter(|_| asked) {
                 if !self.results.diagnostics.as_slice().contains(&report) {
+                    // An arm around this one keeps what this one's loops said.
+                    if self.modes.field_loops().is_some() && !self.modes.admitting_branch() {
+                        self.results.record_branch_admission(&report);
+                    }
                     self.report_branch_admission(report);
                 }
             }

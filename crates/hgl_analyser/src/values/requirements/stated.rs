@@ -273,6 +273,8 @@ impl Typer<'_> {
     ) -> Vec<Site> {
         let program = self.env.program;
         let mut stated = Vec::new();
+        let slots = super::arguments_by_slot(program, callee, (generics, type_packs));
+        let (generics, type_packs) = (&*slots.0, &*slots.1);
         let (Some((parameters, _)), Some(own)) = (
             required(program, callee),
             self.env.declaration.written_condition(program),

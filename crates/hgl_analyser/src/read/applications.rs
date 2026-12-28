@@ -577,7 +577,7 @@ impl Reader<'_> {
                     None => {
                         let of = (*module, index);
                         // A count the kinds were judged by has its answer.
-                        if !tries.past() && !tries.counted {
+                        if !tries.past() && tries.counted != Some(true) {
                             let before = self.diagnostics.len();
                             self.argument_count(name, of, list.as_ref(), position, &mut tries);
                             // GEN-2a, ERR-9: a bare type missing arguments
@@ -592,10 +592,10 @@ impl Reader<'_> {
                                 return Type::Unknown;
                             }
                         }
-                        // Past the limit neither check has an answer. One
-                        // argument whose kind is wrong for every length is
-                        // the fault, whatever the lengths are (ERR-9).
-                        if tries.past() && !tries.misplaced {
+                        // Past the limit neither check has an answer, and
+                        // the limit is the one report (GEN-10, ERR-9).
+                        if tries.past() {
+                            self.take_back_reports(&tries.misplaced);
                             self.length_limit(name, declaration);
                         }
                         arguments
@@ -832,11 +832,14 @@ impl Reader<'_> {
                 // and a count between the fewest and the most may be none.
                 let spread = Spread::of(sources.iter().copied());
                 let whole = spread.stretch(0..sources.len(), (fewest, most));
-                if !too_many
-                    && !too_few
-                    && some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole), tries)
-                        == Ok(false)
-                {
+                let fits = if too_many || too_few {
+                    None
+                } else {
+                    tries.counted.or_else(|| {
+                        some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole), tries).ok()
+                    })
+                };
+                if fits == Some(false) {
                     let given = self.each_given(&whole, &sources);
                     let problem =
                         format!("`{}` takes {takes}, and {given} given", declaration.name);
@@ -876,6 +879,20 @@ impl Reader<'_> {
             )
             .with_related(declaration.at, "declared here"),
         );
+    }
+
+    /// Takes back the reports at the positions `reports`, in their order.
+    fn take_back_reports(&mut self, reports: &[usize]) {
+        let Some(&first) = reports.first() else {
+            return;
+        };
+        let later = self.diagnostics.as_slice()[first..].to_vec();
+        self.diagnostics.truncate(first);
+        for (at, report) in later.into_iter().enumerate() {
+            if !reports.contains(&(first + at)) {
+                self.diagnostics.emit(report);
+            }
+        }
     }
 
     /// Reports an application whose arguments the compiler stopped trying
@@ -1245,7 +1262,7 @@ impl Reader<'_> {
                     "`{target_name}` takes a value for `{name}`, and `{}` passes on types",
                     self.text(argument)
                 );
-                tries.misplaced = true;
+                tries.misplaced.push(self.diagnostics.len());
                 self.argument_kind(argument, Some(message));
             }
             let start = before;
@@ -1297,7 +1314,7 @@ impl Reader<'_> {
             } else if !type_position(self.body(), argument) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
-                    tries.misplaced = true;
+                    tries.misplaced.push(self.diagnostics.len());
                     self.value_in_type_slot(argument, target_name, name);
                 }
                 if type_slot.is_none()
@@ -1345,7 +1362,7 @@ impl Reader<'_> {
                     // it needs a value. Keep the failed argument open for
                     // error recovery.
                     (ValueNameKind::Constant(_), Some((name, _))) => {
-                        tries.misplaced = true;
+                        tries.misplaced.push(self.diagnostics.len());
                         self.value_in_type_slot(argument, target_name, name);
                         arguments.push(Argument::Type(Type::Unknown));
                     }
@@ -1427,7 +1444,7 @@ impl Reader<'_> {
                 // value; where the packs before leave several, every
                 // one of them is a value slot (GEN-14).
                 if is_type && let Some((name, _)) = value_slots {
-                    tries.misplaced = true;
+                    tries.misplaced.push(self.diagnostics.len());
                     self.argument_kind(
                         argument,
                         Some(format!(
@@ -1480,8 +1497,8 @@ impl Reader<'_> {
             && self.diagnostics.len() == reported
             && let Some(argument) = ranged
         {
-            tries.counted = given.placed(&written, false, tries) == Ok(true);
-            if tries.counted && given.placed(&written, true, tries) == Ok(false) {
+            tries.counted = given.placed(&written, false, tries).ok();
+            if tries.counted == Some(true) && given.placed(&written, true, tries) == Ok(false) {
                 let message = format!(
                     "no number of types that `{}` may hold gives each parameter of \
                      `{target_name}` an argument of its kind",

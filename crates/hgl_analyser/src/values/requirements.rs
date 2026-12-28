@@ -69,11 +69,11 @@ use instances::{
     unmet_reported,
 };
 pub(in crate::values) use instances::{
-    IndependentSourceBodies, Made, MakingPath, check_bind_instances, check_constant_calls,
-    contains_location, cycle, cycle_flip, cycle_reported, emit_instance_report,
-    independent_source_bodies, instances_hold, made_forwarded_callee, passes_value_on,
-    past_pack_growth_limit, past_the_limit, rejected_instance, report_instance_result_uses,
-    unmet_within,
+    IndependentSourceBodies, Made, MakingPath, PACK_GROWTH, PackShape, check_bind_instances,
+    check_constant_calls, contains_location, cycle, cycle_flip, cycle_reported,
+    emit_instance_report, independent_source_bodies, instances_hold, made_forwarded_callee,
+    passes_value_on, past_pack_growth_limit, past_the_limit, rejected_instance,
+    report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
@@ -569,7 +569,8 @@ impl<'a> Typer<'a> {
                 return passes_on(generics, &own) || reflects(generics, &own);
             }
             self.env.declaration.kind != DeclarationKind::Struct
-                && packed_struct(program, callee).is_none()
+                && (packed_struct(program, callee).is_none()
+                    || !generics.iter().any(|given| spread_pack(program, given).is_some()))
                 && (instances::reflects_where(generics, &own, |pack, key, by_position| {
                     guaranteed_member(program, pack, key, by_position)
                 }) || self.env.signature.generics.iter().any(|parameter| {
@@ -3331,7 +3332,7 @@ fn names_function(program: &Program, callee: &SourceUse) -> bool {
         Some(Binding::Declarations { module, declarations })
             if declarations.iter().any(|&named| matches!(
                 program.modules[*module].declarations[named].kind,
-                DeclarationKind::Function(_) | DeclarationKind::Dispatch | DeclarationKind::NativeFunction(_)
+                DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch | DeclarationKind::NativeFunction(_)
             ))
     )
 }
@@ -4692,7 +4693,8 @@ fn packed_struct(
 /// A pack of the enclosing declaration passed on among them stays its
 /// source, as a call's does. `None` where `callee` is no struct with one
 /// pack, or the arguments do not say what it holds: too few or too many,
-/// which is reported of the application itself, or one that is not known.
+/// which is reported of the application itself, one that is not known, or a
+/// spread that may fill another parameter too ([`open_slots`]).
 fn applied_packs(
     program: &Program,
     callee: (usize, usize),
@@ -4708,7 +4710,9 @@ fn applied_packs(
     let (Some((minimum, maximum)), None) = (bounds.next(), bounds.next()) else {
         return None;
     };
-    if arguments.len() + 1 < read.generics.len() {
+    if !open_slots(program, read, arguments).is_empty()
+        || arguments.len() + 1 < read.generics.len()
+    {
         return None;
     }
     let mut packs = crate::key_types::struct_packs(read, arguments);
@@ -4716,20 +4720,52 @@ fn applied_packs(
     if pack.types == [Type::Unknown] {
         return None;
     }
-    for ty in &pack.types {
-        let source = match ty {
-            Type::Expansion { pack, .. } => *pack,
-            Type::Parameter { at, .. } if type_pack_bounds(program, *at).is_some() => *at,
-            _ => continue,
-        };
-        if !pack.tuple_sources.contains(&source) {
-            pack.tuple_sources.push(source);
-        }
-    }
-    pack.forwarded_from = pack.tuple_sources.first().copied();
+    pack.mark_sources(|ty| spread_source(program, ty));
     let held = pack.types.len() as u64;
     let counted = held >= minimum && maximum.is_none_or(|maximum| held <= maximum);
     (counted || pack.forwarded_from.is_some()).then_some(packs)
+}
+
+/// The type pack that `ty`, one of a struct's arguments, spreads, held as the
+/// pack's own parameter or as an expansion (GEN-10d, GEN-30).
+fn spread_source(program: &Program, ty: &Type) -> Option<Location> {
+    match ty {
+        Type::Expansion { pack, .. } => Some(*pack),
+        Type::Parameter { at, .. } => type_pack_bounds(program, *at).map(|_| *at),
+        _ => None,
+    }
+}
+
+/// [`spread_source`] of a generic argument.
+fn spread_pack(program: &Program, argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Type(ty) => spread_source(program, ty),
+        Argument::Constant(_) | Argument::NoResult => None,
+    }
+}
+
+/// GEN-10d: the parameters of the struct `read` that the packs spread among
+/// `arguments` may fill, where its own pack is not the only one: `A` and `Ps`
+/// of `<A, ...Ps>` for `S<...Us>`. Which types they get is told once the
+/// lengths of the packs are. Empty where each spread falls in the pack.
+fn open_slots(
+    program: &Program,
+    read: &crate::types::StructType,
+    arguments: &[Argument],
+) -> std::ops::Range<usize> {
+    let spreads = |argument: &Argument| spread_pack(program, argument).is_some();
+    let packed = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+    let (Some(first), Some(last), Some(pack)) = (
+        arguments.iter().position(spreads),
+        arguments.iter().rposition(spreads),
+        read.generics.iter().position(packed),
+    ) else {
+        return 0..0;
+    };
+    let count = read.generics.len();
+    let behind = (arguments.len() - last - 1).min(count - pack - 1);
+    let open = first.min(pack)..count - behind;
+    if open.len() == 1 { 0..0 } else { open }
 }
 
 /// What an application or a call gives `callee`, with one argument for each
@@ -4740,13 +4776,27 @@ fn arguments_by_slot<'g>(
     callee: (usize, usize),
     (generics, type_packs): (&'g [Argument], &'g [hir::TypePackArgument]),
 ) -> (Cow<'g, [Argument]>, Cow<'g, [hir::TypePackArgument]>) {
-    if type_packs.is_empty()
-        && let Some(read) = packed_struct(program, callee)
-        && let Some(packs) = applied_packs(program, callee, generics)
-    {
-        return (read.slotted(generics), Cow::Owned(packs));
+    let Some(read) = packed_struct(program, callee).filter(|_| type_packs.is_empty()) else {
+        return (Cow::Borrowed(generics), Cow::Borrowed(type_packs));
+    };
+    let open = open_slots(program, read, generics);
+    if !open.is_empty() {
+        let count = read.generics.len();
+        let given = |slot: usize| {
+            if open.contains(&slot) {
+                Argument::Type(Type::Unknown)
+            } else if slot < open.start {
+                generics[slot].clone()
+            } else {
+                generics[generics.len() + slot - count].clone()
+            }
+        };
+        return ((0..count).map(given).collect(), Cow::Borrowed(type_packs));
     }
-    (Cow::Borrowed(generics), Cow::Borrowed(type_packs))
+    match applied_packs(program, callee, generics) {
+        Some(packs) => (read.slotted(generics), Cow::Owned(packs)),
+        None => (Cow::Borrowed(generics), Cow::Borrowed(type_packs)),
+    }
 }
 
 /// The rejection of a call or an application whose generic arguments are

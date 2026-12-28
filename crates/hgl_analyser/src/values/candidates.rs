@@ -102,11 +102,10 @@ use super::requirement_solver::{AdmissionFrame, Unjudged};
 use super::requirements::{Condition, Unvalued, holds};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
-use super::shared_packs::{is_pack, open_pack};
+use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, infer, infer_whole_packs, revisit_tuple_inputs, tuple_pack_cardinality,
-    type_pack,
+    bare_parameter, infer, infer_whole_packs, tuple_pack_cardinality, type_pack,
 };
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -5170,17 +5169,9 @@ fn candidate_bindings(
     // pack. A later input that is whole does, and where there is none the
     // pack is unresolved, so the candidate is not admitted. A callback that
     // reflects the pack supplies its types below (GEN-17).
-    let mut reopened = false;
-    for (slot, bound) in found.iter_mut().enumerate() {
-        if open_pack(bound) && !reflected_slots.contains(&slot) {
-            *bound = None;
-            reopened = true;
-        }
-    }
-    if reopened {
-        let inputs: Vec<_> = pack_inputs.iter().map(|(of, given)| (of, given)).collect();
-        revisit_tuple_inputs(&inputs, generics, &mut found, infer_whole_packs);
-    }
+    let decides = |slot: usize| !reflected_slots.contains(&slot);
+    let inputs = || pack_inputs.iter().map(|(of, given)| (of, given)).collect();
+    reopen_where(generics, &mut found, decides, inputs, infer_whole_packs);
     for pack in
         super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
     {

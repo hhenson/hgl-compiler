@@ -638,6 +638,8 @@ pub(in crate::values) fn instances_hold(
             std::collections::HashSet::from([root_key]);
         let mut waiting = std::collections::VecDeque::from([(root, None, root_untold)]);
         let mut parents = Vec::new();
+        // The pack shape of each of `parents` (GEN-13).
+        let mut shapes = Vec::new();
         // How many instances of each declaration this one has made.
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
@@ -966,7 +968,11 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        let arguments = spread_arguments(call, &judging, &map, &enclosing_packs);
+                        let spread = spread_arguments(call, &judging, &map, &enclosing_packs);
+                        let Some(arguments) = spread else {
+                            exhausted = true;
+                            break;
+                        };
                         let generics: Vec<Argument> = arguments
                             .iter()
                             .map(|argument| {
@@ -1179,6 +1185,7 @@ pub(in crate::values) fn instances_hold(
                 }
             }
             let mut link = None;
+            let shape = PackShape::of_struct(program, made.callee, &made.generics);
             for Resolved {
                 rejected,
                 callee,
@@ -1199,7 +1206,9 @@ pub(in crate::values) fn instances_hold(
                     exhausted = true;
                     break;
                 }
-                if stops_pack_growth(program, (callee, &generics), &followed, &from, diagnostics) {
+                let next = PackShape::of_struct(program, callee, &generics);
+                let path = (parent, &parents[..], &shapes[..]);
+                if stops_pack_growth(program, (next, shape), path, &from, diagnostics) {
                     break;
                 }
                 // Traversal budgets leave an input unread. A concrete text
@@ -1280,6 +1289,7 @@ pub(in crate::values) fn instances_hold(
                             caller = index;
                         }
                     }
+                    shapes.resize(parents.len(), shape);
                     waiting.push_back((
                         Made {
                             rejected,
@@ -2524,28 +2534,76 @@ fn place_packs(
     }
 }
 
-/// How many instances of one struct a walk follows before a pack among its
-/// arguments, longer than that too, is taken to grow without end (GEN-13).
-const PACK_GROWTH: usize = 64;
+/// GEN-13: limit growth along one path without limiting a single pack's
+/// width, independent calls, or recursion over an unchanged pack shape.
+pub(in crate::values) const PACK_GROWTH: usize = 64;
 
-/// GEN-13: whether the walk stops at `callee`, a struct given `generics`, as
-/// its instances keep adding to a pack: `Grow<...Ts, i64>` in a field of
-/// `Grow<...Ts>`. Each adds to the length of all after it, so the walk ends
-/// long before [`INSTANCES`]. Reported at each call in `from`.
+/// How many entries the packs of one instance of a declaration have.
+#[derive(Clone, Copy)]
+pub(in crate::values) struct PackShape {
+    pub(in crate::values) declaration: (usize, usize),
+    pub(in crate::values) entries: usize,
+}
+
+impl PackShape {
+    /// The shape of an application of a struct with `arguments`, which hold
+    /// its pack's types beside one for each other parameter (GEN-10c). The
+    /// packs of a function are followed apart from these.
+    pub(in crate::values) fn of_struct(
+        program: &Program,
+        (module, declaration): (usize, usize),
+        arguments: &[Argument],
+    ) -> Self {
+        let entries = match program.modules[module].details.get(declaration) {
+            Some(Detail::Struct(read)) => (arguments.len() + 1).saturating_sub(read.generics.len()),
+            _ => 0,
+        };
+        Self {
+            declaration: (module, declaration),
+            entries,
+        }
+    }
+
+    /// Whether the pack has grown more than [`PACK_GROWTH`] times among the
+    /// instances of its declaration in `ancestors`, nearest first (GEN-13).
+    pub(in crate::values) fn exceeds_growth(self, ancestors: impl Iterator<Item = Self>) -> bool {
+        if self.entries <= PACK_GROWTH {
+            return false;
+        }
+        let mut width = self.entries;
+        ancestors
+            .filter(|ancestor| {
+                if ancestor.declaration == self.declaration && ancestor.entries < width {
+                    width = ancestor.entries;
+                    true
+                } else {
+                    false
+                }
+            })
+            .nth(PACK_GROWTH)
+            .is_some()
+    }
+}
+
+/// GEN-13: whether the walk stops at an instance of the shape `next`, whose
+/// pack has grown too often along the path to it: `Grow<...Ts, i64>` in a
+/// field of `Grow<...Ts>`. Each adds to the length of all after it, so the
+/// walk ends long before [`INSTANCES`]. `made` is the shape of the instance
+/// that makes it, and `parent` that one's place among `parents`, whose
+/// shapes are `shapes`. Reported at each call in `from`.
 fn stops_pack_growth(
     program: &Program,
-    (callee, generics): ((usize, usize), &[Argument]),
-    followed: &HashMap<(usize, usize), usize>,
+    (next, made): (PackShape, PackShape),
+    (parent, parents, shapes): (Option<usize>, &[(MakingCall, Option<usize>)], &[PackShape]),
     from: &[Location],
     diagnostics: &mut Diagnostics,
 ) -> bool {
-    let grows = generics.len() > PACK_GROWTH
-        && followed
-            .get(&callee)
-            .is_some_and(|&count| count > PACK_GROWTH);
+    let earlier = std::iter::successors(parent, |&index| parents[index].1);
+    let ancestors = std::iter::once(made).chain(earlier.map(|index| shapes[index]));
+    let grows = next.exceeds_growth(ancestors);
     if grows {
         for &at in from {
-            past_pack_growth_limit(at, callee, program, PACK_GROWTH, diagnostics);
+            past_pack_growth_limit(at, next.declaration, program, PACK_GROWTH, diagnostics);
         }
     }
     grows
@@ -2584,15 +2642,29 @@ fn judging_structs(
 /// The generic arguments that `call` gives in an instance's body. GEN-10d: a
 /// struct's hold every type of a pack that is spread among them. Only one of
 /// `judging` has a condition to read them, so another keeps the pack folded:
-/// its types may name ever more of it (GEN-13).
+/// its types may name ever more of it (GEN-13). `None` where they would be
+/// more than [`ARGUMENTS`] has characters for, told before they are made: a
+/// field may spread the pack many times.
 fn spread_arguments(
     call: &Made,
     judging: &HashSet<(usize, usize)>,
     map: &[(Location, &Argument)],
     enclosing: &PackTypes<'_>,
-) -> Vec<Argument> {
+) -> Option<Vec<Argument>> {
     if !judging.contains(&call.callee) {
-        return call.generics.clone();
+        return Some(call.generics.clone());
+    }
+    let length = |argument: &Argument| match argument {
+        Argument::Type(Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }) => enclosing
+            .bindings()
+            .iter()
+            .find(|(declared, _)| declared == at)
+            .map_or(1, |(_, pack)| pack.types.len()),
+        _ => 1,
+    };
+    let total = call.generics.iter().map(length);
+    if total.fold(0, usize::saturating_add) > ARGUMENTS {
+        return None;
     }
     let mut arguments = Vec::new();
     for argument in &call.generics {
@@ -2601,7 +2673,7 @@ fn spread_arguments(
             None => arguments.push(argument.clone()),
         }
     }
-    arguments
+    Some(arguments)
 }
 
 /// GEN-10d, GEN-30: the types that `argument`, one of a struct's arguments

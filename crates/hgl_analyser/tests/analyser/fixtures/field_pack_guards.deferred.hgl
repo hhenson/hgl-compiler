@@ -184,6 +184,33 @@ const fn pack_before_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requ
     return 0
 }
 
+# CTRL-12: the loop reads a binding that the arm itself makes.
+const fn pack_before_copied_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    if KEY in arg_keys(Ps) {
+        let copy = row
+        for name in copy {
+            # expect-error(operator, "operator.no_candidate")
+            let less = v < v
+            # expect-error(constraint, "requires.unmet")
+            let needed = needs_integer(v)
+        }
+    }
+    return 0
+}
+
+# The guard inside another keeps the loop's checks.
+const fn packs_before_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    if KEY in arg_keys(Ps) {
+        if KEY in arg_keys(Ps) {
+            for name in row {
+                # expect-error(operator, "operator.no_candidate")
+                let less = v < v
+            }
+        }
+    }
+    return 0
+}
+
 const fn stated_pack_before_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64
     requires S in struct && T == i64 {
     if KEY in arg_keys(Ps) {

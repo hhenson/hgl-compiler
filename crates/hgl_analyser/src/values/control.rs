@@ -24,7 +24,7 @@ use super::lifting::{
     bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
     while_connection,
 };
-use super::modes::{CapturePlace, Modes};
+use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
@@ -544,18 +544,25 @@ impl<'a> Typer<'a> {
                     // the instance. Check declaration admission in field
                     // passes, around a loop over the fields of a generic
                     // struct, and in an admission read already in progress.
-                    let admit = admit
+                    let admit = if admit
                         && (self.modes.admitting_branch()
                             || !self.flow.field_names().is_empty()
-                            || !self.flow.field_passes().is_empty()
-                            || self.holds_generic_field_loop(branches));
+                            || !self.flow.field_passes().is_empty())
+                    {
+                        ArmAdmission::Whole
+                    } else if !self.modes.naming_tests() || self.modes.field_loops().is_some() {
+                        ArmAdmission::FieldLoops
+                    } else {
+                        ArmAdmission::Nothing
+                    };
                     return self.instance_branches(kind, branches, place, node, admit);
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
-                return self.instance_branches(kind, branches, place, node, false);
+                let admit = ArmAdmission::Nothing;
+                return self.instance_branches(kind, branches, place, node, admit);
             };
             Some(selected)
         } else if self.instance_field_condition(&guard)
@@ -567,6 +574,7 @@ impl<'a> Typer<'a> {
             // GEN-7j: start a declaration read where this field guard
             // encloses a pack guard, or continue one already in progress.
             let admit = admit && self.admits_deferred_field_branches(branches);
+            let admit = ArmAdmission::when(admit);
             return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -606,7 +614,7 @@ impl<'a> Typer<'a> {
                     branches,
                     place,
                     node,
-                    admit,
+                    ArmAdmission::when(admit),
                 );
             }
             selected
@@ -1055,7 +1063,14 @@ impl<'a> Typer<'a> {
             self.flow
                 .bind_field_name(names[0], sequence.ty.clone(), value);
         }
-        let body = self.loop_body(node.iteration_body().as_ref());
+        // GEN-7c.4, GEN-7j.2: in an arm that only an instance selects, the
+        // loop's body is checked here for every layout.
+        let body = node.iteration_body();
+        let admitted = self.modes.field_loops().filter(|_| generic_fields).cloned();
+        let choices = admitted.or_else(|| self.modes.branch_memberships().cloned());
+        let body = self.with_position(Modes::BRANCH_MEMBERSHIPS, choices, |typer| {
+            typer.loop_body(body.as_ref())
+        });
         self.flow.leave_loop(outer);
         Stmt::For {
             names,
@@ -1243,33 +1258,6 @@ impl<'a> Typer<'a> {
         pass_block(statements, at)
     }
 
-    /// GEN-7c.4, GEN-7j.2: whether a branch holds a loop over the fields of a
-    /// value of a generic struct type, whose body the declaration checks for
-    /// every layout (CTRL-12).
-    fn holds_generic_field_loop(
-        &self,
-        (then, otherwise): (&SourceUse, Option<&SourceUse>),
-    ) -> bool {
-        !self.modes.graph()
-            && [Some(then), otherwise]
-                .into_iter()
-                .flatten()
-                .flat_map(SourceUse::operations)
-                .filter_map(|part| part.iteration_domain())
-                .map(ungrouped)
-                .filter(|domain| domain.is_name())
-                .filter_map(|domain| self.source_local(&domain))
-                .any(|local| {
-                    let ty = &self.flow.locals()[local].ty;
-                    matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
-                        && super::requirements::category_holds(
-                            self.env.program,
-                            ty,
-                            super::requirements::Categories::ANY_STRUCT,
-                        ) == Some(true)
-                })
-    }
-
     /// GEN-7j: preserve declaration admission in a deferred field branch
     /// that encloses a pack guard or is already being checked for admission.
     fn admits_deferred_field_branches(
@@ -1332,7 +1320,7 @@ impl<'a> Typer<'a> {
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
         (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
-        admit: bool,
+        admit: ArmAdmission,
     ) -> (Expr, Outcome, Use) {
         let branches = [Some(then), otherwise].into_iter().flatten().cloned();
         self.read_deferred_arms(branches, admit, |typer, branch| {

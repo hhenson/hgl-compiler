@@ -23,6 +23,20 @@ fn settled_pack_infers_through_two_provisional_constructors() {
     );
 }
 
+/// GEN-2b (item 4), GEN-5, GEN-7: a candidate's pack waits for the entry that
+/// the instance settles, and is decided by no tuple with one that has no type.
+#[test]
+fn an_operator_pack_takes_a_tuple_only_once_it_is_whole() {
+    let operator = "operator all<...Ps>(value: tuple<...Ps>) -> bool\nimpl const fn all<...Ps>(value: tuple<...Ps>) -> bool => true";
+    let good = late_pack_call(operator, "1", "all((chosen, 0))");
+    assert_eq!(good.summary(), NONE, "{}", good.report);
+    for entry in ["null", "[]"] {
+        let bad = late_pack_call(operator, "1", &format!("all((chosen, {entry}))"));
+        let codes: Vec<_> = bad.findings.iter().map(|found| &found.code[..]).collect();
+        assert_eq!(codes, ["operator/operator.no_candidate"], "{}", bad.report);
+    }
+}
+
 /// GEN-2b, GEN-3, TYPE-5: the first field determines U even though
 /// the second needs a sibling parameter to supply its pack.
 fn paired_fields(chosen: &str, ty: &str, value: &str) -> Checked {

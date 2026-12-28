@@ -23,7 +23,7 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::Typer;
 use super::read_state::BoundPack;
-use super::requirements::IndependentSourceBodies;
+use super::requirements::{IndependentSourceBodies, PACK_GROWTH, PackShape};
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
@@ -1213,16 +1213,6 @@ impl ForwardingInstance {
     }
 }
 
-/// GEN-13: limit growth along one path without limiting a single pack's
-/// width, independent calls, or recursion over an unchanged pack shape.
-const PACK_GROWTH: usize = 64;
-
-#[derive(Clone, Copy)]
-struct PackShape {
-    declaration: (usize, usize),
-    entries: usize,
-}
-
 impl PackShape {
     fn of(instance: &ForwardingInstance) -> Self {
         let typed_entries = instance
@@ -1234,24 +1224,6 @@ impl PackShape {
             declaration: instance.declaration,
             entries: instance.pack_inputs.len() + typed_entries,
         }
-    }
-
-    fn exceeds_growth(self, ancestors: impl Iterator<Item = Self>) -> bool {
-        if self.entries <= PACK_GROWTH {
-            return false;
-        }
-        let mut width = self.entries;
-        ancestors
-            .filter(|ancestor| {
-                if ancestor.declaration == self.declaration && ancestor.entries < width {
-                    width = ancestor.entries;
-                    true
-                } else {
-                    false
-                }
-            })
-            .nth(PACK_GROWTH)
-            .is_some()
     }
 }
 

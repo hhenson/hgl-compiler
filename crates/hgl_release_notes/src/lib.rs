@@ -12,7 +12,6 @@ use serde::Deserialize;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const MANIFEST: &str = "Cargo.toml";
-const RELEASES: &str = "docs/releases/";
 const CORRECTIONS: &str = "docs/release-note-corrections.txt";
 
 /// Decode the workspace version from a Cargo manifest.
@@ -32,6 +31,30 @@ pub fn workspace_version(text: &str) -> Result<String> {
 
     let manifest: Manifest = toml::from_str(text)?;
     Ok(manifest.workspace.package.version)
+}
+
+/// The directories whose change makes a run a release run, each ending in `/`.
+/// `[release]` in `tests.toml` names them, and that selects the full suites
+/// (#4046). `include_str!` reads the file when this crate is compiled.
+fn release_directories() -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Tests {
+        release: Release,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        paths: Vec<String>,
+    }
+
+    let tests: Tests = toml::from_str(include_str!("../../../tests.toml"))?;
+    let paths = tests.release.paths;
+    if paths.is_empty() {
+        // Without a path Git would compare the whole tree.
+        return Err("tests.toml names no [release] paths".into());
+    }
+    let directory =
+        |path: &String| format!("{}/", path.trim_end_matches("/**").trim_end_matches('/'));
+    Ok(paths.iter().map(directory).collect())
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -57,27 +80,20 @@ enum Snapshot {
 }
 
 impl Snapshot {
-    fn paths(self, root: &Path, base: &str) -> Result<String> {
+    fn paths(self, root: &Path, base: &str, directories: &[String]) -> Result<String> {
         let mut args = vec!["diff", "--no-renames", "--name-only", "-z"];
         match self {
             Self::Head => args.extend([base, "HEAD"]),
             Self::Index => args.extend(["--cached", base]),
             Self::Worktree => args.push(base),
         }
-        args.extend(["--", RELEASES]);
+        args.push("--");
+        args.extend(directories.iter().map(String::as_str));
         let mut paths = git(root, &args)?;
         if matches!(self, Self::Worktree) {
-            paths.push_str(&git(
-                root,
-                &[
-                    "ls-files",
-                    "--others",
-                    "--exclude-standard",
-                    "-z",
-                    "--",
-                    RELEASES,
-                ],
-            )?);
+            let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--"];
+            args.extend(directories.iter().map(String::as_str));
+            paths.push_str(&git(root, &args)?);
         }
         Ok(paths)
     }
@@ -116,13 +132,16 @@ fn committed_corrections(root: &Path, commit: &str) -> Result<String> {
     git(root, &["show", &format!("{commit}:{CORRECTIONS}")])
 }
 
-fn release_of(path: &str) -> Option<&str> {
-    let name = path.strip_prefix(RELEASES)?;
-    if let Some((directory, _)) = name.split_once('/') {
-        Some(directory)
-    } else {
-        name.strip_suffix(".md")
-    }
+/// The release directory that holds `path`, and the version it belongs to.
+fn release_of<'a>(directories: &'a [String], path: &'a str) -> Option<(&'a str, &'a str)> {
+    directories.iter().find_map(|directory| {
+        let name = path.strip_prefix(directory.as_str())?;
+        let version = match name.split_once('/') {
+            Some((version, _)) => version,
+            None => name.strip_suffix(".md")?,
+        };
+        Some((directory.as_str(), version))
+    })
 }
 
 fn numeric_release_version(version: &str) -> bool {
@@ -137,30 +156,31 @@ pub fn first_rejected_path(root: &Path, base: &str) -> Result<Option<String>> {
     let base = git(root, &["merge-base", "HEAD", base])?;
     let base = base.trim_end();
     let base_version = workspace_version(&git(root, &["show", &format!("{base}:{MANIFEST}")])?)?;
-    let base_releases = git(
-        root,
-        &["ls-tree", "-rz", "--name-only", base, "--", RELEASES],
-    )?;
+    let directories = release_directories()?;
+    let mut args = vec!["ls-tree", "-rz", "--name-only", base, "--"];
+    args.extend(directories.iter().map(String::as_str));
+    let base_releases = git(root, &args)?;
     let base_paths: BTreeSet<_> = base_releases.split_terminator('\0').collect();
     let existing_versions: BTreeSet<_> = base_paths
         .iter()
-        .filter_map(|path| release_of(path))
+        .filter_map(|path| release_of(&directories, path))
+        .map(|(_, version)| version)
         .collect();
     let base_corrections = committed_corrections(root, base)?;
     for snapshot in [Snapshot::Head, Snapshot::Index, Snapshot::Worktree] {
-        let paths = snapshot.paths(root, base)?;
+        let paths = snapshot.paths(root, base, &directories)?;
         if paths.is_empty() {
             continue;
         }
         let version = snapshot.version(root)?;
         let corrections = snapshot.corrections(root)?;
         for path in paths.split_terminator('\0') {
-            let allowed = release_of(path).is_some_and(|release| {
+            let allowed = release_of(&directories, path).is_some_and(|(directory, release)| {
                 let new_release = release == version
                     && release != base_version
                     && !existing_versions.contains(release);
                 let correction = numeric_release_version(release)
-                    && base_paths.contains(format!("{RELEASES}{release}.md").as_str())
+                    && base_paths.contains(format!("{directory}{release}.md").as_str())
                     && corrections.lines().any(|line| {
                         line.split_once(' ').is_some_and(|(listed, reason)| {
                             listed == release
@@ -178,12 +198,17 @@ pub fn first_rejected_path(root: &Path, base: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// What an author does about the rejected `path`.
+fn advice(path: &str) -> String {
+    format!(
+        "{path}: only a release cut, which sets a new workspace version in {MANIFEST}, writes release notes. Put this text in the page of the rule or guide it belongs to; the release cut collects its notes from the landed changes. To correct a published note, add its version and the reason to {CORRECTIONS}."
+    )
+}
+
 /// Report whether the repository's release files follow the merge-base policy.
 pub fn check(root: &Path, base: &str) -> Result<bool> {
     if let Some(path) = first_rejected_path(root, base)? {
-        eprintln!(
-            "Put new release text in the next release’s notes or record a correction to an existing version in {CORRECTIONS} before editing {path}."
-        );
+        eprintln!("{}", advice(&path));
         return Ok(false);
     }
     Ok(true)

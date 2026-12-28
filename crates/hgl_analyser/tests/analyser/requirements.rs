@@ -6669,7 +6669,7 @@ fn a_structs_requires_over_its_pack_is_not_refused_as_unjudged() {
     let checked = module(concat!(
         "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
         "const fn read(value: Tagged<i64>) -> i64 => value.value\n",
-        "const fn zero<T>() -> Tagged<T> => {value: 0}\n",
+        "const fn zero<T>() -> Tagged<T> requires T == i64 => {value: 0}\n",
         "const fn made() -> i64 => read(zero<i64>())\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

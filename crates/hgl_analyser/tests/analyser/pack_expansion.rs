@@ -1378,20 +1378,54 @@ fn a_list_past_the_limit_is_refused_as_undecided() {
 /// tries, so a third would add the limit's report to the first.
 #[test]
 fn a_count_that_is_known_is_not_searched_for_again() {
-    let bounded: String = (1..=11).map(|at| format!("...P{at}{{0:1}}, ")).collect();
+    let coefficients: Vec<usize> = (1..=11).collect();
+    assert_eq!(
+        sums(&coefficients, 10_065, ""),
+        ["type/generic.argument_kind P1"]
+    );
+}
+
+/// GEN-10, GEN-14, ERR-9: `R` given each of the packs `P1` on, of at most one
+/// type, as often as `coefficients` says, then three packs of any length a
+/// hundred times and more, and `last` at the end. Its own pack takes `held`.
+fn sums(coefficients: &[usize], held: usize, last: &str) -> Vec<String> {
+    let bounded: String = (1..=coefficients.len())
+        .map(|at| format!("...P{at}{{0:1}}, "))
+        .collect();
     let mut spread: Vec<String> = Vec::new();
-    for at in 1..=11 {
-        spread.extend(vec![format!("...P{at}"); at]);
+    for (at, &times) in coefficients.iter().enumerate() {
+        spread.extend(vec![format!("...P{}", at + 1); times]);
     }
     for (pack, times) in [("...X", 100), ("...Y", 200), ("...Z", 300)] {
         spread.extend(vec![pack.to_string(); times]);
     }
     let spread = spread.join(", ");
-    let source = format!(
-        "struct R<...Ts{{10065}}, const n: i64> {{ x: i64 }}\n\
-         const fn probe<{bounded}...X, ...Y, ...Z>(t: R<{spread}>) -> i64 => 1\n"
+    faults(&format!(
+        "struct R<...Ts{{{held}}}, const n: i64> {{ x: i64 }}\n\
+         const fn probe<{bounded}...X, ...Y, ...Z>(t: R<{spread}{last}>) -> i64 => 1\n"
+    ))
+}
+
+/// GEN-10, GEN-14, ERR-9: a list whose count is not told within the limit has
+/// that one report, though an argument has the wrong kind for every length.
+#[test]
+fn the_limit_is_the_one_report_beside_a_known_wrong_kind() {
+    let coefficients: Vec<usize> = (1..=13).collect();
+    assert_eq!(
+        sums(&coefficients, 10_091, ", i64"),
+        ["local:type/generic.length_limit R"]
     );
-    assert_eq!(faults(&source), ["type/generic.argument_kind P1"]);
+}
+
+/// GEN-10d, condition 4: a count that the first search shows to be none, after
+/// 8,190 failed tries here, is not searched for again.
+#[test]
+fn a_count_that_is_known_to_be_none_is_reported_at_once() {
+    let coefficients: Vec<usize> = (1..=11).chain([13]).collect();
+    assert_eq!(
+        sums(&coefficients, 10_079, ""),
+        ["type/generic.argument_count R"]
+    );
 }
 
 /// GEN-2b (item 4), GEN-5, TYPE-14, EXPR-9: a tuple with a part that has no
@@ -1482,6 +1516,65 @@ fn a_structs_requires_over_a_pack_passed_on_is_judged_in_each_instance() {
             "{declared}const fn bad() -> i64 => wrap((\"a\", 1))\n"
         )),
         ["7 constraint/requires.unmet"]
+    );
+}
+
+/// GEN-7c, condition 5: a body proves what a struct asks of its pack where
+/// the application gives it the body's own parameter as one type.
+#[test]
+fn a_body_proves_the_requires_over_a_pack_of_known_width() {
+    let declared = "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n";
+    assert_eq!(
+        codes_by_line(&format!("{declared}const fn f<T>(x: S<T>) -> i64 => 1\n")),
+        ["3 constraint/requires.unmet"]
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn f<T>(x: S<T>) -> i64 requires T == str => 1\n"
+        )),
+        NONE
+    );
+}
+
+/// GEN-3, GEN-10d: a pack spread over a fixed parameter and the struct's own
+/// pack says what each takes only once its length is known.
+#[test]
+fn a_spread_that_fills_a_fixed_parameter_is_judged_in_the_instance() {
+    let declared = concat!(
+        "struct First<A, ...Ps> requires any T in types(Ps) { T == str } { v: i64 }\n",
+        "const fn g<...Us{2}>(xs: tuple<...Us>) -> i64 => First<...Us>(v: 1).v\n",
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn good() -> i64 => g((1, \"a\"))\n"
+        )),
+        NONE
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn bad() -> i64 => g((\"a\", 1))\n"
+        )),
+        ["4 constraint/requires.unmet"]
+    );
+}
+
+/// GEN-13: a wide pack that a field passes on unchanged does not grow, and one
+/// that a field spreads many times over is stopped before it is made.
+#[test]
+fn only_a_pack_that_grows_is_bounded() {
+    let types = vec!["i64"; 70].join(", ");
+    let spread = vec!["...Ts"; 300].join(", ");
+    let source = |field: &str, given: &str| {
+        format!(
+            "struct Wide<...Ts> requires each T in types(Ts) {{ T == i64 }} {{\n    \
+             next: Wide<{field}>?\n}}\n\
+             const fn read(value: Wide<{given}>) -> i64 => 1\n"
+        )
+    };
+    assert_eq!(codes_by_line(&source("...Ts", &types)), NONE);
+    assert_eq!(
+        codes_by_line(&source(&spread, "i64")),
+        ["5 type/generic.instance_limit"]
     );
 }
 

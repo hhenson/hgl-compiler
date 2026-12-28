@@ -919,15 +919,7 @@ impl Typer<'_> {
     pub(super) fn written_type_pack(&self, index: usize, types: Vec<Type>) -> TypePackArgument {
         let mut written = TypePackArgument::positional(index, types);
         let enclosing = &self.env.signature.generics;
-        for ty in &written.types {
-            if let Some(source) = expanded_pack(ty, enclosing) {
-                let at = enclosing[source].at;
-                if !written.tuple_sources.contains(&at) {
-                    written.tuple_sources.push(at);
-                }
-            }
-        }
-        written.forwarded_from = written.tuple_sources.first().copied();
+        written.mark_sources(|ty| Some(enclosing[expanded_pack(ty, enclosing)?].at));
         if let Some(packs) = self.env.inputs.type_packs {
             packs.place_forwarded(&mut written);
         }
@@ -2326,31 +2318,45 @@ pub(super) fn reopen(
     (late, pending): (&HashSet<Location>, &HashSet<Location>),
     found: &mut [Option<Argument>],
 ) {
-    let mut reopened = false;
-    for (index, generic) in generics.iter().enumerate() {
+    let decides = |index: usize| {
+        let at = generics[index].at;
         let reflected = patterns.iter().any(|pattern| {
             matches!(pattern, Type::Function(template)
-                if template.named_pack.as_ref().is_some_and(|pack| pack.at == generic.at))
+                if template.named_pack.as_ref().is_some_and(|pack| pack.at == at))
         });
-        if by_argument[index]
-            && !reflected
-            && !pending.contains(&generic.at)
-            && open_pack(&found[index])
-        {
-            found[index] = None;
+        by_argument[index] && !reflected && !pending.contains(&at)
+    };
+    let inputs = || {
+        let late: Vec<_> = late.iter().copied().collect();
+        evidence
+            .iter()
+            .filter(|(pattern, _)| !mentions(pattern, &late))
+            .map(|(pattern, actual)| (pattern, actual))
+            .collect()
+    };
+    reopen_where(generics, found, decides, inputs, infer_complete);
+}
+
+/// GEN-2b, item 4: takes back each pack of `found` that a tuple known in part
+/// decided, where `reopens` says that a later input may, and has `learn` read
+/// the `inputs` again for those still open.
+pub(super) fn reopen_where<'t>(
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    reopens: impl Fn(usize) -> bool,
+    inputs: impl FnOnce() -> Vec<(&'t Type, &'t Type)>,
+    learn: impl Fn(&Type, &Type, &[GenericParameter], &mut [Option<Argument>]),
+) {
+    let mut reopened = false;
+    for (index, bound) in found.iter_mut().enumerate() {
+        if open_pack(bound) && reopens(index) {
+            *bound = None;
             reopened = true;
         }
     }
-    if !reopened {
-        return;
+    if reopened {
+        revisit_tuple_inputs(&inputs(), generics, found, learn);
     }
-    let late: Vec<_> = late.iter().copied().collect();
-    let inputs: Vec<_> = evidence
-        .iter()
-        .filter(|(pattern, _)| !mentions(pattern, &late))
-        .map(|(pattern, actual)| (pattern, actual))
-        .collect();
-    revisit_tuple_inputs(&inputs, generics, found, infer_complete);
 }
 
 /// GEN-2b (item 4), GEN-17: what is found where a callback of type

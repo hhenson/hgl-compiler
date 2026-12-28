@@ -29,11 +29,12 @@ pub(crate) struct Undecided;
 #[derive(Default)]
 pub(crate) struct Tries {
     failed: u32,
-    /// Some lengths are known to give the application as many arguments as
-    /// it takes, so that its count needs no second search.
-    pub(crate) counted: bool,
-    /// An argument of the application is reported as one of the wrong kind.
-    pub(crate) misplaced: bool,
+    /// Whether some lengths give the application as many arguments as it
+    /// takes, once a search has told: its count needs no second one.
+    pub(crate) counted: Option<bool>,
+    /// Where among the reports are those of its arguments of the wrong kind.
+    /// They stand only where no search is stopped.
+    pub(crate) misplaced: Vec<usize>,
 }
 
 impl Tries {
