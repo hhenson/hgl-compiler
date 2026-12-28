@@ -123,6 +123,29 @@ const fn given() -> bool => pick{fallback: false}(true)",
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FN-18, UNIT-8: the invocation of a named callback uses its omitted
+/// configuration with the generic arguments bound to that callback.
+#[test]
+fn a_named_callback_checks_its_omitted_configuration_at_invocation() {
+    let source = concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "const fn pick<const K: i64>() -> Side => Side(K)\n",
+        "const fn take<const K: i64>{s: Side = pick<K>()}() -> Side => s\n",
+        "const fn apply(f: const fn() -> Side) -> Side => f()\n",
+        "const fn good() -> Side => apply(take<1>)\n",
+        "const fn explicit() -> Side => take<7>{s: .buy}()\n",
+    );
+    let checked = module(source);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let checked = module(&format!("{source}const fn bad() -> Side => apply(take<7>)\n"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "name/member.unknown", "{}", checked.report);
+    assert_eq!(finding.rule, "TYPE-7", "{}", checked.report);
+    assert!(finding.at.starts_with("m.hgl:8:"), "{}", checked.report);
+}
+
 #[test]
 fn a_default_on_a_required_operator_is_checked_in_the_instance() {
     // GEN-16, UNIT-8: the candidate only becomes known in the instance.

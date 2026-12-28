@@ -794,12 +794,11 @@ fn a_capture_inside_an_anonymous_graph_is_checked_in_the_instance() {
     let checked = module(source);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 
-    let checked = module(&format!(
-        "{source}fn used() -> i64? => wired(ordinary)\n"
-    ));
+    let checked = module(&format!("{source}fn used() -> i64? => wired(ordinary)\n"));
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(
-        checked.findings[0].code, "phase/capture.phase",
+        checked.findings[0].code,
+        "phase/capture.phase",
         "{}",
         checked.report,
     );

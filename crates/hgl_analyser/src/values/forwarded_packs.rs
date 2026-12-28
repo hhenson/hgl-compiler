@@ -1256,6 +1256,7 @@ pub(super) fn check_instances(
 
     let mut forwarding = program.callback_phase_bodies.clone();
     forwarding.extend(&program.deferred_list_sizes);
+    let mut callback_calls = HashSet::new();
     let mut callers = HashMap::<_, Vec<_>>::new();
     // GEN-5 and GEN-7: a call whose candidate each instance selects may
     // select one that forwards; keep its operator's candidates and their roles.
@@ -1280,6 +1281,18 @@ pub(super) fn check_instances(
                 forwarding.insert(owner);
             }
             walk_nested_calls(&body.statements, &mut |value| {
+                // FN-18: only the instance knows which named function
+                // supplies the configuration omitted by this invocation.
+                if matches!(
+                    value.kind,
+                    ExprKind::Call {
+                        callee: Callee::Parameter { .. },
+                        ..
+                    }
+                ) {
+                    callback_calls.insert(value.at);
+                    forwarding.insert(owner);
+                }
                 if needs_pack_inputs(value) {
                     forwarding.insert(owner);
                 }
@@ -1552,6 +1565,9 @@ pub(super) fn check_instances(
                         super::operator_defaults::check_forwarded_default(
                             program,
                             value,
+                            (callback_calls.contains(&value.at)
+                                && matches!(callee, Callee::Function { .. }))
+                            .then(|| here.clone()),
                             discovered,
                             &mut default_reports,
                         );

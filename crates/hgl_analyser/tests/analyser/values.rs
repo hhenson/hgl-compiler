@@ -605,12 +605,9 @@ fn an_incomplete_anonymous_result_reports_its_missing_context() {
                     checked.report,
                 );
                 let finding = &checked.findings[0];
-                assert_eq!(
-                    (finding.primary.as_str(), finding.code.as_str(), finding.rule),
-                    (primary, code, rule),
-                    "{callback}{place}: {}",
-                    checked.report,
-                );
+                assert_eq!(finding.primary, primary, "{}", checked.report);
+                assert_eq!(finding.code, code, "{}", checked.report);
+                assert_eq!(finding.rule, rule, "{}", checked.report);
             }
         }
     }
