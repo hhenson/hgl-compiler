@@ -3,7 +3,8 @@
 //! already have changed or left by the time the resolver runs.
 
 use crate::memory::{In, Out, Stamped, Stored};
-use crate::stored::{SnapshotField, registered};
+use crate::mesh::SnapshotField;
+use crate::stored::registered;
 use crate::views::{Stamp, Write};
 use crate::{Cx, NEVER, Time};
 

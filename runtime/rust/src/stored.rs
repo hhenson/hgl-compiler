@@ -7,18 +7,6 @@ use std::marker::PhantomData;
 use crate::memory::{Frame, Link, Slab, Stored};
 use crate::numbers::ByNumber;
 
-/// Private copy of a mesh record field or dictionary entry. Record
-/// implementations preserve child stamps without opting into capture.
-pub(crate) trait SnapshotField {
-    fn snapshot_field(&self) -> Self;
-}
-
-impl<T: Clone> SnapshotField for T {
-    fn snapshot_field(&self) -> Self {
-        self.clone()
-    }
-}
-
 /// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses
 /// one with a field that is not `Stored`.
 ///

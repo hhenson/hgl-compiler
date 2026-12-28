@@ -128,6 +128,18 @@ pub trait Moving: Stored + Sized {
     const SNAPSHOT: Option<fn(&Self, Time) -> Self> = None;
 }
 
+/// Private copy of a mesh record field or dictionary entry. Record
+/// implementations preserve child stamps without opting into capture.
+pub(crate) trait SnapshotField {
+    fn snapshot_field(&self) -> Self;
+}
+
+impl<T: Clone> SnapshotField for T {
+    fn snapshot_field(&self) -> Self {
+        self.clone()
+    }
+}
+
 type Value = dyn Any + Send + Sync;
 type Snapshot = fn(&Value, Time) -> Box<Value>;
 

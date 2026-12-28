@@ -17,8 +17,9 @@ use std::hash::Hash;
 use super::slots::Slots;
 use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
 use crate::memory::{Link, Slab, Stamped, Stored};
+use crate::mesh::SnapshotField;
 use crate::outer::Divided;
-use crate::stored::{SnapshotField, registered};
+use crate::stored::registered;
 use crate::types::Value;
 use crate::views::{In, News, Out, Time};
 
