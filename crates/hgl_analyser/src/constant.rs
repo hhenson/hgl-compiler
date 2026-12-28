@@ -649,6 +649,13 @@ fn fits(ty: &Type, expected: &Type) -> bool {
         _ if unknown(ty) || unknown(expected) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits(left, right),
         (_, Type::Nullable(inner)) => fits(ty, inner),
+        // GEN-7a, TYPE-3: a forwarded set's element parameter can be
+        // fixed by the caller's requirements. Concrete elements are invariant.
+        (Type::Set(left), Type::Set(right)) => {
+            left == right
+                || matches!(left.as_ref(), Type::Parameter { .. })
+                || matches!(right.as_ref(), Type::Parameter { .. })
+        }
         // TYPE-10: "Size participates in identity": a size known to be
         // another is another list.
         (

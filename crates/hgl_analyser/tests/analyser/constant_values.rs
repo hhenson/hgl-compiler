@@ -2303,7 +2303,7 @@ fn a_written_struct_value_must_fit_its_generic_parameter() {
         "const fn pair<const s: tuple<i64, str>>() -> i64 => 1\n",
     );
     expect(
-        &format!("{shared}const fn ok(x: B<F>) -> i64 => b<F>() + n<K>() + p(F) + pi(K)\n"),
+        &format!("{shared}const fn good(x: B<F>) -> i64 => b<F>() + n<K>() + p(F) + pi(K)\n"),
         &[],
     );
     for expression in ["b<3>()", "b<K>()", "b<G>()", "n<F>()"] {

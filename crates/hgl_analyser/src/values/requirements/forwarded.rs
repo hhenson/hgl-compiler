@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::constant::Fault;
-use crate::declared::{forwards, mentions, same_type};
+use crate::declared::{forward_match, mentions};
 
 impl Typer<'_> {
     /// Holds the arguments `ty` gives the struct it applies, written at
@@ -136,10 +136,12 @@ impl Typer<'_> {
         let own = self.env.generic_locations();
         let fits = |expected: &Type, ty: &Type| {
             self.admits(expected, ty)
-                || forwards(ty, expected, &own)
-                    && (mentions(expected, open)
-                        || mentions(expected, &own)
-                        || same_type(ty, expected).is_some())
+                || forward_match(
+                    ty,
+                    expected,
+                    &own,
+                    mentions(expected, open) || mentions(expected, &own),
+                )
         };
         if fits(expected, ty) {
             return true;

@@ -2496,10 +2496,25 @@ pub(crate) fn unforwarded<'a>(
 /// the callee has still to infer is that of the list. Within a set, a
 /// dictionary, a result or a struct's arguments nothing widens.
 pub(crate) fn forwards(ty: &Type, expected: &Type, own: &[Location]) -> bool {
+    forward_match(ty, expected, own, true)
+}
+
+/// GEN-7a, EXPR-5: the early reader allows unresolved comparisons.
+/// Once the destination is fixed, the caller must prove each comparison,
+/// including those inside a nullable, a list of any size or a tuple.
+pub(crate) fn forward_match(
+    ty: &Type,
+    expected: &Type,
+    own: &[Location],
+    allow_unresolved: bool,
+) -> bool {
+    if allow_unresolved && (crate::constant::unknown(ty) || crate::constant::unknown(expected)) {
+        return true;
+    }
+    let part = |left: &Type, right: &Type| forward_match(left, right, own, allow_unresolved);
     match (ty, expected) {
-        _ if crate::constant::unknown(ty) || crate::constant::unknown(expected) => true,
-        (Type::Nullable(left), Type::Nullable(right)) => forwards(left, right, own),
-        (_, Type::Nullable(inner)) => forwards(ty, inner, own),
+        (Type::Nullable(left), Type::Nullable(right)) => part(left, right),
+        (_, Type::Nullable(inner)) => part(ty, inner),
         (
             Type::List { element, size },
             Type::List {
@@ -2509,23 +2524,21 @@ pub(crate) fn forwards(ty: &Type, expected: &Type, own: &[Location]) -> bool {
         ) => {
             let sizes = match (size, other_size) {
                 (_, None) => true,
-                (Some(size), Some(other)) => size.value.same(&other.value) != Some(false),
+                (Some(size), Some(other)) => {
+                    size.value.same(&other.value).unwrap_or(allow_unresolved)
+                }
                 (None, Some(other)) => match &other.value {
                     ConstantValue::Int(_) => false,
                     ConstantValue::Parameter { at, .. } => !own.contains(at),
                     _ => true,
                 },
             };
-            sizes && forwards(element, other, own)
+            sizes && part(element, other)
         }
         (Type::Tuple(left), Type::Tuple(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|(left, right)| forwards(left, right, own))
+            left.len() == right.len() && left.iter().zip(right).all(|(a, b)| part(a, b))
         }
-        _ => same_type(ty, expected) != Some(false),
+        _ => same_type(ty, expected).unwrap_or(allow_unresolved),
     }
 }
 

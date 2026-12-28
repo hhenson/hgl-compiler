@@ -316,15 +316,15 @@ impl ParameterTypes<'_> {
 
 /// A candidate's positional pack of one element type, given to a type pack of
 /// the operator (GEN-10).
-struct HomogeneousPack<'a> {
+pub(in crate::values) struct HomogeneousPack<'a> {
     at: Location,
-    count: usize,
+    pub(in crate::values) count: usize,
     element: &'a Type,
 }
 
 /// A nonempty positional candidate pack of known cardinality can give
 /// one concrete sequence of element types to a public type pack (GEN-10).
-fn homogeneous_candidate_pack<'a>(
+pub(in crate::values) fn homogeneous_candidate_pack<'a>(
     public: &Signature,
     candidate: &Signature,
     parameter: &Parameter,
