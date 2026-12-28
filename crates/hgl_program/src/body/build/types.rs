@@ -511,6 +511,10 @@ impl Lower<'_> {
                     predicate = Predicate::Is;
                     self.retag(site, token.span(), TokenRole::Keyword);
                 }
+                (SyntaxKind::KwAs, _) => {
+                    predicate = Predicate::Cast;
+                    self.retag(site, token.span(), TokenRole::Keyword);
+                }
                 (SyntaxKind::BangEq, _) => predicate = Predicate::NotEqual,
                 _ => {}
             }

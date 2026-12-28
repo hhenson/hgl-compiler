@@ -1620,6 +1620,14 @@ fn a_tuple_bound_named_pack_reports_the_first_extra_key() {
         )),
         ("type/pack.cardinality".into(), "more".into())
     );
+    // GEN-10 and GEN-32: the declared bound supplies the same limit.
+    assert_eq!(
+        only(concat!(
+            "const fn bounded<...Ks>(kwargs: ...{Ks}{2}) -> bool => true\n",
+            "const fn t() -> bool => bounded(size: 2, side: \"bid\", more: 1)",
+        )),
+        ("type/pack.cardinality".into(), "more".into())
+    );
 }
 
 #[test]

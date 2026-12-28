@@ -14,7 +14,6 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location, Severity};
-use hgl_source::Span;
 
 use super::Typer;
 use super::fit::{
@@ -666,9 +665,9 @@ impl<'a> Typer<'a> {
             let pack = slot.and_then(|index| {
                 filled[index] = true;
                 slots[index].pack.map(|kind| {
-                    let site = name.as_ref().map_or(at, |name| {
-                        Location::new(self.env.file, Span::new(name.span.start, value.span().end))
-                    });
+                    let site = name
+                        .as_ref()
+                        .map_or(at, |name| Location::new(self.env.file, name.span));
                     capture_key(&mut pack_locations[index], kind, name_text, site)
                 })
             });

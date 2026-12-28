@@ -1,0 +1,38 @@
+module demo.conditional_types
+
+# CTRL-10, EXPR-5: each nested literal takes the common float type.
+const fn branch_float(a: bool, b: bool) -> f64 {
+    let value = if a { 1.5 } else if b { 2 } else { 3 }
+    return value
+}
+
+const fn optional_float(a: bool, b: bool, m: f64?) -> f64? {
+    let value = if a { if b { 2 } else { 3 } } else { m }
+    return value
+}
+
+test conditional_literals_widen_to_float {
+    assert branch_float(true, false) == 1.5
+    assert branch_float(false, true) == 2.0
+    assert branch_float(false, false) == 3.0
+    assert optional_float(true, false, null) == 3.0
+    assert optional_float(false, false, null) == null
+}
+
+# CTRL-10, TYPE-8, TYPE-14: two any arms can supply an outer any?.
+const fn explicit_any(a: bool, b: bool, left: any, right: any) -> bool {
+    let value = if a { null } else { if b { left } else { right } }
+    return value != null
+}
+
+const fn omitted_any(a: bool, b: bool, left: any, right: any) -> bool {
+    let value = if a { if b { right } else { left } }
+    return value != null
+}
+
+test conditional_any_arms_keep_their_type {
+    assert explicit_any(false, true, 1, "right")
+    assert !explicit_any(true, false, 1, "right")
+    assert omitted_any(true, false, 1, "right")
+    assert !omitted_any(false, true, 1, "right")
+}
