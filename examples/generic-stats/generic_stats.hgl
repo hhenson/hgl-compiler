@@ -19,6 +19,16 @@ impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
 impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
     sample.factor * magnitude(not_null(sample.source_reading))
 
+# MESH-1, GEN-40. The type of the key chooses who writes a row's heading.
+mesh heading<T>(row: T) -> result<str, error> => ok("batch")
+impl fn heading(row: str) -> result<str, error> => ok(row)
+
+/** The heading of a book's row is its name. The candidate for `str` gives it. */
+fn book_heading(book: str) -> result<str, error> => heading(book)
+
+/** A numbered batch has no candidate, so the block gives its heading. */
+fn batch_heading(number: i64) -> result<str, error> => heading(number)
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str

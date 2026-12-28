@@ -30,7 +30,7 @@ use crate::{codes, error};
 use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
-use super::fit::{placed, whole};
+use super::fit::{known_same, placed, whole};
 use super::inference::{
     defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
 };
@@ -934,6 +934,9 @@ pub(super) fn dispatch_arguments(
     if bound.failed.is_some() {
         return None;
     }
+    if selector.is_none() && !takes_key(public, signature, &request, &bound) {
+        return None;
+    }
     // GEN-39b.7: each law the candidate asks for is already guaranteed
     // by the declaration. It cannot depend on the particular callback.
     if let Some(condition) = candidate.requirement(typer.env.program) {
@@ -963,6 +966,31 @@ pub(super) fn dispatch_arguments(
         generics: bound.generics,
         type_packs: bound.type_packs,
     })
+}
+
+/// GEN-40: whether the candidate's key is the very type that the mesh has
+/// for it here. A parent of its struct is another key, which GEN-6 admits.
+fn takes_key(
+    public: &Signature,
+    candidate: &Signature,
+    request: &Requested<'_>,
+    bound: &Bound,
+) -> bool {
+    let own = || {
+        let (slot, _) = public.positional_parameters().next()?;
+        let given = public.candidate_parameters(candidate).nth(slot)??;
+        let map: Vec<_> = candidate
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(&bound.generics)
+            .collect();
+        let key = PackTypes::new(&candidate.generics, &bound.type_packs)
+            .project(&candidate.parameters[given].ty, &map)
+            .ok()?;
+        Some(known_same(&key, &request.parameters[slot]) != Some(false))
+    };
+    own().unwrap_or(false)
 }
 
 /// Apply the public pack bindings before comparing candidate signatures.

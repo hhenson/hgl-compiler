@@ -2,18 +2,21 @@
 //! and to a mesh, whose key takes the selector's place. The surrounding GEN-6 pass
 //! checks the shared candidate contract before bodies are read.
 
-use crate::body::{Slot, terms::Predicate};
+use crate::body::Slot;
+use crate::body::terms::{Literal, Operand, Predicate, Term};
 use crate::declared::{same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, ConstantValue, Detail, GenericKind, Parameter, Scalar, Signature, Type,
+    Argument, ConstantValue, Detail, GenericKind, NamedKind, Parameter, Scalar, Signature, Type,
 };
 use crate::values::candidates::ParameterTypes;
 use crate::values::dependent_packs::covers_widths;
 use crate::values::fit::{known_same, parents_above};
 use crate::values::inference::pack_bounds;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
-use crate::values::requirements::{abstract_struct, conjoined_terms, matching_condition};
+use crate::values::requirements::{
+    abstract_struct, conjoined_terms, matching_condition, matching_requirement,
+};
 use crate::values::unification::infer;
 use crate::values::written::same_operand;
 use crate::values::{SourceUse, law_calls};
@@ -441,8 +444,33 @@ pub(super) fn replaces_block(
         .zip(&given)
         .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
         .collect();
-    // To state what the mesh itself requires restricts nothing either.
-    if !added_conditions(program, candidate, mesh, public, &bindings, parameters).is_empty() {
+    // `infer` keeps the first type that it reads for a parameter. Where the
+    // mesh writes that parameter again, the candidate must have the same.
+    let repeats = public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(signature))
+        .all(|(parameter, slot)| {
+            slot.is_some_and(|slot| {
+                let own = &signature.parameters[slot].ty;
+                parameters
+                    .dispatch_input(public, signature, &bindings, &parameter.ty, own)
+                    .is_some_and(|ty| takes_whole(&ty, own))
+            })
+        })
+        && match (&public.result, &signature.result) {
+            (Some(pattern), Some(own)) => takes_whole(&substitute_within(pattern, &bindings), own),
+            _ => true,
+        };
+    if !repeats {
+        return None;
+    }
+    // To state what the mesh itself requires restricts nothing either, nor
+    // does a condition that no argument fails.
+    if added_conditions(program, candidate, mesh, public, &bindings, parameters)
+        .iter()
+        .any(|part| fixed_answer(program, signature, part) != Some(true))
+    {
         return None;
     }
     Some(error(
@@ -469,6 +497,107 @@ fn infer_result(pattern: &Type, own: &Type, public: &Signature, given: &mut [Opt
         }
         _ => infer(pattern, own, &public.generics, given),
     }
+}
+
+/// Whether `own` is `expected` with the candidate's parameters in place, or
+/// a type that GEN-6 lets it write there for each of them: `any`, the plain
+/// value of a fallible or nullable result, or a list of a fixed size.
+fn takes_whole(expected: &Type, own: &Type) -> bool {
+    match (expected, own) {
+        (_, Type::Scalar(Scalar::Any)) => true,
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: given,
+                error: failure,
+            },
+        ) => takes_whole(value, given) && known_same(error, failure) == Some(true),
+        (Type::Nullable(inner), Type::Nullable(given)) => takes_whole(inner, given),
+        (Type::Result { value: inner, .. } | Type::Nullable(inner), _) => takes_whole(inner, own),
+        (
+            Type::List {
+                element,
+                size: None,
+            },
+            Type::List {
+                element: given,
+                size: Some(_),
+            },
+        ) => known_same(element, given) == Some(true),
+        _ => known_same(expected, own) == Some(true),
+    }
+}
+
+/// GEN-40.3: the answer of a condition that is one for all arguments, as
+/// that of `N == N` is. `None` where the arguments can decide it.
+fn fixed_answer(program: &Program, signature: &Signature, node: &SourceUse) -> Option<bool> {
+    let node = node.condition_term();
+    let answer = |side: &SourceUse| fixed_answer(program, signature, side);
+    let equal = |a: &SourceUse, b: &SourceUse| equals_itself(program, signature, a, b);
+    match node.predicate() {
+        Some(Predicate::Not) => answer(&node.operand(Operand::Sole)?).map(|held| !held),
+        Some(both @ (Predicate::And | Predicate::Or)) => {
+            let (left, right) = (node.operand(Operand::Left)?, node.operand(Operand::Right)?);
+            // One side with this answer settles the whole.
+            let settles = both == Predicate::Or;
+            let (a, b) = (answer(&left), answer(&right));
+            if [a, b].contains(&Some(settles)) || negates(&left, &right) || negates(&right, &left) {
+                return Some(settles);
+            }
+            (a.is_some() && b.is_some()).then_some(!settles)
+        }
+        Some(relation @ (Predicate::Equal | Predicate::NotEqual)) => {
+            let (left, right) = node.predicate_pair()?;
+            equal(&left, &right).then_some(relation == Predicate::Equal)
+        }
+        Some(Predicate::Membership) => {
+            let (element, domain) = node.predicate_pair()?;
+            let domain = domain.ungrouped();
+            let listed = domain.constraint_set() && domain.parts().any(|one| equal(&element, &one));
+            listed.then_some(true)
+        }
+        _ => match node.term() {
+            Term::Atom(Literal::Bool(held)) => Some(*held),
+            _ => None,
+        },
+    }
+}
+
+/// Whether `left` is written as the `!` of `right`.
+fn negates(left: &SourceUse, right: &SourceUse) -> bool {
+    let left = left.condition_term();
+    left.predicate() == Some(Predicate::Not)
+        && left
+            .operand(Operand::Sole)
+            .is_some_and(|inner| same_operand(inner.ungrouped().view(), right.ungrouped().view()))
+}
+
+/// Whether two operands of one `requires` are one type or one value that
+/// equals itself. A NaN does not, so no `f64` is said to.
+fn equals_itself(
+    program: &Program,
+    signature: &Signature,
+    left: &SourceUse,
+    right: &SourceUse,
+) -> bool {
+    let (left, right) = (left.ungrouped(), right.ungrouped());
+    if !same_operand(left.view(), right.view()) {
+        return false;
+    }
+    if let Some(Binding::Local { at, .. }) = program.binding_of(left.owner, left.used)
+        && let Some(generic) = signature.generics.iter().find(|generic| generic.at == *at)
+        && let GenericKind::Value(ty) = &generic.kind
+    {
+        return match ty {
+            Type::Scalar(scalar) => !matches!(scalar, Scalar::F64 | Scalar::Any),
+            Type::Named { kind, .. } => *kind == NamedKind::Enum,
+            _ => false,
+        };
+    }
+    if let Some(written) = program.written_of(left.owner, left.used) {
+        return known_same(&written.ty, &written.ty) == Some(true);
+    }
+    left.literal() && !matches!(left.term(), Term::Atom(Literal::Float(_)))
 }
 
 /// The parts of the candidate's `requires` that the public declaration does
@@ -522,19 +651,31 @@ fn added_conditions(
                     })
             });
         }
-        a.literal() && b.literal() && same_operand(a.view(), b.view())
+        // UNIT-13: a constant of a module is one in both scopes.
+        let bound = program.binding_of(a.owner, a.used);
+        if matches!(bound, Some(Binding::Declarations { .. }))
+            && a.bare_name().is_some()
+            && b.bare_name().is_some()
+        {
+            return bound == program.binding_of(b.owner, b.used);
+        }
+        (a.literal() && b.literal() || a.implied() && b.implied())
+            && same_operand(a.view(), b.view())
     };
     let corresponding = |a: &SourceUse, b: &SourceUse| {
         if a.predicate() != Some(Predicate::Call) {
             return same_term(a, b);
         }
-        let (Some((law, slot)), Some((other, position))) = (
+        match (
             law_at(program, a, module, signature),
             law_at(program, b, dispatch.module, public),
-        ) else {
-            return false;
-        };
-        law == other && slots[position] == Some(slot)
+        ) {
+            (Some((law, slot)), Some((other, position))) => {
+                law == other && slots[position] == Some(slot)
+            }
+            (None, None) => matching_requirement(program, a, b, &same_term),
+            _ => false,
+        }
     };
     // A disjunction may be repeated as a whole. Neither disjunct is
     // a guarantee on its own (GEN-18).

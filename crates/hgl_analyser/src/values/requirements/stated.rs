@@ -6,6 +6,7 @@
 //! condition: what the body states of a T holds for the callee, and lets it
 //! be given where an S is expected (GEN-7d).
 
+use super::options::written_options;
 use super::{
     Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
     forwarded_parameter, guaranteed_member, identity, pack_view, required,
@@ -18,7 +19,7 @@ use crate::constant::Scope;
 use crate::declared::MemberTypes;
 use crate::declared::{names_parameter, same_type, substitute_with_members, substitute_within};
 use crate::hir::{PackKey, TypePackArgument};
-use crate::program::{Binding, LocalKind, Program};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
@@ -81,6 +82,58 @@ pub(in crate::values) fn matching_condition(
                     && same(&b, &c)
         }
     }
+}
+
+/// GEN-16, GEN-40: two requirements of one operator as they are written, with
+/// the same inputs, options and result. [`Typer::same_condition`] compares
+/// what a body and its callee are given instead.
+pub(in crate::values) fn matching_requirement(
+    program: &Program,
+    left: &SourceUse,
+    right: &SourceUse,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let operator = |call: &SourceUse| match program.binding_of(call.owner, call.used)? {
+        Binding::Declarations {
+            module,
+            declarations,
+        } => declarations
+            .iter()
+            .map(|&at| (*module, at))
+            .find(|&(module, at)| {
+                program.modules[module].declarations[at].kind == DeclarationKind::Operator
+            }),
+        Binding::Local { .. } => None,
+    };
+    let inputs = |call: &SourceUse| call.requirement_operands().collect::<Vec<_>>();
+    let options = |call: &SourceUse| {
+        let mut options = written_options(call);
+        options.sort_by(|(a, _), (b, _)| a.text.cmp(&b.text));
+        options
+    };
+    let named = operator(left);
+    let (left_inputs, right_inputs) = (inputs(left), inputs(right));
+    let (left_options, right_options) = (options(left), options(right));
+    named.is_some()
+        && named == operator(right)
+        && left_inputs.len() == right_inputs.len()
+        && left_inputs
+            .iter()
+            .zip(&right_inputs)
+            .all(|(a, b)| matching_term(a, b, term))
+        && left_options.len() == right_options.len()
+        && left_options
+            .iter()
+            .zip(&right_options)
+            .all(|((name, a), (other, b))| name.text == other.text && matching_term(a, b, term))
+        && match (
+            left.operand(Operand::Result),
+            right.operand(Operand::Result),
+        ) {
+            (Some(a), Some(b)) => matching_term(&a, &b, term),
+            (None, None) => true,
+            _ => false,
+        }
 }
 
 /// Sets match member by member. Categories do not depend on bindings.

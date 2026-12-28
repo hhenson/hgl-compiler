@@ -24,6 +24,9 @@ function compares two values of any struct field by field.
   candidate. A `Temperature` takes the candidate for its parent
   `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of
   the reading it contains ([GEN-39][generics]). Executing a dispatch is still pending.
+- `heading` is a mesh whose result depends on the type of its key. A `str`
+  has its own implementation, and the block takes every other type
+  ([MESH-1][meshes], [GEN-40][generics]). Executing a mesh is still pending.
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
@@ -90,6 +93,18 @@ function compares two values of any struct field by field.
 
 Everything lives in `generic_stats.hgl`, the module
 `examples.generic_stats`.
+
+A report asks `heading` for the heading of each row ([MESH-1][meshes]).
+The key's type is the generic argument `T`, and each `T` that the program
+asks with has one implementation. `book_heading` asks with a `str`, which
+the `impl fn` takes. `batch_heading` asks with an `i64`, which no candidate
+takes, so it has the block ([GEN-40][generics]). The compiler checks these
+choices. No test here runs them, since executing a mesh is still pending:
+
+```hgl
+mesh heading<T>(row: T) -> result<str, error> => ok("batch")
+impl fn heading(row: str) -> result<str, error> => ok(row)
+```
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
 
@@ -745,7 +760,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:258 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:275 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -805,6 +820,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

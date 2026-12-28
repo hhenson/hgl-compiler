@@ -259,6 +259,29 @@ impl fn live<const on: bool>(id: str) -> result<f64, error> requires on => ok(1.
     );
 }
 
+/// GEN-40.3: a parameter that the mesh writes twice, a requirement that the
+/// candidate repeats, and a condition that no argument fails.
+#[test]
+fn a_candidate_restricts_what_some_set_fails() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+mesh source<R>(id: str) -> result<R, error>
+mesh couple<T>(id: str) -> result<tuple<T, T>, error> { return couple<T>(id) }
+impl fn couple<U>(id: str) -> result<tuple<U, i64>, error> => source<tuple<U, i64>>(id)
+impl fn couple<U>(id: str) -> result<tuple<U, U>, error> => source<tuple<U, U>>(id) #! operator/impl.default GEN-40
+mesh summed<T>(k: T) -> result<T, error> requires add_(T, T) -> T => ok(k + k)
+impl fn summed<U>(k: U) -> result<U, error> requires add_(U, U) -> U => ok(k + k) #! operator/impl.default GEN-40
+impl fn summed<U>(k: U) -> result<U, error> requires add_(U, U) -> U && mul_(U, U) -> U => ok(k * k + k)
+mesh level<const n: i64 = 1>(id: str) -> result<f64, error> => ok(0.0)
+impl fn level<const n: i64>(id: str) -> result<f64, error> requires n == n => ok(1.0) #! operator/impl.default GEN-40
+impl fn level<const n: i64>(id: str) -> result<f64, error> requires n == 1 || !(n != n) => ok(1.0) #! operator/impl.default GEN-40
+impl fn level<const n: i64>(id: str) -> result<f64, error> requires n == n && n == 1 => ok(1.0)
+impl fn level<const n: i64>(id: str) -> result<f64, error> requires n != n || n == 2 => ok(1.0)
+"#,
+    )]);
+}
+
 /// GEN-40, GEN-39b.5–7: the key as it is declared, no option of the
 /// candidate's own, `path` among them (MESH-9), and no value candidate.
 #[test]
@@ -370,6 +393,45 @@ test asked {
         expected.map(|(ty, taken)| (ty.to_string(), taken.to_string()))
     );
     assert_eq!(table.default.as_ref(), Some(&table.dispatch));
+}
+
+/// GEN-40.1–2: a key whose type is a generic argument is the key of that set
+/// alone. The struct that it inherits from is the key of another.
+#[test]
+fn a_parent_is_another_key() {
+    let checked = marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\n{KEYS}{}",
+            r#"
+mesh absent<T>(k: T) -> result<i64, error>
+impl fn absent(k: atomic<Instrument>) -> result<i64, error> => ok(1)
+fn absent_share(k: atomic<Share>) -> result<i64, error> => absent<atomic<Share>>(k)
+mesh price<T>(k: T) -> result<i64, error>
+impl fn price(k: atomic<Instrument>) -> result<i64, error> => ok(1)
+impl fn price(k: atomic<Share>) -> result<i64, error> => ok(2)
+fn share(k: atomic<Share>) -> result<i64, error> => price<atomic<Share>>(k)
+test asked {
+    assert eval absent_share(k: [Share(id: "a")]) == [_, ok(1)] #! operator/impl.missing GEN-40
+    assert eval share(k: [Share(id: "a")]) == [_, ok(2)]
+}
+"#
+        ),
+    )]);
+    let program = &checked.program;
+    let chosen: Vec<_> = program
+        .dispatch_tables
+        .iter()
+        .filter_map(|table| table.default.as_ref())
+        .map(|target| {
+            let (module, declaration) = target.declaration;
+            &program.modules[module].details[declaration]
+        })
+        .collect();
+    let [hgl_analyser::Detail::Callable(signature)] = chosen.as_slice() else {
+        panic!("{}", checked.report)
+    };
+    assert_eq!(signature.parameters[0].ty.to_string(), "atomic<Share>");
 }
 
 /// GEN-39d.2, GEN-39d.7, GEN-40: one report names each struct that is left,

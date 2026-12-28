@@ -735,8 +735,8 @@ hgraph: planned
 
 analyser: partial
 
-- A mesh's candidates are checked where they are declared, with the key in the selector's place. A key that is the `atomic` of an abstract struct is narrowed as a selector is. Any other key is taken as the mesh declares it, and beside a block a candidate that restricts no generic argument is `impl.default` at its name. No candidate declares `path` (MESH-9, tests in `meshes.rs`).
-- Each program has a table for each set of generic arguments that it asks with, the one that a `dispatch` has. By struct it holds a choice for each concrete descendant, and the block for a struct that the program does not know. For any other key it holds one implementation. `impl.missing` and `operator.ambiguous` name that set at the program's entry. An ask in an implementation counts as a call and ends the search for rounds (GEN-39d, GEN-39g, tests in `meshes.rs`).
+- A mesh's candidates are checked where they are declared, with the key in the selector's place. A key that is the `atomic` of an abstract struct is narrowed as a selector is. Any other key is taken as the mesh declares it, and beside a block a candidate that restricts no generic argument is `impl.default` at its name. To repeat what the mesh requires, or to require what every argument meets, as `N == N`, restricts none. No candidate declares `path` (MESH-9, tests in `meshes.rs`).
+- Each program has a table for each set of generic arguments that it asks with, the one that a `dispatch` has. By struct it holds a choice for each concrete descendant, and the block for a struct that the program does not know. For any other key it holds one implementation, whose key is the very type of that set and no parent of it. `impl.missing` and `operator.ambiguous` name that set at the program's entry. An ask in an implementation counts as a call and ends the search for rounds (GEN-39d, GEN-39g, tests in `meshes.rs`).
 - Left: a key with parts and the `mesh.key_struct` warning (#3884).
 
 lowering: planned
