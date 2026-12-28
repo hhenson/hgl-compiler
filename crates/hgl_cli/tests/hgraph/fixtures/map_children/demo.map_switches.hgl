@@ -595,7 +595,7 @@ test a_tuple_that_moves_keeps_no_position_of_the_one_before {
     assert eval both_by_key(first: [{"k": true}, {"k": false}], bid: [1], size: [2], other: [9], unset: []) ==
         [{"k": true}, {"k": false}]
 }
-# eval-run: compiler, 29 tests: Hgraph deferred map lifecycle slots, split designations and sampling across switched ports, and the slots of a tuple entry whose source moves #2061 #2012
+# eval-run: compiler, 38 tests: Hgraph deferred map lifecycle slots, split designations and sampling across switched ports, and the slots of a tuple entry whose source moves #2061 #2012. Generated reference writes and selected-path refreshes publish empty designations on unbound inputs #2166.
 
 # FN-16, TIME-7, TIME-10, END-10: a write follows the selected input
 # even when it starts empty or the source later withdraws.
