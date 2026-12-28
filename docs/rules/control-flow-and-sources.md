@@ -520,13 +520,11 @@ analyser: partial
   in them, and the `requires` of the structs they apply, at any depth of
   their fields (#3057). A condition that is no constant, `T is Shape && flag`,
   checks both.
-- Left: where such a condition also names what a loop binds,
-  `T is Shape && name == "x"`, but for a key of a pack, each instance judges the
-  keys and deltas of both branches, whatever the passes select, and the
-  `signal`s, the spread packs and the `requires` of its types' fields are not
-  judged (#3166).
-- Left: the separate instance walk can still check a nested type-test arm
-  that an enclosing guard skips (#3356).
+- A type-test guard can also read a field name or a pack key. Each pass
+  checks only the arm it selects. A guard reading an ordinary loop value
+  checks both arms (#3166).
+- The instance walk checks a nested type-test arm only in passes that reach
+  it through the enclosing guards (#3356).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).
