@@ -178,16 +178,13 @@ pub(super) fn checks_callback_defaults(program: &Program, callee: &Callee) -> bo
         return false;
     };
     let own: Vec<_> = signature.generics.iter().map(|generic| generic.at).collect();
-    signature
-        .parameters
-        .iter()
-        .zip(defaults)
-        .any(|(parameter, default)| {
-            parameter.configuration
-                && default
-                    .as_ref()
-                    .is_some_and(|default| default.depends_on_generics(&parameter.ty, &own))
-        })
+    let mut parameters = signature.parameters.iter().zip(defaults);
+    parameters.any(|(parameter, default)| {
+        parameter.configuration
+            && default
+                .as_ref()
+                .is_some_and(|default| default.depends_on_generics(&parameter.ty, &own))
+    })
 }
 
 /// A call first resolved in a forwarded body can omit a pack-guarded
