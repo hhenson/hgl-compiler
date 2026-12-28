@@ -9,11 +9,12 @@ use crate::values::inference::ContextualPacks;
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::operands::DeclarationOperands;
 use crate::values::tables::BranchTables;
+use crate::values::written::OperandUses;
 use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
 use super::*;
-use crate::body::TermKey;
+use crate::body::{TermKey, walk};
 use crate::instance_set::called_or_referenced;
 use crate::values::law_calls::{LexicalLaws, callback_law, function_laws};
 use crate::values::{self, lifting};
@@ -212,7 +213,6 @@ pub(in crate::values) fn instances_hold(
     for (index, module) in program.modules.iter().enumerate() {
         for position in 0..module.declarations.len() {
             let mut made = Vec::new();
-            let mut forwarding = false;
             if let Some(Some(body)) = module.bodies.get(position) {
                 // FN-4/17: reaching the graph with a concrete callback
                 // discovers the pair and consumers of its result. Its
@@ -223,7 +223,6 @@ pub(in crate::values) fn instances_hold(
                     body
                 };
                 made_in(program, Some((index, position)), roots, &mut made);
-                forwarding = values::has_forwarded_calls(body);
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
                 }
@@ -326,7 +325,7 @@ pub(in crate::values) fn instances_hold(
                 // Each instance reads the entry, and the forwarding walk
                 // finds the call there with its type. So with a call that a
                 // range's name gives a constant (CTRL-16, GEN-7j).
-                if call_index < body_calls && waits_for_pass(module, position, forwarding, &call) {
+                if awaits_pass(program, module, position, call_index < body_calls, &call) {
                     continue;
                 }
                 // ERR-9: a generic argument the body works out from its
@@ -1220,26 +1219,62 @@ pub(in crate::values) fn instances_hold(
     rejected_calls.emit(diagnostics);
 }
 
-/// Whether a call in the body of `module`'s declaration at `position` is known
-/// only in the passes that an instance has. In a body that is `forwarding` it
-/// can be given a pack entry not yet read (FN-19), and in any a generic
-/// argument can name what a range binds (CTRL-16, GEN-7j).
-fn waits_for_pass(module: &crate::Module, position: usize, forwarding: bool, call: &Made) -> bool {
-    if forwarding && reads_pending_entry(call) {
+/// Whether a call or an application that `module`'s declaration at `position`
+/// makes is known only in the passes that are read for it. One `in_body`, which
+/// forwards packs, can be given a pack entry not yet read (FN-19), and in any
+/// a generic argument can name what a range binds (CTRL-16, GEN-7j).
+fn awaits_pass(
+    program: &Program,
+    module: &crate::Module,
+    position: usize,
+    in_body: bool,
+    call: &Made,
+) -> bool {
+    let body = module.bodies.get(position).and_then(Option::as_ref);
+    if in_body && reads_pending_entry(call) && body.is_some_and(values::has_forwarded_calls) {
         return true;
     }
     if call.generics.is_empty() && call.type_packs.is_empty() {
         return false;
     }
     let integer = Type::Scalar(crate::types::Scalar::I64);
-    let ranges: Vec<Location> = (module.bodies.get(position))
-        .and_then(Option::as_ref)
+    let ranges: Vec<Location> = body
         .into_iter()
         .flat_map(|body| &body.locals)
         .filter(|local| local.kind == LocalKind::Iteration && local.ty == integer)
         .map(|local| local.at)
         .collect();
-    passes_on(&call.generics, &ranges) || packs_pass_on(&call.type_packs, &ranges)
+    passes_on(&call.generics, &ranges)
+        || packs_pass_on(&call.type_packs, &ranges)
+        || (call.generics.iter()).any(|argument| names_unread_pass(program, argument))
+}
+
+/// CTRL-16: whether `argument`, as it is written in a type, still waits for the
+/// pass of a loop whose name it reads: no pass that was read composes it.
+fn names_unread_pass(program: &Program, argument: &Argument) -> bool {
+    let unread = |constant: &Constant| {
+        let ConstantValue::DeferredTypeQuery(at) = constant.value else {
+            return false;
+        };
+        (program.retained_operand(at))
+            .and_then(|site| program.at_site(site))
+            .is_some_and(|written| {
+                walk::references(written.body(), written.used).any(|used| {
+                    matches!(
+                        program.binding_of(written.owner, used),
+                        Some(Binding::Local {
+                            kind: LocalKind::Iteration,
+                            ..
+                        })
+                    )
+                })
+            })
+    };
+    match argument {
+        Argument::Constant(constant) => unread(constant),
+        Argument::Type(ty) => ty.any_part(&|_| false, &unread),
+        Argument::NoResult => false,
+    }
 }
 
 /// GEN-7: check a forwarded pack before reading the callee's requirements.

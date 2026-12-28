@@ -17,13 +17,13 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::constants::INTEGER;
-use super::expressions::ExpressionFit;
-use super::fit::{not_null, nullable, open, whole, widen_tail};
+use super::expressions::{ExpressionFit, ListEntry};
+use super::fit::{not_null, nullable, open, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
-    block_tail, bound_by_loop, counted_when_built, fixed_list_extent, iteration_types,
-    join_categories, no_else_type, sequence_element, while_connection,
+    bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, join_categories,
+    no_else_type, while_connection,
 };
 use super::modes::{CapturePlace, Modes};
 use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
@@ -1061,14 +1061,18 @@ impl<'a> Typer<'a> {
         let (at, block) = (node.at(), node.iteration_body()?);
         let (name, passes) = self.passes_of(domain, sequence, names, &block)?;
         let RangePasses::Known(values) = passes else {
-            // GEN-7j, condition 1: the passes are each instance's. Here the
-            // body is checked with a name whose value is not known.
+            // GEN-7j, condition 1: where the passes are each instance's, the
+            // body is checked here with a name whose value is not known.
             let local = self.declare(&name.0, name.1, LocalKind::Iteration, INTEGER.clone(), true);
             self.flow.settle_category(local, ValueCategory::Value);
             let outer = self.enter_loop(domain, sequence, &[local]);
-            self.flow.bind_pending_range(local);
+            if matches!(passes, RangePasses::InInstance) {
+                self.flow.bind_pending_range(local);
+            }
+            let reported = self.results.diagnostics.len();
             let body = self.loop_body(Some(&block));
             self.flow.leave_loop(outer);
+            self.tell_pass_limit(&passes, reported, sequence.at);
             return Some(Stmt::For {
                 names: vec![local],
                 sequence: sequence.clone(),
@@ -1076,11 +1080,28 @@ impl<'a> Typer<'a> {
                 at,
             });
         };
-        let mut passes = Vec::new();
-        self.each_range_pass((name.0.as_str(), name.1), values, |typer| {
-            passes.push(pass_block(typer.loop_body(Some(&block)), at));
+        let name = (name.0.as_str(), name.1);
+        let count = pass_total(&values);
+        let passes = self.telling_once(|typer| {
+            values
+                .map(|value| {
+                    let body = typer
+                        .in_range_pass(name, value, count, |typer| typer.loop_body(Some(&block)));
+                    pass_block(body, at)
+                })
+                .collect()
         });
         Some(pass_block(passes, at))
+    }
+
+    /// CTRL-16: a loop of more passes than are read one by one is read with
+    /// its name as an ordinary value. Where that reading rejects, from the
+    /// report `reported` on, the limit may be why, and is told.
+    fn tell_pass_limit(&mut self, passes: &RangePasses, reported: usize, at: Location) {
+        if matches!(passes, RangePasses::TooMany) && self.results.diagnostics.len() != reported {
+            let what = "reads a loop's name as a constant";
+            self.report_pass_limit(at, what, crate::INSTANCES);
+        }
     }
 
     /// The name, with where it is declared, and the passes of a graph's loop
@@ -1096,7 +1117,10 @@ impl<'a> Typer<'a> {
         let [name] = names else {
             return None;
         };
-        if !self.modes.graph() || !self.constant_range(domain, sequence) {
+        if !self.modes.graph()
+            || !self.constant_range(domain, sequence)
+            || !self.bounds_answered_by_core(sequence)
+        {
             return None;
         }
         let at = Location::new(self.env.file, name.span);
@@ -1107,35 +1131,6 @@ impl<'a> Typer<'a> {
             self.defer_use(body, Entry::Pass, body.at());
         }
         Some(((name.text.to_string(), at), passes))
-    }
-
-    /// Reads each pass in which `name` is one of `values`. A fault that no
-    /// pass alone has is reported once.
-    fn each_range_pass(
-        &mut self,
-        name: (&str, Location),
-        values: std::ops::Range<i64>,
-        mut read: impl FnMut(&mut Self),
-    ) {
-        let count = usize::try_from(values.end - values.start).unwrap_or(usize::MAX);
-        let queries = self.type_query_locations.len();
-        let reported = self.results.diagnostics.len();
-        for value in values {
-            let observed = self.results.reports().map_or(0, Reports::len);
-            let outer = self.enter_range_pass(name, value, count);
-            read(self);
-            self.leave_range_pass(outer);
-            // TYPE-18: a query can have another type in the next pass.
-            self.restore_type_queries(queries);
-            // CORE-11: each pass has calls of its own, at the same sites.
-            if let Some(reports) = (self.results.reports()).filter(|reports| reports.every_call()) {
-                reports.list_cases(observed);
-            }
-        }
-        self.results
-            .retract_diagnostics(reported, |report, earlier| {
-                earlier[reported..].contains(report)
-            });
     }
 
     /// GEN-7, GEN-17: `for key in arg_keys(Ps)` composes its body once
@@ -1456,7 +1451,9 @@ impl<'a> Typer<'a> {
         if self.modes.graph() && self.constant_range(node, sequence) {
             self.flow.bind_range(names);
             if let [name] = names {
-                self.flow.bind_range_domain(*name, node.clone());
+                let known = self.bounds_answered_by_core(sequence);
+                self.flow
+                    .bind_range_domain(*name, known.then(|| node.clone()));
             }
         }
         outer
@@ -1560,10 +1557,8 @@ impl<'a> Typer<'a> {
         let binding_types = self.loop_bindings(&sequence, names.len());
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let passes = self.passes_of(&sequence_node, &sequence, &names, &entry);
-        if let Some((name, RangePasses::Known(values))) = &passes
-            && let Some(list) = self.range_list(&entry, name, values, expected, fit)
-        {
-            return list;
+        if let Some((name, RangePasses::Known(values))) = &passes {
+            return self.range_list(node, (&entry, name), values, expected, fit);
         }
         let over = if self.modes.graph() {
             self.category(&sequence)
@@ -1587,30 +1582,16 @@ impl<'a> Typer<'a> {
             _ => (None, None),
         };
         let fixed = expected_size.filter(|size| !matches!(size.value, ConstantValue::Unbounded));
-        // It is possible to make no entries. What happens in an entry
-        // cannot prove a binding assigned, present, or returned after it.
-        let before = self.flow.assigned().to_vec();
-        let returned = self.flow.returned();
-        let present = self.flow.present().len();
+        let reported = self.results.diagnostics.len();
         let outer = self.enter_loop(&sequence_node, &sequence, &bindings);
-        if let (Some((_, RangePasses::InInstance)), [name]) = (passes, bindings.as_slice()) {
+        if let (Some((_, RangePasses::InInstance)), [name]) = (&passes, bindings.as_slice()) {
             self.flow.bind_pending_range(*name);
         }
-        let (value, _) = self.expression_with_fit(&entry, element, ValueUse::Required, fit);
+        let value = self.list_entry(&entry, element, fit);
         self.flow.leave_loop(outer);
-        let value = match element {
-            Some(element) => {
-                let pattern_type = fit.input_type(&value, element);
-                self.fit_input(
-                    value,
-                    pattern_type.as_ref().unwrap_or(element),
-                    "this list entry",
-                )
-            }
-            None => value,
-        };
-        self.flow.cut_facts(present);
-        self.flow.resume(&before, returned, true);
+        if let Some((_, passes)) = &passes {
+            self.tell_pass_limit(passes, reported, sequence.at);
+        }
         // GEN-8c: prove a constant collection once, while its lexical
         // scope is available. Keep that proof through graph settlement.
         let collection_size = if self.modes.graph()
@@ -1689,97 +1670,70 @@ impl<'a> Typer<'a> {
         )
     }
 
-    /// EXPR-17, CTRL-16: the list whose `entry` is read once for each of
-    /// `values`, "the name being the constant it is there": the same entries
-    /// written out. Its entries have one type, as those of a sequence have
-    /// (EXPR-9). `None` where there is no pass and the place gives no type.
+    /// EXPR-17, CTRL-16: the list that the loop form `node` makes of `entry`,
+    /// read once for each of `values`, "the name being the constant it is
+    /// there": the list of the same entries written out (EXPR-9).
     fn range_list(
         &mut self,
-        entry: &SourceUse,
-        name: &(String, Location),
+        node: &SourceUse,
+        (entry, name): (&SourceUse, &(String, Location)),
         values: &std::ops::Range<i64>,
         expected: Option<&Type>,
         fit: ExpressionFit,
-    ) -> Option<(ExprKind, Type)> {
-        let (element, size) = match not_null(expected) {
-            Some(Type::List { element, size }) => (Some(&**element), size.clone()),
-            _ => (None, None),
-        };
-        if values.is_empty() && element.is_none_or(open) {
-            return None;
-        }
-        let mark = self.mark();
-        let mut entries = self.range_entries(entry, name, values, element, fit);
-        let element = if let Some(element) = element {
-            element.clone()
-        } else {
-            let has_null = entries.iter().any(gives_null);
-            let known: Vec<&Type> = (entries.iter())
-                .filter(|entry| !gives_null(entry))
-                .map(|entry| &entry.ty)
+    ) -> (ExprKind, Type) {
+        // A loop form makes a list. The place of another collection says
+        // nothing of its entries, and reports the list.
+        let expected = expected.filter(|expected| {
+            !matches!(
+                not_null(Some(*expected)),
+                Some(Type::Set(_) | Type::Dict { .. } | Type::Trace { .. })
+            )
+        });
+        let count = pass_total(values);
+        let (kind, mut ty) = self.telling_once(|typer| {
+            let items: Vec<ListEntry> = values
+                .clone()
+                .map(|value| {
+                    let pass = (name.0.as_str(), name.1);
+                    let (tail, null) =
+                        typer.in_range_pass(pass, value, count, |typer| typer.pass_tail(entry));
+                    ListEntry {
+                        node: entry.clone(),
+                        tail,
+                        null,
+                        pass: Some((name.clone(), value, count)),
+                    }
+                })
                 .collect();
-            let settled = known.iter().all(|ty| whole(ty));
-            let joined = sequence_element(&known, has_null).filter(|_| settled);
-            match joined {
-                // TYPE-14: a `null` takes its type from the other entries.
-                Some(joined) if has_null && self.may_reread() => {
-                    self.take_back(mark, false);
-                    entries = self.range_entries(entry, name, values, Some(&joined), fit);
-                    joined
-                }
-                Some(joined) => {
-                    entries = entries
-                        .into_iter()
-                        .map(|entry| self.fit(entry, &joined, "an element, as the first is,"))
-                        .collect();
-                    joined
-                }
-                None => Type::Unknown,
-            }
-        };
+            typer.sequence_entries(node, &items, expected, fit)
+        });
         // EXPR-17: ordinary entries make the ordinary list they would make
         // written out. A connection keeps the count.
-        let category = (entries.iter())
-            .map(|entry| self.category(entry))
-            .fold(ValueCategory::Value, join_categories);
-        let fixed =
-            (size.as_ref()).is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded));
-        let size = if fixed || category != ValueCategory::Value {
-            Self::pass_count(entries.len())
-        } else {
-            size
-        };
-        Some((ExprKind::Sequence(entries), Type::list(element, size)))
+        if let (ExprKind::Sequence(entries), Type::List { size, .. }) = (&kind, &mut ty)
+            && (size.as_ref()).is_none_or(|size| matches!(size.value, ConstantValue::Unbounded))
+            && (entries.iter()).any(|entry| self.category(entry) != ValueCategory::Value)
+        {
+            *size = Self::pass_count(entries.len());
+        }
+        (kind, ty)
     }
 
-    /// Reads `entry` in each pass of `values`, as an `element` where the place
-    /// gives one. What a pass proves or assigns stays in it.
-    fn range_entries(
-        &mut self,
-        entry: &SourceUse,
-        (name, at): &(String, Location),
-        values: &std::ops::Range<i64>,
-        element: Option<&Type>,
-        fit: ExpressionFit,
-    ) -> Vec<Expr> {
-        let before = self.flow.assigned().to_vec();
-        let returned = self.flow.returned();
-        let present = self.flow.present().len();
-        let mut entries = Vec::new();
-        self.each_range_pass((name.as_str(), *at), values.clone(), |typer| {
-            let (value, _) = typer.expression_with_fit(entry, element, ValueUse::Required, fit);
-            entries.push(match element {
-                Some(element) => {
-                    let pattern_type = fit.input_type(&value, element);
-                    let place = pattern_type.as_ref().unwrap_or(element);
-                    typer.fit_input(value, place, "this list entry")
-                }
-                None => value,
-            });
-            typer.flow.cut_facts(present);
-            typer.flow.resume(&before, returned, true);
-        });
-        entries
+    /// CTRL-16: what `entry` ends in in the pass being read, through each `if`
+    /// that a constant condition selects a branch of, and whether that is the
+    /// null of one with no `else` (CTRL-10).
+    fn pass_tail(&mut self, entry: &SourceUse) -> (SourceUse, bool) {
+        let mut tail = ungrouped(entry.clone());
+        while let Some(guard) = tail.guard().filter(|_| tail.conditional()) {
+            let mark = self.mark();
+            let selected = self.active_range_condition(&guard, &mut None);
+            self.take_back(mark, false);
+            match selected.map(|selected| tail.branch(selected)) {
+                Some(Some(branch)) => tail = ungrouped(branch),
+                Some(None) => return (tail, true),
+                None => break,
+            }
+        }
+        (tail, false)
     }
 
     /// A fixed comprehension's size is the count of its passes, known
@@ -2545,10 +2499,9 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// Whether the value that `entry` ends in is a `null` with no type yet.
-fn gives_null(entry: &Expr) -> bool {
-    let tail = block_tail(entry);
-    tail.ty == Type::Unknown && matches!(tail.kind, ExprKind::Literal(hir::Value::Null))
+/// How many passes a range of `values` has, as many as are read one by one.
+fn pass_total(values: &std::ops::Range<i64>) -> usize {
+    usize::try_from(values.end - values.start).unwrap_or(usize::MAX)
 }
 
 fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {

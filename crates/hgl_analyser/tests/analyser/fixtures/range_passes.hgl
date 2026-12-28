@@ -150,3 +150,58 @@ fn pick<const N: i64>(xs: list<f64, 2>) -> f64 {
 fn pick_two(xs: list<f64, 2>) -> f64 => pick<2>(xs)
 # expect-error(type, "list.index")
 fn pick_three(xs: list<f64, 2>) -> f64 => pick<3>(xs)
+
+# A guard of literals alone, and a generic argument given by name.
+fn literal(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<1 { if true { sum = sum + price } else { sum = sum + "text" } }
+    return sum
+}
+fn by_name(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<2 { sum = sum + label(K: i) }
+    return sum
+}
+fn listed_by_name(price: f64) -> list<f64, 2> => [for i in 0..<2: price + label(K: i)]
+# expect-error(constraint, "requires.unmet")
+fn listed_past(price: f64) -> list<f64, 3> => [for i in 0..<3: price + label(K: i)]
+
+# An index is judged only in a pass that composes it.
+fn guarded_by_a_range(xs: list<f64, 2>) -> f64 {
+    var sum = xs[0]
+    for i in 0..<3 {
+        for j in 0..<(2 - i) { sum = sum + xs[i] }
+    }
+    return sum
+}
+
+# The name is a struct's generic argument, held to its `requires` in each pass.
+struct Row<const N: i64> requires N in {0, 1} { value: f64 }
+fn row_values(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<2 {
+        let row = Row<i>(value: price)
+        sum = sum + row.value
+    }
+    return sum
+}
+fn rows_past(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<3 {
+        # expect-error(constraint, "requires.unmet")
+        let row = Row<i>(value: price)
+        sum = sum + row.value
+    }
+    return sum
+}
+fn rows_of<const N: i64>(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<N {
+        let row = Row<i>(value: price)
+        sum = sum + row.value
+    }
+    return sum
+}
+fn rows_of_two(price: f64) -> f64 => rows_of<2>(price)
+# expect-error(constraint, "requires.unmet")
+fn rows_of_three(price: f64) -> f64 => rows_of<3>(price)

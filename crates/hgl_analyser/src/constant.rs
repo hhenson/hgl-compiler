@@ -71,7 +71,8 @@ use hgl_source::FileId;
 use hgl_value_rules as rules;
 
 use crate::body::terms::{
-    CoreName, Head, Input, Literal, NameKey, Operand, Predicate, Primitive, Role, TypeConstructor,
+    Arm, CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive, Role,
+    TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
@@ -751,6 +752,13 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     if at.missing() {
         return Err(Fault::Reported);
     }
+    if let Term::Select {
+        subject: None,
+        arms,
+    } = at.term()
+    {
+        return boolean_conditional(at, arms, scope);
+    }
     match at.form() {
         WrittenForm::Integer
         | WrittenForm::Float
@@ -859,6 +867,74 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
         _ => Err(Fault::NotConstant),
     }
+}
+
+/// Opposite Boolean literal branches preserve the guard or its negation.
+/// Keep that value symbolic so an equality can bind from a default
+/// before the caller's Boolean is given (GEN-2d.4, GEN-3c, GEN-7c).
+fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed, Fault> {
+    let [yes, no] = arms else {
+        return Err(Fault::NotConstant);
+    };
+    let (Match::Boolean(guard), Match::Default) = (&yes.test, &no.test) else {
+        return Err(Fault::NotConstant);
+    };
+    let literal = |branch: Use| {
+        let Term::Region {
+            steps,
+            tail: Some(tail),
+        } = at.to(branch).own().term()
+        else {
+            return None;
+        };
+        match at.to(*tail).term() {
+            Term::Atom(Literal::Bool(value)) if steps.is_empty() => Some(*value),
+            _ => None,
+        }
+    };
+    let invert = match (literal(yes.body), literal(no.body)) {
+        (Some(true), Some(false)) => false,
+        (Some(false), Some(true)) => true,
+        _ => return Err(Fault::NotConstant),
+    };
+    let boolean = Type::Scalar(Scalar::Bool);
+    // A default is read in its declaration's body even when the
+    // current scope's type lookup only knows the caller's parameters.
+    let parameter = |location: Location| {
+        (scope.parameter)(location).or_else(|| {
+            if location.file != scope.file {
+                return None;
+            }
+            let binder = at.body.declaration.generics.iter().find(|binder| {
+                binder
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.span == location.span)
+            })?;
+            let annotation = at.to(binder.annotation?).own();
+            let Term::Ref(NameKey::Builtin(name)) = annotation.term() else {
+                return None;
+            };
+            Scalar::from_word(name).map(Type::Scalar)
+        })
+    };
+    let scope = Scope {
+        parameter: &parameter,
+        ..*scope
+    };
+    let guard = value(at.to(*guard), Some(&boolean), &scope)?;
+    if guard.ty.as_ref() != Some(&boolean) {
+        return Err(Fault::NotConstant);
+    }
+    let value = if invert {
+        negated_or_not(UnaryOperator::Not, &guard.value)
+    } else {
+        guard.value
+    };
+    Ok(Typed {
+        failed: guard.failed,
+        ..Typed::scalar(value, Scalar::Bool)
+    })
 }
 
 /// The inputs of the application `at` that the parser's tree holds as

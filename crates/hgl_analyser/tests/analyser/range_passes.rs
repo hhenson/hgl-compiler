@@ -115,3 +115,89 @@ fn a_fault_of_every_pass_is_reported_once() {
         checked.report
     );
 }
+
+/// GEN-4a, EXPR-16, EXPR-7: an operator that a program adds decides what a
+/// bound or an index comes to. The compiler does not run it: the range stays
+/// as it is written, and no index is judged with core's `+` in its place.
+#[test]
+fn an_operator_of_the_programs_own_keeps_the_range_and_its_index() {
+    let checked = module(concat!(
+        "impl const fn add_(lhs: i64, rhs: i64) -> i64 => 1\n",
+        "fn counted(x: f64) -> f64 {\n",
+        "    var sum = x\n",
+        "    for i in 0..<(1 + 1) { if i == 0 { sum = sum - x } }\n",
+        "    return sum\n",
+        "}\n",
+        "fn indexed(xs: list<f64, 2>) -> f64 {\n",
+        "    var last = xs[0]\n",
+        "    for i in 0..<2 { last = xs[i + 2] }\n",
+        "    return last\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert!(
+        matches!(
+            body(&checked, "counted").statements.as_slice(),
+            [_, Stmt::For { .. }, _]
+        ),
+        "the bound's own operator says how many passes there are"
+    );
+}
+
+/// CTRL-16, EXPR-7: past the passes that are read one by one, a loop whose
+/// ordinary reading rejects says that the limit is why. An index is still
+/// judged in every pass.
+#[test]
+fn a_loop_of_too_many_passes_tells_the_limit() {
+    let checked = module(concat!(
+        "fn total(price: f64) -> f64 {\n",
+        "    var sum = price\n",
+        "    for i in 0..<4097 {\n",
+        "        if i < 4097 { sum = sum + price } else { sum = sum + \"text\" }\n",
+        "    }\n",
+        "    return sum\n",
+        "}\n",
+        "fn last(xs: list<f64, 4096>) -> f64 {\n",
+        "    var sum = xs[0]\n",
+        "    for i in 0..<4097 { sum = sum + xs[i] }\n",
+        "    return sum\n",
+        "}\n",
+    ));
+    let mut codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        [
+            "local:type/range.passes",
+            "operator/operator.no_candidate",
+            "type/list.index"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, EXPR-17, TYPE-14: the entries of the passes are held to one type as
+/// those of a list written out are.
+#[test]
+fn the_entries_of_the_passes_are_a_written_lists() {
+    let checked = module(concat!(
+        "fn kept(pair: tuple<f64, f64>) -> f64 {\n",
+        "    let both = [for i in 0..<2: pair[i]]\n",
+        "    return both[1]\n",
+        "}\n",
+        "fn differing(pair: tuple<f64, str>) {\n",
+        "    let both = [for i in 0..<2: pair[i]]\n",
+        "}\n",
+        "fn nothing(pair: tuple<f64, f64>) {\n",
+        "    let none = [for i in 0..<0: pair[i]]\n",
+        "}\n",
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["type/type.mismatch", "type/sequence.context_type"],
+        "{}",
+        checked.report
+    );
+}

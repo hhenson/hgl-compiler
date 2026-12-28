@@ -1770,33 +1770,59 @@ impl Reader<'_> {
         else {
             return false;
         };
-        let body = self.body();
         self.program.modules[module].declarations[declaration]
             .kind
             .binding_role()
             .is_some()
-            && walk::references(body, node).any(|reference| {
-                let Some(Binding::Local {
-                    at,
-                    kind: LocalKind::Iteration,
-                }) = self.binding(reference)
-                else {
-                    return false;
-                };
-                // CTRL-12, EXPR-17: check the first binding of each enclosing loop.
-                body.parents
-                    .ancestors(node.term)
-                    .filter_map(|part| match body.term(part.term) {
-                        Term::Iterate {
-                            kind: IterationKind::Each,
-                            collect: CollectionMode::Nothing | CollectionMode::List,
-                            binders,
-                            ..
-                        } => binders.first()?.name.as_ref(),
-                        _ => None,
-                    })
-                    .any(|name| self.at(name.span) == *at)
+            && self.reads_loop_name(node, |_| true)
+    }
+
+    /// CTRL-16, GEN-7c, condition 5: a generic argument of a struct can read
+    /// the name of a range, which the pass that reads the type gives a value.
+    fn may_read_range_name_in_type(&self, node: Use) -> bool {
+        self.holds(node) == Holds::GenericArguments
+            && self
+                .parent_use(node)
+                .and_then(|applied| self.callable_named(applied))
+                .is_none()
+            && self.reads_loop_name(node, |domain| {
+                matches!(
+                    domain,
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Range),
+                        ..
+                    }
+                )
             })
+    }
+
+    /// Whether `node` reads the first name of a loop around it, over a domain
+    /// that `over` admits.
+    fn reads_loop_name(&self, node: Use, over: impl Fn(&Term) -> bool) -> bool {
+        let body = self.body();
+        walk::references(body, node).any(|reference| {
+            let Some(Binding::Local {
+                at,
+                kind: LocalKind::Iteration,
+            }) = self.binding(reference)
+            else {
+                return false;
+            };
+            // CTRL-12, EXPR-17: check the first binding of each enclosing loop.
+            body.parents
+                .ancestors(node.term)
+                .filter_map(|part| match body.term(part.term) {
+                    Term::Iterate {
+                        kind: IterationKind::Each,
+                        collect: CollectionMode::Nothing | CollectionMode::List,
+                        binders,
+                        domain,
+                        ..
+                    } if over(body.term(domain.term)) => binders.first()?.name.as_ref(),
+                    _ => None,
+                })
+                .any(|name| self.at(name.span) == *at)
+        })
     }
 
     /// The constant `node` is, read as `read`, held as a value of
@@ -1860,6 +1886,14 @@ impl Reader<'_> {
                 self.field_name_arguments
                     .insert(self.program.body_tree.annotation_key(self.owner, node));
                 ConstantValue::Unevaluated
+            }
+            // The body's reading resolves it as it does a `type(e)`, in each
+            // pass (`values/requirements/deferred.rs`), or refuses it there.
+            Err(Fault::NotConstant)
+                if place.is_some() && self.may_read_range_name_in_type(node) =>
+            {
+                self.program.keep_query_source(self.owner, node);
+                ConstantValue::DeferredTypeQuery(self.location(node))
             }
             Err(Fault::NotConstant) if place.is_some() => {
                 if let Some(place) = place {

@@ -26,7 +26,7 @@ use super::operands::{Read, SourceUse, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use crate::constant::{Constants, Fault, Refused, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
+use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
@@ -796,6 +796,26 @@ impl<'a> Typer<'a> {
         Type::Unknown
     }
 
+    /// Whether the operators of `value`, as it was read, are those that the
+    /// constant reader works out. One that a program adds is the program's own
+    /// code (GEN-4a), and what it gives is not known here.
+    pub(super) fn answered_by_core(&self, value: &Expr) -> bool {
+        let program = self.env.program;
+        let mut core = true;
+        value.walk(&mut |part| {
+            if matches!(
+                part.kind,
+                ExprKind::Call {
+                    form: Form::Binary(_) | Form::Unary(_),
+                    ..
+                }
+            ) {
+                core &= crate::known_constants::builtin_operation(program, part);
+            }
+        });
+        core
+    }
+
     /// EXPR-7, UNIT-13: use the same integer constants for lists and tuples.
     pub(super) fn constant_index(
         &self,
@@ -808,6 +828,11 @@ impl<'a> Typer<'a> {
         }
         match index.kind {
             ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
+            // CTRL-16: in a range's pass the name is a constant, and an operator
+            // of the program's own over it still is not worked out here.
+            _ if !self.flow.range_counts().is_empty() && !self.answered_by_core(index) => {
+                Err(Fault::NotConstant)
+            }
             _ => self
                 .index_source(index, written)
                 .map_or(Err(Fault::Reported), |node| {

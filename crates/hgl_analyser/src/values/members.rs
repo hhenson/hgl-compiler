@@ -1391,7 +1391,7 @@ impl<'a> Typer<'a> {
             if let Some(length) = length
                 && let Some(node) = self.index_source(index, written).map(Written::retain)
             {
-                self.check_range_index(&node, length);
+                self.check_range_index(index, &node, length);
             }
             return;
         };

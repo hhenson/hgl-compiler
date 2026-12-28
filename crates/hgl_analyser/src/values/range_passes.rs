@@ -21,16 +21,17 @@ use hgl_diagnostics::{Category, Location};
 use super::constants::INTEGER;
 use super::forms::{atomic_payload, indexed_payload};
 use super::operands::{SourceOperands, SourceUse, ungrouped};
+use super::read_results::Reports;
 use super::{BOOL, Typer};
 use crate::body::{
     terms::{CollectionMode, CoreName, Head, Match, Operand, Predicate, Primitive, Role, Term},
     walk,
 };
-use crate::hir::{Expr, ExprKind, Form, LocalId, PackKey, ValueCategory};
-use crate::program::{Binding, DeclarationKind, LocalKind};
+use crate::hir::{Expr, ExprKind, LocalId, PackKey, ValueCategory};
+use crate::program::{Binding, LocalKind};
 use crate::program_tables::Entry;
-use crate::types::{Argument, Constant, ConstantValue, Type};
-use crate::{codes, error};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Type};
+use crate::{codes, error, local_error};
 
 /// The passes of a loop whose body needs them one by one.
 pub(super) enum RangePasses {
@@ -39,10 +40,16 @@ pub(super) enum RangePasses {
     /// A bound names a generic value parameter, or the name of a loop whose
     /// passes are the instance's (GEN-7 I6).
     InInstance,
+    /// More than are read one by one ([`crate::INSTANCES`]).
+    TooMany,
 }
 
+/// How many passes are looked at for one index of a loop that is read once.
+/// Each only works the index out, and reads nothing else.
+const INDEX_PASSES: usize = 1 << 20;
+
 /// Where the loops stood before a pass, for [`Typer::leave_range_pass`].
-pub(super) struct RangePass(super::read_flow::LoopMark);
+struct RangePass(super::read_flow::LoopMark);
 
 /// What an index comes to over the passes that reach it.
 enum RangeIndex {
@@ -52,6 +59,8 @@ enum RangeIndex {
     Outside(i64),
     /// Each instance knows.
     InInstance,
+    /// There are more passes than are looked at ([`INDEX_PASSES`]).
+    TooMany,
 }
 
 /// True where `node` is a range, `a..<b`.
@@ -91,9 +100,9 @@ impl Typer<'_> {
     /// declared at `name` over the constant range `domain` (CTRL-16). `None`
     /// where one reading stands for all of them.
     ///
-    /// Loops within one another have no more passes in all than one call
-    /// makes instances ([`crate::INSTANCES`]). Past that the name is read as
-    /// an ordinary value, so that the compiler's work is bounded.
+    /// Loops within one another are read in no more passes in all than one
+    /// call makes instances ([`crate::INSTANCES`]), so that the compiler's
+    /// work is bounded.
     pub(super) fn range_passes(
         &mut self,
         domain: &SourceUse,
@@ -101,21 +110,85 @@ impl Typer<'_> {
         body: &SourceUse,
     ) -> Option<RangePasses> {
         let passes = self.range_bounds(domain)?;
+        if !self.needs_passes(body, name) {
+            return None;
+        }
         if let RangePasses::Known(values) = &passes {
             let count = i128::from(values.end) - i128::from(values.start);
             let around: i128 = (self.flow.range_counts().iter())
                 .map(|&count| count as i128)
                 .product();
             if count * around > crate::INSTANCES as i128 {
-                return None;
+                return Some(RangePasses::TooMany);
             }
         }
-        self.needs_passes(body, name).then_some(passes)
+        Some(passes)
+    }
+
+    /// Whether the constant reader works out the bounds of the range
+    /// `sequence`: an operator of the program's own in one gives a count that
+    /// is not known here, and the range stays as it is written.
+    pub(super) fn bounds_answered_by_core(&self, sequence: &Expr) -> bool {
+        match &sequence.kind {
+            ExprKind::Range { lower, upper } => {
+                self.answered_by_core(lower) && self.answered_by_core(upper)
+            }
+            _ => false,
+        }
+    }
+
+    /// Reads one of `count` passes, in which `name` is `value`.
+    pub(super) fn in_range_pass<R>(
+        &mut self,
+        name: (&str, Location),
+        value: i64,
+        count: usize,
+        read: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let queries = self.type_query_locations.len();
+        let observed = self.results.reports().map_or(0, Reports::len);
+        let outer = self.enter_range_pass(name, value, count);
+        let result = read(self);
+        self.leave_range_pass(outer);
+        // TYPE-18: a query can have another type in the next pass.
+        self.restore_type_queries(queries);
+        // CORE-11: each pass has calls of its own, at the same sites.
+        if let Some(reports) = (self.results.reports()).filter(|reports| reports.every_call()) {
+            reports.list_cases(observed);
+        }
+        result
+    }
+
+    /// Reads the passes that `read` does. A fault that several have is
+    /// reported once (ERR-9).
+    pub(super) fn telling_once<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let reported = self.results.diagnostics.len();
+        let result = read(self);
+        self.results
+            .retract_diagnostics(reported, |report, earlier| {
+                earlier[reported..].contains(report)
+            });
+        result
+    }
+
+    /// Reports the loop over the range at `at`, which has more passes than
+    /// this compiler does one by one for `what`.
+    pub(super) fn report_pass_limit(&mut self, at: Location, what: &str, limit: usize) {
+        self.results.diagnostics.emit(
+            local_error(
+                Category::Type,
+                codes::local::RANGE_PASSES,
+                at,
+                format!("this compiler {what} in at most {limit} passes, and there are more"),
+                "CTRL-16",
+            )
+            .with_note("in a shorter range the name is a constant in each pass"),
+        );
     }
 
     /// Enters the pass in which the name written as `text` at `at` is `value`,
     /// one of `count` passes.
-    pub(super) fn enter_range_pass(
+    fn enter_range_pass(
         &mut self,
         (text, at): (&str, Location),
         value: i64,
@@ -130,7 +203,7 @@ impl Typer<'_> {
     }
 
     /// Leaves the pass [`Typer::enter_range_pass`] entered.
-    pub(super) fn leave_range_pass(&mut self, RangePass(outer): RangePass) {
+    fn leave_range_pass(&mut self, RangePass(outer): RangePass) {
         self.flow.leave_range_pass();
         self.flow.leave_loop(outer);
     }
@@ -151,26 +224,6 @@ impl Typer<'_> {
             self.defer_use(condition, Entry::Pass, condition.at());
         }
         left
-    }
-
-    /// Whether the operators of `condition`, as it was read, are those that
-    /// the constant reader works out. One that a program adds is the
-    /// program's own code (GEN-4a), and what it gives is not known here.
-    pub(super) fn answered_by_core(&self, condition: &Expr) -> bool {
-        let program = self.env.program;
-        let mut core = true;
-        condition.walk(&mut |part| {
-            if matches!(
-                part.kind,
-                ExprKind::Call {
-                    form: Form::Binary(_) | Form::Unary(_),
-                    ..
-                }
-            ) {
-                core &= crate::known_constants::builtin_operation(program, part);
-            }
-        });
-        core
     }
 
     /// What tells an anonymous function written in a pass from the one that
@@ -244,7 +297,7 @@ impl Typer<'_> {
         };
         if let Some(guard) = part.guard()
             && constant(&guard)
-            && (uses(&guard) || self.names_constant(&guard))
+            && (uses(&guard) || self.is_constant_guard(&guard))
         {
             return true;
         }
@@ -278,10 +331,16 @@ impl Typer<'_> {
                 }
             }
             Term::Apply { head, inputs } => {
-                if inputs
-                    .iter()
-                    .any(|input| input.role == Role::Generic && uses(&part.to(input.value)))
-                {
+                if inputs.iter().any(|input| {
+                    let generic = match &input.role {
+                        Role::Generic => true,
+                        Role::Labelled(label) | Role::Configuration(label) => {
+                            self.labels_generic(part, &label.text)
+                        }
+                        _ => false,
+                    };
+                    generic && uses(&part.to(input.value))
+                }) {
                     return true;
                 }
                 let slice = matches!(head, Head::Identity(CoreName::Slice));
@@ -304,12 +363,33 @@ impl Typer<'_> {
         }
     }
 
-    /// Whether `guard`, which names no local value, names a generic value
-    /// parameter or a constant of a module (UNIT-13), and calls nothing. No
-    /// range's pass is needed for a test of a type or of a pack's key, which
+    /// GEN-8c: whether `label`, of an argument that `call` gives by name, names
+    /// a generic value parameter of what it calls, and no parameter.
+    fn labels_generic(&self, call: &SourceUse, label: &str) -> bool {
+        let program = self.env.program;
+        let Some(Binding::Declarations {
+            module,
+            declarations,
+        }) = (call.callee()).and_then(|callee| program.binding_of(callee.owner, callee.used))
+        else {
+            return false;
+        };
+        declarations.iter().any(|&declaration| {
+            let Detail::Callable(signature) = &program.modules[*module].details[declaration] else {
+                return false;
+            };
+            (signature.generics.iter()).any(|generic| {
+                matches!(generic.kind, GenericKind::Value(_)) && generic.name == label
+            }) && !(signature.parameters.iter()).any(|parameter| parameter.name == label)
+        })
+    }
+
+    /// Whether `guard`, which names no local value, is of generic value
+    /// parameters, constants of a module (UNIT-13) and literals: it calls
+    /// nothing. No range's pass is needed for a test of a type or of a pack's key, which
     /// selects its branch in any body, nor for a guard on the key that a pack's
     /// own pass binds, `if arg == key` (FN-19).
-    fn names_constant(&self, guard: &SourceUse) -> bool {
+    fn is_constant_guard(&self, guard: &SourceUse) -> bool {
         let program = self.env.program;
         let selects_anywhere =
             |predicate: Predicate| matches!(predicate, Predicate::Is | Predicate::Membership);
@@ -318,24 +398,15 @@ impl Typer<'_> {
         {
             return false;
         }
-        let mut found = false;
-        for used in walk::references(guard.body(), guard.used) {
-            found |= match program.binding_of(guard.owner, used) {
-                Some(Binding::Local { kind, .. }) => match kind {
-                    LocalKind::PackKey | LocalKind::PackIterationKey => return false,
-                    kind => *kind == LocalKind::GenericParameter,
-                },
-                Some(Binding::Declarations {
-                    module,
-                    declarations,
-                }) => declarations.iter().any(|&declaration| {
-                    program.modules[*module].declarations[declaration].kind
-                        == DeclarationKind::Constant
-                }),
-                None => false,
-            };
-        }
-        found
+        !walk::references(guard.body(), guard.used).any(|used| {
+            matches!(
+                program.binding_of(guard.owner, used),
+                Some(Binding::Local {
+                    kind: LocalKind::PackKey | LocalKind::PackIterationKey,
+                    ..
+                })
+            )
+        })
     }
 
     /// Whether the place read in `base` decides what the read is: an element
@@ -400,38 +471,31 @@ impl Typer<'_> {
 
     // ---- An index in a loop that is read once ----
 
-    /// EXPR-7, CTRL-16: `node`, an index of a list of `length` elements that a
-    /// range's name decides, is a constant index in each pass, and one outside
-    /// the list rejects. Where a generic value parameter decides a pass, each
-    /// instance judges it (GEN-7i).
-    pub(super) fn check_range_index(&mut self, node: &SourceUse, length: i64) {
+    /// EXPR-7, CTRL-16: `index`, written as `node`, is an index of a list of
+    /// `length` elements that a range's name decides. It is a constant index in
+    /// each pass, and one outside the list rejects. Where a generic value
+    /// parameter decides a pass, each instance judges it (GEN-7i).
+    pub(super) fn check_range_index(&mut self, index: &Expr, node: &SourceUse, length: i64) {
         let ranges = self.flow.range_domains().to_vec();
-        let named = |node: &SourceUse| -> Vec<LocalId> {
-            walk::references(node.body(), node.used)
-                .filter_map(|used| self.source_local(&node.to(used)))
-                .collect()
+        let named = self.locals_named(node);
+        let bound = |local: &LocalId| ranges.iter().any(|(range, _)| range == local);
+        let in_pass = |local: &LocalId| {
+            let at = self.flow.locals()[*local].at;
+            self.flow.field_passes().iter().any(|(pass, _)| *pass == at)
         };
-        // The names the index reads, and those their bounds do, the outermost
-        // first. A range with no pass composes nothing.
-        let mut read = named(node);
-        let mut deciding = Vec::new();
-        for (local, domain) in ranges.iter().rev() {
-            if read.contains(local) {
-                read.extend(named(domain));
-                deciding.push((*local, domain.clone()));
-            } else if matches!(self.range_bounds(domain), Some(RangePasses::Known(values)) if values.is_empty())
-            {
-                return;
-            }
-        }
-        if deciding.is_empty() {
+        if !named.iter().any(bound)
+            || !named.iter().all(|local| bound(local) || in_pass(local))
+            || !self.answered_by_core(index)
+        {
             return;
         }
-        deciding.reverse();
-        let mut allowance = crate::INSTANCES;
-        match self.range_index(&deciding, node, length, &mut allowance) {
+        let mut allowance = INDEX_PASSES;
+        match self.range_index(&ranges, node, length, &mut allowance) {
             RangeIndex::Within => {}
             RangeIndex::Outside(position) => self.report_list_index(node.at(), position, length),
+            RangeIndex::TooMany => {
+                self.report_pass_limit(node.at(), "checks a list's index", INDEX_PASSES);
+            }
             RangeIndex::InInstance => {
                 if self.env.inputs.arguments.is_none() {
                     self.defer_use(node, Entry::ConstantIndex, node.at());
@@ -440,12 +504,20 @@ impl Typer<'_> {
         }
     }
 
-    /// The first pass of `ranges`, the outermost first, in which `node` is
-    /// outside a list of `length` elements. `allowance` bounds the passes
-    /// looked at.
+    /// The locals that `node` names.
+    fn locals_named(&self, node: &SourceUse) -> Vec<LocalId> {
+        walk::references(node.body(), node.used)
+            .filter_map(|used| self.source_local(&node.to(used)))
+            .collect()
+    }
+
+    /// The first pass of `ranges`, the outermost first, that is composed and
+    /// in which `node` is outside a list of `length` elements. A range whose
+    /// count is not known, `None`, may compose nothing. `allowance` bounds the
+    /// passes looked at.
     fn range_index(
         &mut self,
-        ranges: &[(LocalId, SourceUse)],
+        ranges: &[(LocalId, Option<SourceUse>)],
         node: &SourceUse,
         length: i64,
         allowance: &mut usize,
@@ -459,17 +531,25 @@ impl Typer<'_> {
                 _ => RangeIndex::Within,
             };
         };
-        let values = match self.range_bounds(domain) {
+        let mut values = match domain.as_ref().and_then(|domain| self.range_bounds(domain)) {
             Some(RangePasses::Known(values)) => values,
             Some(RangePasses::InInstance) => return RangeIndex::InInstance,
-            None => return RangeIndex::Within,
+            Some(RangePasses::TooMany) | None => return RangeIndex::Within,
         };
+        // Every pass of a range that decides neither the index nor the passes
+        // within it is as the first: that there is one is all it says.
+        let decides = self.locals_named(node).contains(local)
+            || (inner.iter().filter_map(|(_, domain)| domain.as_ref()))
+                .any(|domain| self.locals_named(domain).contains(local));
+        if !decides && !values.is_empty() {
+            values.end = values.start + 1;
+        }
         let at = self.flow.locals()[*local].at;
         for value in values {
-            if *allowance == 0 {
-                break;
-            }
-            *allowance -= 1;
+            let Some(left) = allowance.checked_sub(1) else {
+                return RangeIndex::TooMany;
+            };
+            *allowance = left;
             self.flow.enter_field_pass(at, integer(value));
             let found = self.range_index(inner, node, length, allowance);
             self.flow.leave_field_pass();

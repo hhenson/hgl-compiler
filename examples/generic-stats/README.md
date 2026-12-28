@@ -68,6 +68,9 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- A graph, `weighted`, whose loop over a constant range gives each position
+  as a generic argument and to a constant `if` ([CTRL-16][control],
+  [EXPR-17][expressions]).
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
   desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
@@ -460,6 +463,15 @@ The two negative positions in `from_end` make `N` a value parameter
 ```hgl
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
+```
+
+In a graph, the name of a loop over a range of constant bounds is a constant
+in each pass ([CTRL-16][control]). So `weighted` gives it to `reading_at` as
+the position, and its `if` composes one branch for each entry.
+
+```hgl
+fn weighted(values: list<f64, 2>) -> list<f64, 2> =>
+    [for i in 0..<2: if i == 0 { reading_at<i>(values) * 0.5 } else { reading_at<i>(values) }]
 ```
 
 The `reading` helper uses one module constant for the conversion policy

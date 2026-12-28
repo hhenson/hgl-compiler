@@ -324,6 +324,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
             Job::Run(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
                 let mut out = Out::new(out, cx.now());
+                out.mesh_result(&host, self.at.link());
                 let walked = self.walk(host, own, &mut out, cx);
                 if out.changed() {
                     cx.record(self.at.link(), News::Value);
@@ -343,6 +344,12 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
                 if let Err(failure) = self.stop(host, &mut node.own, cx) {
                     return Flow::Fail(failure);
                 }
+            }
+            Job::Mesh(frame, path) => {
+                let own = &mut frame.split(self.at).1.own;
+                let (_, index) = own.active.expect("a live selection");
+                let region = own.storage.frame.as_mut().expect("live branch");
+                crate::mesh::wake(&self.branches[index].plan, region.write(), &path[1..]);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);

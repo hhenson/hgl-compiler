@@ -49,6 +49,7 @@ pub struct Plan {
     /// The `seq` of each wired node, or [`UNUSED`].
     seqs: Box<[u32]>,
     result: Option<AnyLink>,
+    pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
@@ -106,6 +107,13 @@ impl Plan {
         );
         let seq = self.seqs[node.index as usize];
         (seq != UNUSED).then_some(seq)
+    }
+
+    /// A mesh result may instead be a designation of another member.
+    pub(crate) fn result_is<T: Stored>(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|link| link.is::<Link<T>>())
     }
 
     /// Where the result of the run lies, or `None` where it has none. Panics
@@ -226,6 +234,7 @@ impl<P: Piece> Record<P> {
                     }
                 }
                 let mut out = Evaluation::new(out, cx.now());
+                out.mesh_result(&lower, at.link());
                 if let Some(stamp) = resolved {
                     out.last = stamp;
                 }
@@ -279,6 +288,7 @@ impl<P: Piece> Record<P> {
                 }
                 Ok(())
             }
+            Job::Mesh(..) => unreachable!("a piece has no child plan"),
             Job::Describe(node) => {
                 *node = Some(P::DESC);
                 Ok(())
@@ -376,6 +386,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
 
     starts.sort_unstable();
     stops.sort_unstable();
+    let mesh_alias = result
+        .as_ref()
+        .is_some_and(|r| wiring.mesh_aliases.contains(&r.node));
     let result = result.map(|result| {
         let node = &graph.nodes[result.node as usize];
         (result.link)(&kinds, node)
@@ -404,6 +417,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         starts: starts.into(),
         stops: stops.into(),
         seqs: seqs.into(),
+        mesh_alias,
         result,
         ports,
         key,

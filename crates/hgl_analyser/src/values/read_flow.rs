@@ -45,8 +45,9 @@ pub(super) struct Flow {
     /// Names of active graph range passes with constant bounds (CTRL-16).
     unrolled_range_bindings: Vec<LocalId>,
     /// Those of the ranges whose body is read once for all of their passes,
-    /// each with the range it is over (CTRL-16).
-    range_domains: Vec<(LocalId, SourceUse)>,
+    /// each with the range it is over (CTRL-16), `None` where how many passes
+    /// that has is not worked out.
+    range_domains: Vec<(LocalId, Option<SourceUse>)>,
     /// Those of the ranges whose passes only an instance has (GEN-7j).
     pending_ranges: Vec<LocalId>,
     /// How many passes each range has that is being read one pass at a time,
@@ -255,7 +256,7 @@ impl Flow {
 
     /// The ranges being read whose passes are read as one, each with the
     /// name it binds, from the outermost.
-    pub(super) fn range_domains(&self) -> &[(LocalId, SourceUse)] {
+    pub(super) fn range_domains(&self) -> &[(LocalId, Option<SourceUse>)] {
         &self.range_domains
     }
 
@@ -673,7 +674,7 @@ impl Flow {
 
     /// The range that `name`, bound by [`Flow::bind_range`], is over: its
     /// passes are read as one.
-    pub(super) fn bind_range_domain(&mut self, name: LocalId, domain: SourceUse) {
+    pub(super) fn bind_range_domain(&mut self, name: LocalId, domain: Option<SourceUse>) {
         self.range_domains.push((name, domain));
     }
 

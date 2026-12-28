@@ -35,6 +35,17 @@ fn summed<...As>(args: ...As) -> i64 {
     for i in 1..<3 { s = s + args[i] }
     return s
 }
+fn summed_from(args: ...i64) -> i64 {
+    var s = args[0]
+    for i in 0..<2 { s = s + args[i + 1] }
+    return s
+}
+struct Row<const N: i64> requires N in {0, 1} { value: f64 }
+fn rows(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<2 { sum = sum + Row<i>(value: price).value }
+    return sum
+}
 
 test passes_run {
     assert eval total(price: [1.5, 2.0]) == [3.0, 4.0]
@@ -44,6 +55,8 @@ test passes_run {
     assert eval scales(price: [2.0]) == [[2.0, 4.0, 6.0]]
     assert eval total_of_two(price: [1.5]) == [3.0]
     assert eval summed([1], [10], [100]) == [111]
+    assert eval summed_from([1], [10], [100]) == [111]
+    assert eval rows(price: [1.5]) == [4.5]
 }
 "#;
 

@@ -69,6 +69,21 @@ impl ExpressionFit {
     }
 }
 
+/// One entry of a list: written in its brackets, or what a loop form over a
+/// range of constant bounds gives in one pass (EXPR-9, EXPR-17).
+pub(super) struct ListEntry {
+    /// The entry as it is written.
+    pub(super) node: SourceUse,
+    /// What it ends in, which can take its type from its place: the entry, or
+    /// the branch that its pass selects (CTRL-16).
+    pub(super) tail: SourceUse,
+    /// Its pass selects no branch, and it is null (CTRL-10).
+    pub(super) null: bool,
+    /// The name of its pass with where that is declared, its value there, and
+    /// how many passes there are.
+    pub(super) pass: Option<((String, Location), i64, usize)>,
+}
+
 impl<'a> Typer<'a> {
     // ---- Expressions ----
 
@@ -211,11 +226,15 @@ impl<'a> Typer<'a> {
         (value, source)
     }
 
-    /// TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
+    /// TYPE-5, TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
     /// the type of its place, including a `null` a CTRL-16 `if` gives.
     pub(super) fn record_leaf(&mut self, read: Written<'_>, value: &Expr) {
         if read.at() == value.at
-            && (contextual_leaf(read) || matches!(value.kind, ExprKind::Literal(Value::Null)))
+            && (contextual_leaf(read)
+                || matches!(value.kind, ExprKind::Literal(Value::Null))
+                || matches!(value.kind, ExprKind::Construct { .. })
+                    && whole(&value.ty)
+                    && read.ungrouped().keyed())
         {
             self.retain_read(Read::Leaf, value.at, read);
         }
@@ -1770,9 +1789,6 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         fit: ExpressionFit,
     ) -> (ExprKind, Type) {
-        // True when nothing is expected of the sequence, which is not
-        // the same as what is expected not being known.
-        let unexpected = expected.is_none();
         let items = node.entries();
         // TST-5: where a trace is expected, the sequence is one
         // written out.
@@ -1809,17 +1825,42 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         }
         // A sequence is no `null`: of a `set<i64>?` expected, the set.
-        let expected = not_null(expected);
+        let place = not_null(expected);
         // EXPR-9: "Entries are either all values or all colon-separated
         // pairs", which the parser holds a sequence to. Pairs, and no
         // entries where a dictionary is expected, are read as one.
         let pairs = items.iter().any(|item| item.direct() && item.view().pair());
-        if matches!(expected, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
-            || pairs && matches!(expected, Some(Type::Set(_)))
+        if matches!(place, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
+            || pairs && matches!(place, Some(Type::Set(_)))
         {
-            return self.pairs(&items, expected, fit, false);
+            return self.pairs(&items, place, fit, false);
         }
-        let has_null = items.iter().any(branch_is_null);
+        let items: Vec<ListEntry> = (items.into_iter())
+            .map(|item| ListEntry {
+                tail: item.clone(),
+                node: item,
+                null: false,
+                pass: None,
+            })
+            .collect();
+        self.sequence_entries(node, &items, expected, fit)
+    }
+
+    /// The entries `items` of the sequence or the loop form `node`, which are
+    /// values and no dictionary's pairs, held to one type (EXPR-9, EXPR-17).
+    pub(super) fn sequence_entries(
+        &mut self,
+        node: &SourceUse,
+        items: &[ListEntry],
+        expected: Option<&Type>,
+        fit: ExpressionFit,
+    ) -> (ExprKind, Type) {
+        // True when nothing is expected of the sequence, which is not
+        // the same as what is expected not being known.
+        let unexpected = expected.is_none();
+        let expected = not_null(expected);
+        let pairs = (items.iter()).any(|item| item.node.direct() && item.node.view().pair());
+        let has_null = (items.iter()).any(|item| item.null || branch_is_null(&item.tail));
         let element = match expected {
             Some(Type::List { element, .. }) | Some(Type::Set(element)) => Some(&**element),
             _ => None,
@@ -1828,12 +1869,17 @@ impl<'a> Typer<'a> {
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {
-                    let value = self.read_source_with_fit(item, Some(element), fit);
+                    if item.pass.is_some() {
+                        return self.pass_entry(item, |typer, entry| {
+                            typer.list_entry(entry, Some(element), fit)
+                        });
+                    }
+                    let value = self.read_source_with_fit(&item.node, Some(element), fit);
                     self.fit_literal_part(value, element, "an element", fit)
                 })
                 .collect();
             if matches!(expected, Type::Set(_)) {
-                let entries: Vec<_> = items.iter().map(|item| item.view()).collect();
+                let entries: Vec<_> = items.iter().map(|item| item.node.view()).collect();
                 self.check_collection_constants(entries.into_iter(), expected);
             }
             // TYPE-10: "Size participates in identity." A list of a
@@ -1906,22 +1952,28 @@ impl<'a> Typer<'a> {
         // read after the others. With a block among them the others
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
-        let ordered = items.iter().any(holds_block) && self.may_reread();
+        // One in a pass is read apart from the others.
+        let ordered = (items.iter()).any(|item| item.pass.is_none() && holds_block(&item.node))
+            && self.may_reread();
         // EXPR-9: defer empty brackets when another entry can supply a
         // type. Otherwise read them now so the missing type is reported
         // at the empty brackets, including in `[[]]`.
-        let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
+        let needs_context = |item: &ListEntry| item.null || branch_needs_context(&item.tail);
+        let has_typed_sibling = items.iter().any(|item| !needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
             .map(|item| {
-                if branch_takes_its_type(item) || has_typed_sibling && branch_needs_context(item) {
+                if item.null
+                    || branch_takes_its_type(&item.tail)
+                    || has_typed_sibling && needs_context(item)
+                {
                     return None;
                 }
                 if !ordered {
-                    return Some(self.expression(item, of_entry));
+                    return Some(self.read_entry(item, of_entry));
                 }
                 let mark = self.mark();
-                let entry = self.expression(item, of_entry);
+                let entry = self.read_entry(item, of_entry);
                 self.take_back(mark, false);
                 Some(entry)
             })
@@ -1935,7 +1987,7 @@ impl<'a> Typer<'a> {
                 .enumerate()
                 .map(|(position, item)| match read[position].take() {
                     Some(entry) if !ordered => entry,
-                    _ => self.expression(item, Some(&Type::Unknown)),
+                    _ => self.read_entry(item, Some(&Type::Unknown)),
                 })
                 .collect();
             self.signal_entries(&elements, "an entry of a list", "EXPR-9");
@@ -1969,7 +2021,7 @@ impl<'a> Typer<'a> {
             }
             let elements = items
                 .iter()
-                .map(|item| self.expression(item, Some(&Type::Unknown)))
+                .map(|item| self.read_entry(item, Some(&Type::Unknown)))
                 .collect();
             return (ExprKind::Sequence(elements), unjudged);
         };
@@ -2008,7 +2060,7 @@ impl<'a> Typer<'a> {
                 .enumerate()
                 .map(|(position, item)| match read[position].take() {
                     Some(entry) if !ordered => entry,
-                    _ => self.expression(item, Some(&Type::Unknown)),
+                    _ => self.read_entry(item, Some(&Type::Unknown)),
                 })
                 .collect();
             return (ExprKind::Sequence(elements), unjudged);
@@ -2019,7 +2071,7 @@ impl<'a> Typer<'a> {
             .map(|(position, item)| {
                 let entry = match read[position].take() {
                     Some(entry) if !ordered => entry,
-                    _ => self.expression(item, Some(&of)),
+                    _ => self.read_entry(item, Some(&of)),
                 };
                 if pending {
                     entry
@@ -2038,6 +2090,65 @@ impl<'a> Typer<'a> {
             size: None,
         };
         (ExprKind::Sequence(elements), ty)
+    }
+
+    /// Reads one entry with `expected` of it, in its own pass where it has one.
+    fn read_entry(&mut self, item: &ListEntry, expected: Option<&Type>) -> Expr {
+        if item.pass.is_none() {
+            return self.expression(&item.node, expected);
+        }
+        self.pass_entry(item, |typer, entry| {
+            typer.entry_apart(entry, expected, ExpressionFit::Value)
+        })
+    }
+
+    /// `read` of the node of `item`, in the pass that it is of (CTRL-16).
+    fn pass_entry(
+        &mut self,
+        item: &ListEntry,
+        read: impl FnOnce(&mut Self, &SourceUse) -> Expr,
+    ) -> Expr {
+        let Some(((name, at), value, count)) = &item.pass else {
+            return read(self, &item.node);
+        };
+        self.in_range_pass((name.as_str(), *at), *value, *count, |typer| {
+            read(typer, &item.node)
+        })
+    }
+
+    /// EXPR-17: the entry of a loop form, held to be an `element` where the
+    /// place gives one.
+    pub(super) fn list_entry(
+        &mut self,
+        entry: &SourceUse,
+        element: Option<&Type>,
+        fit: ExpressionFit,
+    ) -> Expr {
+        let value = self.entry_apart(entry, element, fit);
+        let Some(element) = element else {
+            return value;
+        };
+        let pattern_type = fit.input_type(&value, element);
+        let place = pattern_type.as_ref().unwrap_or(element);
+        self.fit_input(value, place, "this list entry")
+    }
+
+    /// Reads the entry of a loop form. It is possible to make no entries: what
+    /// happens in one cannot prove a binding assigned, present, or returned
+    /// after it.
+    fn entry_apart(
+        &mut self,
+        entry: &SourceUse,
+        expected: Option<&Type>,
+        fit: ExpressionFit,
+    ) -> Expr {
+        let before = self.flow.assigned().to_vec();
+        let returned = self.flow.returned();
+        let present = self.flow.present().len();
+        let value = self.read_source_with_fit(entry, expected, fit);
+        self.flow.cut_facts(present);
+        self.flow.resume(&before, returned, true);
+        value
     }
 
     /// Reports each of `entries` that is a connection of `signal` or of

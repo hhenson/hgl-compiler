@@ -13,8 +13,15 @@ macro_rules! endpoint {
         pub struct $name<T: Value, const MAX: $size, const MIN: $size = MAX>(Box<Window<T>>);
 
         registered! {
-            [T: Value + Send + Sync, const MAX: $size, const MIN: $size]
+            @checked [T: Value + Send + Sync, const MAX: $size, const MIN: $size]
             $name<T, MAX, MIN> { Self(window) }
+        }
+
+        impl<T: Value + Send + Sync, const MAX: $size, const MIN: $size>
+            crate::mesh::Moving for $name<T, MAX, MIN>
+        {
+            const SNAPSHOT: Option<fn(&Self, Time) -> Self> =
+                Some(|value, _| Self(value.0.clone()));
         }
 
         impl<T: Value, const MAX: $size, const MIN: $size> Default for $name<T, MAX, MIN> {
