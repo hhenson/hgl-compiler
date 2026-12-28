@@ -119,22 +119,32 @@ fn a_place_that_binds_or_is_not_lifted_takes_no_connection_for_its_value() {
     }
 }
 
-/// GEN-5c, GEN-8, FN-17: a default that a callback settles asks for a window of
-/// three, and the candidate gives one of five. Both pass a `list<f64>`, so the
-/// parameter cannot tell them apart.
+/// GEN-5c, GEN-8, FN-17: `lead` names no one candidate until that of the outer
+/// call gives its template. That settles M, and with it the default of N: the
+/// call asks for a window of three. A window of five passes a `list<f64>` too,
+/// so the parameter of `total` cannot tell them apart.
 #[test]
 fn a_size_that_a_callback_settles_is_asked_of_the_window() {
-    let checked = module(
-        "operator skewed<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    let given = |size: i64| {
+        module(&format!(
+            "operator lead<T>(xs: T) -> f64
+impl const fn lead(xs: list<f64, 3>) -> f64 => xs[0]
+impl const fn lead(xs: list<f64, 4>) -> f64 => xs[1]
+operator sized<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
     -> rolling_window<f64, N>
-impl fn skewed(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, 5> { when {} }
-fn reflected(x: f64) -> f64 => total(skewed(fn(xs) => xs[0], x))",
-    );
-    // The candidate itself may be reported too, where it is declared.
+impl fn sized(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, {size}> {{ when {{}} }}
+fn reflected(x: f64) -> f64 => total(sized(lead, x))"
+        ))
+    };
+    let asked = given(3);
+    assert!(asked.summary().is_empty(), "{}", asked.report);
+    let other = given(5);
+    let judged = other.judged();
+    assert_eq!(judged.len(), 1, "{}", other.report);
     assert!(
-        (checked.judged().iter()).any(|one| one.contains("operator/operator.no_candidate")),
+        judged[0].contains("operator/operator.no_candidate"),
         "{}",
-        checked.report
+        other.report
     );
 }
 
