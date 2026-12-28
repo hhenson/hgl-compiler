@@ -11,8 +11,11 @@ impl const fn combined(a: str, b: str) -> str => a + b
 # GEN-39a–d. A new descendant needs a candidate or a default.
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
+struct Option : Instrument { on: atomic<Instrument?> = null }
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
+# GEN-39g. The underlying instrument is a part of the option.
+impl fn label(what: atomic<Option>) -> str => label(not_null(what.on))
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")

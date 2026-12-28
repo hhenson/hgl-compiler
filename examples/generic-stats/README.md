@@ -22,7 +22,8 @@ function compares two values of any struct field by field.
 
 - `magnitude` dispatches on a whole `Reading`. A `Count` has its own
   candidate. A `Temperature` takes the candidate for its parent
-  `Measurement` ([GEN-39][generics]). Executing a dispatch is still pending.
+  `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of
+  the reading it contains ([GEN-39][generics]). Executing a dispatch is still pending.
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it

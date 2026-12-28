@@ -267,6 +267,8 @@ pub struct DispatchTable {
     pub choices: Vec<(Type, DispatchTarget)>,
     /// The block for an unknown struct, if the dispatch declares one.
     pub default: Option<DispatchTarget>,
+    /// GEN-39g.4: calls on rounds need a switch even for a concrete selector.
+    pub rounds: Vec<Location>,
 }
 
 /// Every module found in the files analysed, in order of module path.

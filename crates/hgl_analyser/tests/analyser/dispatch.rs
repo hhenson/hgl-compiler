@@ -128,6 +128,13 @@ impl fn label(held: atomic<label::Share>) -> str => held.id #! operator/impl.unk
 "#,
         ),
     ]);
+    // GEN-39a.4: suggest the whole concrete type at a plain connection.
+    let plain = checked
+        .findings
+        .iter()
+        .find(|f| f.code == "type/type.mismatch")
+        .unwrap();
+    assert!(plain.message.contains("atomic<Share>"));
     let candidate = checked.program.module("m").unwrap().declarations[0].kind;
     let (_, Some(target)) = candidate.candidate().unwrap() else {
         panic!("unbound candidate")
@@ -802,5 +809,108 @@ test names {
             .find(|report| report.primary == entry)
             .unwrap();
         assert!(report.message.contains(name), "{}", report.message);
+    }
+}
+
+/// GEN-39g.1–3, GEN-42: a helper taking Share reaches only the terminating
+/// block. The helper taking Instrument can get back to its caller.
+#[test]
+fn rounds_in_the_pinned_fragments() {
+    let samples = spec_hgl();
+    let sample = |start: &str| {
+        samples
+            .iter()
+            .find(|s| s.text.trim_start().starts_with(start))
+            .unwrap()
+            .text
+            .as_str()
+    };
+    // The key comes from map, the indexed leg from the captured selector.
+    let basket = sample("module examples.dispatch_basket");
+    let checked = as_annotated("basket.hgl", basket);
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 2);
+
+    let parts = sample("module examples.dispatch_parts");
+    let helper = sample("test by_helper {");
+    let checked = as_annotated("parts.hgl", &format!("{parts}\n{helper}"));
+    assert_eq!(checked.findings[0].primary, "worth");
+
+    // GEN-39g.2,5: the unknown struct reaches the block even though every
+    // known struct has a candidate. FN-3 must not report a second error.
+    let block = sample("test by_block {");
+    let source = format!(
+        "module m\nabstract struct Instrument {{ id: str }}\nstruct Share : Instrument {{}}\n{block}"
+    );
+    let checked = as_annotated("m.hgl", &source);
+    assert_eq!(checked.findings[0].primary, "named");
+}
+
+/// GEN-39g.1,4: even a concrete selector requires a switch on a round.
+/// Both the let and the null test preserve the projected field.
+#[test]
+fn a_concrete_part_still_switches() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Link : Item { next: atomic<Link?> = null }
+dispatch size_of(x: atomic<Item>) -> i64
+impl fn size_of(x: atomic<Link>) -> i64 {
+    let tail = x.next
+    return if tail != null { size_of(tail) + 1 } else { 1 }
+}
+fn count_links(x: atomic<Link>) -> i64 => size_of(x)
+test links {
+    assert eval count_links(x: [Link()]) == [1]
+}
+"#,
+    )]);
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 1);
+}
+
+/// GEN-39g.2–3: a terminating ordinary condition cannot justify giving the
+/// whole selector back. A function argument counts even when ignored.
+#[test]
+fn an_alias_and_a_bare_function_do_not_show_parts() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+struct B : Item {}
+dispatch label(x: atomic<Item>) -> str
+fn ignore(f: fn(atomic<Item>) -> str) -> str => "unused"
+impl fn label(x: atomic<A>) -> str {
+    let same = x
+    return if false { label(same) } else { "a" } #! operator/dispatch.recursive GEN-39g
+}
+impl fn label(x: atomic<B>) -> str => ignore(label) #! operator/dispatch.recursive GEN-39g
+fn show(x: atomic<Item>) -> str => label(x)
+test calls {
+    assert eval show(x: [A()]) == ["a"]
+    assert eval show(x: [B()]) == ["unused"]
+}
+"#,
+    )]);
+    assert!(checked.findings.iter().all(|f| f.primary == "label"));
+}
+
+/// GEN-39g.7: an atomic collection leaves its entries and positions plain.
+#[test]
+fn advise_atomic_elements_at_collection_reads() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch label(x: atomic<Item>) -> str => "item"
+fn entry(xs: atomic<dict<str, A>>, key: str) -> str =>
+    label(xs[key]) #! type/type.mismatch EXPR-5
+fn position(xs: atomic<list<A>>, i: i64) -> str =>
+    label(xs[i]) #! type/type.mismatch EXPR-5
+"#,
+    )]);
+    for finding in checked.findings {
+        assert!(finding.message.contains("atomic<A>"), "{}", finding.message);
     }
 }
