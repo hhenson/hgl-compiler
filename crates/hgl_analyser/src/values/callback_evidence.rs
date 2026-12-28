@@ -1452,8 +1452,8 @@ impl Typer<'_> {
 }
 
 /// EXPR-8, CTRL-10: the tuples that `node` is written as, each entry that is
-/// no tuple unknown. A block's shape is that of the value it ends with, and
-/// an `if`'s that of its first branch.
+/// no tuple unknown. A block's shape is that of the value it ends with. An
+/// `if` has none here: its branches settle on one type when they are read.
 fn written_shape(node: &SourceUse) -> Type {
     let node = node.ungrouped();
     if let Some(tail) = node.tail() {
@@ -1468,9 +1468,6 @@ fn written_shape(node: &SourceUse) -> Type {
             }) => written_shape(&node.to(*value)),
             _ => Type::Unknown,
         };
-    }
-    if node.conditional() {
-        return (node.branch(true)).map_or(Type::Unknown, |branch| written_shape(&branch));
     }
     if node.view().aggregate() == Some(Aggregate::Product) && node.spreads().next().is_none() {
         let entries = node.view().entries();

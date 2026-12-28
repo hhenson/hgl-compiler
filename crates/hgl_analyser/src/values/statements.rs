@@ -20,7 +20,7 @@ use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{held_type, ordinary_place, struct_with_a_window};
-use super::lifting::{captured_binding, captured_output};
+use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
 use crate::hir::{
@@ -88,6 +88,39 @@ fn null_return(mut value: Expr, ty: &Type) -> Stmt {
         value: Some(value),
         at,
     }
+}
+
+/// GEN-2, FN-17c: gives each `return` of `body` that is written as a tuple
+/// the types its entries have, where its place left them unknown. A tuple
+/// takes the type of its place as it is (EXPR-8), and so keeps its holes.
+fn fill_returned_tuples(body: &mut [Stmt]) {
+    fn filled(value: &mut Expr) {
+        if whole(&value.ty) {
+            return;
+        }
+        let own = match &mut value.kind {
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => {
+                filled(tail);
+                tail.ty.clone()
+            }
+            ExprKind::Tuple(entries) => {
+                entries.iter_mut().for_each(filled);
+                Type::Tuple(entries.iter().map(|entry| entry.ty.clone()).collect())
+            }
+            _ => return,
+        };
+        fill_type(&mut value.ty, own);
+    }
+    walk_statement_nodes_mut(body, &mut |node| {
+        if let NodeMut::Statement(Stmt::Return {
+            value: Some(value), ..
+        }) = node
+        {
+            filled(value);
+        }
+    });
 }
 
 /// Gives each `return` of `body` the nullable `ty` they settle on: a null
@@ -281,6 +314,7 @@ impl<'a> Typer<'a> {
         result: &Type,
         at: Location,
     ) -> Option<Type> {
+        fill_returned_tuples(body);
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
         let mut null = None;

@@ -746,6 +746,7 @@ fn settled_pack_leaves_a_callback_result_to_decide_another() {
     for call in [
         "f((1,), whole, (1, 2))",
         "f((1,), fn(u) => (1.5, 2.5), (1, 2))",
+        "f((1,), fn(u) => if u[0] == 1 { (1.5, 2.5) } else { (2.5, 1.5) }, (1, 2))",
     ] {
         let early = early_pack_call(declaration, "1", call);
         assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);

@@ -125,7 +125,14 @@ impl<'a> Typer<'a> {
                     },
                 );
         let actual = self.function_argument(node, &template);
+        let undecided: Vec<_> = found.iter().map(Option::is_none).collect();
         infer(pattern, &actual.ty, generics, found);
+        // GEN-2b, item 4: a type known in part decides no pack.
+        for (value, undecided) in found.iter_mut().zip(undecided) {
+            if undecided && open_pack(value) {
+                *value = None;
+            }
+        }
         let reusable = can_reuse
             && self.results.diagnostics.len() == reported
             && matches!(actual.kind, hir::ExprKind::StaticCallable(_))
