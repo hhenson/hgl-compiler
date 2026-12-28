@@ -460,6 +460,26 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// CTRL-10, TYPE-10, FN-12: an input can supply the element type
+    /// while the branches decide the actual size or connection form.
+    fn keep_branch_input(
+        &self,
+        fit: ExpressionFit,
+        expected: Option<&Type>,
+        then: &Branch,
+        other: Option<&Branch>,
+    ) -> bool {
+        match fit {
+            ExpressionFit::ListParameter => true,
+            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
+                super::slots::takes_any_size(ty)
+                    || self.lifted_tail(&then.value, ty)
+                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+            }),
+            _ => false,
+        }
+    }
+
     /// `if condition { ... } else { ... }`.
     ///
     /// CTRL-10: "An `if` whose value is used has the one type its two
@@ -780,21 +800,7 @@ impl<'a> Typer<'a> {
             }
         }
 
-        // CTRL-10, TYPE-10: an unsized input gives each branch its
-        // element type. The branches still decide the actual list size,
-        // including when their types settle in the graph instance.
-        let keep_input = match fit {
-            ExpressionFit::ListParameter => true,
-            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
-                super::slots::takes_any_size(ty)
-                    || self.lifted_tail(&then.value, ty)
-                    || other
-                        .as_ref()
-                        .is_some_and(|arm| self.lifted_tail(&arm.value, ty))
-            }),
-            _ => false,
-        };
-        let fixed_place = told && !keep_input;
+        let fixed_place = told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),

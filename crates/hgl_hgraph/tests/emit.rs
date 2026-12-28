@@ -3095,15 +3095,19 @@ fn a_statement_names_its_hgl_file_and_line() {
         }
     }
     assert!(module.contains("\"modules/mod-demo-apps.cpp\""));
-    // A test's statements are told to the test host by the unit's lines:
-    // none in its body sets an HGL line.
+    // The host uses the unit's lines for test statements. The graph call
+    // carries its HGL location for failures during wiring.
     let test_unit = text("modules/test-mod-demo-apps.cpp");
     let test = test_unit
         .split("void the_store_is_set_where_the_graph_is_built_hgl()")
         .nth(1)
         .unwrap();
     let body = &test[..test.find("\n}\n").unwrap()];
-    assert!(!body.contains("#line"), "{body}");
+    assert!(body.contains("#line 48 \"demo.apps.hgl\""), "{body}");
+    assert!(
+        body.contains("return ::std::source_location::current();"),
+        "{body}"
+    );
     for &(line, _) in emitted.output.tests[0].statements() {
         assert!(
             test_unit
@@ -4554,13 +4558,15 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one with an atomic position or a
+/// whose delta the held value cannot take, one with a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
 /// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
-/// or null (TIME-7, ERR-7).
+/// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
+/// tuple non-ordinary. Its `?` marks omission and the tuple has a schema
+/// of its own (TYPE-9, TYPE-14).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     let emitted = emit_with(
@@ -4623,7 +4629,6 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
         ]
     );
 }

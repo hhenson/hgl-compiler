@@ -999,6 +999,17 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// FN-17a, GEN-5d: a lifted callback receives the held values of
+    /// its inputs. The result is still the requested result.
+    fn lifted_template(&self, template: &FunctionType) -> FunctionType {
+        let mut lifted = template.clone();
+        for input in &mut lifted.parameters {
+            let given = input.ty().omission_removed();
+            *input.ty_mut() = super::held::held_type(self.env.program, given);
+        }
+        lifted
+    }
+
     /// Resolve the generic arguments shared by function and operator
     /// references, with any written arguments taking precedence (FN-17).
     fn reference_arguments(
@@ -1012,20 +1023,9 @@ impl<'a> Typer<'a> {
         // GEN-3, GEN-10: a later input can settle a pack that an earlier
         // tuple could not split, so the equations are read to a fixed
         // point. A split nothing decides stays open.
-        // FN-17a, GEN-5d: infer a lifted callback's generics from the
-        // values it receives. The result is still the requested result.
-        let mut lifted;
-        let inputs = if !template.value && declared.kind.role() == Some(Role::Value) {
-            lifted = template.clone();
-            for input in &mut lifted.parameters {
-                let given = input.ty().omission_removed();
-                *input.ty_mut() = super::held::held_type(self.env.program, given);
-            }
-            &lifted
-        } else {
-            template
-        };
-        let mut equations = reference_equations(signature, inputs);
+        let lifted = (!template.value && declared.kind.role() == Some(Role::Value))
+            .then(|| self.lifted_template(template));
+        let mut equations = reference_equations(signature, lifted.as_ref().unwrap_or(template));
         equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
             let index = callback_parameter(signature, &given.key)?;
             Some((&signature.parameters[index].ty, given.inference_type()))
@@ -1054,25 +1054,6 @@ impl<'a> Typer<'a> {
                     break;
                 }
             }
-        }
-        // GEN-13: fit dependent public options once their type arguments
-        // are resolved. An option the read pass already rejected needs
-        // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(
-            bindings.specified,
-            signature,
-            &bindings.explicit.sources,
-        );
-        let reported = self.results.diagnostics.len();
-        self.generic_values(
-            name,
-            declared,
-            &signature.generics,
-            (&public_options, &[]),
-            &mut found,
-        );
-        if self.results.diagnostics.len() != reported {
-            return None;
         }
         let mut type_packs = self.reference_packs(
             node.at(),
@@ -1122,6 +1103,26 @@ impl<'a> Typer<'a> {
                 };
                 type_packs.push(pack);
             }
+        }
+        // GEN-13: fit dependent public options once their type arguments
+        // are resolved. An option the read pass already rejected needs
+        // no further diagnostic (ERR-9).
+        let public_options = self.dependent_written_values(
+            bindings.specified,
+            signature,
+            &bindings.explicit.sources,
+        );
+        let reported = self.results.diagnostics.len();
+        self.generic_values(
+            name,
+            declared,
+            &signature.generics,
+            (&public_options, &[]),
+            &type_packs,
+            &mut found,
+        );
+        if self.results.diagnostics.len() != reported {
+            return None;
         }
         type_packs.sort_by_key(|pack| pack.parameter);
         for pack in &type_packs {

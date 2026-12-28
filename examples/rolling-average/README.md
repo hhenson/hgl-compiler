@@ -210,7 +210,7 @@ fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
 ```
 
 A function that reads the whole dictionary waits until every valid
-window has two readings (FN-12). The function receives each window as
+window has two readings ([FN-12][functions]). The function receives each window as
 a list. With readings from hall, lab, hall, lab, the hall average first
 appears on the fourth tick, when the lab window is ready too.
 

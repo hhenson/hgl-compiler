@@ -85,7 +85,8 @@ const fn quantities(book: dict<str, Order>) -> i64 {
     for k, order in book { total += order.q }
     return total
 }
-fn remaining(v: dict<str, i64>) -> i64 => quantities(map(positive, v))
+fn positives(v: dict<str, i64>) -> dict<str, atomic<Order>> => map(positive, v)
+fn remaining(v: dict<str, i64>) -> i64 => quantities(positives(v))
 test an_invalid_entry_is_absent {
     assert eval remaining(v: [{"a": 5, "b": 2}, delta<dict<str, i64>>(updated: {"a": 8, "b": 0})]) == [7, 8]
 }
