@@ -331,9 +331,19 @@ fn anonymous_inputs_follow_call_inference() {
     );
 }
 
-/// EXPR-6/20, ERR-12: a scalar configured link still guards its right operand.
+/// EXPR-6, ERR-12: a plain link guards its right operand.
 #[test]
-fn configured_logic_restores_scalar_proofs() {
+fn a_plain_link_proves_its_left_operand_in_its_right_one() {
+    as_annotated(
+        "is_tests.plain_proofs.hgl",
+        include_str!("fixtures/is_tests.plain_proofs.hgl"),
+    );
+}
+
+/// EXPR-20, ERR-12: a configured link evaluates both operands and guards
+/// neither.
+#[test]
+fn a_configured_link_proves_nothing_in_its_right_operand() {
     as_annotated(
         "is_tests.configured_proofs.hgl",
         include_str!(

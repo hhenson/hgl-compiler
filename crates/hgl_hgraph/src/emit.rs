@@ -393,7 +393,8 @@ impl Emitter<'_> {
                 self.native_function_declaration(index);
             }
             // GEN-39e: calls need the dispatch plan (#3846, #3848).
-            DeclarationKind::Dispatch
+            DeclarationKind::Mesh
+            | DeclarationKind::Dispatch
             | DeclarationKind::Operator
             | DeclarationKind::Interface(_)
             | DeclarationKind::NativeAdaptor

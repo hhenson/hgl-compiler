@@ -145,12 +145,23 @@ fn sparse_fixed(const flag: bool, at: i64, round: Round, square: Square) -> str 
     return "other"
 }
 
+fn sparse_live(const flag: bool, at: i64, round: Round, square: Square) -> str {
+    let none: Shape = if flag { round }
+    let xs: list<Shape> = [none, square]
+    if xs[at] is Square { return "square" }
+    return "other"
+}
+
 test sparse {
     let round = Round(name: "ab", radius: 2.0)
     let square = Square(name: "s", side: 2.0)
     assert eval sparse(flag: false, key: ["y"], round: [round], square: [square]) == ["square"]
     assert eval sparse_end(flag: false, round: [round], square: [square]) == ["square"]
     assert eval sparse_fixed(flag: false, at: [1], round: [round], square: [square]) == ["square"]
+    assert eval sparse_live(flag: false, at: [1], round: [round], square: [square]) == ["square"]
+    assert raises("struct.unknown") {
+        eval sparse_live(flag: true, at: [1], round: [round], square: [square])
+    }
     assert raises("struct.unknown") { eval sparse(flag: true, key: ["y"], round: [round], square: [square]) }
 }
 

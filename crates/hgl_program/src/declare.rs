@@ -840,6 +840,7 @@ fn declaration(body: &OwnerBody) -> Option<(&TokenSite, DeclarationKind, Option<
         OwnerRole::Function if descriptor.implementation => {
             DeclarationKind::Implementation(role(), None)
         }
+        OwnerRole::Function if descriptor.mesh => DeclarationKind::Mesh,
         OwnerRole::Function if descriptor.dispatch => DeclarationKind::Dispatch,
         OwnerRole::Function => DeclarationKind::Function(role()),
         // NATIVE-3: a body makes an implementation; none, a
@@ -1013,11 +1014,11 @@ pub(crate) fn bind_test_declarations(
 /// unless they are a temporal function and a value function (FN-4). An
 /// interface is neither, and takes a name alone (SVC-2 item 6).
 fn clashes(first: DeclarationKind, later: DeclarationKind) -> bool {
-    // GEN-39a: a dispatch cannot form an FN-4 pair either.
-    if [first, later]
-        .iter()
-        .any(|kind| kind.interface().is_some() || *kind == DeclarationKind::Dispatch)
-    {
+    // GEN-39a, MESH-1: a dispatch or mesh cannot form an FN-4 pair either.
+    if [first, later].iter().any(|kind| {
+        kind.interface().is_some()
+            || matches!(kind, DeclarationKind::Dispatch | DeclarationKind::Mesh)
+    }) {
         return true;
     }
     match (first.binding_role(), later.binding_role()) {
@@ -1044,6 +1045,12 @@ fn duplicate(
         (
             format!("test declaration `{name}` takes a name module `{module}` already declares"),
             "TST-2",
+        )
+    } else if first.kind == DeclarationKind::Mesh || later.kind == DeclarationKind::Mesh {
+        // MESH-1.3: the mesh owns its name across both roles.
+        (
+            format!("mesh `{name}` needs a name of its own in module `{module}`"),
+            "UNIT-5",
         )
     } else if first.kind == DeclarationKind::Dispatch || later.kind == DeclarationKind::Dispatch {
         // GEN-39a.5: no declaration shares the name of a dispatch.

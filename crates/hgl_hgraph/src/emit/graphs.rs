@@ -571,6 +571,9 @@ impl Emitter<'_> {
             DeclarationKind::Interface(_) => {
                 return self.service_call(at, call).map(|name| (name, false));
             }
+            DeclarationKind::Mesh => {
+                return Some((self.missing_reason(call.site, &reasons::MESH_ASK), false));
+            }
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {

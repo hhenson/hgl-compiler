@@ -68,6 +68,7 @@ use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::types::{Declaring, cpp_type, cpp_type_in};
 use super::values::INDENT;
+use super::windows::held_apart;
 use crate::runtime;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Operand, Unwritten};
@@ -654,7 +655,7 @@ impl Family for Structs {
                 let fields = fields_of(program, ty)?;
                 if fields
                     .iter()
-                    .any(|(_, field)| held_in_tuple(program, field))
+                    .any(|(_, field)| held_in_tuple(program, field) || held_apart(program, field))
                 {
                     return None;
                 }
