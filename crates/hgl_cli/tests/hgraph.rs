@@ -1320,6 +1320,7 @@ fn first_failure_places_on_the_sdk() {
         ("outside_branch", zero, "gate"),
         ("live_position", "value.index_out_of_range", "live"),
         ("empty_atomic", "value.index_out_of_range", "atomic"),
+        ("configuration", "value.index_out_of_range", "configured"),
         ("hook_position", "value.index_out_of_range", "hook"),
         ("temporal_operator", overflow, "temporal"),
         ("node_data", "node data", "result"),

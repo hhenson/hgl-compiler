@@ -573,6 +573,9 @@ impl Emitter<'_> {
             DeclarationKind::Interface(_) => {
                 return self.service_call(at, call).map(|name| (name, false));
             }
+            DeclarationKind::Mesh => {
+                return Some((self.missing_reason(call.site, &reasons::MESH_ASK), false));
+            }
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {
@@ -1286,7 +1289,16 @@ impl<'a> Printer<'a> {
             let is_split = routes.split_params.contains(&input.parameter);
             let is_forwarded = routes.forwarded.contains(&input.parameter);
             let mut split_ref = None;
-            let snapshot = sequenced && !self.holds(&input.from);
+            // ERR-17.3: finish a fallible configuration before entering the
+            // call, whose location would cover the argument's own.
+            let fallible = emitter.position.is_some()
+                && input.constant.is_some()
+                && match &input.from {
+                    Ok(Operand::Value { value, .. }) => emitter.may_fail_here(&value.value),
+                    Ok(Operand::Default { value, .. }) => super::calls::may_fail(&value.value),
+                    _ => false,
+                };
+            let snapshot = (sequenced || fallible) && !self.holds(&input.from);
             let argument = routes.arguments.get(input.parameter);
             let Ports { value, reference } =
                 self.supply_with_demand(emitter, scope, &input.from, argument);

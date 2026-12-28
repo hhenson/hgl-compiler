@@ -251,10 +251,10 @@ const fn given() -> i64 => apply(first)
     )]));
 }
 
-/// EXPR-6, ERR-12, hgl-compiler#2669: the null test on the left of a
+/// EXPR-20, ERR-12, hgl-compiler#2669: the null test on the left of a
 /// configured link does not have a call of connections on its right read the
 /// optional unchecked, though the narrowed operand would select one. The
-/// link is one of two values, which the target does not write yet.
+/// link of two values is the call of its candidate, and is written.
 #[test]
 fn a_configured_link_reads_no_unchecked_optional() {
     for link in [
@@ -272,13 +272,46 @@ fn a_configured_link_reads_no_unchecked_optional() {
              test absent {{ let r = eval linked(x: null) }}\n"
         );
         let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        let blocked = emitted.blocked("absent");
-        assert_eq!(
-            blocked.as_deref(),
-            Some("m.hgl:7:37 the hgraph target does not write this expression yet"),
-            "{link}"
-        );
+        assert_eq!(emitted.blocked("absent"), None, "{link}");
     }
+}
+
+/// EXPR-6, EXPR-20, CTRL-16 (#4095): a configured link in value code is
+/// written as the call of its candidate, with a block for an operand.
+#[test]
+fn a_configured_link_of_values_is_written() {
+    let emitted = emit_with(
+        &[(
+            "is_tests.configured_proofs.hgl",
+            include_str!(
+                "../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl"
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("scalar_proofs"), None);
+}
+
+/// GEN-8, GEN-17, CTRL-16 (#4095): each pass over a pack gives its key as a
+/// generic value argument, and the instance it asks for is written. The case
+/// of `is_tests.conditions` of the full tier.
+#[test]
+fn a_pack_key_given_as_a_generic_argument_is_written() {
+    let source = r#"module m
+const fn pass_number<const Key: i64>() -> i64 => Key
+const fn pack_keys<...Ps>() -> i64 {
+    var n: i64 = 0
+    for k in arg_keys(Ps) { n = n * 10 + pass_number<k>() + 1 }
+    return n
+}
+test loop_passes {
+    assert pack_keys<i64, str>() == 12
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.blocked("loop_passes"), None);
+    module(emitted);
 }
 
 /// FN-14, TIME-9 (#3078): a value lambda of a hook that asks about a child of
@@ -351,4 +384,30 @@ fn wired(a: i64, b: i64) -> i64 => query({wired})
         let call = line("out_.set(");
         assert!(!call.contains("checked_"), "{name}: {call}");
     }
+}
+
+/// ERR-17.3: a configuration that can fail is evaluated before the call sets
+/// its own location, so the failure is reported at the index's line.
+#[test]
+fn a_fallible_configuration_is_held_before_its_call() {
+    let source = "module m
+fn plus(x: i64, const amount: i64) -> i64 { when { return x + amount } }
+fn configured(x: i64, const row: list<i64>, const i: i64) -> i64 =>
+    plus{amount: row[
+        i]}(x)
+";
+    let text = module(super::emit_named(
+        &[("m.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+        true,
+    ));
+    let read = text.find("::hglrt::item(row_hgl, i_hgl").expect("the read");
+    let site = text[read..].find("CallSite call_site_").expect("the call");
+    let called = text[read + site..].find("plus_hgl(wiring_, x_hgl, argument_");
+    assert!(called.is_some(), "{text}");
+    let held = text[..read].rfind("const ::hgraph::Int argument_");
+    assert!(
+        held.is_some_and(|at| !text[at..read].contains(';')),
+        "{text}"
+    );
 }

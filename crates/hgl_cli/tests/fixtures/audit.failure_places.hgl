@@ -60,6 +60,12 @@ fn live_index(xs: list<i64, 2>, i: i64) -> i64 => xs[
     i]  # site live
 fn atomic_index(xs: atomic<list<i64>>) -> i64 => xs[
     0]  # site atomic
+fn plus(x: i64, const amount: i64) -> i64 {
+    when { return x + amount }
+}
+fn configured(x: i64, const row: list<i64>, const i: i64) -> i64 =>
+    plus{amount: row[
+        i]}(x)  # site configured
 fn hook_index(xs: list<i64, 2>, i: i64) -> i64 {
     when {
         return xs[
@@ -108,8 +114,9 @@ test outside_branch { let r = eval flat([7, 8]) }
 test two_members { let r = eval members(xs: [[0, 2]]) }
 test live_position { let r = eval live_index(xs: [[1, 2]], i: [2]) }
 test empty_atomic { let r = eval atomic_index(xs: [[]]) }
+test configuration { let r = eval configured{row: [1], i: 2}(x: [1]) }
 test hook_position { let r = eval hook_index(xs: [[1, 2]], i: [2]) }
 test temporal_operator { let r = eval temporal_add(x: [big], y: [1]) }
 test node_data { let r = eval read_outcome(x: [0]) }
 test source_data { let r = eval{length: 2s} read_later() }
-# eval-run: compiler, 22 tests: check source locations in hgraph failure reports (ERR-17, #2979)
+# eval-run: compiler, 23 tests: check source locations in hgraph failure reports (ERR-17, #2979)
