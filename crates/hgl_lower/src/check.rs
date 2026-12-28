@@ -600,6 +600,9 @@ impl Checker {
                 Parts::Replaced { place, part } => {
                     if let Ok(replacement) = place {
                         for position in replacement.positions() {
+                            if let Position::Indexed { key, .. } = position {
+                                self.result(space, key);
+                            }
                             if let Position::At(index) = position {
                                 self.value(space, index);
                             }
@@ -623,7 +626,9 @@ impl Checker {
                 self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
-            Wired::Alias { of } | Wired::View { of, .. } => self.result(space, of),
+            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
+                self.result(space, of)
+            }
             Wired::Call { call } => self.call(space, call),
             Wired::Constant { value, .. } => self.operand(space, value),
             Wired::Silent { .. } => {}

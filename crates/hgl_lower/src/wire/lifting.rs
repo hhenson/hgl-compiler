@@ -17,7 +17,7 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
 };
-use hgl_analyser::{Detail, LocalKind, Program, Type};
+use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
 
@@ -26,6 +26,9 @@ use std::collections::HashSet;
 pub struct Admits {
     /// The physical connection type before any read or fallback.
     pub input: Type,
+    /// TIME-9a.2–3: if no whole value exists, this call can fall back
+    /// to the valid entries or the list length.
+    pub structure_only: bool,
     /// The ordinary default or null when invalid, absent for required inputs.
     pub fallback: Option<Operand>,
     /// Whether the input is, or holds at some depth, a form that keeps the
@@ -267,6 +270,7 @@ impl Builder<'_, '_> {
                 };
                 admits.push(Some(Admits {
                     input: ty.clone(),
+                    structure_only: ty.structure_only(program, callee),
                     fallback,
                     holds_back: may_hold_back(program, ty),
                     entries,
