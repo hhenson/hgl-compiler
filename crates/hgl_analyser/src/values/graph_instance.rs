@@ -151,11 +151,6 @@ impl GraphDestinations {
             {
                 unsettled_indices.insert(value.at);
             }
-            if let ExprKind::Capture { call, .. } = &value.kind
-                && call.category == ValueCategory::Unsettled
-            {
-                captures.insert(call.at);
-            }
             if let ExprKind::Call { arguments, .. } = &value.kind {
                 if super::lifting::pending_function_inference(&value.kind) {
                     inferring.insert(value.at);
@@ -193,6 +188,13 @@ impl GraphDestinations {
                 ExprKind::Construct { pending, .. } => !pending.contextual.is_empty(),
                 _ => false,
             };
+        });
+        crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
+            if let ExprKind::Capture { call, .. } = &value.kind
+                && call.category == ValueCategory::Unsettled
+            {
+                captures.insert(call.at);
+            }
         });
         replay_source |= !projections.is_empty()
             && sources.records.as_ref().is_some_and(|records| {
@@ -346,12 +348,20 @@ impl GraphDestinations {
         hir::walk_statements(&body.statements, &mut |value| {
             typer.report_unsettled_call(value, reported);
         });
-        if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
-            hir::walk_statements(&body.statements, &mut |value| match &value.kind {
-                ExprKind::Capture { call, .. } if self.captures.contains(&call.at) => {
+        if !self.captures.is_empty() {
+            // ERR-7, FN-17: placement settles the calls in anonymous
+            // bodies using their own parameters and captures.
+            crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
+                if let ExprKind::Capture { call, .. } = &value.kind
+                    && self.captures.contains(&call.at)
+                {
                     typer.check_capture_phase(call, call.category, None);
                 }
-                kind @ ExprKind::Call { .. } if !self.unsettled_arguments.is_empty() => {
+            });
+        }
+        if !self.unsettled_arguments.is_empty() {
+            hir::walk_statements(&body.statements, &mut |value| {
+                if let kind @ ExprKind::Call { .. } = &value.kind {
                     // FN-9: use the graph's injected locals and typed
                     // aliases to recognize the same store as source typing.
                     let connected = |_: &Typer<'_>, value: &Expr| {
@@ -363,7 +373,6 @@ impl GraphDestinations {
                         typer.configuration_connections(&selected, connected);
                     }
                 }
-                _ => {}
             });
         }
         check_control(
