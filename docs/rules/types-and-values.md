@@ -147,7 +147,9 @@ hgraph: partial
   valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
 - Left: Reports defaults whose specialization cannot be emitted (#2871), and a
-  constructor whose struct has no temporal form here (TYPE-9). Cold evaluation
+  constructor whose struct has no temporal form here (TYPE-9): one with an
+  optional window or an optional atomic struct field, or an atomic collection
+  field, optional or not, among them (#2871). Cold evaluation
   of failures is tracked separately (#240).
 
 ## TYPE-6
