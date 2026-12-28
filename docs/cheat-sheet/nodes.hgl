@@ -26,12 +26,34 @@ fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }
 }
 
+# GEN-8c, GEN-19b, TIME-9. The fitted name selects the guarded child.
+fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
+    when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
+}
+
+struct Wrap<T> { item: T }
+
+# ERR-14, TIME-9. A valid child makes the containing endpoint valid.
+fn guarded_parent<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) {
+            let change = delta_value(w.item)
+            return 1
+        }
+    }
+}
+
 fn bid_of(q: Quote) -> i64 => first_bid(q)
 fn constrained_bid_of(q: Quote) -> i64 => constrained_bid<Quote>(q)
+fn named_bid_of(q: Quote) -> i64 => named_bid<Quote, "bid">(q)
+fn guarded_parent_of(w: Wrap<Quote>) -> i64 => guarded_parent<Quote>(w)
 
 test guarded_bid {
     assert eval bid_of(q: [Quote(bid: 7)]) == [7]
     assert eval constrained_bid_of(q: [Quote(bid: 7)]) == [7]
+    assert eval named_bid_of(q: [Quote(bid: 7)]) == [7]
+    assert eval guarded_parent_of(w: [Wrap<Quote>(item: Quote(bid: 7))]) == [1]
 }
 
 fn told(price: i64) {

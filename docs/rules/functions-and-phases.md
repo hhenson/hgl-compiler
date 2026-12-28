@@ -78,7 +78,9 @@ hgraph: partial
   inside another, a child composed later as deep as the graph around it, and fails with the catalogued
   `graph.depth_limit` past 512 calls, or where half of the thread's stack is used
   (#2383), checked before each graph's body takes its frame, the outermost's too (#2518),
-  and again at the start of a nested graph's body (#2538).
+  and again at the start of a nested graph's body (#2538). Both checks report the
+  call that crosses the bound (ERR-8, #2518). The SDK cases cover direct calls
+  through anonymous functions and recursive calls at distinct source lines.
 - A result-bearing child-hosting operator (`if`, `switch`, `capture`, `map`, `reduce`) whose
   child has `holds_sink` receives one passive no-output reader (`hglrt::keep`) in its
   enclosing graph so its sinks and kept child results run even when nothing reads the host's
