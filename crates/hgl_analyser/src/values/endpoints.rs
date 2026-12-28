@@ -955,6 +955,35 @@ pub(crate) fn node_endpoint_reads(
 /// The shape of an endpoint.
 #[ext(EndpointShapes)]
 impl Type {
+    /// TIME-9a.3: these core calls can use the structure of a list or
+    /// dictionary without taking an ordinary value from its children.
+    pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
+        let Some((module, declaration)) = callee.declaration() else {
+            return false;
+        };
+        if program.core() != Some(module) {
+            return false;
+        }
+        let name = &program.modules[module].declarations[declaration].name;
+        match self {
+            Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
+            Type::List { .. } => name == "len",
+            _ => false,
+        }
+    }
+
+    /// TIME-9a: whether a declared endpoint lacks a whole value because
+    /// it or a child is abstract. Atomic payloads remain whole.
+    pub fn has_abstract_endpoint(&self, program: &crate::Program) -> bool {
+        super::held::has_abstract_child(program, self)
+    }
+
+    /// TYPE-12: a struct whose fields contain a window cannot be read
+    /// as an ordinary value even when its concrete type is known.
+    pub fn has_window_field(&self, program: &crate::Program) -> bool {
+        super::held::struct_with_a_window(program, self).is_some()
+    }
+
     /// TIME-9: `all_valid` takes a window or a type with children. An unknown
     /// or parameterised type can be checked where the instance supplies it.
     pub fn all_valid_shape(&self) -> bool {

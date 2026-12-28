@@ -707,6 +707,24 @@ impl<'a> Typer<'a> {
         Type::Unknown
     }
 
+    /// TIME-8, ERR-7: retain the capability or capture behind a binding.
+    fn record_bound_source(
+        &mut self,
+        local: LocalId,
+        kind: LocalKind,
+        value: Option<&Expr>,
+        binds_capture: bool,
+    ) {
+        // TIME-8: a local a capability is bound to is that capability.
+        if let Some(capability) = value.and_then(|value| self.capability_of(value)) {
+            self.flow.record_alias(local, capability);
+        }
+        if binds_capture && let Some(call) = value.and_then(|value| captured_binding(kind, value)) {
+            let output = captured_output(self.env.program, self.flow.locals(), call);
+            self.flow.record_capture(local, output);
+        }
+    }
+
     /// EXPR-3: "Initialization fixes a binding's value/connection
     /// category and type; an annotation checks that category rather
     /// than changing it ... An uninitialized typed var supplies no value
@@ -776,6 +794,13 @@ impl<'a> Typer<'a> {
                     .or_else(|| self.deferred_binding_origin(value, written.as_ref()?.view()))
             })
             .flatten();
+        // TIME-9a.3: only an inferred child binding aliases the endpoint.
+        if child.is_none()
+            && self.results.diagnostics.len() == reports_before
+            && let Some(read) = &value
+        {
+            self.reject_abstract_read(read);
+        }
         let value = value.map(|value| {
             if child.is_some() {
                 let (ty, at) = (Type::Endpoint(Box::new(value.ty.clone())), value.at);
@@ -836,22 +861,14 @@ impl<'a> Typer<'a> {
         if let Some(origin) = child.or(whole) {
             self.flow.record_child(local, origin);
         }
-        // TIME-8: a local a capability is bound to is that capability.
-        if let Some(capability) = value.as_ref().and_then(|value| self.capability_of(value)) {
-            self.flow.record_alias(local, capability);
-        }
-        if binds_capture
-            && let Some(call) = value
-                .as_ref()
-                .and_then(|value| captured_binding(kind, value))
-        {
-            let output = captured_output(self.env.program, self.flow.locals(), call);
-            self.flow.record_capture(local, output);
-        }
+        self.record_bound_source(local, kind, value.as_ref(), binds_capture);
         self.settle_local_category(local, value.as_ref());
         if kind == LocalKind::Let
             && let Some(value) = &value
         {
+            if self.build_time_cast(value) && self.composes(value) {
+                self.flow.record_cast(local);
+            }
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }
@@ -1115,6 +1132,7 @@ impl<'a> Typer<'a> {
                     _ => &target,
                 };
                 let value = self.expression(&value, Some(expected));
+                self.reject_abstract_read(&value);
                 self.fit(value, &target, "the type of the `var`")
             }
             Some(operator) => {
@@ -1399,6 +1417,7 @@ impl<'a> Typer<'a> {
             }
             None => {
                 let value = self.expression(value, Some(&target.ty));
+                self.reject_abstract_read(&value);
                 self.fit(value, &target.ty, "the type of the place")
             }
             Some(operator) => {
