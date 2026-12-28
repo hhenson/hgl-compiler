@@ -41,3 +41,14 @@ test wrong_projected_format {
     # expect-error(type, "format.specifier")
     assert format_entry(("{:f}", 3), 42) == ""
 }
+
+# GEN-8c: resolve a nested instance argument from a named struct.
+struct Held {
+    row: list<i64>
+}
+const HELD: Held = Held(row: [0, 1])
+const fn of<const n: i64>() -> i64 => n
+const fn added<const H: Held>() -> i64 => of<(H.row[1] + 1)>()
+const fn direct<const H: Held>() -> i64 => of<H.row[1]>()
+test sums { assert added<HELD>() == 2 }
+test plain { assert direct<HELD>() == 1 }

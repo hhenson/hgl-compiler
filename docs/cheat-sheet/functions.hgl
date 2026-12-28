@@ -47,6 +47,25 @@ test default_coordinates {
 const fn fixed_origin<const Offset: tuple<...Ts>, ...Ts>(point: tuple<...Ts>) -> bool => true
 const fn use_fixed_origin<const Saved: tuple<i64, str>>() -> bool => fixed_origin<Saved>((1, "east"))
 
+# GEN-17a/c: the whole spread carries the keys of the caller's named pack.
+const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
+    requires "a" in arg_keys(Ts) => 1
+
+const fn forward_named<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
+    requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
+
+test forwarding_keys {
+    assert forward_named((10,), a: 20) == 1
+}
+
+# GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
+const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+    requires 0 in arg_keys(Ts) => true
+
+test positional_key_from_argument {
+    assert tuple_keys((10,), 20)
+}
+
 abstract struct Shape { name: str }
 abstract struct Flat : Shape { sides: i64 }
 struct Square : Flat {}

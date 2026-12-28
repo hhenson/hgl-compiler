@@ -978,8 +978,8 @@ impl Typer<'_> {
         })
     }
 
-    /// GEN-10: retain the identity of each splice. Sequences with the
-    /// same splices contribute the same variable width on both sides.
+    /// GEN-10: cancel shared splice occurrences before comparing widths,
+    /// then compare fixed positions in the original sequences.
     fn symbolic_tuple_differs(
         &self,
         actual: &Type,
@@ -992,15 +992,36 @@ impl Typer<'_> {
         let Type::Tuple(given) = actual else {
             return crate::declared::same_type(actual, expected) == Some(false);
         };
-        let splices = |types: &[Type]| {
-            let mut packs: Vec<_> = types
+        let enclosing = &self.env.signature.generics;
+        let remaining_width = |types: &[Type], other: &[Type]| {
+            let mut shared = vec![0usize; enclosing.len()];
+            for index in other.iter().filter_map(|ty| expanded_pack(ty, enclosing)) {
+                shared[index] += 1;
+            }
+            let remaining = types
                 .iter()
-                .filter_map(|ty| expanded_pack(ty, &self.env.signature.generics))
+                .filter(|ty| {
+                    let Some(index) = expanded_pack(ty, enclosing) else {
+                        return true;
+                    };
+                    let count = &mut shared[index];
+                    let unmatched = *count == 0;
+                    *count = count.saturating_sub(1);
+                    unmatched
+                })
+                .cloned()
                 .collect();
-            packs.sort_unstable();
-            packs
+            tuple_pack_cardinality(
+                &TypePackArgument::positional(0, remaining),
+                enclosing,
+                self.env.program,
+            )
         };
-        if given.len() != wanted.len() && splices(given) == splices(wanted) {
+        let (low, high) = intersect(
+            remaining_width(given, wanted),
+            remaining_width(wanted, given),
+        );
+        if high.is_some_and(|high| high < low) {
             return true;
         }
         let shape =

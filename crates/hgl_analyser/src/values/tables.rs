@@ -870,31 +870,6 @@ pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site>
     branches_on(program, owner, tests_a_type)
 }
 
-/// CTRL-15, GEN-7j: those of [`type_test_branches`] whose condition also names
-/// what a loop binds in each pass, but for a key of a pack (GEN-17). The
-/// instance's arguments alone do not tell which passes select one, so its types
-/// are judged as those of any `if` are (hgl-compiler#3166).
-pub(super) fn loop_named_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
-    branches_on(program, owner, |program, owner, guard| {
-        let body = program.body_tree.owner(owner);
-        let binds = |part: walk::Written| {
-            let used = Use {
-                term: part.term,
-                at: part.site,
-            };
-            let bound = program.binding_of(owner, used);
-            matches!(bound, Some(Binding::Local { kind, .. }) if *kind == LocalKind::Iteration)
-        };
-        tests_a_type(program, owner, guard) && walk::written(body, [guard]).into_iter().any(binds)
-    })
-}
-
-/// Whether `site` is one of [`loop_named_branches`], or is inside one.
-pub(super) fn in_loop_named_branch(program: &Program, site: Site) -> bool {
-    let named = loop_named_branches(program, site.owner);
-    (named.iter()).any(|&branch| program.body_tree.contains_site(branch, site))
-}
-
 /// Those of [`type_test_branches`] that no reading of the declaration itself
 /// has judged ([`Program::judged_branches`]), once the bodies are read.
 pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
