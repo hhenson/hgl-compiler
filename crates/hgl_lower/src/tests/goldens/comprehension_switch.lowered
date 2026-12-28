@@ -921,6 +921,7 @@ run @0:764..827 sequenced simulation
                       [0] callee:
                         Candidate {
                           operator: (0, 24),
+                          operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
                           module: 0,
@@ -952,6 +953,7 @@ run @0:764..827 sequenced simulation
                                   kind: Call {
                                     callee: Candidate {
                                       operator: (0, 24),
+                                      operator_defaulted: [],
                                       operator_generics: [],
                                       operator_type_packs: [],
                                       module: 0,
@@ -1030,6 +1032,7 @@ run @0:764..827 sequenced simulation
                             [0] callee:
                               Candidate {
                                 operator: (0, 24),
+                                operator_defaulted: [],
                                 operator_generics: [],
                                 operator_type_packs: [],
                                 module: 0,
@@ -1061,6 +1064,7 @@ run @0:764..827 sequenced simulation
                                         kind: Call {
                                           callee: Candidate {
                                             operator: (0, 24),
+                                            operator_defaulted: [],
                                             operator_generics: [],
                                             operator_type_packs: [],
                                             module: 0,

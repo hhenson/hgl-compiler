@@ -949,46 +949,53 @@ fn a_field_label_reads_no_constant() {
 /// exactly the defaults it leaves out, including an operator's (#2334).
 #[test]
 fn a_default_reads_only_omitted_arguments() {
-    for (header, omitted, given, column) in [
+    for (header, omitted, given, location) in [
         (
             "operator scaled(x: i64, by: i64 = first()) -> i64\n\
              impl const fn scaled(x: i64, by: i64) -> i64 => x * by",
             "scaled(1)",
             "scaled(1, 2)",
-            35,
+            "2:35",
         ),
         (
             "operator scaled{by: i64 = first()}(x: i64) -> i64\n\
              impl const fn scaled{by: i64}(x: i64) -> i64 => x * by",
             "scaled(1)",
             "scaled{by: 2}(1)",
-            27,
+            "2:27",
+        ),
+        (
+            "operator op(x: i64) -> i64\n\
+             impl const fn op<const n: i64 = first()>(x: i64) -> i64 => n",
+            "op(1)",
+            "op(1, n: 2)",
+            "3:33",
         ),
         (
             "operator op<const n: i64 = first()>(x: i64) -> i64\n\
              impl const fn op<const n: i64>(x: i64) -> i64 => n",
             "op(1)",
             "op<2>(1)",
-            28,
+            "2:28",
         ),
         (
             "operator op<const n: i64 = first()>(x: i64) -> i64\n\
              impl const fn op(x: i64) -> i64 => x",
             "op(1)",
             "op<2>(1)",
-            28,
+            "2:28",
         ),
         (
             "const fn width<const n: i64 = first()>() -> i64 => n",
             "width()",
             "width<2>()",
-            31,
+            "2:31",
         ),
         (
             "struct Box<const n: i64 = first()> { value: i64 = n }",
             "Box().value",
             "Box<2>().value",
-            27,
+            "2:27",
         ),
     ] {
         let findings = |call: &str| {
@@ -997,7 +1004,7 @@ fn a_default_reads_only_omitted_arguments() {
         };
         assert_eq!(
             findings(omitted),
-            [format!("m.hgl:2:{column} name/default.cycle UNIT-8")],
+            [format!("m.hgl:{location} name/default.cycle UNIT-8")],
             "{header}"
         );
         assert_eq!(findings(given), NONE, "{header}");

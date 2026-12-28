@@ -1654,10 +1654,22 @@ impl<'a> Typer<'a> {
             // Read as a value of each type, as it would be read
             // there (EXPR-5): `9007199254740993 + 0` of an
             // `f64` is that `f64`.
-            let fits = |ty: &Type| {
-                self.typed_value(default.view(), Some(ty))
-                    .and_then(|read| crate::constant::fit(read, Some(ty), self.env.program))
-                    .is_ok()
+            let program = self.env.program;
+            let fits = |ty: &Type| match self.typed_value(default.view(), Some(ty)) {
+                Ok(read) => crate::constant::fit(read, Some(ty), program).is_ok(),
+                // UNIT-8, GEN-6: the constant reader cannot fold a function
+                // call. That alone says nothing about its type. Keep the
+                // selection for cycle checking unless the candidate needs
+                // this value to decide its guard.
+                Err(Fault::NotConstant) => {
+                    default.operations().any(|node| node.callee().is_some())
+                        && !tried.condition.as_ref().is_some_and(|condition| {
+                            condition
+                                .generic_reads(program)
+                                .any(|at| at == signature.generics[index].at)
+                        })
+                }
+                Err(_) => false,
             };
             (whole(resolved) && !fits(resolved)).then(|| !fits(declared))
         })
