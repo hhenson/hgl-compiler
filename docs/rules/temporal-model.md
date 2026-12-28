@@ -295,7 +295,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
   Window publication and pass-through emission remain open.
 - Generated scalar nodes publish whole values on return or assignment to
@@ -380,7 +380,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
+- The engine dictionary distinguishes empty publication from having only unset entries. A hand-wired record with fields loses its value when the last valid field goes. Its key stays present. A zero-field record is valid on publication (#3860). Generated child endpoint operations remain open.
 - Hand-wired windows distinguish `valid` at the first arrival from
   `all_valid` at the minimum count or span. A duration window emptied by
   exits stays valid and loses readiness (#3798).
@@ -478,6 +478,13 @@ hgraph: partial
   a later evaluation still needs a tick (#2098).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
   Widening `ref T` to `ref T?` fails in hgraph.
+
+hgl-rust: partial
+
+- A hand-wired key selection starts with a designation even for an absent
+  key. Ordinary readers wake once on loss and sample the entry on recovery.
+  See `graph::refs` and `graph::selections` (#3860).
+- General composite references and generated code remain open.
 
 ## TIME-11
 

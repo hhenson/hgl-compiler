@@ -247,9 +247,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
 
     /// Sets the entry of a key: `out[key] = value`.
     pub fn set(&mut self, key: K, value: V) {
-        self.edit().set(key, value);
-        // What `settle` would find: one entry at least is valid, and it ticks.
-        self.publish();
+        if self.edit().set_endpoint(key, value) {
+            self.publish();
+        } else {
+            self.settle();
+        }
     }
 
     /// Takes a key and its entry out, if it is there: `remove(out, key)`.
@@ -377,5 +379,25 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
             let held = (0..dict.slots().count()).filter(|at| dict.held(*at));
             held.map(|at| dict.key(at))
         })
+    }
+}
+
+impl<V: Stored> Out<'_, Dict<i64, V>> {
+    /// Publish the positions of a tuple or list for indexed readers (FN-16).
+    /// One evaluation preserves the identities of positions that remain,
+    /// and ends the designations of a dropped tail (END-5, END-10).
+    pub fn positions(&mut self, values: impl IntoIterator<Item = V>) {
+        self.clear();
+        for (position, value) in (0_i64..).zip(values) {
+            self.set(position, value);
+        }
+    }
+}
+
+impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
+    /// Read a child in a node (IDX-6). Both a missing key and a key with
+    /// no value give an invalid view. Use `get` to distinguish membership.
+    pub fn child(self, key: K) -> In<'c, V> {
+        self.get(key).unwrap_or_else(In::absent)
     }
 }

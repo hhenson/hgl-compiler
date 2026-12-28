@@ -550,6 +550,7 @@ impl Emitter<'_> {
         let mut given = Vec::new();
         let mut references = Vec::new();
         let mut designations = Vec::new();
+        let mut value_watches = Vec::new();
         // UNIT-12: an anonymous function may capture two configurations of
         // one name (FN-14, #3053), each a scalar of the child under its own.
         let labels =
@@ -588,6 +589,14 @@ impl Emitter<'_> {
                     None,
                 )
             } else {
+                // ERR-8: an argument passed only as a designation can
+                // still be a value argument of the captured callable.
+                if input.restart_on_value
+                    && routes.preserved.contains(&index)
+                    && !routes.needs_dual_route(index)
+                {
+                    value_watches.push(format!("index == {index}"));
+                }
                 let port = self.capture_port(
                     scope,
                     printer,
@@ -640,12 +649,20 @@ impl Emitter<'_> {
         let name = names::temporary("captured", self.temporary());
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
+        let watches = if value_watches.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{INDENT}static constexpr bool capture_watches_value(std::size_t index) {{ return {}; }}\n",
+                value_watches.join(" || ")
+            )
+        };
         let text = format!(
             "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph hgraph's\n\
              // `try_except_` evaluates as its child.\n\
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
-             {INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
+             {watches}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:capture({callee_name})")),
             parameters.join(", ")
         );

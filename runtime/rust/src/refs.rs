@@ -13,6 +13,9 @@
 //! its concrete form, for the `ref` parameters. `d[key]` in a graph is a resolver
 //! too, whose source is the key.
 
+mod fields;
+pub use fields::{Fields, Selected};
+
 use std::marker::PhantomData;
 
 use crate::flow::{Flow, Job};
@@ -304,7 +307,7 @@ struct Selection<'c, T> {
     moved: bool,
 }
 
-impl<T: Stored + Copy> Resolver<T> {
+impl<T: Selected> Resolver<T> {
     /// The dictionary that is candidate `at`, with its number. It may be an entry
     /// itself, and gone.
     fn dict<'c>(
@@ -503,10 +506,11 @@ impl<T: Stored + Copy> Resolver<T> {
         };
         match target.filter(|target| target.stamp() > crate::NEVER) {
             Some(target) if moved || published(target) => {
-                value.write(*target.inside());
+                T::deliver(&mut value, Some(target.inside()), moved);
             }
             Some(_) => {}
-            None => value.invalidate(),
+            None if value.valid() => T::deliver(&mut value, None, false),
+            None => {}
         }
         let wanted = self.wanted(lower, now, asked, found.unwrap_or_default());
         if wanted.is_some() || *want != Want::NONE {
@@ -519,7 +523,7 @@ impl<T: Stored + Copy> Resolver<T> {
     }
 }
 
-impl<T: Stored + Copy + Default> Called for Resolver<T> {
+impl<T: Selected> Called for Resolver<T> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         const DESC: &NodeDesc = &NodeDesc {
             name: "reference",

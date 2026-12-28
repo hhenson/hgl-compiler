@@ -256,12 +256,9 @@ pub(crate) fn substitute(
                 style: *style,
             }
         }
-        // TYPE-14: "either a T or null". A `T?` whose T is given a
-        // nullable type is that type.
-        Type::Nullable(inner) => match substitute(inner, map, member, pack, single, resolve) {
-            inner @ Type::Nullable(_) => inner,
-            inner => Type::Nullable(Box::new(inner)),
-        },
+        Type::Nullable(inner) => {
+            Type::nullable(substitute(inner, map, member, pack, single, resolve))
+        }
         Type::TypeValue
         | Type::Scalar(_)
         | Type::Signal

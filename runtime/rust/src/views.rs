@@ -14,6 +14,20 @@ pub type Time = i64;
 /// The time of what has not happened: core's `never`.
 pub const NEVER: Time = 0;
 
+/// TIME-7, END-5. Which evaluation a whole write belongs to. A node
+/// knows whether it wrote already. A dictionary can interleave edits of
+/// many entries, so each entry compares the table's evaluation number.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum Write {
+    /// First write to the output in this evaluation.
+    First,
+    /// Another write to this output in the same evaluation.
+    Again,
+    /// A write to a dictionary entry at this table revision.
+    Entry(u64),
+}
+
 /// CTRL-13. The low bit says the place was empty before the cycle of
 /// this change. Even FOREVER fits with a bit to spare.
 #[derive(Clone, Copy)]
@@ -412,8 +426,20 @@ impl<'c, T> Out<'c, T> {
     /// and is one change (TIME-7).
     ///
     /// The generated code, not this, refuses a write after `invalidate` (TIME-7).
-    pub fn write(&mut self, value: T) {
-        self.publish();
+    pub fn write(&mut self, mut value: T)
+    where
+        T: Stored,
+    {
+        let write = if self.changed() {
+            Write::Again
+        } else {
+            Write::First
+        };
+        if value.prepare_write(self.previous(), self.now, write) {
+            self.publish();
+        } else {
+            self.invalidate();
+        }
         // It would end the evaluation of the value that goes. A later edit begins
         // one of this value.
         self.finish = None;
@@ -465,6 +491,12 @@ impl<'c, T> Out<'c, T> {
             (keep.edit)(keep.mesh, &self.place.value, self.entry.time());
         }
         &mut self.place.value
+    }
+
+    /// CTRL-13. A loss on an earlier walk still carries this cycle's
+    /// history. An older loss has no children to carry forward.
+    pub(crate) fn previous(&self) -> Option<&T> {
+        (self.valid() || self.place.stamp() == -self.now).then_some(self.place.inside())
     }
 
     /// Whether it was valid before the evaluation.

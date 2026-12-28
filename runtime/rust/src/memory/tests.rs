@@ -1395,7 +1395,7 @@ fn last_modified_of_an_output_is_from_before_the_evaluation() {
     out.write(2);
     assert_eq!(out.last_modified(), Some(10));
     assert_eq!(Out::new(&mut place, 30).last_modified(), Some(20));
-    let mut never = Stamped::never(0);
+    let mut never = Stamped::never(0_i64);
     let mut out = Out::new(&mut never, 20);
     out.write(2);
     assert_eq!(out.last_modified(), None);
