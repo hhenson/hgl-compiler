@@ -1,13 +1,13 @@
 //! GEN-39c/d: choose at the program boundary, after typing. Calls keep
 //! the public signature. The program carries the choices for later passes.
 
-use super::fit::{is_or_inherits, known_same, parents_above};
+use super::fit::{is_or_inherits, known_same};
 use super::instantiations::dispatch_arguments;
 use super::requirements::{abstract_struct, past_the_limit};
 use super::selection::{Specific, selector_specificity};
 use super::tables::{BareReaders, BranchTables};
 use super::{ForwardingInstance, InstanceRequests};
-use crate::declared::MemberTypes;
+use crate::declared::{MemberTypes, parents_above};
 use crate::hir::{Body, Expr, ExprKind, Stmt};
 use crate::instance_set::{InstanceKey, called_or_referenced, walk_nested_calls};
 use crate::pack_types::PackTypes;
