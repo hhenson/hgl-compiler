@@ -207,8 +207,8 @@ pub struct CheckedInstance {
     pub signature: Signature,
     /// The body with its concrete types and callees.
     pub body: Body,
-    /// FN-17, GEN-39g.2: calls and references written through a function
-    /// parameter before placement substituted the supplied target.
+    /// FN-17, FN-19, GEN-39g.2: calls and references through a function
+    /// parameter, whether resolved during spread binding or placement.
     pub parameter_sites: Vec<Location>,
     /// The declaration's `expect` lines, placed as the body is (FN-20):
     /// `None` for a declaration with none, and where they do not read in

@@ -916,9 +916,9 @@ fn position(xs: atomic<list<A>>, i: i64) -> str =>
 }
 
 /// GEN-39g.2–3: the block's invocation of f closes the round through
-/// bounce. Passing bounce as an argument alone would only reach itself.
+/// either a named function or the call inside an anonymous function.
 #[test]
-fn a_named_callback_closes_a_round_through_the_default() {
+fn callbacks_close_rounds_through_the_default() {
     let checked = marked(&[(
         "m.hgl",
         r#"module m
@@ -926,12 +926,37 @@ abstract struct Item {}
 struct Leaf : Item {}
 dispatch d(x: atomic<Item>, f: fn(atomic<Item>) -> str) -> str => f(x)
 fn bounce(x: atomic<Item>) -> str => d(x, bounce) #! operator/dispatch.recursive GEN-39g
+fn indirect(x: atomic<Item>) -> str =>
+    d(x, fn(y: atomic<Item>) => indirect(y)) #! operator/dispatch.recursive GEN-39g
 test loop_back {
     assert eval bounce(x: [Leaf()]) == ["leaf"]
+    assert eval indirect(x: [Leaf()]) == ["leaf"]
 }
 "#,
     )]);
-    assert_eq!(checked.findings[0].primary, "d");
+    assert!(checked.findings.iter().all(|f| f.primary == "d"));
+}
+
+/// GEN-39g.2–3, GEN-42, FN-19: the spread binds the target during the
+/// instance read. Only the argument supplying label should be reported.
+#[test]
+fn a_reflected_spread_keeps_the_supplied_dispatch_site() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+fn relay<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)
+dispatch label(x: atomic<Item>) -> str
+impl fn label(x: atomic<Leaf>) -> str =>
+    relay(label, x) #! operator/dispatch.recursive GEN-39g
+fn show(x: atomic<Item>) -> str => label(x)
+test spread {
+    assert eval show(x: [Leaf()]) == ["leaf"]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "label");
 }
 
 /// GEN-39g.2–3, GEN-42: the invoked closure keeps its lexical selector.

@@ -4,7 +4,7 @@
 use super::{Call, Cover, name_at, selector, signature_of};
 use crate::call_inputs::{KeyedMapInput, fixed_map_splits, keyed_map_call};
 use crate::hir::{Body, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
-use crate::instance_set::called_or_referenced;
+use crate::instance_set::{called_or_referenced, walk_nested_calls};
 use crate::{DeclarationKind, InstanceKey, LocalKind, Program, Role};
 use hgl_diagnostics::Location;
 use petgraph::algo::kosaraju_scc;
@@ -247,10 +247,16 @@ fn scan(
                     }
                     children.insert(function.at, inner);
                 }
-                if let Some(Callee::Anonymous(function)) = called_or_referenced(expr)
-                    && !placed.contains(&expr.at)
-                    && !placed.contains(&function.at)
-                {
+                if let Some(Callee::Anonymous(function)) = called_or_referenced(expr) {
+                    // GEN-39g.2–3: the invocation reaches the closure's calls.
+                    // The lexical walk alone knows its selector and owns its
+                    // dispatch sites. Here we only need the outgoing edges.
+                    if placed.contains(&expr.at) || placed.contains(&function.at) {
+                        walk_nested_calls(&function.body.statements, &mut |value| {
+                            pending.extend(Call::read(program, value));
+                        });
+                        return true;
+                    }
                     let mut inner = children
                         .remove(&function.at)
                         .unwrap_or_else(|| vec![Origin::Other; function.body.locals.len()]);

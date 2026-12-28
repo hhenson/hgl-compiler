@@ -1507,6 +1507,9 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let result = signature.result.as_ref().map_or(Type::Unknown, project);
+        // FN-19, GEN-39g.2: the resolved target replaces the parameter here,
+        // so placement will not see a Callee::Parameter at this call.
+        self.results.record_forwarded_call(list.at());
         let mut kind = ExprKind::Call {
             callee: target,
             arguments,

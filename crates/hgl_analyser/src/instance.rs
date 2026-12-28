@@ -452,6 +452,7 @@ impl Program {
             )
         {
             body = reread.body;
+            arguments.parameter_sites.replace(reread.parameter_sites);
             reread_sources = Some(reread.sources);
             dropped = reread.dropped;
             selected_pack_branches = reread.branches;
@@ -506,7 +507,7 @@ impl Program {
                 branch_types = reread.branch_types;
                 reread_body = true;
                 destinations = pending(&body, reread_sources);
-                arguments.parameter_sites.borrow_mut().clear();
+                arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
             result_uses = Some(ResultUseChecks {
