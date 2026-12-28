@@ -166,6 +166,7 @@ impl Cover<'_> {
         let mut silent = Diagnostics::new();
         let mut typer = readers.reader(declared, &mut silent);
         std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
+        typer.constants.see(self.scope);
         for concrete in &self.structs {
             if is_or_inherits(program, concrete, &root) != Some(true) {
                 continue;
@@ -704,6 +705,7 @@ impl<'a> Cover<'a> {
                     let mut silent = Diagnostics::new();
                     let mut typer = readers.reader(declared, &mut silent);
                     std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
+                    typer.constants.see(self.scope);
                     answers =
                         typer.pack_answers(id, &call.instance.generics, &call.instance.type_packs);
                     &answers

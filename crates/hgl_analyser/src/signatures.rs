@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
+use crate::TestCandidateScope;
 use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
 use crate::body::walk::{extras, own, references, written};
 use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
@@ -206,6 +207,7 @@ fn ref_marks(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics
                     Some("a value candidate of an operator")
                 }
                 DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Mesh
                 | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _) => {
                     (phase == Some(Phase::Graph)).then_some("a graph")
@@ -463,6 +465,11 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 continue;
             }
             let file = module.files[declaration.file].file;
+            constants.see(TestCandidateScope::of(
+                program,
+                module,
+                declaration.test_only,
+            ));
             let scope = Scope {
                 program,
                 file,
@@ -516,6 +523,11 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             };
             let body = store.owner(owner);
             let file = module.files[declaration.file].file;
+            constants.see(TestCandidateScope::of(
+                program,
+                module,
+                declaration.test_only,
+            ));
             let scope = Scope {
                 program,
                 file,
@@ -661,11 +673,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 });
                 if unknown
                     && !reads_parameter
-                    && crate::constant::reads_left_out_offset(
-                        program,
-                        (owner, default),
-                        &crate::constant::Followed::default(),
-                    )
+                    && constants.reads_left_out(program, (owner, default))
                 {
                     let why = Refused::NoConstant(crate::constant::LEFT_OUT);
                     let at = Location::new(file, span(default));
@@ -1001,7 +1009,9 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                 .iter()
                 .zip(public.candidate_parameters(signature))
             {
-                if !parameter.configuration {
+                // MESH-9: the implicit path identifies the instance. Only
+                // written configuration parameters belong to the candidate.
+                if !parameter.configuration || parameter.unwritten() {
                     continue;
                 }
                 let (at, message) = match place {

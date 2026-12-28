@@ -8,10 +8,7 @@ use super::dependent_packs::{
     specialize_named_pack,
 };
 use super::fit::{fitted_input_pattern, negated, open, placed, whole};
-use super::inference::{
-    NoDefault, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
-    widening_input,
-};
+use super::inference::{defaulted_argument, infer_from_place, mentions, unsaid, widening_input};
 use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
@@ -22,6 +19,7 @@ use super::slots::Takes;
 use super::unification::{bare_parameter, infer, type_pack};
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
+use crate::constant::NoDefault;
 use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
@@ -128,7 +126,7 @@ impl Unfit {
                 )
             }
             Self::Fails { generic, text, why } => {
-                failing_default(&public.generics[*generic].name, (text, *why), at)
+                why.report((&public.generics[*generic].name, text), "call", at)
             }
             Self::Mismatch {
                 generic,

@@ -14,7 +14,7 @@ use petgraph::{
 
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{Expr, ExprKind, TypePackArgument, Value, ValueCategory};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Program, Role};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
@@ -192,32 +192,25 @@ impl<'a, P> Selector<'a, P> {
             return found.clone();
         }
         let mut candidates = Vec::new();
-        for (module, declared) in program.modules.iter().enumerate() {
-            for (declaration, candidate) in declared.declarations.iter().enumerate() {
-                // GEN-5: "A call in a value function or a runtime body
-                // selects among the value candidates. A call in a test's
-                // or an application's value code (TST-3, UNIT-14)
-                // selects among all of them ... A call in composition
-                // selects among all of them".
-                let admitted = match candidate.kind.candidate() {
-                    Some((Role::Value, Some(of))) => of == operator,
-                    Some((Role::Temporal, Some(of))) => all && of == operator,
-                    _ => false,
-                };
-                // TST-1: a test-declared candidate is visible to every test
-                // of its module and to the bodies those tests call.
-                // UNIT-14: an application's is visible to it alone.
-                if admitted && (declared.application || candidate.test_owner.is_some()) {
-                    program.record_private_operator_use(caller);
-                }
-                if !admitted
-                    || !crate::TestCandidateScope::sees(program, test_candidates, module, candidate)
-                {
-                    continue;
-                }
-                if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {
-                    candidates.push((module, declaration, signature));
-                }
+        // GEN-5: "A call in a value function or a runtime body selects among
+        // the value candidates. A call in a test's or an application's value
+        // code (TST-3, UNIT-14) selects among all of them ... A call in
+        // composition selects among all of them".
+        for (module, declaration, candidate) in
+            crate::test_candidates::operator_candidates(program, operator, all)
+        {
+            let declared = &program.modules[module];
+            // TST-1: a test-declared candidate is visible to every test
+            // of its module and to the bodies those tests call.
+            // UNIT-14: an application's is visible to it alone.
+            if declared.application || candidate.test_owner.is_some() {
+                program.record_private_operator_use(caller);
+            }
+            if !crate::TestCandidateScope::sees(program, test_candidates, module, candidate) {
+                continue;
+            }
+            if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {
+                candidates.push((module, declaration, signature));
             }
         }
         self.candidates.insert(key, candidates.clone());

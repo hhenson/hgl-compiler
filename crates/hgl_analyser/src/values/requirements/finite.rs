@@ -3,8 +3,9 @@
 //! pack members. Each admitted assignment is tried once per equality class.
 
 use super::{
-    Categories, MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, category_holds,
-    conjoined_relations, pack_view, solving::resolved_argument, strip_null_where_resolved,
+    Categories, MemberChoices, RequirementSource, StatedMemberTypes, StatedPackKey,
+    StatedPackMember, category_holds, implied_terms, pack_view, solving::resolved_argument,
+    strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
 use crate::constant::ConstantSubstitution;
@@ -96,7 +97,7 @@ impl Typer<'_> {
             .map(|generic| generic.at)
             .collect();
         let mut relations = Vec::new();
-        conjoined_relations(&condition, &mut relations);
+        implied_terms(&condition, true, &|term| term.relation(), &mut relations);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
         for relation in relations {

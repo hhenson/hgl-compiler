@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use super::operator_calls::{Candidates, of_symbol, selectable};
+use crate::TestCandidateScope;
 use crate::body::terms::{Head, Literal, Operand, Policy, Role};
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, TermId, Use, WrittenForm};
@@ -31,9 +32,10 @@ pub(crate) const LEFT_OUT: &str = "it reads a `zoned_datetime` written without i
      is found only when the program runs: write the offset, as in \
      `@2026-09-03T09:30+01:00[Europe/London]`";
 
-/// What is known of the constants, functions and candidates followed so far.
+/// What is known of the constants, functions and candidates followed so far,
+/// in one view of the program's candidates.
 #[derive(Default)]
-pub(crate) struct Followed {
+pub(super) struct Followed {
     /// Whether each reads such a literal.
     answers: RefCell<HashMap<(usize, usize), bool>>,
     /// The candidates of the program's operators.
@@ -52,7 +54,7 @@ struct Pending {
 /// literal with no offset, itself or through what it names. `followed`
 /// keeps what is found, so that each of a chain of constants is looked
 /// through once.
-pub(crate) fn reads_left_out_offset(
+pub(super) fn reads_left_out_offset(
     program: &Program,
     (owner, root): (OwnerId, Use),
     followed: &Followed,
@@ -136,8 +138,22 @@ pub(crate) fn reads_left_out_offset(
 }
 
 impl Followed {
+    /// Nothing followed yet, for a reader that sees the candidates of `view`
+    /// (TST-1, UNIT-14).
+    pub(super) fn in_view(view: Option<TestCandidateScope>) -> Self {
+        Self {
+            candidates: Candidates::in_view(view),
+            ..Self::default()
+        }
+    }
+
+    /// The view given to [`Followed::in_view`].
+    pub(super) fn view(&self) -> Option<TestCandidateScope> {
+        self.candidates.view()
+    }
+
     /// Keeps the answer for the constant `key`.
-    pub(crate) fn keep(&self, key: (usize, usize), reads: bool) {
+    pub(super) fn keep(&self, key: (usize, usize), reads: bool) {
         self.answers.borrow_mut().insert(key, reads);
     }
 }

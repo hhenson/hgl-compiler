@@ -243,6 +243,8 @@ impl<'a> Typer<'a> {
     ) -> Typer<'a> {
         let declaration = env.declaration;
         let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
+        let constants = crate::constant::Constants::default();
+        constants.see(env.test_candidates);
         Typer {
             results: Results::new(selecting, diagnostics)
                 .with_warning_reads(&env.module.warning_reads),
@@ -267,7 +269,7 @@ impl<'a> Typer<'a> {
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),
             selection: Selector::default(),
-            constants: Default::default(),
+            constants,
             type_query_locations: Vec::new(),
             tested_types: HashMap::new(),
         }

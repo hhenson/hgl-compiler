@@ -557,3 +557,142 @@ fn a_default_a_generic_caller_hands_on_is_rejected_too() {
         &["m.hgl:7:42 type/generic.argument_constant GEN-8"],
     );
 }
+
+#[test]
+fn a_default_that_writes_the_literal_is_judged_as_one_that_names_it() {
+    // GEN-2d, items 7 and 8: the literal has no name to go by.
+    let hour = "@2026-09-03T09:30[Europe/London].hour";
+    let both = |source: &str, finding: &str| {
+        says_to_write_the_offset(source, finding);
+        let written = source.replace("09:30[", "09:30+01:00[");
+        let with = checked(&written);
+        assert_eq!(with.summary(), NONE, "{written}{}", with.report);
+    };
+    let wide = |requires: &str| {
+        format!(
+            concat!(
+                "operator wide<T, const a: i64>(x: T) -> i64\n",
+                "impl const fn wide<T, const a: i64, const size: i64 = a + {}>(x: T) -> i64{} => size\n",
+                "impl const fn wide<const a: i64>(x: i64) -> i64 => 0\n",
+            ),
+            hour, requires
+        )
+    };
+    let call = "const fn called() -> i64 => wide(1, a: 1)\n";
+    let at_call = "m.hgl:5:29 type/generic.argument_constant GEN-8";
+    says_to_write_the_offset(&format!("{}{call}", wide(" requires size != 3")), at_call);
+    // Not read by the admission, so the other candidate is selected.
+    assert_eq!(checked(&format!("{}{call}", wide(""))).summary(), NONE);
+    says_to_write_the_offset(
+        &format!(
+            "{}const fn called() -> i64 => wide(\"b\", a: 1)\n",
+            wide("")
+        ),
+        at_call,
+    );
+    // Of a function, and of a struct written without its arguments.
+    says_to_write_the_offset(
+        &format!(
+            "const fn n<const a: i64, const size: i64 = a + {hour}>() -> i64 => size\n\
+             const fn called() -> i64 => n<1>()\n"
+        ),
+        "m.hgl:3:29 type/generic.argument_constant GEN-8",
+    );
+    says_to_write_the_offset(
+        &format!(
+            "struct S<const a: i64 = 1, const size: i64 = a + {hour}> {{ x: i64 }}\n\
+             const fn read(s: S) -> i64 => s.x\n"
+        ),
+        "m.hgl:3:18 type/generic.argument_constant GEN-8",
+    );
+    // One that no call decides is reported once, whatever reads it.
+    both(
+        "const fn n<const at: zoned_datetime = @2026-09-03T09:30[Europe/London]>() -> bool \
+         requires at != @2026-09-03T09:30+02:00[Europe/Paris] => true\n\
+         const fn called() -> bool => n()\n",
+        "m.hgl:2:39 type/generic.argument_constant GEN-8",
+    );
+    both(
+        "operator seen<T>(x: T) -> bool\n\
+         impl const fn seen<T, const at: zoned_datetime = @2026-09-03T09:30[Europe/London]>(x: T) \
+         -> bool => true\n\
+         const fn called() -> bool => seen(1)\n",
+        "m.hgl:3:50 type/generic.argument_constant GEN-8",
+    );
+}
+
+#[test]
+fn a_nullable_argument_is_of_no_exact_type() {
+    // GEN-5k: the candidate that takes the `i64?` whole is selected before
+    // the one that reads its i64.
+    for whole in ["<T>(limit: T)", "(limit: i64?)"] {
+        says_to_write_the_offset(
+            &format!(
+                "operator noted<A>(limit: A) -> i64\n\
+                 impl const fn noted{whole} -> i64 => @2026-09-03T09:30[Europe/London].hour\n\
+                 impl const fn noted(limit: i64) -> i64 => 1\n\
+                 const limit: i64? = 3\n\
+                 const H: i64 = noted(limit)\n\
+                 const fn pick<const n: i64>() -> i64 => n\n\
+                 const fn example() -> i64 => pick<H>()\n"
+            ),
+            "m.hgl:8:35 type/generic.argument_constant GEN-8",
+        );
+    }
+}
+
+#[test]
+fn a_labelled_generic_argument_asks_for_the_candidate_that_has_it() {
+    // GEN-8: `rate` names no ordinary parameter of the operator.
+    let source = |call: &str| {
+        format!(
+            "operator score<const rate: f64>(x: bool) -> i64\n\
+             impl const fn score<const rate: f64 = 1.0>(x: bool) -> i64 => \
+             @2026-09-03T09:30[Europe/London].hour\n\
+             impl const fn score(x: any) -> i64 => 2\n\
+             const H: i64 = {call}\n\
+             const fn pick<const n: i64>() -> i64 => n\n\
+             const fn example() -> i64 => pick<H>()\n"
+        )
+    };
+    for call in ["score(true, rate: 1)", "score<1.0>(true)"] {
+        says_to_write_the_offset(
+            &source(call),
+            "m.hgl:7:35 type/generic.argument_constant GEN-8",
+        );
+    }
+}
+
+#[test]
+fn only_the_candidates_a_reader_sees_are_followed() {
+    // TST-1: a test's candidate is seen by the module's tests, and by no
+    // ordinary code of the same file.
+    let source = |own: &str, test: &str, reader: &str| {
+        format!(
+            "operator opening<T>(x: T) -> i64\n\
+             impl const fn opening<T>(x: T) -> i64 => {own}\n\
+             const H: i64 = opening(1)\n\
+             const fn pick<const n: i64>() -> i64 => n\n\
+             {reader}\
+             test t {{\n    impl const fn opening(x: i64) -> i64 => {test}\n    \
+             assert pick<H>() > 0\n}}\n"
+        )
+    };
+    let hour = "@2026-09-03T09:30[Europe/London].hour";
+    let ordinary = "const fn example() -> i64 => pick<H>()\n";
+    let seen = checked(&source("1", hour, ordinary));
+    assert_eq!(
+        seen.summary(),
+        ["m.hgl:9:17 type/generic.argument_constant GEN-8"],
+        "{}",
+        seen.report
+    );
+    // The test's own candidate stands before the ordinary one there.
+    let hidden = checked(&source(hour, "1", ordinary));
+    assert_eq!(
+        hidden.summary(),
+        ["m.hgl:6:35 type/generic.argument_constant GEN-8"],
+        "{}",
+        hidden.report
+    );
+}

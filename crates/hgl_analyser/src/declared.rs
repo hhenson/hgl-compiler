@@ -69,6 +69,11 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                 if declaration.kind != DeclarationKind::Enum {
                     return Detail::Plain;
                 }
+                constants.see(crate::TestCandidateScope::of(
+                    program,
+                    module,
+                    declaration.test_only,
+                ));
                 let scope = Scope {
                     program,
                     file: module.files[declaration.file].file,
@@ -376,11 +381,7 @@ fn left_out_number(
     scope: &Scope,
     diagnostics: &mut Diagnostics,
 ) {
-    if crate::constant::reads_left_out_offset(
-        scope.program,
-        used,
-        &crate::constant::Followed::default(),
-    ) {
+    if scope.constants.reads_left_out(scope.program, used) {
         let what = format!("no compile-time constant: {}", crate::constant::LEFT_OUT);
         not_an_integer(at, &what, diagnostics);
     }

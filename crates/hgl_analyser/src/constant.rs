@@ -90,7 +90,8 @@ use crate::types::{
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
+pub(crate) use left_out::LEFT_OUT;
+use left_out::{Followed, reads_left_out_offset};
 pub(crate) use parts::position;
 
 // ---- What a reading is given ----
@@ -155,7 +156,7 @@ pub(crate) struct Constants {
     /// How many of those reads are being worked out inside one another.
     depth: Cell<usize>,
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
-    left_out: Followed,
+    left_out: RefCell<Followed>,
 }
 
 impl Constants {
@@ -166,6 +167,24 @@ impl Constants {
             defer_type_queries: true,
             ..Self::default()
         }
+    }
+
+    /// Reads on as a call that sees the candidates of `view` does (TST-1,
+    /// UNIT-14). What a constant is computed from may differ in another view,
+    /// so what was worked out in the last one is dropped.
+    pub(crate) fn see(&self, view: Option<crate::TestCandidateScope>) {
+        if self.left_out.borrow().view() == view {
+            return;
+        }
+        self.known.borrow_mut().clear();
+        self.parts.borrow_mut().clear();
+        *self.left_out.borrow_mut() = Followed::in_view(view);
+    }
+
+    /// LEX-12: whether the expression at `used` reads a `zoned_datetime`
+    /// literal with no offset, itself or through what it names.
+    pub(crate) fn reads_left_out(&self, program: &Program, used: (OwnerId, Use)) -> bool {
+        reads_left_out_offset(program, used, &self.left_out.borrow())
     }
 
     /// Keep a type query's checked operand type without its value or effects,
@@ -1666,10 +1685,10 @@ fn constant_expression(
     // same as itself, and not known beside any other.
     let named = |ty: Option<Type>| {
         let offset_left_out = expression.is_some_and(|expression| {
-            reads_left_out_offset(program, (owner, expression), &scope.constants.left_out)
+            (scope.constants).reads_left_out(program, (owner, expression))
         });
         let key = (module, declaration);
-        scope.constants.left_out.keep(key, offset_left_out);
+        scope.constants.left_out.borrow().keep(key, offset_left_out);
         Typed::of(
             ConstantValue::Named {
                 module,
@@ -3431,38 +3450,6 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
-/// LEX-12: whether working `value` out, with what `given` gives each
-/// generic value parameter in it, reads a constant computed from a zoned
-/// datetime with no offset. EXPR-6: an operand that `&&` or `||` skips, or
-/// may yet skip, is not read.
-pub(crate) fn left_out_when_given(
-    value: &ConstantValue,
-    given: &dyn Fn(Location) -> Option<ConstantValue>,
-) -> bool {
-    let reads = |value: &ConstantValue| left_out_when_given(value, given);
-    match value {
-        ConstantValue::Named {
-            offset_left_out, ..
-        } => *offset_left_out,
-        ConstantValue::Binary(operator, left, right) => {
-            reads(left)
-                || reads(right)
-                    && skipping(*operator).is_none_or(|skips| {
-                        matches!(left.substituted(given), ConstantValue::Bool(value) if value != skips)
-                    })
-        }
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
-        | ConstantValue::Octets { read: operand, .. }
-        | ConstantValue::Constructed { from: operand, .. } => reads(operand),
-        ConstantValue::Entry(left, right) | ConstantValue::RangeLength(left, right) => {
-            reads(left) || reads(right)
-        }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(reads),
-        _ => false,
-    }
-}
-
 /// Whether a constant is an unknown placeholder or holds one in a list or tuple.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
     match value {
@@ -3476,8 +3463,12 @@ pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
 
 /// Why the constant written at `used` of `owner`, which is not
 /// [`worked_out`], is no compile-time constant, for a report.
-pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'static str {
-    if reads_left_out_offset(program, used, &Followed::default()) {
+pub(crate) fn unknown_reason(
+    program: &Program,
+    used: (OwnerId, Use),
+    constants: &Constants,
+) -> &'static str {
+    if constants.reads_left_out(program, used) {
         LEFT_OUT
     } else {
         "this compiler does not work out its value"
@@ -3497,11 +3488,16 @@ pub(crate) enum Refused {
 impl Refused {
     /// Why the constant read at `used`, which is not [`worked_out`], is
     /// refused. `failed` says whether evaluating it fails.
-    pub(crate) fn unvalued(program: &Program, used: (OwnerId, Use), failed: bool) -> Self {
+    pub(crate) fn unvalued(
+        program: &Program,
+        used: (OwnerId, Use),
+        failed: bool,
+        constants: &Constants,
+    ) -> Self {
         if failed {
             Refused::Fails
         } else {
-            Refused::NoConstant(unknown_reason(program, used))
+            Refused::NoConstant(unknown_reason(program, used, constants))
         }
     }
 
@@ -3529,6 +3525,49 @@ impl Refused {
             codes::GENERIC_ARGUMENT_CONSTANT,
             "is no compile-time constant for this call: this compiler does not work out its value"
                 .to_string(),
+        )
+    }
+}
+
+/// Why the default of a generic value parameter gives what takes it no
+/// compile-time constant (GEN-2d, item 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoDefault {
+    /// Evaluating it fails (NUM-2, NUM-12).
+    Fails,
+    /// It reads a zoned datetime with no offset (LEX-12).
+    LeftOut,
+    /// This compiler does not work it out.
+    Unknown,
+}
+
+impl NoDefault {
+    /// The report at `at`, the name of what leaves the parameter `name` to
+    /// its default, written `text`. `taker` is what takes it: `call`, or
+    /// `type` for a struct written without its arguments.
+    pub(crate) fn report(
+        self,
+        (name, text): (&str, &str),
+        taker: &str,
+        at: Location,
+    ) -> Diagnostic {
+        let why = match self {
+            Self::Fails => format!(
+                "fails when it is evaluated for this {taker}: an operation in it is out of its \
+                 type's range, divides by zero, names no member of its enum, or reads what a \
+                 list or a dictionary does not hold"
+            ),
+            Self::LeftOut => {
+                format!("gives no compile-time constant for this {taker}: {LEFT_OUT}")
+            }
+            Self::Unknown => format!("gives no compile-time constant for this {taker}"),
+        };
+        crate::error(
+            Category::Type,
+            codes::GENERIC_ARGUMENT_CONSTANT,
+            at,
+            format!("this leaves `{name}` to its default, `{text}`, which {why}"),
+            "GEN-8",
         )
     }
 }

@@ -6,7 +6,7 @@ use hgl_diagnostics::{Category, Location};
 use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
-use crate::constant::{Fault, Refused, Scope, Typed};
+use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
@@ -577,7 +577,19 @@ impl Reader<'_> {
                     None => {
                         let of = (*module, index);
                         if !tries.past() {
+                            let before = self.diagnostics.len();
                             self.argument_count(name, of, list.as_ref(), position, &mut tries);
+                            // GEN-2a, ERR-9: a bare type missing arguments
+                            // cannot decide equality in a requirement. A
+                            // call would otherwise compare against a
+                            // fictitious application with no arguments.
+                            if list.is_none()
+                                && self.diagnostics.len() != before
+                                && self.body().parents.root(node.term)
+                                    == Some(crate::body::Slot::Requires)
+                            {
+                                return Type::Unknown;
+                            }
                         }
                         // Past the limit neither check has an answer.
                         if tries.past() {
@@ -1861,7 +1873,7 @@ impl Reader<'_> {
             Ok(value) if place.is_some() && !crate::constant::worked_out(&value) => {
                 if let Some(place) = place {
                     let used = (self.owner, node);
-                    let why = Refused::unvalued(self.program, used, failed);
+                    let why = Refused::unvalued(self.program, used, failed, &self.constants);
                     let report = why.report(self.location(node), place);
                     self.diagnostics.emit(report);
                 }
@@ -1989,20 +2001,11 @@ impl Reader<'_> {
                     Argument::Type(_) | Argument::NoResult => None,
                 }
             };
+            let (name, text) = (&forms[position].1.text, walk::text(body, default));
+            let at_name = self.location(node);
+            let rejected = |why: NoDefault| why.report((name, &text), "type", at_name);
             let value = if crate::constant::fails_when_given(&value, &given) {
-                self.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.location(node),
-                    format!(
-                        "this leaves `{}` to its default, `{}`, which fails when it is evaluated \
-                         for this type: an operation in it is out of its type's range, divides \
-                         by zero or names no member of its enum",
-                        forms[position].1.text,
-                        walk::text(body, default)
-                    ),
-                    "GEN-8",
-                ));
+                self.diagnostics.emit(rejected(NoDefault::Fails));
                 ConstantValue::Unknown
             } else {
                 value.substituted(&given)
@@ -2013,7 +2016,12 @@ impl Reader<'_> {
             // LEX-12, GEN-2d item 7: a default that an earlier parameter
             // decides is judged at the application, and any other where it
             // is declared (`signatures`).
-            let value = if crate::constant::left_out_when_given(&value, &|_| None) {
+            let value = if !crate::constant::worked_out(&value)
+                && !crate::constant::has_deferred_type_query(&value)
+                && self
+                    .constants
+                    .reads_left_out(self.program, (owner, default))
+            {
                 let by_application = walk::references(body, default).any(|used| {
                     matches!(
                         self.program.binding_of(owner, used),
@@ -2024,19 +2032,7 @@ impl Reader<'_> {
                     )
                 });
                 if by_application {
-                    self.diagnostics.emit(error(
-                        Category::Type,
-                        codes::GENERIC_ARGUMENT_CONSTANT,
-                        self.location(node),
-                        format!(
-                            "this leaves `{}` to its default, `{}`, which gives no compile-time \
-                             constant for this type: {}",
-                            forms[position].1.text,
-                            walk::text(body, default),
-                            crate::constant::LEFT_OUT
-                        ),
-                        "GEN-8",
-                    ));
+                    self.diagnostics.emit(rejected(NoDefault::LeftOut));
                 }
                 ConstantValue::Unknown
             } else {

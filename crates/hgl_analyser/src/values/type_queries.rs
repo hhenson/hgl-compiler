@@ -1135,6 +1135,8 @@ fn evaluate_deferred_declared(
     };
     let should_report = final_pass && pass.diagnosed.insert(expr_at);
     let constants = Constants::default();
+    let test = (module.declarations.get(declaration)).is_some_and(|declared| declared.test_only);
+    constants.see(crate::TestCandidateScope::of(program, module, test));
     let mut depends_on_instance = false;
     let mut queries = Vec::new();
     outermost_type_queries(&node, &mut queries);
@@ -1189,7 +1191,7 @@ fn evaluate_deferred_declared(
         _ if !final_pass => pending,
         Ok(_) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
-                let why = Refused::unvalued(program, (node.owner, node.used), failed);
+                let why = Refused::unvalued(program, (node.owner, node.used), failed, &constants);
                 sink.emit(why.report(expr_at, place));
             }
             ConstantValue::Unknown

@@ -11,7 +11,7 @@ fn checked(text: &str) -> (Checked, Vec<String>) {
     ));
     let errors = (checked.findings.iter())
         .map(|found| found.code.as_str().to_string())
-        .filter(|code| !code.starts_with("warning/"))
+        .filter(|code| !code.trim_start_matches("local:").starts_with("warning/"))
         .collect();
     (checked, errors)
 }

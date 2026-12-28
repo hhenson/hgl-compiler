@@ -11,9 +11,11 @@
 //!
 //! [`left_out`]: super::left_out
 
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
+use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
     CoreName, Head, Literal, NameKey, Operand, Policy, Primitive, Role, TypeConstructor,
@@ -21,15 +23,22 @@ use crate::body::terms::{
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
 use crate::constant_terms::{constant_expression, constant_type, temporal};
-use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
+use crate::program::{
+    Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
+};
+use crate::test_candidates::operator_candidates;
 use crate::types::Scalar;
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
 
-/// The value candidates of each operator of the program, listed once.
+/// The value candidates of the operators followed so far that a reader of
+/// one view sees, each operator's listed once.
 #[derive(Default)]
-pub(super) struct Candidates(OnceCell<HashMap<Id, Vec<Id>>>);
+pub(super) struct Candidates {
+    view: Option<TestCandidateScope>,
+    listed: RefCell<HashMap<Id, Rc<[Id]>>>,
+}
 
 /// What the source says of a type: enough to tell two types apart.
 #[derive(Clone, Copy, PartialEq)]
@@ -43,7 +52,7 @@ enum Shape {
     Collection(TypeConstructor),
 }
 
-/// A written type: its shape, and whether that is all it says. `Box<i64>`
+/// A type: its shape, and whether that is all the source says. `Box<i64>`
 /// and `i64?` say more than their shape.
 #[derive(Clone, Copy)]
 struct Written {
@@ -57,6 +66,16 @@ enum Place<'b> {
     Name(&'b str),
 }
 
+/// A candidate that may take a call.
+struct Fitting {
+    id: Id,
+    result: Option<Shape>,
+    /// Its parameters are of exactly the types given.
+    exact: bool,
+    /// And it takes the call wherever they are given.
+    taken: bool,
+}
+
 /// The value candidates that the call `used` of the operator `operator` may
 /// select. `used` is in the body of `owner`.
 pub(super) fn selectable(
@@ -65,9 +84,6 @@ pub(super) fn selectable(
     operator: Id,
     candidates: &Candidates,
 ) -> Vec<Id> {
-    let Some(all) = candidates.of(program).get(&operator) else {
-        return Vec::new();
-    };
     let body = program.body_tree.owner(owner);
     let given = arguments(program, (owner, body), used);
     // GEN-8: the type of the constant is the output its call is asked for.
@@ -80,22 +96,15 @@ pub(super) fn selectable(
     };
     let explicit = generic(used)
         || matches!(body.term(used.term), Term::Apply { head: Head::Callable(callee), .. }
-            if generic(*callee));
-    let file = body.key.file;
-    // Each candidate that fits, its result, and whether it is of exactly
-    // the types given.
-    let mut fitting: Vec<(Id, Option<Shape>, bool)> = Vec::new();
-    for &id in all {
+            if generic(*callee))
+        || names_generic(program, operator, body, used);
+    let mut fitting: Vec<Fitting> = Vec::new();
+    for &id in candidates.of(program, operator).iter() {
         let declared = &program.modules[id.0].declarations[id.1];
         let Some(of) = declared.owner else {
             continue;
         };
         let candidate = program.body_tree.owner(of);
-        // TST-1, UNIT-14: another module does not see a test's candidate,
-        // nor an application's.
-        if (declared.test_only || program.modules[id.0].application) && candidate.key.file != file {
-            continue;
-        }
         let result = candidate
             .root(Slot::Result)
             .and_then(|result| written_type(program, (of, candidate), result));
@@ -104,10 +113,10 @@ pub(super) fn selectable(
         {
             continue;
         }
-        let mut exact = !given.is_empty()
-            && candidate.declaration.generics.is_empty()
-            && candidate.root(Slot::Requires).is_none();
-        let fits = given.iter().all(|(place, shape)| {
+        // GEN-5k: a `T?` taken whole ranks before a candidate that reads its
+        // T, so an argument that may be null is of no exact type here.
+        let mut exact = !given.is_empty() && candidate.declaration.parameters.len() == given.len();
+        let fits = given.iter().all(|(place, value)| {
             let parameters = &candidate.declaration.parameters;
             let parameter = match place {
                 Place::Position(index) => parameters.get(*index),
@@ -120,28 +129,38 @@ pub(super) fn selectable(
                 .and_then(|parameter| {
                     written_type(program, (of, candidate), parameter.annotation?)
                 });
-            exact &= matches!((taken, shape), (Some(taken), Some(shape))
-                if taken.whole && taken.shape == settled(*shape));
-            match (taken, shape) {
-                (Some(taken), Some(shape)) => admits(program, taken.shape, *shape),
+            exact &= matches!((taken, value), (Some(taken), Some(value))
+                if taken.whole && value.whole && taken.shape == settled(value.shape));
+            match (taken, value) {
+                (Some(taken), Some(value)) => admits(program, taken.shape, value.shape),
                 _ => true,
             }
         });
         if fits {
-            fitting.push((id, result.map(|result| result.shape), exact));
+            // A `requires` or a generic parameter may still leave it out.
+            let taken = exact
+                && candidate.declaration.generics.is_empty()
+                && candidate.root(Slot::Requires).is_none();
+            fitting.push(Fitting {
+                id,
+                result: result.map(|result| result.shape),
+                exact,
+                taken,
+            });
         }
     }
-    // GEN-5: a candidate of exactly the types given is more specific than
-    // any other of its result. Written generic arguments may ask for another.
+    // GEN-5: a candidate of exactly the types given is more specific than one
+    // of other types and the same result. Written generic arguments may ask
+    // for another.
     let best: Vec<Shape> = fitting
         .iter()
-        .filter(|(_, _, exact)| *exact && !explicit)
-        .filter_map(|(_, result, _)| *result)
+        .filter(|fitting| fitting.taken && !explicit)
+        .filter_map(|fitting| fitting.result)
         .collect();
-    fitting.retain(|(_, result, exact)| {
-        *exact || !result.is_some_and(|result| best.contains(&result))
+    fitting.retain(|fitting| {
+        fitting.exact || !fitting.result.is_some_and(|result| best.contains(&result))
     });
-    fitting.into_iter().map(|(id, ..)| id).collect()
+    fitting.into_iter().map(|fitting| fitting.id).collect()
 }
 
 /// The operators of core that the symbol `name` may call (GEN-4). `a != b`
@@ -164,29 +183,67 @@ pub(super) fn of_symbol(program: &Program, name: CoreName) -> Vec<Id> {
 }
 
 impl Candidates {
-    fn of(&self, program: &Program) -> &HashMap<Id, Vec<Id>> {
-        self.0.get_or_init(|| {
-            let mut found: HashMap<Id, Vec<Id>> = HashMap::new();
-            for (module, unit) in program.modules.iter().enumerate() {
-                for (declaration, declared) in unit.declarations.iter().enumerate() {
-                    // GEN-5: a value call selects among the value candidates.
-                    if let Some((FunctionRole::Value, Some(of))) = declared.kind.candidate() {
-                        let key = (of.module, of.declaration);
-                        found.entry(key).or_default().push((module, declaration));
-                    }
-                }
-            }
-            found
-        })
+    /// None listed yet, for a reader that sees the candidates of `view`.
+    pub(super) fn in_view(view: Option<TestCandidateScope>) -> Self {
+        Self {
+            view,
+            ..Self::default()
+        }
+    }
+
+    /// The view given to [`Candidates::in_view`].
+    pub(super) fn view(&self) -> Option<TestCandidateScope> {
+        self.view
+    }
+
+    /// GEN-5: a value call selects among the value candidates that it sees.
+    fn of(&self, program: &Program, operator: Id) -> Rc<[Id]> {
+        let list = || {
+            let (module, declaration) = operator;
+            let operator = OperatorRef {
+                module,
+                declaration,
+            };
+            operator_candidates(program, operator, false)
+                .filter(|(module, _, candidate)| {
+                    TestCandidateScope::sees(program, self.view, *module, candidate)
+                })
+                .map(|(module, declaration, _)| (module, declaration))
+                .collect()
+        };
+        (self.listed.borrow_mut().entry(operator))
+            .or_insert_with(list)
+            .clone()
     }
 }
 
-/// The shape of each argument of the call `used`, with its place.
+/// GEN-8: whether a label or an option of the call `used` names a generic
+/// parameter of the operator or of a candidate: `score(true, rate: 1)`. It
+/// is any that names no parameter of the operator.
+fn names_generic(program: &Program, operator: Id, body: &OwnerBody, used: Use) -> bool {
+    let Term::Apply { inputs, .. } = body.term(used.term) else {
+        return false;
+    };
+    let Some(of) = program.modules[operator.0].declarations[operator.1].owner else {
+        return false;
+    };
+    let public = &program.body_tree.owner(of).declaration;
+    let ordinary = |label: &str| {
+        (public.parameters.iter().chain(&public.configuration))
+            .any(|parameter| (parameter.name.as_ref()).is_some_and(|own| &*own.text == label))
+    };
+    inputs.iter().any(|input| match &input.role {
+        Role::Labelled(label) | Role::Configuration(label) => !ordinary(&label.text),
+        _ => false,
+    })
+}
+
+/// The type of each argument of the call `used`, with its place.
 fn arguments<'b>(
     program: &Program,
     (owner, body): (OwnerId, &'b OwnerBody),
     used: Use,
-) -> Vec<(Place<'b>, Option<Shape>)> {
+) -> Vec<(Place<'b>, Option<Written>)> {
     let Term::Apply { inputs, .. } = body.term(used.term) else {
         return Vec::new();
     };
@@ -205,21 +262,21 @@ fn arguments<'b>(
             Role::Spread => break,
             _ => continue,
         };
-        given.push((place, value_shape(program, (owner, body), input.value)));
+        given.push((place, value_type(program, (owner, body), input.value)));
     }
     given
 }
 
 /// The type of the expression `used`, where it is plain from the source.
-fn value_shape(
+fn value_type(
     program: &Program,
     (owner, body): (OwnerId, &OwnerBody),
     used: Use,
-) -> Option<Shape> {
+) -> Option<Written> {
     let used = walk::ungrouped(body, used);
-    let shape_of = |annotation| Some(written_type(program, (owner, body), annotation)?.shape);
+    let whole = |shape| Written { shape, whole: true };
     match body.term(used.term) {
-        Term::Atom(literal) => Some(match literal {
+        Term::Atom(literal) => Some(whole(match literal {
             Literal::Integer(_) => Shape::Integer,
             Literal::Float(_) => Shape::Scalar(Scalar::F64),
             Literal::String(_) => Shape::Scalar(Scalar::Str),
@@ -228,7 +285,7 @@ fn value_shape(
             Literal::Tenor(_) => Shape::Scalar(Scalar::Tenor),
             Literal::Temporal(text) => Shape::Scalar(temporal(text)?.1),
             _ => return None,
-        }),
+        })),
         Term::Ref(_) => match program.binding_of(owner, used)? {
             Binding::Local {
                 at,
@@ -239,7 +296,7 @@ fn value_shape(
                     .chain(&declaration.configuration)
                     .filter(|parameter| parameter.policy != Policy::Pack)
                     .find(|own| (own.name.as_ref()).is_some_and(|name| name.span == at.span))?;
-                shape_of(parameter.annotation?)
+                written_type(program, (owner, body), parameter.annotation?)
             }
             Binding::Local { .. } => None,
             Binding::Declarations { .. } => {
@@ -248,7 +305,7 @@ fn value_shape(
                 })?;
                 let of = program.modules[id.0].declarations[id.1].owner?;
                 let constant = program.body_tree.owner(of);
-                Some(written_type(program, (of, constant), constant_type(constant)?)?.shape)
+                written_type(program, (of, constant), constant_type(constant)?)
             }
         },
         Term::Apply {
@@ -258,7 +315,11 @@ fn value_shape(
             if let Some(built) = declared(program, (owner, *callee), |kind| {
                 kind == DeclarationKind::Struct
             }) {
-                return Some(Shape::Declared(built));
+                return Some(Written {
+                    shape: Shape::Declared(built),
+                    whole: matches!(body.term(callee.term), Term::Ref(_))
+                        && generics_of(program, built) == 0,
+                });
             }
             let called = declared(program, (owner, *callee), |kind| {
                 kind == DeclarationKind::Function(FunctionRole::Value)
@@ -266,7 +327,7 @@ fn value_shape(
             let of = program.modules[called.0].declarations[called.1].owner?;
             let function = program.body_tree.owner(of);
             let result = function.root(Slot::Result)?;
-            Some(written_type(program, (of, function), result)?.shape)
+            written_type(program, (of, function), result)
         }
         _ => None,
     }
@@ -318,7 +379,15 @@ fn written_type(
     })?;
     Some(Written {
         shape: Shape::Declared(id),
-        whole: matches!(body.term(used.term), Term::Ref(_)),
+        whole: matches!(body.term(used.term), Term::Ref(_)) && generics_of(program, id) == 0,
+    })
+}
+
+/// How many generic parameters the declaration `id` has.
+fn generics_of(program: &Program, id: Id) -> usize {
+    let owner = program.modules[id.0].declarations[id.1].owner;
+    owner.map_or(0, |owner| {
+        program.body_tree.owner(owner).declaration.generics.len()
     })
 }
 

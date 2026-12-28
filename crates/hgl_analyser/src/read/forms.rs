@@ -7,7 +7,7 @@ use crate::Program;
 use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeConstructor};
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
-use crate::constant::{Fault, Followed, LEFT_OUT, Typed, reads_left_out_offset};
+use crate::constant::{Fault, LEFT_OUT, Typed};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
     WrittenType,
@@ -711,7 +711,7 @@ impl Reader<'_> {
     /// where the program is compiled.
     fn left_out_offset(&self, used: Use, read: &Typed) -> bool {
         !crate::constant::worked_out(&read.value)
-            && reads_left_out_offset(self.program, (self.owner, used), &Followed::default())
+            && (self.constants).reads_left_out(self.program, (self.owner, used))
     }
 
     /// What a constant read as `read` is, where its type is none of

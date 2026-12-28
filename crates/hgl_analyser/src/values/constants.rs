@@ -548,7 +548,12 @@ impl<'a> Typer<'a> {
                     .typed_value(node, expected)
                     .is_ok_and(|read| read.evaluation_failed());
                 let used = (node.owner, node.used);
-                Some(Refused::unvalued(self.env.program, used, failed))
+                Some(Refused::unvalued(
+                    self.env.program,
+                    used,
+                    failed,
+                    &self.constants,
+                ))
             }
             _ => None,
         }
@@ -745,11 +750,8 @@ impl<'a> Typer<'a> {
             Ok(value)
                 if !crate::constant::worked_out(&value)
                     && let Some(node) = self.index_source(index, written)
-                    && crate::constant::reads_left_out_offset(
-                        self.env.program,
-                        (node.owner, node.used),
-                        &crate::constant::Followed::default(),
-                    ) =>
+                    && (self.constants)
+                        .reads_left_out(self.env.program, (node.owner, node.used)) =>
             {
                 if report {
                     self.results.diagnostics.emit(error(

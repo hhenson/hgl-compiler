@@ -1665,7 +1665,15 @@ impl<'a> Typer<'a> {
                     .and_then(|read| crate::constant::fit(read, Some(ty), self.env.program))
                     .is_ok()
             };
-            (whole(resolved) && !fits(resolved)).then(|| !fits(declared))
+            // LEX-12: one that is no constant, for it reads a zoned datetime
+            // with no offset, is of no type to judge. GEN-2d.7 has the call
+            // rejected for it where its value is required.
+            let unvalued = || {
+                self.typed_value(default.view(), Some(resolved)).err() == Some(Fault::NotConstant)
+                    && (self.constants)
+                        .reads_left_out(self.env.program, (default.owner, default.used))
+            };
+            (whole(resolved) && !fits(resolved) && !unvalued()).then(|| !fits(declared))
         })
     }
 
@@ -3933,7 +3941,7 @@ fn stated_member_types(
 /// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
 /// keyed brace is a dictionary or a struct; parentheses are a tuple.
 /// Only what the form rules out is false.
-fn form_admits(node: &SourceUse, ty: &Type) -> bool {
+pub(super) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     let collection = matches!(
@@ -3942,8 +3950,13 @@ fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     );
     match node.view().aggregate() {
         Some(Aggregate::Sequence) => match ty {
-            Type::Dict { .. } => {
-                node.empty_collection() || node.view().entries().any(|entry| entry.pair())
+            Type::Dict { .. } | Type::Set(_) => {
+                // EXPR-9: the parser keeps entries uniform. Empty
+                // brackets take either kind from their place.
+                node.view()
+                    .entries()
+                    .next()
+                    .is_none_or(|entry| entry.pair() == matches!(ty, Type::Dict { .. }))
             }
             Type::Tuple(_) => false,
             Type::Scalar(scalar) if *scalar != Scalar::Any => false,
