@@ -304,3 +304,51 @@ pub(crate) fn report(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FN-6, ERR-10: the same captured call is irrelevant once the child runs
+    /// as a lifted node. Exercise the synthesized callback's lifting flag
+    /// directly since an anonymous HGL callback takes its kind from context.
+    #[test]
+    fn specialization_scan_skips_lifted_anonymous_child() {
+        let program = crate::tests::program(&[(
+            "m.hgl",
+            r#"module m
+fn mapped(step: fn(i64) -> i64, xs: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(x: i64) => step(x), xs)
+"#,
+        )]);
+        let unit = program
+            .modules
+            .iter()
+            .find(|unit| unit.path == "m")
+            .unwrap();
+        let declaration = unit
+            .declarations
+            .iter()
+            .position(|item| item.name == "mapped")
+            .unwrap();
+        let body = unit.bodies[declaration].as_ref().unwrap();
+        let [
+            Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            panic!("expected the map result");
+        };
+        let Some(Ok(map)) = crate::calls::keyed_map_call(&program, value) else {
+            panic!("expected a keyed map");
+        };
+        let mut callback = map.callback;
+        assert!(anonymous_graph_depends_on_argument(&program, &callback));
+        let ExprKind::Call { lifted, .. } = &mut callback.kind else {
+            panic!("expected a synthesized call");
+        };
+        *lifted = true;
+        assert!(!anonymous_graph_depends_on_argument(&program, &callback));
+    }
+}

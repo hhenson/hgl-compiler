@@ -138,12 +138,15 @@ as a payment settles, and `sum_refused` adds up those that were not made:
 export adaptor books serves settled, refused { refused = sum_refused(settled.payment) }
 ```
 
-A test binds the treasury it wants and evaluates the desk:
+A test binds the treasury it wants, checks its fee directly, and evaluates
+the desk:
 
 ```hgl
 test a_payment_is_priced_and_reserved {
     bind treasury{cash: 1_000, rates: ["EUR": 1.5]}
     bind books
+    # TST-5, SVC-3: check the default treasury's fee directly.
+    assert eval fee() == [25]
     # The rate comes one step after the client asks for it, and the reply two
     # steps after the request.
     assert eval desk(payments: [["EUR": 200]]) == [_, _, _, ["EUR": "reserved 325, 675 left"]]
