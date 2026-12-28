@@ -805,7 +805,11 @@ impl<'a> Lexer<'a> {
         // `@2026-09-03t09:30` (lowercase t), `@09:30:15.1234567` (a seventh
         // fraction digit), `@12` (neither a date nor a time).
         if !well_formed || self.peek().is_some_and(is_ident_continue) {
-            self.eat_while(|byte| is_ident_continue(byte) || byte == b':');
+            // A colon immediately after a closed zone can separate a key
+            // from its value, even when the temporal literal was malformed.
+            if self.peek() != Some(b':') || !self.text[start..self.pos].ends_with(']') {
+                self.eat_while(|byte| is_ident_continue(byte) || byte == b':');
+            }
             let literal = &self.text[start..self.pos];
             let diagnostic = self
                 .error(
@@ -1996,6 +2000,28 @@ mod tests {
                 [(codes::DATE_TIME_MALFORMED, "LEX-18", literal)]
             );
         }
+    }
+
+    #[test]
+    fn a_closed_zone_leaves_the_key_separator_after_a_malformed_offset() {
+        // LEX-18: the malformed literal ends with its attached zone.
+        let text = "{@2026-09-03T09:30+100[UTC]: 1}";
+        let literal = "@2026-09-03T09:30+100[UTC]";
+        let (_, tokens) = rejected(text);
+        assert_eq!(
+            tokens,
+            [
+                (LBrace, "{"),
+                (Temporal, literal),
+                (Colon, ":"),
+                (Int, "1"),
+                (RBrace, "}"),
+            ]
+        );
+        assert_eq!(
+            reports(text),
+            [(codes::DATE_TIME_MALFORMED, "LEX-18", literal)]
+        );
     }
 
     #[test]
