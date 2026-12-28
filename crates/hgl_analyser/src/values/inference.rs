@@ -871,21 +871,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// TYPE-11: check written and inferred arguments using the parameter
-    /// types declared in the signature, before applying caller requirements.
-    pub(super) fn value_type_from_signature(&self, value: &ConstantValue) -> Option<Type> {
-        self.inferred_value_type(value, &|at| {
-            self.env
-                .signature
-                .generics
-                .iter()
-                .find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
-                    _ => None,
-                })
-        })
-    }
-
     /// GEN-2b, TYPE-11: whether `value`, which a type says a generic value
     /// parameter is, is of the type `expected` declared for the parameter;
     /// what it is instead, for a message, where it is not. `slot` is the
