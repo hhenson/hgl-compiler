@@ -1946,12 +1946,18 @@ fn nested_boolean_blocks_do_not_need_trace_probes() {
     std::thread::Builder::new()
         .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
         .spawn(|| {
-            let mut expression = "1 == 1".to_string();
-            for _ in 0..16 {
-                expression = format!("({{ {expression} }}) == true");
+            for local_tail in [false, true] {
+                let mut expression = "1 == 1".to_string();
+                for _ in 0..16 {
+                    if local_tail {
+                        expression = format!("({{ let done = {expression}\n done }}) == true");
+                    } else {
+                        expression = format!("({{ {expression} }}) == true");
+                    }
+                }
+                let checked = common::module(&format!("test nested {{ assert {expression} }}\n"));
+                assert_eq!(checked.summary(), NONE, "{}", checked.report);
             }
-            let checked = common::module(&format!("test nested {{ assert {expression} }}\n"));
-            assert_eq!(checked.summary(), NONE, "{}", checked.report);
         })
         .unwrap()
         .join()

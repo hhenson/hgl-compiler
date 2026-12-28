@@ -118,6 +118,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/type_queries.rs",
     "values/instantiations.rs",
     "values/dispatch.rs",
+    "values/dispatch/rounds.rs",
     "values/call_checks.rs",
     "values/operands.rs",
     // Slice 5 (#1441), C3: operators.
@@ -336,6 +337,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/dispatch.rs", 0),
+    ("values/dispatch/rounds.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 4),
     // Slice 5 (#1441), C3: operators.

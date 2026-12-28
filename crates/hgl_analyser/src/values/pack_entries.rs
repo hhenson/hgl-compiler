@@ -3,10 +3,13 @@
 //! each entry read or borrowed. `arguments` and `operators` place them.
 
 use super::Typer;
+use super::constants::bound_constant_type;
 use super::fit::not_null;
 use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
-use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory};
+use crate::hir::{
+    Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
+};
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
@@ -258,15 +261,7 @@ impl<'a> Typer<'a> {
             // bound key even when its own use supplies no expected type.
             parameter: &|at| {
                 self.value_parameter(at).or_else(|| {
-                    arguments.iter().find_map(|(binding, argument)| {
-                        if *binding == at
-                            && let Argument::Constant(constant) = argument
-                        {
-                            crate::constant::given_type(self.env.program, &constant.value)
-                        } else {
-                            None
-                        }
-                    })
+                    bound_constant_type(self.env.program, at, arguments.iter().copied())
                 })
             },
             arguments: &arguments,
@@ -510,6 +505,10 @@ impl<'a> Typer<'a> {
         // TIME-9: only a hook borrows an input's endpoint; a node's
         // `expect` condition is no hook (FN-20), and borrows none.
         if let Some(input) = input.filter(|_| self.modes.hook().is_some()) {
+            if self.modes.hook() == Some(Hook::Start) {
+                let name = self.flow.locals()[input.pack].name.clone();
+                self.input_lifecycle(at, &name);
+            }
             // The endpoint is of the input's own type, not of the payload
             // a hook's ordinary read of the entry gives (FN-12).
             let entry = Expr {
