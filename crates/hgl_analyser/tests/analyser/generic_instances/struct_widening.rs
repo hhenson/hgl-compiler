@@ -148,14 +148,14 @@ const fn as_base() -> Base => Child(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
-fn wide<T>(const input: T, flag: bool) -> i64 {{
+fn wide<T>(const input: T, outcome: result<i64, error>) -> i64 {{
     let count = 7
     let chosen = if predicate(input) {{ {chosen} }}
     let made = {made}
     return 0
 }}
 
-fn widened(flag: bool) -> i64 => wide(1, flag)"#
+fn widened(outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
         ));
         let codes: Vec<String> = checked
             .findings
@@ -274,9 +274,10 @@ fn widened(flag: bool) -> i64 => wide(1, flag)"#
             "NullableThree(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
             "type/struct.abstract",
         ),
+        // ERR-3: the success branch has already proved the projection safe.
         (
             "as_base()",
-            "Three(a: Child(count: 1), b: { let n = 3\n if flag { {count: n} } else { {count: 4} } }, c: chosen)",
+            "Three(a: Child(count: 1), b: { let n = 3\n if is_ok(outcome) { {count: outcome.value} } else { {count: n} } }, c: chosen)",
             "type/struct.abstract type/struct.abstract",
         ),
         (

@@ -1096,7 +1096,7 @@ impl GraphDestinations {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
                 if matches!(value.kind, ExprKind::Block { .. } | ExprKind::If { .. }) {
-                    replay_widened_keyed_tails(typer, value, &field_expected);
+                    check_widened_keyed_tails(typer, value, &field_expected);
                 }
                 *value = typer.fit_parts(value.clone(), &field_expected, &place);
             } else {
@@ -1285,13 +1285,14 @@ impl GraphReturnCheck {
 }
 
 /// GEN-1c, CTRL-10: a widened field supplies the schema of keyed literals
-/// at its value tails. Keep the condition and statements in place.
-fn replay_widened_keyed_tails(typer: &mut Typer<'_>, value: &mut Expr, expected: &Type) {
-    match &mut value.kind {
+/// at its value tails. Their operands have already been checked with the
+/// facts established by the block statements and branch conditions (ERR-3).
+fn check_widened_keyed_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Type) {
+    match &value.kind {
         ExprKind::Block {
             value: Some(tail), ..
         } if whole(&value.ty) => {
-            replay_widened_keyed_tails(typer, tail, expected);
+            check_widened_keyed_tails(typer, tail, expected);
         }
         ExprKind::If {
             then,
@@ -1300,12 +1301,12 @@ fn replay_widened_keyed_tails(typer: &mut Typer<'_>, value: &mut Expr, expected:
             ..
         } => {
             if *inference != IfInference::Otherwise {
-                replay_widened_keyed_tails(typer, then, expected);
+                check_widened_keyed_tails(typer, then, expected);
             }
             if *inference != IfInference::Then
                 && let Some(otherwise) = otherwise
             {
-                replay_widened_keyed_tails(typer, otherwise, expected);
+                check_widened_keyed_tails(typer, otherwise, expected);
             }
         }
         ExprKind::Construct { .. } => {
@@ -1313,14 +1314,17 @@ fn replay_widened_keyed_tails(typer: &mut Typer<'_>, value: &mut Expr, expected:
             // The ordinary constructor check rejects an abstract one (TYPE-3).
             let schema = not_null(Some(expected)).unwrap_or(expected);
             let provisional = not_null(Some(&value.ty)).unwrap_or(&value.ty);
-            if typer.widens(provisional, schema)
+            if let Type::Named {
+                module,
+                declaration,
+                ..
+            } = schema
+                && typer.widens(provisional, schema)
                 && let Some(node) = contextual_tail_use(typer, value).map(ungrouped)
                 && node.view().keyed()
             {
-                typer.index_instance_locals();
-                let mut read = typer.expression(&node, Some(schema));
-                read.at = value.at;
-                *value = read;
+                let declared = &typer.env.program.modules[*module].declarations[*declaration];
+                typer.report_abstract_construction(declared, node.list_at());
             }
         }
         _ => {}
@@ -1343,7 +1347,7 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
         if let Some(read) = contextual_field_tail(typer, block_tail(&value), side) {
             resolve_contextual_tail(&mut value, (read.kind, read.ty));
         } else if matches!(value.kind, ExprKind::Block { .. }) {
-            replay_widened_keyed_tails(typer, &mut value, side);
+            check_widened_keyed_tails(typer, &value, side);
         }
         let payload = Box::new(typer.fit(value, side, place));
         return Some(Expr {
