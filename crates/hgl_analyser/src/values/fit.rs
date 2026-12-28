@@ -440,13 +440,11 @@ impl<'a> Typer<'a> {
         takes: Takes,
     ) -> bool {
         let given = value.ty.omission_removed();
+        let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
         takes == Takes::Parameters
             && listed
             && (self.composes(value) || is_callback_operand(value))
-            && given.any_part(
-                &|part| matches!(part, Type::RollingWindow { .. }),
-                &|_| false,
-            )
+            && given.any_part(&window, &|_| false)
             && {
                 // FN-12: a window inside a collection is read the same way.
                 let read = super::held::held_type(self.env.program, given);

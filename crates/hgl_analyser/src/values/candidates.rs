@@ -4230,7 +4230,11 @@ impl CallbackRequest<'_> {
 
 /// An already typed static argument can keep its body and captures when
 /// the candidate gives the same complete function context (FN-17, GEN-7).
-pub(super) fn keeps_function_read(program: &Program, value: &Expr, template: &FunctionType) -> bool {
+pub(super) fn keeps_function_read(
+    program: &Program,
+    value: &Expr,
+    template: &FunctionType,
+) -> bool {
     let Type::Function(actual) = &value.ty else {
         return false;
     };
@@ -4365,12 +4369,9 @@ fn same_parameter_types(
                 let (right_pack, right_types) = taken(right, r);
                 left_pack == right_pack
                     && left_types.len() == right_types.len()
-                    && left_types
-                        .iter()
-                        .zip(&right_types)
-                        .all(|(l, r)| {
-                            l == r || passed(program, l, left_role) == passed(program, r, right_role)
-                        })
+                    && left_types.iter().zip(&right_types).all(|(l, r)| {
+                        l == r || passed(program, l, left_role) == passed(program, r, right_role)
+                    })
             }
             _ => true,
         })
