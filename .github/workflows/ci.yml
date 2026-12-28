@@ -251,6 +251,21 @@ jobs:
         run: scripts/provision-hgraph-sdk.sh "$HGRAPH_TAG" "$HGL_HGRAPH_SDK"
       # The prefix's CMake and Ninja for what follows.
       - run: echo "$HGL_HGRAPH_DEPS/bin" >> "$GITHUB_PATH"
+      # The sanitized cases fill the machine's disk (#3974). None of the
+      # image's Android, .NET and Haskell tools are used here.
+      - name: Make room for the sanitized cases
+        if: matrix.mode == 'sanitize'
+        run: |
+          df -h / && free -m
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+          # The long steps source this: a line a minute in their own log, so
+          # that a machine that is lost still shows its last disk and memory.
+          cat > "$RUNNER_TEMP/room.sh" <<'EOF'
+          (while sleep 60; do echo "room: $(df -m --output=avail / | tail -n 1) MB of disk, $(free -m | awk '/^Mem/ {print $7}') MB of memory"; done) &
+          room=$!
+          trap 'kill "$room" 2>/dev/null || true' EXIT
+          EOF
       # The runtime library and its unit tests, in this mode.
       - if: matrix.part == 'runtime and core'
         run: cmake -S runtime/hgraph -B build/hgraph-${{ matrix.mode }} -G Ninja -DCMAKE_BUILD_TYPE=Debug ${{ matrix.runtime }}
@@ -263,6 +278,7 @@ jobs:
       # writes, with fixed test threads and native build jobs per case.
       - if: matrix.part == 'sdk'
         run: |
+          if [ -f "$RUNNER_TEMP/room.sh" ]; then . "$RUNNER_TEMP/room.sh"; fi
           jobs=$(nproc)
           cases=$((jobs < 8 ? jobs : 8))
           scripts/check-hgraph-sdk.sh "$jobs" "$cases"
@@ -275,7 +291,14 @@ jobs:
       - if: matrix.part == 'runtime and core'
         run: cargo build --locked --bin hgl
       - if: matrix.part == 'runtime and core'
-        run: cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
+        run: |
+          if [ -f "$RUNNER_TEMP/room.sh" ]; then . "$RUNNER_TEMP/room.sh"; fi
+          cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
       - name: Run Core documentation examples
         if: matrix.part == 'runtime and core' && matrix.mode == 'plain'
         run: target/debug/hgl test spec/hgl_core/hgl --target hgraph
+      - name: Show the room that was left
+        if: always() && matrix.mode == 'sanitize'
+        run: |
+          df -h / && free -m
+          sudo du -xm --max-depth=2 /tmp "$GITHUB_WORKSPACE" 2>/dev/null | sort -rn | head -n 20
