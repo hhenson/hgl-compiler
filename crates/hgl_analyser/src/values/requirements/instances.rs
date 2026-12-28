@@ -2510,7 +2510,19 @@ pub(crate) fn instance_name(
     let mut arguments = generics.iter().map(Argument::to_string).collect::<Vec<_>>();
     for pack in packs {
         if let Some(argument) = arguments.get_mut(pack.parameter) {
-            let types = pack.types.iter().map(Type::to_string).collect::<Vec<_>>();
+            let types = pack
+                .types
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    // GEN-17, GEN-39d.2: named keys can change admission even
+                    // when every entry has the same type.
+                    match pack.keys.get(index) {
+                        Some(hir::PackKey::Name(name)) => format!("{name}: {ty}"),
+                        _ => ty.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>();
             *argument = format!("[{}]", types.join(", "));
         }
     }

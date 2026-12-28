@@ -705,3 +705,102 @@ test callback {
 "#,
     )]);
 }
+
+/// GEN-10c, GEN-39c.1: the selector supplies the pack. Only the
+/// two-entry application meets the candidate's declared width.
+#[test]
+fn a_selector_capture_must_fit_its_pack() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Packed<...Ts> : Item {}
+dispatch pair(x: atomic<Item>) -> str
+impl fn pair<...Us{2}>(x: atomic<Packed<...Us>>) -> str => "pair"
+fn single() -> str => pair(Packed<i64>())
+fn double() -> str => pair(Packed<i64, str>())
+test width {
+    assert eval double() == ["pair"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    let message = &checked.findings[0].message;
+    assert!(message.contains("Packed<i64>"), "{message}");
+    assert!(!message.contains("Packed<i64, str>"), "{message}");
+}
+
+/// GEN-39c.3: expand both selectors to the same width for ranking.
+/// Only the first pattern fixes the leading entry.
+#[test]
+fn a_written_pack_prefix_outranks_a_whole_capture() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Packed<...Ts> : Item {}
+dispatch label(x: atomic<Item>) -> str
+impl fn label<...Ts>(x: atomic<Packed<i64, ...Ts>>) -> str => "prefix"
+impl fn label<...Us>(x: atomic<Packed<...Us>>) -> str => "whole"
+fn entry() -> str => label(Packed<i64, str>())
+test ranked {
+    assert eval entry() == ["prefix"]
+}
+"#,
+    )]);
+    let choices = &checked.program.dispatch_tables[0].choices;
+    let (_, target) = choices
+        .iter()
+        .find(|(ty, _)| ty.to_string() == "Packed<i64, str>")
+        .unwrap();
+    let suffix = &target.type_packs[0].types;
+    assert_eq!(suffix.len(), 1);
+    assert_eq!(suffix[0].to_string(), "str");
+}
+
+/// GEN-6a/b, GEN-39c.1: a homogeneous pack checks each public entry.
+#[test]
+fn a_fixed_homogeneous_candidate_checks_the_entire_pack() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch pair<...Ts{2}>(x: atomic<Item>, values: ...Ts) -> str
+impl fn pair(x: atomic<A>, values: ...i64{2}) -> str => "numbers"
+fn numbers() -> str => pair(A(), 1, 2)
+fn mixed() -> str => pair(A(), 1, "word")
+test pairs {
+    assert eval numbers() == ["numbers"]
+    assert eval mixed() == ["mixed"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+}
+
+/// GEN-17, GEN-39d.2: equal types with different keys name different
+/// instances, even within the same program.
+#[test]
+fn missing_named_packs_identify_their_keys() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch label<...Ts>(x: atomic<Item>, values: ...{Ts}) -> str
+fn first() -> str => label(A(), a: 1)
+fn second() -> str => label(A(), b: 1)
+test names {
+    assert eval first() == ["a"] #! operator/impl.missing GEN-39d
+    assert eval second() == ["b"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    for (entry, name) in [("first", "label<[a: i64]>"), ("second", "label<[b: i64]>")] {
+        let report = checked
+            .findings
+            .iter()
+            .find(|report| report.primary == entry)
+            .unwrap();
+        assert!(report.message.contains(name), "{}", report.message);
+    }
+}

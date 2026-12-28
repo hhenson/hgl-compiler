@@ -819,6 +819,7 @@ pub(super) fn dispatch_arguments(
 // its candidate gives it another name or generic position. A tuple
 // pattern instead captures the entries between its fixed elements.
 fn candidate_packs(
+    program: &Program,
     public: &Signature,
     candidate: &Signature,
     supplied: &[hir::TypePackArgument],
@@ -850,36 +851,65 @@ fn candidate_packs(
         }
         found[to] = Some(Argument::Type(Type::Unknown));
     }
+    // GEN-10c: selector captures need the same cardinality check as a
+    // tuple at a direct call. An incompatible width drops this candidate.
+    for pack in &packs {
+        if !super::unification::tuple_pack_fits(
+            pack,
+            &candidate.generics[pack.parameter],
+            &[],
+            program,
+        ) {
+            return None;
+        }
+    }
     packs.sort_by_key(|p| p.parameter);
     Some(packs)
 }
 
-fn candidate_pairs(
+/// GEN-6a/b: pair each requested input with its candidate slot. A
+/// homogeneous pack repeats one pattern for every supplied entry, both
+/// when inferring a variable and when verifying the resulting binding.
+fn candidate_pairs<'a>(
     kind: DeclarationKind,
     public: &Signature,
-    cand_sig: &Signature,
-) -> Vec<(usize, usize)> {
-    if kind == DeclarationKind::Dispatch {
-        public
-            .candidate_parameters(cand_sig)
-            .enumerate()
-            .filter_map(|(index, slot)| Some((index, slot?)))
-            .collect()
-    } else {
-        public
-            .parameters
-            .iter()
-            .enumerate()
-            .filter_map(|(pub_index, pub_param)| {
-                let cand_index = cand_sig
-                    .parameters
-                    .iter()
-                    .position(|cand_param| cand_param.name == pub_param.name)
-                    .or_else(|| (pub_index < cand_sig.parameters.len()).then_some(pub_index))?;
-                Some((pub_index, cand_index))
-            })
-            .collect()
+    candidate: &Signature,
+    request: &'a Requested<'_>,
+) -> Option<Vec<(&'a Type, usize)>> {
+    let mut pairs = Vec::new();
+    let mut dispatch_slots = public.candidate_parameters(candidate);
+    for (index, parameter) in public.parameters.iter().enumerate() {
+        let requested = &request.parameters[index];
+        let slot = if kind == DeclarationKind::Dispatch {
+            let slot = dispatch_slots.next()??;
+            let given = &candidate.parameters[slot];
+            if parameter.pack == Some(crate::types::Pack::Positional)
+                && parameter.type_pack(&public.generics).is_some()
+                && given.type_pack(&candidate.generics).is_none()
+            {
+                let repeated = super::candidates::homogeneous_candidate_pack(
+                    public, candidate, parameter, given,
+                )?;
+                let Type::Tuple(entries) = requested else {
+                    return None;
+                };
+                if entries.len() != repeated.count {
+                    return None;
+                }
+                pairs.extend(entries.iter().map(|entry| (entry, slot)));
+                continue;
+            }
+            slot
+        } else {
+            candidate
+                .parameters
+                .iter()
+                .position(|given| given.name == parameter.name)
+                .or_else(|| (index < candidate.parameters.len()).then_some(index))?
+        };
+        pairs.push((requested, slot));
     }
+    Some(pairs)
 }
 
 /// Binds every generic parameter of the candidate from the operator's requested
@@ -928,12 +958,8 @@ fn bind_candidate_generics(
     }
 
     // 3. Infer candidate generic parameters from matching public parameters.
-    let pairs = candidate_pairs(operator.kind, public, cand_sig);
-    if pairs.len() != public.parameters.len() {
-        return None;
-    }
-    for &(pub_index, cand_index) in &pairs {
-        let requested = &request.parameters[pub_index];
+    let pairs = candidate_pairs(operator.kind, public, cand_sig, request)?;
+    for &(requested, cand_index) in &pairs {
         let pattern = &cand_sig.parameters[cand_index].ty;
         infer_requested(pattern, requested, &cand_sig.generics, open, &mut found);
     }
@@ -950,7 +976,7 @@ fn bind_candidate_generics(
         }
     }
     let type_packs = if operator.kind == DeclarationKind::Dispatch {
-        candidate_packs(public, cand_sig, supplied, &mut found)?
+        candidate_packs(typer.env.program, public, cand_sig, supplied, &mut found)?
     } else {
         Vec::new()
     };
@@ -993,7 +1019,7 @@ fn bind_candidate_generics(
             packs.project(ty, &cand_map).ok()
         }
     };
-    for &(pub_index, cand_index) in &pairs {
+    for &(requested, cand_index) in &pairs {
         let parameter = &cand_sig.parameters[cand_index];
         let mut cand_ty = project(&parameter.ty)?;
         if let Some(index) = parameter.type_pack(&cand_sig.generics)
@@ -1001,15 +1027,14 @@ fn bind_candidate_generics(
         {
             cand_ty = Type::Tuple(pack.types.clone());
         }
-        if let (Type::Function(given), Type::Function(expected)) =
-            (&mut cand_ty, &request.parameters[pub_index])
+        if let (Type::Function(given), Type::Function(expected)) = (&mut cand_ty, requested)
             && given.named_pack.is_some()
             && !type_packs.is_empty()
         {
             // GEN-39b already checked the reflected width.
             given.named_pack.clone_from(&expected.named_pack);
         }
-        if !matches_requested_parameter(typer, &cand_ty, &request.parameters[pub_index], open) {
+        if !matches_requested_parameter(typer, &cand_ty, requested, open) {
             return None;
         }
     }

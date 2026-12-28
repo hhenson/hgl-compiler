@@ -4,7 +4,7 @@
 use super::fit::{is_or_inherits, known_same, parents_above};
 use super::instantiations::dispatch_arguments;
 use super::requirements::{abstract_struct, past_the_limit};
-use super::selection::{Specific, alternative_specificity};
+use super::selection::{Specific, selector_specificity};
 use super::tables::{BareReaders, BranchTables};
 use super::{ForwardingInstance, InstanceRequests};
 use crate::declared::MemberTypes;
@@ -48,18 +48,18 @@ impl Match<'_> {
         if known_same(&self.applied, &other.applied) != Some(true) {
             return is_or_inherits(program, &self.applied, &other.applied) == Some(true);
         }
-        let bindings = |item: &Self| {
-            item.target
-                .generics
-                .iter()
-                .cloned()
-                .map(Some)
-                .collect::<Vec<_>>()
-        };
         matches!(
-            alternative_specificity(
-                (self.pattern, &self.signature.generics, &bindings(self)),
-                (other.pattern, &other.signature.generics, &bindings(other)),
+            selector_specificity(
+                (
+                    self.pattern,
+                    &self.signature.generics,
+                    &self.target.type_packs
+                ),
+                (
+                    other.pattern,
+                    &other.signature.generics,
+                    &other.target.type_packs
+                ),
             ),
             Specific::More
         )

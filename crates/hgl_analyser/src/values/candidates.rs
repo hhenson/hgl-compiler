@@ -42,7 +42,8 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    ParameterTypes, guarantees_success, parameter_types, payload_fits, result_in_candidate,
+    ParameterTypes, guarantees_success, homogeneous_candidate_pack, parameter_types, payload_fits,
+    result_in_candidate,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
