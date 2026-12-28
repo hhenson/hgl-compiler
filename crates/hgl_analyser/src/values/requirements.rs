@@ -17,6 +17,7 @@ use crate::constant::ConstantSubstitution;
 use crate::declared::MemberTypes;
 use crate::substitution::Specialization;
 use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::tables::BranchTables;

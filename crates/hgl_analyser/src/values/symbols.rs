@@ -1262,16 +1262,6 @@ impl<'a> Typer<'a> {
                 && !source.ungrouped().implied()
                 && (presence || !written_null(source))
         };
-        let as_written = |operand: &Given| {
-            stands_alone(operand)
-                || !operand.by_place
-                    && self.listed_value(&operand.value).is_none()
-                    && match &operand.value.ty {
-                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
-                        Type::Nullable(_) => equality,
-                        ty => unjudged_operand(ty) || !whole(ty),
-                    }
-        };
         // GEN-7: an operand that is a generic parameter of the enclosing
         // declaration has the operations its requirements state:
         // `lhs + rhs` under `requires add_(T, T) -> T`.
@@ -1289,6 +1279,16 @@ impl<'a> Typer<'a> {
                 (symbol.form, symbol.at),
             );
         }
+        let as_written = |operand: &Given| {
+            stands_alone(operand)
+                || !operand.by_place
+                    && self.listed_value(&operand.value).is_none()
+                    && match &operand.value.ty {
+                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
+                        Type::Nullable(_) => equality,
+                        ty => unjudged_operand(ty) || !whole(ty),
+                    }
+        };
         let blocked = as_written(&left) || as_written(&right);
         // A graph operand may gain its type during instance selection
         // (GEN-7). Keep the identity when only the types of already-read
