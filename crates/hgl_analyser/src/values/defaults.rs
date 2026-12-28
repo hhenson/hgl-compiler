@@ -201,7 +201,7 @@ impl<'a> Typer<'a> {
                     declared
                 };
                 let value = self.default_expression(written, expected, declared);
-                let expected = default_place(expected, declared, &value.ty);
+                let expected = default_place(expected, declared, &value.ty, written);
                 let place = format!("the parameter `{}`", parameter.name);
                 // TYPE-12: "A `signal` input takes no default but
                 // `null`": it has no payload a constant could supply.
@@ -298,7 +298,7 @@ impl<'a> Typer<'a> {
                     parameter_default_type(declared.unwrap_or(&Type::Unknown), field.null_default);
                 let value = self.default_expression(written, &expected, published);
                 let place = format!("the field `{}`", field.name);
-                let place_type = default_place(&expected, published, &value.ty);
+                let place_type = default_place(&expected, published, &value.ty, written);
                 let value = self.fit_default(value, &ty, place_type, &place);
                 // UNIT-8, ERR-9: a field default is required constant,
                 // with the same evaluation order as a parameter default.
@@ -403,28 +403,48 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// UNIT-8: an open element or length cannot turn a scalar into a
-/// collection. Keep the ordinary fit for a mismatch already known here,
-/// leaving compatible literals to be read with their specialized context.
-fn default_place<'a>(expected: &'a Type, declared: &'a Type, actual: &Type) -> &'a Type {
+/// UNIT-8, GEN-7: substitution can fill an element or length, but cannot
+/// turn a struct into a list. Keep the ordinary fit for a known mismatch.
+/// EXPR-9, TYPE-5: brackets and keyed braces can take their kind from
+/// their place, including through a block or conditional.
+fn default_place<'a>(
+    expected: &'a Type,
+    declared: &'a Type,
+    actual: &Type,
+    written: Written<'_>,
+) -> &'a Type {
+    if !matches!(expected, Type::Unknown) {
+        return expected;
+    }
     let payload = match declared {
         Type::Nullable(inner) => inner.as_ref(),
         other => other,
     };
-    if matches!(expected, Type::Unknown)
-        && matches!(actual, Type::Scalar(_))
-        && matches!(
-            payload,
+    let aggregate = |ty: &Type| {
+        matches!(
+            ty,
             Type::List { .. }
                 | Type::Set(_)
                 | Type::Dict { .. }
                 | Type::Tuple(_)
                 | Type::Named { .. }
         )
+    };
+    if !aggregate(payload)
+        || !(aggregate(actual) || matches!(actual, Type::Scalar(_) | Type::TypeValue))
+        || std::mem::discriminant(payload) == std::mem::discriminant(actual)
     {
-        declared
-    } else {
+        return expected;
+    }
+    let contextual = matches!(
+        (payload, actual),
+        (Type::Set(_) | Type::Dict { .. }, Type::List { .. })
+            | (Type::Named { .. }, Type::Dict { .. })
+    );
+    if contextual && super::candidates::typed_by_place(&written.retain()) {
         expected
+    } else {
+        declared
     }
 }
 

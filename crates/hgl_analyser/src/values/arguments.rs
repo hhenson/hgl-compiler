@@ -1048,23 +1048,7 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
-                // ERR-9, GEN-7l: a fixed argument can still fail. Revisit
-                // a symbolic constant when the instance supplies its value.
-                if takes == Takes::Parameters
-                    && slot.constant
-                    && !self.modes.graph()
-                    && !self.modes.value_code()
-                    && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
-                    && !self.defer_value_check(&read.value, node.view())
-                    && read.evaluation_failed()
-                {
-                    self.report_failed_constant(
-                        node.view(),
-                        &value.ty,
-                        value.at,
-                        "a constant argument",
-                    );
-                }
+                self.check_constant_input(node, &value, slot, takes);
                 self.fit_argument(value, slot, traced, takes)
             }
         };
@@ -1072,6 +1056,27 @@ impl<'a> Typer<'a> {
             parameter,
             pack: None,
             value,
+        }
+    }
+
+    /// ERR-9, GEN-7l: a fixed argument can still fail. Revisit
+    /// a symbolic constant when the instance supplies its value.
+    pub(super) fn check_constant_input(
+        &mut self,
+        node: &SourceUse,
+        value: &Expr,
+        slot: &Slot,
+        takes: Takes,
+    ) {
+        if takes == Takes::Parameters
+            && slot.constant
+            && !self.modes.graph()
+            && !self.modes.value_code()
+            && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
+            && !self.defer_value_check(&read.value, node.view())
+            && read.evaluation_failed()
+        {
+            self.report_failed_constant(node.view(), &value.ty, value.at, "a constant argument");
         }
     }
 

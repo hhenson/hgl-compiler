@@ -203,7 +203,8 @@ analyser: partial
 
 analyser: partial
 
-- A callable must establish the requirements of a struct applied to its ordinary generic parameters. The proof can use the type of a computed constant before its value is known (GEN-7c). A failing constant argument or computed switch label rejects when its value becomes known (CTRL-12, ERR-9). A call inside a generic argument reports its instance error first (GEN-7l, GEN-7p).
+- A callable must establish the requirements of a struct applied to its own generic parameters or a guaranteed pack member (GEN-7c.5). The proof can use the type of a unary or binary constant expression before its value is known (GEN-7c).
+- A failing constant argument or computed switch label rejects when its value becomes known, including when inference keeps the argument that supplied a type (GEN-7l, CTRL-12, ERR-9). A call nested in a generic argument reports its instance error before the enclosing constant check (GEN-7p).
 - When an instance selects an operator candidate, a failing generic option is reported at the call making the instance (GEN-7l, ERR-9).
 - A literal `null` can take a parameter's type under `P == i64?` or a finite membership when at least one choice remains and each admits null (GEN-3b, GEN-7d, TYPE-14, #2743). Two sets for one named pack member, `Ps[key]`, with no type in common leave no choice (GEN-3b.5, GEN-17, #3702). An equality with a type that still names another parameter, such as `P == T?`, does not yet supply this proof.
 - Where field-pass pack membership leaves arm selection to an instance,

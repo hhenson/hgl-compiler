@@ -4,7 +4,8 @@
 use crate::common::module;
 
 fn once(declaration: &str, call: &str, code: &str, primary: &str) {
-    for use_site in std::iter::once("").chain((!call.is_empty()).then_some(call)) {
+    assert!(!call.is_empty());
+    for use_site in ["", call] {
         let checked = module(&format!("{declaration}\n{use_site}\n"));
         assert_eq!(
             checked.findings.len(),
@@ -86,6 +87,32 @@ const fn b() -> G<str> => G<str>()
     );
 }
 
+// UNIT-8, EXPR-9
+#[test]
+fn a_fixed_outer_form_must_fit_a_generic_default() {
+    for value in ["V(x: 1)", "(1, 2)"] {
+        once(
+            &format!(
+                "struct V {{ x: i64 }}\nstruct L<const N: i64> {{ v: list<i64, N> = {value} }}"
+            ),
+            "const fn used() -> L<2> => L<2>()",
+            "type/type.mismatch",
+            value,
+        );
+    }
+    once(
+        "struct V { x: i64 }\nconst fn f<T>(v: list<T> = V(x: 1)) -> i64 => 0",
+        "const fn used() -> i64 => f<i64>()",
+        "type/type.mismatch",
+        "V(x: 1)",
+    );
+    for collection in ["list", "set"] {
+        clean(&format!(
+            "struct L<T> {{ v: {collection}<T> = [1, 2] }}\nconst fn used() -> L<i64> => L<i64>()\n"
+        ));
+    }
+}
+
 // GEN-7c
 #[test]
 fn a_callable_must_prove_the_struct_requirement() {
@@ -127,6 +154,50 @@ const fn make<const N: i64>() -> i64 => W<N>(value: 1).value",
     );
 }
 
+// GEN-7c.5, GEN-17: a type pack index is written with a named key.
+#[test]
+fn a_guaranteed_pack_member_needs_proof_at_both_applications() {
+    let head = "const ZERO: i64 = 0
+struct Price<T> requires T in {i64, f64} { value: T }
+const fn make<...Ts{1}>(x: tuple<...Ts>) -> Price<Ts[ZERO]>";
+    let body = "=> Price<Ts[ZERO]>(value: x[0])";
+    let call = "const fn used() -> i64 => make((3,)).value";
+    for site in ["", call] {
+        let checked = module(&format!("{head} {body}\n{site}\n"));
+        assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+        for fault in &checked.findings {
+            assert_eq!(
+                fault.code, "constraint/requires.unmet",
+                "{}",
+                checked.report
+            );
+            assert_eq!(fault.primary, "Price<Ts[ZERO]>", "{}", checked.report);
+        }
+    }
+    clean(&format!(
+        "{head} requires each U in types(Ts) {{ U in {{i64, f64}} }} {body}\n{call}\n"
+    ));
+}
+
+// GEN-7l, ERR-9: inference retains the argument that supplies T.
+#[test]
+fn a_retained_constant_input_is_checked_once() {
+    let level = "const fn level<T>(const n: T) -> i64 => 0";
+    once(
+        &format!("{level}\nconst fn bad() -> i64 => level(10 // 0)"),
+        "const fn used() -> i64 => bad()",
+        "type/constant.failure",
+        "10 // 0",
+    );
+    let relay = format!("{level}\nconst fn relay<const K: i64>() -> i64 => level(10 // K)\n");
+    clean(&relay);
+    clean(&format!("{relay}const fn good() -> i64 => relay<2>()\n"));
+    let checked = module(&format!("{relay}const fn bad() -> i64 => relay<0>()\n"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/constant.failure");
+    assert_eq!(checked.findings[0].primary, "relay<0>()");
+}
+
 // GEN-7l, ERR-9
 #[test]
 fn failures_at_required_constants_wait_only_for_the_values_they_need() {
@@ -148,7 +219,7 @@ fn failures_at_required_constants_wait_only_for_the_values_they_need() {
     }
     once(
         "const fn level(const n: i64) -> i64 => n\nconst fn bad() -> i64 => level(10 // 0)",
-        "",
+        "const fn used() -> i64 => bad()",
         "type/constant.failure",
         "10 // 0",
     );
@@ -173,7 +244,7 @@ const fn good() -> i64 => relay<2>(5)\n",
     );
     clean(
         "const fn takes<const N: i64>() -> i64 requires type(N) in {i64, str} => 1
-const fn relay<const M: i64>() -> i64 => takes<M + 1>()
+const fn relay<const M: i64>() -> i64 => takes<M + 1>() + takes<-M>()
 const fn good() -> i64 => relay<1>()\n",
     );
 }
@@ -181,26 +252,29 @@ const fn good() -> i64 => relay<1>()\n",
 // GEN-7p, ERR-9
 #[test]
 fn an_instance_error_precedes_the_enclosing_constant_check() {
-    let checked = module(
-        "operator amb<A, B>(a: A, b: B) -> i64
+    let declarations = "operator amb<A, B>(a: A, b: B) -> i64
 impl const fn amb<B>(a: i64, b: B) -> i64 => 1
 impl const fn amb<A>(a: A, b: i64) -> i64 => 2
 impl const fn amb<A, B>(a: A, b: B) -> i64 => 3
 const fn pair<T>(a: T, b: T) -> i64 => amb(a, b)
 const fn id<const N: i64>() -> i64 => N
-const fn wrong() -> i64 => id<pair(1, 1)>()\n",
-    );
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:3:15 warning/operator.candidates_tie GEN-6",
-            "m.hgl:4:15 warning/operator.candidates_tie GEN-6",
-            "m.hgl:8:31 operator/operator.ambiguous GEN-5",
-        ],
-        "{}",
-        checked.report
-    );
-    assert_eq!(checked.findings[2].primary, "pair(1, 1)");
+";
+    for argument in ["pair(1, 1)", "pair(1, 1) + 1"] {
+        let checked = module(&format!(
+            "{declarations}const fn wrong() -> i64 => id<{argument}>()\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:3:15 warning/operator.candidates_tie GEN-6",
+                "m.hgl:4:15 warning/operator.candidates_tie GEN-6",
+                "m.hgl:8:31 operator/operator.ambiguous GEN-5",
+            ],
+            "{}",
+            checked.report
+        );
+        assert_eq!(checked.findings[2].primary, "pair(1, 1)");
+    }
 }
 
 // GEN-9, GEN-9a
@@ -220,9 +294,9 @@ fn property_domains_must_be_concrete_and_identities_constant() {
     ] {
         once(
             &format!(
-                "struct W<const K: i64> {{ v: i64 }}\noperator joined<T, const n: i64>(l: T, r: T) -> T properties<{domain}> {{ associative }}"
+                "struct W<const K: i64> {{ v: i64 }}\noperator joined<T, const n: i64>(l: T, r: T) -> T properties<{domain}> {{ associative }}\nimpl const fn joined<T, const n: i64>(l: T, r: T) -> T => l"
             ),
-            "",
+            "const fn used() -> i64 => joined(1, 2, n: 3)",
             "type/property.domain",
             domain,
         );
@@ -233,9 +307,9 @@ fn property_domains_must_be_concrete_and_identities_constant() {
     ] {
         once(
             &format!(
-                "operator taken(l: i64, r: i64) -> i64 properties<i64> {{ identity = {identity} }}"
+                "operator taken(l: i64, r: i64) -> i64 properties<i64> {{ identity = {identity} }}\nimpl const fn taken(l: i64, r: i64) -> i64 => l + r"
             ),
-            "",
+            "const fn used() -> i64 => taken(1, 2)",
             code,
             identity,
         );
@@ -255,11 +329,7 @@ fn a_struct_name_in_a_requirement_needs_its_arguments() {
             &format!(
                 "struct Box<T> {{ value: T }}\nconst fn boxed<S>(value: S) -> i64 requires {condition} => 2"
             ),
-            if condition.starts_with("each") {
-                "const fn used() -> i64 => boxed(1)"
-            } else {
-                ""
-            },
+            "const fn used() -> i64 => boxed(1)",
             "type/generic.argument_count",
             "Box",
         );

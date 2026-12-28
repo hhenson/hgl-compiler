@@ -162,6 +162,7 @@ pub(in crate::values) fn check_constant_calls(
         return;
     }
     let _apart = program.read_apart();
+    let mut enclosing = HashMap::new();
     let mut made = Vec::new();
     for module in &program.modules {
         let mut readers = None;
@@ -186,13 +187,17 @@ pub(in crate::values) fn check_constant_calls(
                 .zip(&call.arguments)
             {
                 if !refused.contains(at)
-                    || !matches!(
-                        body.term(entry.term),
-                        Term::Apply {
-                            head: Head::Callable(_),
-                            ..
-                        }
-                    )
+                    || !crate::body::walk::reached(body, [entry])
+                        .iter()
+                        .any(|part| {
+                            matches!(
+                                body.term(part.term),
+                                Term::Apply {
+                                    head: Head::Callable(_),
+                                    ..
+                                }
+                            )
+                        })
                 {
                     continue;
                 }
@@ -202,8 +207,15 @@ pub(in crate::values) fn check_constant_calls(
                 let expr = readers
                     .reader(declaration, &mut reports)
                     .expression_use(program.operand_use(key.owner(), entry), None);
-                if reports.is_empty() && matches!(expr.kind, ExprKind::Call { .. }) {
+                if !reports.has_errors() {
+                    // made_by walks calls inside operators and aggregates too.
+                    let start = made.len();
                     made_by(program, &expr, &mut made);
+                    for inner in &made[start..] {
+                        if contains_location(*at, inner.at) {
+                            enclosing.insert(inner.at, *at);
+                        }
+                    }
                 }
             }
         }
@@ -214,14 +226,19 @@ pub(in crate::values) fn check_constant_calls(
     let mut reports = Diagnostics::new();
     instances_hold(program, made, source, None, 0, &mut reports);
     for report in reports.as_slice() {
-        if report.severity == Severity::Error
-            && refused.contains(&report.primary)
-            && let Some(index) = diagnostics.as_slice().iter().position(|old| {
-                old.primary == report.primary
-                    && old.code == Code::Catalogued(codes::GENERIC_ARGUMENT_CONSTANT)
-            })
-        {
+        if report.severity != Severity::Error {
+            continue;
+        }
+        let Some(&argument) = enclosing.get(&report.primary) else {
+            continue;
+        };
+        if let Some(index) = diagnostics.as_slice().iter().position(|old| {
+            old.primary == argument
+                && old.code == Code::Catalogued(codes::GENERIC_ARGUMENT_CONSTANT)
+        }) {
             diagnostics.remove(index);
+        }
+        if !diagnostics.as_slice().contains(report) {
             diagnostics.emit(report.clone());
         }
     }
@@ -2421,10 +2438,23 @@ pub(super) fn passes_on(generics: &[Argument], declared: &[Location]) -> bool {
 /// True where a written argument reflects a member of a named pack
 /// (GEN-17). Source requirement checking can read its stated type.
 pub(super) fn reflects(generics: &[Argument], packs: &[Location]) -> bool {
+    reflects_where(generics, packs, |_, _, _| true)
+}
+
+/// GEN-7c.5: a struct application can use a member guaranteed by
+/// the pack's bounds, even before the pack itself is supplied.
+pub(super) fn reflects_where(
+    generics: &[Argument],
+    packs: &[Location],
+    admitted: impl Fn(Location, &Constant, bool) -> bool,
+) -> bool {
     generics.iter().any(|argument| match argument {
         Argument::Constant(_) | Argument::NoResult => false,
         Argument::Type(ty) => ty.any_part(
-            &|part| matches!(part, Type::PackMember { pack, .. } if packs.contains(pack)),
+            &|part| {
+                matches!(part, Type::PackMember { pack, key, by_position, .. }
+                if packs.contains(pack) && admitted(*pack, key, *by_position))
+            },
             &|_| false,
         ),
     })

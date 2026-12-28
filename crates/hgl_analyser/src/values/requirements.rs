@@ -568,10 +568,12 @@ impl<'a> Typer<'a> {
             }
             self.env.declaration.kind != DeclarationKind::Struct
                 && !packed_struct(program, callee)
-                && self.env.signature.generics.iter().any(|parameter| {
+                && (instances::reflects_where(generics, &own, |pack, key, by_position| {
+                    guaranteed_member(program, pack, key, by_position)
+                }) || self.env.signature.generics.iter().any(|parameter| {
                     !matches!(parameter.kind, GenericKind::Pack { .. })
                         && passes_on(generics, &[parameter.at])
-                })
+                }))
         };
         // A construction that writes its generic arguments,
         // `Sized<str>(value: "x")`, writes a type, of which the same
@@ -1505,20 +1507,6 @@ impl<'a> Typer<'a> {
         }) && used_value_type.get()
     }
 
-    /// GEN-7c: a computed value can have a fixed type while its operands
-    /// still stand for generic parameters. Use the constant reader's rules.
-    fn computed_type(&self, value: &ConstantValue) -> Option<Type> {
-        match value {
-            ConstantValue::Parameter { at, .. } => self.value_parameter(*at),
-            ConstantValue::Binary(operator, left, right) => crate::constant::binary_type(
-                *operator,
-                self.computed_type(left).as_ref(),
-                self.computed_type(right).as_ref(),
-            ),
-            _ => crate::constant::given_type(self.env.program, value),
-        }
-    }
-
     /// GEN-7c: read direct written plain type bounds on forwarded values. They
     /// stay independent of the ordinary type and reflected member trials.
     fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
@@ -1541,7 +1529,10 @@ impl<'a> Typer<'a> {
                 if forwarded_parameter(argument).is_some() || !constant.value.names_one_of(&own) {
                     return None;
                 }
-                Some((slot, self.computed_type(&constant.value)?))
+                Some((
+                    slot,
+                    self.inferred_value_type(&constant.value, &|at| self.value_parameter(at))?,
+                ))
             })
             .collect();
         if forwarded.is_empty() {
