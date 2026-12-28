@@ -8,61 +8,11 @@ use hgl_diagnostics::{Diagnostic, Diagnostics};
 
 use super::MakingCall;
 
-/// ERR-9, GEN-7p: a body reread and the instance walk can report the same
-/// rejection. Identify it by its condition and concrete path or source.
-pub(super) fn application_reported(
-    diagnostics: &Diagnostics,
-    report: &Diagnostic,
-    path: &[MakingCall],
-) -> bool {
-    let Some((application, callers)) = path.split_first() else {
-        return false;
-    };
-    let same_start = |left: hgl_diagnostics::Location, right: hgl_diagnostics::Location| {
-        left.file == right.file && left.span.start == right.span.start
-    };
-    let names = |earlier: &Diagnostic, call: &MakingCall| {
-        let label = making_label(call);
-        earlier
-            .related
-            .iter()
-            .any(|related| related.message == label && same_start(related.location, call.at))
-            || same_start(earlier.primary, call.at) && earlier.notes.contains(&label)
-    };
-    let label = making_label(application);
-    diagnostics.as_slice().iter().any(|earlier| {
-        let related = &earlier.related;
-        if earlier.code != report.code
-            || earlier.message != report.message
-            || !same_start(earlier.primary, report.primary)
-            || !report.related.iter().all(|label| related.contains(label))
-        {
-            return false;
-        }
-        // A result annotation and a construction can record the same
-        // concrete application at different spans in the same caller.
-        let names_application =
-            earlier.notes.contains(&label) || related.iter().any(|site| site.message == label);
-        if names_application && callers.iter().all(|call| names(earlier, call)) {
-            return true;
-        }
-        // The graph check can report the site before it has a named path.
-        related.iter().any(|label| {
-            label.message == "this destination in the generic graph is checked for this instance"
-                && same_start(label.location, application.at)
-        })
-    })
-}
-
-fn making_label(call: &MakingCall) -> String {
-    format!("this call makes the instance `{}`", call.instance)
-}
-
 /// `report` with each call of `paths` that makes an instance related,
 /// named, once (GEN-7p: "this call makes the instance").
 pub(super) fn with_making_calls(mut report: Diagnostic, paths: &[Vec<MakingCall>]) -> Diagnostic {
     for call in paths.iter().flatten() {
-        let label = making_label(call);
+        let label = format!("this call makes the instance `{}`", call.instance);
         if !report
             .related
             .iter()

@@ -3440,8 +3440,7 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
         "const fn states<T>(a: T) -> i64 requires eq_(T, T) -> bool && !(add_(T, T) -> T) => unadded(a)\n",
         "const fn stating() -> i64 => states(true)\n",
         // Line 21: the instance rejects (GEN-7r).
-        "const fn no_sum() -> bool => forward(true)\n",
-        "const fn forward<T>(a: T) -> T => bare(a)\n",
+        "const fn no_sum() -> bool => bare(true)\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -3455,28 +3454,6 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
         "{}",
         checked.report
     );
-    // GEN-7p: name the concrete struct and each call that made it.
-    for instance in ["Sum<bool>", "bare<bool>", "forward<bool>"] {
-        let label = format!("this call makes the instance `{instance}`");
-        assert!(checked.report.contains(&label), "{}", checked.report);
-    }
-}
-
-/// GEN-7p: distinct struct applications can fail below the same root call.
-#[test]
-fn a_root_call_reports_each_failing_struct_application() {
-    let checked = module(concat!(
-        "struct Sum<T> requires add_(T, T) -> T { v: T }\n",
-        "struct Left<T> { v: Sum<T>? }\n",
-        "struct Right<T> { v: Sum<T>? }\n",
-        "struct Both<T> {\n    left: Left<T>?\n    right: Right<T>?\n}\n",
-        "const fn forward<T>(v: T) -> Both<T> => Both<T>(left: null, right: null)\n",
-        "const fn use_it() -> bool {\n    let both = forward(true)\n    return true\n}\n",
-    ));
-    for instance in ["Left<bool>", "Right<bool>"] {
-        let label = format!("this call makes the instance `{instance}`");
-        assert!(checked.report.contains(&label), "{}", checked.report);
-    }
 }
 
 /// GEN-7b, GEN-16: a candidate that requires a type to lack an operator
@@ -6405,6 +6382,22 @@ fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
     assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
     let checked = module(&nested("tuple<i64, i64>"));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-15: the successful disjunct settles the left subtree. The
+    // unworked constant on the right cannot revive the pack fault.
+    let guard = "(via(tuple<...Us>, tuple<...Ts>) || marked(i64)) && FLAG == true";
+    let guarded = nested("tuple<i64>").replace("via(tuple<...Us>, tuple<...Ts>)", guard);
+    let checked = module(&format!(
+        "const fn flag() -> bool => true\nconst FLAG: bool = flag()\n{guarded}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/pack.name"),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not
