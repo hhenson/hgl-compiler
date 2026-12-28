@@ -10,13 +10,13 @@ use std::os::unix::fs::symlink;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Result, list_checks, packed::children};
+use crate::{Result, packed::children};
 
 const MANIFEST: &str = "target/debug/programs.json";
 
@@ -328,12 +328,7 @@ fn exit_code(status: ExitStatus) -> u8 {
     u8::try_from(code).expect("Unix exit status")
 }
 
-fn test(
-    tree: &Path,
-    program: &Program,
-    threads: usize,
-    passes: Option<&Mutex<list_checks::Passes>>,
-) -> HarnessResult<u8> {
+fn test(tree: &Path, program: &Program, threads: usize) -> HarnessResult<u8> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command
@@ -346,15 +341,9 @@ fn test(
     } else {
         format!("     Running {} ({})", program.label, path.display())
     };
-    // Keep each Cargo record together. Only stdout can earn list credit.
+    // Keep each Cargo record together.
     let mut log = tempfile::tempfile()?;
-    command.stdout(log.try_clone()?);
-    let credit = passes
-        .filter(|_| program.kind != "doc")
-        .zip(program.path.file_name().and_then(|name| name.to_str()));
-    if credit.is_none() {
-        command.stderr(log.try_clone()?);
-    }
+    command.stdout(log.try_clone()?).stderr(log.try_clone()?);
     let child = match children::spawn(&mut command) {
         Ok(child) => child,
         Err(error) if children::stopped() => return Err(error.into()),
@@ -367,12 +356,7 @@ fn test(
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
-    if let Some((passes, harness)) = credit {
-        let names = list_checks::collect_passes(BufReader::new(log)).map_err(|e| e.to_string())?;
-        passes.lock().unwrap().insert(harness.into(), names);
-    } else {
-        io::copy(&mut log, &mut output)?;
-    }
+    io::copy(&mut log, &mut output)?;
     if children::stopped() {
         writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
         output.flush()?;
@@ -390,12 +374,11 @@ fn test(
     Ok(exit_code(status))
 }
 
-fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Result<u8> {
+fn run_programs(tree: &Path, programs: Vec<&Program>) -> Result<u8> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
     children::watch()?;
-    let passes = check_lists.then(|| Mutex::new(list_checks::Passes::new()));
     let jobs = ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
         .into_iter()
         .filter_map(|key| env::var(key).ok())
@@ -407,17 +390,10 @@ fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Resu
     if jobs == 0 {
         return Err("test thread count must be positive".into());
     }
-    let code = groups(programs, jobs, |program, threads| {
-        test(tree, program, threads, passes.as_ref())
+    groups(programs, jobs, |program, threads| {
+        test(tree, program, threads)
     })
-    .map_err(|error| error as Box<dyn std::error::Error>)?;
-    if let Some(passes) = passes {
-        let passed = list_checks::finish_workspace(tree, code == 0, passes.into_inner().unwrap())?;
-        if code == 0 && !passed {
-            return Ok(1);
-        }
-    }
-    Ok(code)
+    .map_err(|error| error as Box<dyn std::error::Error>)
 }
 
 /// #3812: at six threads, the analyser and the rest of the workspace
@@ -486,7 +462,7 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let code = run_programs(&source, programs.iter().collect(), false)?;
+    let code = run_programs(&source, programs.iter().collect())?;
     workspace_status(code, cargo_doctests(args))
 }
 
@@ -584,18 +560,6 @@ fn read_pack(tree: &Path) -> Result<Pack> {
     Ok(serde_json::from_slice(&fs::read(tree.join(MANIFEST))?)?)
 }
 
-/// Run the ordinary harnesses in a relocated workspace, then credit their
-/// exact passes to Linux's static list checks.
-pub(crate) fn workspace() -> Result<u8> {
-    let tree = env::current_dir()?;
-    let pack = read_pack(&tree)?;
-    run_programs(
-        &tree,
-        pack.programs.iter().collect(),
-        cfg!(target_os = "linux"),
-    )
-}
-
 /// Relocate the pack once, then run programs with libtest's fixed thread count.
 pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
@@ -666,7 +630,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
                 .into());
         }
     };
-    run_programs(&tree, programs, false)
+    run_programs(&tree, programs)
 }
 
 /// #3812: every group runs even after a failure. A single job stays

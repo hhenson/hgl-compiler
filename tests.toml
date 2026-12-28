@@ -21,6 +21,22 @@ steps = [
     "macos-sdk-full", "macos-sdk-sanitize-full", "macos-core-cases-sanitize",
 ]
 
+# --- The checks of hand-kept counts and lists ---
+# Each step with a limit above 20 minutes needs this one, so a list that is wrong fails the
+# run before a long program starts (#3954). It takes every platform, trigger and path: a
+# step whose need did not run does not run either. These are the static checks of
+# list_checks.rs, with the two corpus tests that `test` ignores.
+[[step]]
+name = "check-lists"
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 8
+time = "15m"
+parser = "cargo"
+needs = ["tool:tar", "tool:git"]
+
 # The pins' checks run the pinned cases that Cargo leaves to nightly.
 # The build tool reads this step's paths for the local check-lists command.
 [[step]]
@@ -40,25 +56,22 @@ job_budget_mib = 3072
 memcap_gb = 8
 time = "40m"
 parser = "cargo"
-needs = ["tool:tar", "tool:git"]
+needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # --- The workspace's tests ---
-# Linux credits exact workspace passes to check-lists by harness, then
-# runs all outstanding checks including both ignored corpus tests (#3791).
-# The workspace already includes hgl_build_tool with the same features.
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
 [[step]]
 name = "test"
 on = ["main", "pull-request", "workflow-dispatch"]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool packed-workspace"
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed all"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 5376
 memcap_gb = 8
 time = "60m"
 parser = "cargo"
-needs = ["tool:tar", "tool:git"]
+needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # `time` fits a Mac that gives the step 2 jobs, the least on a busy host. With 2 jobs v2's
 # step was cut at 60 minutes on mac256, in its last long test program; mac192 needs about
@@ -73,7 +86,7 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "120m"
 parser = "cargo"
-needs = ["tool:tar", "tool:git"]
+needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # The analyser's layers.toml may not rise above the base's, which the build packs.
 [[step]]
@@ -156,7 +169,7 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-full"
@@ -171,7 +184,7 @@ job_budget_mib = 15360
 memcap_gb = 20 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # Keep SDK and Core sanitizers on nightly and release (#3783). On 27 Dec 2026
 # the Linux SDK sanitizer took 22.7 min at the median and reserved 15 GB.
@@ -193,7 +206,7 @@ job_budget_mib = 30720
 memcap_gb = 44
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # --- macOS ---
 # The sanitized steps set address_limit = false (ASan under `hgl-ai cap`). macOS reserves a
@@ -250,7 +263,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-full"
@@ -265,7 +278,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-sanitize-full"
@@ -281,7 +294,7 @@ job_budget_mib = 28160
 memcap_gb = 36
 time = "120m"
 parser = "cargo"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-core-cases-sanitize"
@@ -297,4 +310,4 @@ job_budget_mib = 28160
 memcap_gb = 36
 time = "90m"
 parser = "lines"
-needs = ["sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]

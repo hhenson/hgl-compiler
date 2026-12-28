@@ -2,11 +2,11 @@
 //! (hgl-compiler#2694).
 //!
 //! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
-//! these early, including ignored tests, and the release gate runs the
-//! same tests from packed programs. Only the analyser's layer table needs
+//! these early, including ignored tests. The tester runs the same tests from
+//! packed programs in a step that each long step needs (#3954). Only the analyser's layer table needs
 //! the base revision for comparison (#1957).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -87,6 +87,7 @@ const STATIC: &[Check] = &[
         program: Program::Lib,
         tests: &[
             "boundary::tests::all_lexical_value_readers_are_checked",
+            "boundary::tests::documentation_reads_no_syntax",
             "boundary::tests::only_the_builder_reads_the_syntax_tree",
             "boundary::tests::source_reads_match_their_rows",
             "boundary::tests::no_file_reads_by_exact_span",
@@ -109,8 +110,10 @@ const STATIC: &[Check] = &[
         krate: "hgl_build_tool",
         program: Program::Bin,
         tests: &[
+            "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
+            "list_checks::long_steps_need_the_list_checks",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
@@ -213,6 +216,11 @@ const STATIC: &[Check] = &[
             "every_lexical_code_is_catalogued",
             "every_catalogued_lexical_code_is_known",
         ],
+    },
+    Check {
+        krate: "hgl_lexer",
+        program: Program::Test("corpus"),
+        tests: &["the_specification_corpus_lexes_cleanly"],
     },
     Check {
         krate: "hgl_parser",
@@ -326,7 +334,7 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     }
     let run_group = |checks| match source {
         Source::Cargo(options) => run_cargo(&root, checks, options),
-        Source::Built(directory) => run_built(&root, checks, directory, &Passes::new()),
+        Source::Built(directory) => run_built(&root, checks, directory),
     };
     match selection {
         Selection::Static => run_group(STATIC),
@@ -397,47 +405,16 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     }
 }
 
-/// Exact libtest passes, keyed by packed program.
-pub(crate) type Passes = BTreeMap<String, BTreeSet<String>>;
-
-/// Run the outstanding static checks once the ordinary workspace has finished.
-#[cfg(unix)]
-pub(crate) fn finish_workspace(root: &Path, success: bool, mut passes: Passes) -> Result<bool> {
-    if !success {
-        passes.clear();
-    }
-    let lists = run_built(root, STATIC, &root.join("target/debug/tests"), &passes)?;
-    Ok(success && lists)
-}
-
-/// Replay one harness's output and collect its exact passing names.
-#[cfg(any(unix, test))]
-pub(crate) fn collect_passes(output: impl BufRead) -> Result<BTreeSet<String>> {
-    let mut passes = BTreeSet::new();
-    for line in output.split(b'\n') {
-        let line = line?;
-        let line = String::from_utf8_lossy(&line);
-        println!("{line}");
-        if let Some(name) = passed_name(&line) {
-            passes.insert(name.into());
-        }
-    }
-    Ok(passes)
-}
-
 #[test]
-fn harness_output_collects_only_passing_names() {
-    let log = b"test shared ... ok
+fn harness_output_names_only_the_passing_tests() {
+    let log = "test shared ... ok
 test slow ... ignored, nightly
      Running nested (target/debug/tests/two-test-b)
 test broken ... FAILED
 test shared_more ... ok
 ";
-    let passes = collect_passes(&log[..]).unwrap();
-    assert_eq!(
-        passes,
-        BTreeSet::from(["shared".to_owned(), "shared_more".to_owned()])
-    );
+    let passes: Vec<_> = log.lines().filter_map(passed_name).collect();
+    assert_eq!(passes, ["shared", "shared_more"]);
 }
 
 fn passed_name(line: &str) -> Option<&str> {
@@ -446,9 +423,8 @@ fn passed_name(line: &str) -> Option<&str> {
         .strip_suffix(" ... ok")
 }
 
-/// Run every check not already passed in its own packed harness. In
-/// particular the ordinary workspace ignores two corpus tests (#3791).
-fn run_built(root: &Path, checks: &[Check], directory: &Path, passes: &Passes) -> Result<bool> {
+/// Run every check in its own packed harness, also after one has failed.
+fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
     let mut passed = true;
     for check in checks {
@@ -460,19 +436,10 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path, passes: &Passes) -
         let crate_dir = crate_dir(root, check.krate);
         let packed_name = crate_dir.file_name().unwrap().to_string_lossy();
         let program = format!("{packed_name}-{kind}-{target}");
-        let remaining: Vec<_> = check
-            .tests
-            .iter()
-            .copied()
-            .filter(|name| !passes.get(&program).is_some_and(|p| p.contains(*name)))
-            .collect();
-        if remaining.is_empty() {
-            continue;
-        }
         println!("     Running check-lists ({program})");
         let mut command = Command::new(directory.join(&program));
         command.current_dir(crate_dir);
-        passed &= run(command, remaining)?;
+        passed &= run(command, check.tests.to_vec())?;
     }
     Ok(passed)
 }
@@ -506,6 +473,37 @@ fn run(mut command: Command, mut missing: Vec<&str>) -> Result<bool> {
         eprintln!("check-lists: `{name}` did not pass");
     }
     Ok(status.success() && missing.is_empty())
+}
+
+/// #3954: a wrong list fails the run before a long program starts. A step
+/// whose need did not run does not run either, so `check-lists` itself may be
+/// left out of no run.
+#[test]
+fn long_steps_need_the_list_checks() {
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let mut long = 0;
+    let mut lists = None;
+    for step in tests["step"].as_array().unwrap() {
+        let name = step["name"].as_str().unwrap();
+        let minutes = step["time"].as_str().unwrap().strip_suffix('m');
+        let minutes: u32 = minutes.expect("a limit in minutes").parse().unwrap();
+        if name == "check-lists" {
+            assert!(minutes <= 20, "{name} is a long step itself");
+            lists = Some(step);
+        } else if minutes > 20 {
+            let needs = step["needs"].as_array().unwrap();
+            assert!(
+                needs.iter().any(|n| n.as_str() == Some("step:check-lists")),
+                "{name} may run for {minutes} minutes and does not need step:check-lists"
+            );
+            long += 1;
+        }
+    }
+    assert!(long > 0, "no long step");
+    let lists = lists.expect("the step check-lists");
+    for filter in ["on", "paths", "platforms"] {
+        assert!(lists.get(filter).is_none(), "check-lists has `{filter}`");
+    }
 }
 
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
