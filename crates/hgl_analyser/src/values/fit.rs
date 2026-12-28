@@ -72,6 +72,15 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
     })
 }
 
+/// The number of entries written out, as a list's size (TYPE-10).
+pub(super) fn entry_count(length: usize) -> Option<Constant> {
+    let count = i64::try_from(length).ok()?;
+    Some(Constant {
+        text: count.to_string(),
+        value: ConstantValue::Int(count),
+    })
+}
+
 /// TYPE-10: an unsized `list<T>` value parameter accepts a fixed-size
 /// `list<T, N>` when their element types agree. This does not reach
 /// inside an element type (for example `list<list<i64>>` given

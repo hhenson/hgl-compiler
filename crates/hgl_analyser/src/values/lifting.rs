@@ -1562,7 +1562,7 @@ fn settled_type(
                     .iter()
                     .any(|entry| category(program, locals, entry) == ValueCategory::Connection)
             {
-                *size = super::inference::entry_count(entries.len());
+                *size = super::fit::entry_count(entries.len());
             }
             match (&inferred, &mut value.kind) {
                 (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {

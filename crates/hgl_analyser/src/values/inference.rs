@@ -26,7 +26,8 @@ use std::collections::HashSet;
 use super::candidates::{is_integer_written, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{
-    collected, display_sized_type, fixed_list_for_unsized, not_null, open, placed, whole,
+    collected, display_sized_type, entry_count, fixed_list_for_unsized, not_null, open, placed,
+    whole,
 };
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
@@ -5209,15 +5210,6 @@ pub(super) fn may_widen(found: &Option<Argument>) -> bool {
         Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
         _ => false,
     }
-}
-
-/// The number of entries written out, as a list's size (TYPE-10).
-pub(super) fn entry_count(length: usize) -> Option<Constant> {
-    let count = i64::try_from(length).ok()?;
-    Some(Constant {
-        text: count.to_string(),
-        value: ConstantValue::Int(count),
-    })
 }
 
 /// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose

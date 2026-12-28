@@ -2027,7 +2027,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|entry| self.category(entry) == ValueCategory::Connection)
         {
-            super::inference::entry_count(elements.len())
+            super::fit::entry_count(elements.len())
         } else {
             None
         };
