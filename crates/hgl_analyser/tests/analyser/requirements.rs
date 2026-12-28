@@ -7565,3 +7565,26 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         deferred.report,
     );
 }
+
+/// GEN-6b, GEN-7g, GEN-16c, TYPE-9, TYPE-16: neither widening an entire
+/// container nor normalizing a nested wrapper determines its type parameter.
+#[test]
+fn no_arrow_defers_a_widened_or_normalized_input() {
+    let checked = module(
+        "struct Quote { price: i64 }
+struct Box<X> { value: X }
+operator label_of<V>(items: list<V>) -> tuple<V, i64>
+impl const fn label_of(items: any) -> tuple<any, i64> => (items, 0)
+const fn label<T>(v: list<T>) -> tuple<any, i64>
+    requires label_of(list<T>) => label_of(v)
+operator unpack<V>(b: Box<delta<V>>) -> V
+impl const fn unpack(b: Box<delta<set<i64>>>) -> delta<set<i64>> => b.value
+const fn change<T>(b: Box<delta<T>>) -> delta<set<i64>>
+    requires unpack(Box<delta<T>>) => unpack(b)
+operator unwrap_item<V>(xs: list<atomic<V>>) -> V
+impl const fn unwrap_item(xs: list<atomic<Quote>>) -> Quote => Quote(price: 1)
+const fn item<T>(xs: list<atomic<T>>) -> Quote
+    requires unwrap_item(list<atomic<T>>) => unwrap_item(xs)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

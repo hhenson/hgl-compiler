@@ -258,7 +258,6 @@ impl<'p> PackTypes<'p> {
                 return Some(Vec::new());
             }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
-            let types = pack.types.clone();
             if pack.forwarded_from.is_some() && !pack.holds_its_source() {
                 // GEN-17: the pack a callback reflects is its types and then
                 // the pack the callback forwards, which stands as its own
@@ -269,7 +268,7 @@ impl<'p> PackTypes<'p> {
                         .as_ref()
                         .and_then(|reflected| reflected.forwarded.clone()),
                 ) {
-                    let mut types = types;
+                    let mut types = pack.types.clone();
                     types.push(Type::Expansion {
                         pack: source,
                         pattern: Box::new(Type::Parameter { name, at: source }),
@@ -281,22 +280,7 @@ impl<'p> PackTypes<'p> {
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
-            // GEN-30 (proposed): a pack the caller passes on stands among
-            // the types as its own expansion, so that a pattern written
-            // for it stays an expansion of it.
-            let types = types
-                .into_iter()
-                .map(|ty| match ty {
-                    Type::Parameter { at, .. } if pack.tuple_sources.contains(&at) => {
-                        Type::Expansion {
-                            pack: at,
-                            pattern: Box::new(ty),
-                        }
-                    }
-                    other => other,
-                })
-                .collect();
-            Some(types)
+            Some(pack.expanded_types())
         };
         // Only a tuple expansion spends the sequence's combined weight;
         // a lookup of one reflected member keeps its existing bound.

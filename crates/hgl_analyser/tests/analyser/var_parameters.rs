@@ -458,8 +458,7 @@ fn a_value_candidate_says_which_of_its_arguments_are_places() {
         "}\n",
         "const fn asks() -> list<i64> => filled([1])\n",
         // Line 29: a `var` parameter is always given, though its type
-        // is written `T?`: the candidate is selected, and then asks for
-        // it.
+        // is written `T?`, so omission excludes this candidate (GEN-6g).
         "operator clear(value: i64?)\n",
         "impl const fn clear(var value: i64?) { value = null }\n",
         "const fn cleared() -> i64 {\n",
@@ -476,7 +475,7 @@ fn a_value_candidate_says_which_of_its_arguments_are_places() {
             "m.hgl:15:10 name/binding.immutable FN-15",
             "m.hgl:18:18 function-kind/parameter.var FN-15",
             "m.hgl:20:14 function-kind/parameter.var FN-15",
-            "m.hgl:34:5 type/argument.missing FN-15",
+            "m.hgl:34:5 operator/operator.no_candidate GEN-5",
         ]
     );
 }

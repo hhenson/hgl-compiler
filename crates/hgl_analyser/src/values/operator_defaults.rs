@@ -505,7 +505,11 @@ fn check_inherited_defaults<'a>(
     let Some(Detail::Callable(public)) = owner.details.get(operator.1) else {
         return;
     };
-    if !public.parameters.iter().any(configuration_default) {
+    if !public
+        .parameters
+        .iter()
+        .any(|parameter| parameter.has_default)
+    {
         return;
     }
     let Some(Detail::Callable(candidate)) = program.modules[*module].details.get(*declaration)
@@ -534,10 +538,7 @@ fn check_inherited_defaults<'a>(
             continue;
         };
         // GEN-6g, condition 2: the candidate's own default is the one used.
-        if !configuration_default(parameter)
-            || supplied(slot)
-            || candidate.parameters[slot].has_default
-        {
+        if !parameter.has_default || supplied(slot) || candidate.parameters[slot].has_default {
             continue;
         }
         // GEN-6: the expression belongs to the public binder even when
@@ -546,6 +547,11 @@ fn check_inherited_defaults<'a>(
         let carry_path = follows_omitted_default(parameter, default, &own);
         let concrete =
             applied_parameter(program, &candidate.parameters[slot], &map, &supplied_packs);
+        if matches!(candidate.parameters[slot].ty, Type::Nullable(_))
+            && program.inherited_default(callee, slot, &concrete).is_none()
+        {
+            continue;
+        }
         checking.specialize(
             program,
             (*operator, operator_generics, &packs),

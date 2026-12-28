@@ -259,7 +259,7 @@ impl Typer<'_> {
             type_packs: &[],
             constants: &self.constants,
         };
-        declared_requirement(&scope, own, &arguments) != Some(false)
+        declared_requirement(&scope, own, &arguments, &[]) != Some(false)
     }
 
     /// The parts of `condition`, the `requires` of `callee`, that the body's

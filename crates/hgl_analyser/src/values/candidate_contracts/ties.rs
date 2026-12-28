@@ -7,7 +7,7 @@ use crate::body::{
     terms::{Aggregate, Literal, Operand, Predicate},
 };
 use crate::values::SourceUse;
-use crate::values::call_terms::GivenTerms;
+use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
@@ -79,7 +79,6 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
         };
         // GEN-39c: only the program's struct choices determine dispatch ties.
         if operator.kind == DeclarationKind::Dispatch
-            || !witness_shape(public)
             || declaration_has_error(program, operator, diagnostics)
         {
             continue;
@@ -325,7 +324,7 @@ fn witness_ties<'a>(
             .filter(|&candidate| {
                 (declared_role(candidate) == Some(role)
                     || typer.modes.graph() && declared_role(candidate) == Some(Role::Value))
-                    && witness_shape(candidate.2)
+                    && !(typer.modes.graph() && candidate.2.parameters.iter().any(|p| p.var))
             })
             .collect();
         let mut tried: Vec<(Witness<'a>, CachedOutcome)> = Vec::new();
@@ -355,7 +354,7 @@ fn witness_ties<'a>(
                 // Admission checks whether omitted slots can take
                 // defaults declared on either the candidate or its operator.
                 let mut seen_inputs: Vec<(Vec<Type>, SharedConfiguration<'_>)> = Vec::new();
-                for fallback in [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str] {
+                for fallback in &witness_types(program, [*left, *right]) {
                     if pair_tied(ties, left_id, right_id) {
                         break;
                     }
@@ -410,15 +409,30 @@ fn witness_ties<'a>(
     }
 }
 
-/// This witness looks for calls with fixed ordinary inputs, a pack left
-/// empty (GEN-5). A static callback, place or compile-time value would
-/// need its own proof. A `ref` parameter takes an ordinary connection and
-/// gives no priority (FN-16, GEN-12), so it can witness a tie.
-fn witness_shape(signature: &Signature) -> bool {
-    signature
-        .parameters
-        .iter()
-        .all(|parameter| !parameter.constant && !parameter.var)
+/// GEN-6h: named members of a finite set can witness an overlap
+/// just as a scalar can. The call matcher judges the actual conditions.
+fn witness_types(program: &Program, pair: [Candidate<'_>; 2]) -> Vec<Type> {
+    let mut types = [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str]
+        .map(Type::Scalar)
+        .to_vec();
+    for (module, index, _) in pair {
+        let Some(condition) =
+            program.modules[module].declarations[index].written_condition(program)
+        else {
+            continue;
+        };
+        for node in condition.operations() {
+            if let Some(read) = program.written_of(node.owner, node.used)
+                && matches!(read.ty, Type::Named { .. })
+                && whole(&read.ty)
+                && !names_parameter(&read.ty)
+                && !types.contains(&read.ty)
+            {
+                types.push(read.ty.clone());
+            }
+        }
+    }
+    types
 }
 
 /// A witness asks for a result both declarations can be seen to provide.
@@ -435,12 +449,7 @@ fn common_output<'a>(left: &'a Signature, right: &'a Signature) -> Option<Option
 
 /// Take a concrete input from the two declarations or use a common scalar
 /// for two bare parameters. Admission checks the remaining constraints.
-fn witness_type(
-    left: &Type,
-    right: &Type,
-    fallback: Scalar,
-    generics: &[Location],
-) -> Option<Type> {
+fn witness_type(left: &Type, right: &Type, fallback: &Type, generics: &[Location]) -> Option<Type> {
     let concrete = |ty: &Type| {
         matches!(
             ty,
@@ -466,7 +475,7 @@ fn witness_type(
         )
     };
     match (left, right) {
-        (Type::Parameter { .. }, Type::Parameter { .. }) => Some(Type::Scalar(fallback)),
+        (Type::Parameter { .. }, Type::Parameter { .. }) => Some(fallback.clone()),
         (Type::Parameter { .. }, ty) | (ty, Type::Parameter { .. }) if concrete(ty) => {
             Some(ty.clone())
         }
@@ -556,7 +565,7 @@ fn shared_configuration<'a>(
     right: &Signature,
     positional: &[Type],
     output: Option<&Type>,
-    fallback: Scalar,
+    fallback: &Type,
     generics: &[Location],
 ) -> SharedConfiguration<'a> {
     let mut entries = Vec::new();
@@ -1138,11 +1147,7 @@ fn record_tied_call<'t>(
     ties: &mut Ties,
 ) -> CachedOutcome {
     let declaration = typer.env.declaration;
-    let category = if typer.modes.graph() {
-        ValueCategory::Connection
-    } else {
-        ValueCategory::Value
-    };
+    let graph = typer.modes.graph();
     let inputs = witness
         .positional
         .iter()
@@ -1154,16 +1159,33 @@ fn record_tied_call<'t>(
                 .iter()
                 .map(|(name, ty)| (Key::Configuration((*name).to_owned()), ty)),
         );
-    // GEN-6: witnesses supply typed locals, with no written operand.
-    // A generic annotation on a candidate is not an argument to it.
+    // GEN-6h, FN-15: a mutable local supplies a place. A const input
+    // needs a construction-time value, also in a temporal call.
+    let mut options = Vec::new();
     let (locals, given): (Vec<_>, Vec<_>) = inputs
         .enumerate()
         .map(|(position, (key, ty))| {
+            let constant = candidates.iter().any(|(_, _, signature)| {
+                key.public_parameter(signature)
+                    .is_some_and(|slot| signature.parameters[slot].constant)
+            });
+            if constant {
+                options.push((position, witness_constants(typer, candidates, &key, ty)));
+            }
+            let category = if graph && !constant {
+                ValueCategory::Connection
+            } else {
+                ValueCategory::Value
+            };
             let local = Local {
                 name: format!("arg_{position}"),
                 ty: ty.clone(),
                 at: declaration.at,
-                kind: LocalKind::Parameter,
+                kind: if graph || constant {
+                    LocalKind::Parameter
+                } else {
+                    LocalKind::Var
+                },
                 category,
             };
             let input = Given::witness(
@@ -1180,14 +1202,101 @@ fn record_tied_call<'t>(
         })
         .unzip();
     typer.use_instance_locals(locals);
+    let mut given = given;
+    let mut outcome = CachedOutcome::Unknown;
+    // Enumerate a bounded product without allocating it. With no const
+    // inputs the empty assignment still gives one ordinary trial.
+    let count = options.iter().fold(1usize, |count, (_, values)| {
+        count.saturating_mul(values.len())
+    });
+    for mut index in 0..count.min(MAX_CONFIG_TRIALS) {
+        for (slot, values) in &options {
+            let value = values[index % values.len()].clone();
+            index /= values.len();
+            let input = &mut given[*slot];
+            let pair = (input.value.ty.clone(), value);
+            input.constant = Some(std::sync::Arc::new(crate::program_tables::OptionReadings {
+                fits: vec![pair.clone()],
+                failed: Vec::new(),
+                original: Some(pair),
+                scope: None,
+            }));
+        }
+        outcome = judge_witness(typer, operator, public, candidates, witness, &given, ties);
+    }
+    outcome
+}
+
+/// GEN-6h: try constants from guards, including the shared member of
+/// overlapping sets. A plain scalar also witnesses an unguarded input.
+fn witness_constants(
+    typer: &Typer,
+    candidates: &[Candidate<'_>],
+    key: &Key,
+    ty: &Type,
+) -> Vec<Constant> {
+    let mut choices = Vec::new();
+    let seed = match ty {
+        Type::Scalar(Scalar::I64) => Some(ConstantValue::Int(0)),
+        Type::Scalar(Scalar::F64) => Some(ConstantValue::Float(0.0)),
+        Type::Scalar(Scalar::Bool) => Some(ConstantValue::Bool(false)),
+        Type::Scalar(Scalar::Str) => Some(ConstantValue::Str(String::new())),
+        _ => None,
+    };
+    if let Some(value) = seed {
+        choices.push(Constant {
+            text: String::new(),
+            value,
+        });
+    }
+    let program = typer.env.program;
+    for &(module, index, signature) in candidates {
+        let Some(slot) = key.public_parameter(signature) else {
+            continue;
+        };
+        if !signature.parameters[slot].constant {
+            continue;
+        }
+        let Some(condition) =
+            program.modules[module].declarations[index].written_condition(program)
+        else {
+            continue;
+        };
+        for node in condition.operations() {
+            if let Ok(value) = typer.read_value(node.view(), Some(ty))
+                && crate::constant::worked_out(&value)
+                && !choices
+                    .iter()
+                    .any(|choice| choice.value.same(&value) == Some(true))
+            {
+                choices.push(Constant {
+                    text: node.text().to_string(),
+                    value,
+                });
+            }
+        }
+    }
+    choices
+}
+
+fn judge_witness<'t>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    candidates: &[Candidate<'t>],
+    witness: &Witness<'_>,
+    given: &[Given],
+    ties: &mut Ties,
+) -> CachedOutcome {
+    let declaration = typer.env.declaration;
     let mark = typer.mark();
-    if typer.missing_configuration(public, &given, &declaration.name, declaration.at) {
+    if typer.missing_configuration(public, given, &declaration.name, declaration.at) {
         typer.take_back(mark, false);
         return CachedOutcome::MissingPublicConfiguration;
     }
     let mut found = vec![None; public.generics.len()];
     from_place(public, witness.output, &mut found);
-    let request = typer.argument_output_requested(operator, public, found, &given, false);
+    let request = typer.argument_output_requested(operator, public, found, given, false);
     if request.unfit.is_some() {
         typer.take_back(mark, false);
         return CachedOutcome::PublicUnfit;
@@ -1199,7 +1308,7 @@ fn record_tied_call<'t>(
         explicit_result: false,
         callback: None,
     };
-    let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted, None);
+    let (mut selected, unknown) = typer.admitted(operator, candidates, given, &wanted, None);
     if !typer.take_back(mark, false) || unknown {
         return CachedOutcome::Unknown;
     }
@@ -1214,7 +1323,7 @@ fn record_tied_call<'t>(
         };
     }
     if declaration.requirement(typer.env.program).is_some() {
-        let supplied = public_inputs(public, &given);
+        let supplied = public_inputs(public, given);
         selected.retain(|candidate| {
             public_requirement_holds(
                 typer,

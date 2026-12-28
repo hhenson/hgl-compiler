@@ -104,8 +104,8 @@ impl<'a> Typer<'a> {
     pub(in crate::values) fn fixed_candidate_inputs_supplied(
         &self,
         (signature, written): (&Signature, &Signature),
-        (operator, public): (&Declaration, &Signature),
-        bound: &[Place],
+        (operator, public): (OperatorRef, &Signature),
+        (given, bound, wanted): (&[Given], &[Place], Option<&Wanted>),
         excluded: Option<&[&str]>,
     ) -> bool {
         let mut declared = vec![None; signature.parameters.len()];
@@ -118,28 +118,67 @@ impl<'a> Typer<'a> {
                 declared[index] = Some(parameter);
             }
         }
+        let program = self.env.program;
+        let declaration = &program.modules[operator.module].declarations[operator.declaration];
+        let mut arguments = None;
         signature
             .parameters
             .iter()
             .enumerate()
             .all(|(index, parameter)| {
-                parameter.pack.is_some()
-                || bound.iter().any(|place| place.parameter() == Some(index))
-                || parameter.has_default
-                || excluded.is_some_and(|excluded| {
-                    let name = declared[index].map_or(&parameter.name, |public| &public.name);
-                    excluded.contains(&name.as_str())
-                })
-                || declared[index].is_some_and(|public| {
-                    public.has_default
-                        // GEN-6: the public default `null` does not
-                        // supply a narrowed, non-nullable candidate input.
-                        && (!matches!(public.ty, Type::Nullable(_))
-                            || default_at(self.env.program, operator, public)
-                                .is_none_or(|default| !written_null(&default)))
-                })
-                // Only a parameter written as nullable supplies implicit null.
-                || matches!(written.parameters[index].ty, Type::Nullable(_))
+                if parameter.pack.is_some()
+                    || bound.iter().any(|place| place.parameter() == Some(index))
+                    || excluded.is_some_and(|excluded| {
+                        let name = declared[index].map_or(&parameter.name, |public| &public.name);
+                        excluded.contains(&name.as_str())
+                    })
+                {
+                    return true;
+                }
+                // FN-15: a place cannot be supplied by a default, even implicit null.
+                if parameter.var {
+                    return false;
+                }
+                // GEN-6g.4: a written nullable has its own implicit null
+                // if it cannot inherit the operator's expression.
+                if parameter.has_default
+                    || matches!(written.parameters[index].ty, Type::Nullable(_))
+                {
+                    return true;
+                }
+                let Some(inherited) = declared[index].filter(|slot| slot.has_default) else {
+                    return false;
+                };
+                let Some(default) = default_at(program, declaration, inherited) else {
+                    return true;
+                };
+                // GEN-6g: read the inherited expression in its own scope, in
+                // the candidate's input type. Calls and still-open inputs are
+                // checked when the selected default is specialized (UNIT-8).
+                let expected = crate::values::constants::parameter_default_type(
+                    &parameter.ty,
+                    written_null(&default),
+                );
+                if !whole(expected) || names_parameter(expected) {
+                    return true;
+                }
+                let arguments = arguments.get_or_insert_with(|| {
+                    self.public_arguments(
+                        operator,
+                        public,
+                        signature,
+                        wanted.map_or((None, None), |wanted| (wanted.place, wanted.said)),
+                        given,
+                    )
+                });
+                !matches!(
+                    self.instance_default_value(
+                        default.view(),
+                        expected,
+                        (&public.generics, arguments)
+                    ),
+                    Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_))
+                )
             })
     }
 

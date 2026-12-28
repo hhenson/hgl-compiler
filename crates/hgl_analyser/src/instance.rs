@@ -150,7 +150,6 @@ impl Program {
             ..
         } = callee
             && matches!(parameter.ty, Type::Nullable(_))
-            && !parameter.configuration
         {
             let mut reports = Diagnostics::new();
             self.specialize_operator_default(
@@ -804,6 +803,14 @@ impl Program {
                     } else {
                         self.place_required_arguments(callee, arguments, configuration, instance);
                     }
+                }
+                // GEN-6d, FN-17: materialize the promise at the callback
+                // invocation, once its implementation has replaced the parameter.
+                if callback
+                    && let Some(actual) = self.candidate_result(callee)
+                    && actual != placed_type
+                {
+                    wrap_callback_result(expression, actual);
                 }
             }
             ExprKind::DeferredBinary {
@@ -1768,5 +1775,35 @@ fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
             }
         }
         Answer::Unread => {}
+    }
+}
+
+/// GEN-6d: use the same success tag and TYPE-14 widening as a direct call.
+fn wrap_callback_result(expression: &mut Expr, actual: Type) {
+    let (target, nullable) = match &expression.ty {
+        Type::Nullable(inner) => (inner.as_ref(), true),
+        other => (other, false),
+    };
+    if nullable && target == &actual {
+        expression.ty = actual;
+        expression.widened = true;
+    } else if let Type::Result { value, error } = target
+        && **error == Type::Error
+        && (**value == actual || matches!(&**value, Type::Nullable(inner) if **inner == actual))
+    {
+        let widened = **value != actual;
+        expression.ty = target.clone();
+        let payload = Expr {
+            kind: std::mem::replace(&mut expression.kind, ExprKind::Literal(Value::Null)),
+            ty: actual,
+            widened,
+            at: expression.at,
+            category: expression.category,
+        };
+        expression.kind = ExprKind::Tagged {
+            success: true,
+            payload: Box::new(payload),
+        };
+        expression.widened |= nullable;
     }
 }

@@ -30,11 +30,10 @@ pub(in crate::values) fn result_in_candidate(
         )
     };
     let sequence = |at| {
-        let pack = parameters
-            .tuple_pack
-            .as_ref()
-            .filter(|pack| pack.at == at)?;
-        Some(vec![pack.element.clone(); pack.count])
+        if let Some(pack) = parameters.tuple_pack.as_ref().filter(|pack| pack.at == at) {
+            return Some(vec![pack.element.clone(); pack.count]);
+        }
+        captured_types(public, &parameters.captured, at)
     };
     // Bound the expansion before allocating it. A pack the result does
     // not refer to cannot affect the weight of the result.
@@ -42,8 +41,30 @@ pub(in crate::values) fn result_in_candidate(
         .tuple_pack
         .as_ref()
         .filter(|pack| names_one_of(result, &[pack.at]))
-        .map_or(1, |pack| pack.count.saturating_mul(weight(pack.element)));
+        .map_or(1, |pack| pack.count.saturating_mul(weight(pack.element)))
+        .max(captured_weight(&parameters.captured));
     substitute_with_packs(result, bindings, &member, &sequence, pack_weight)
+}
+
+/// GEN-10d: a tuple or struct binds a sequence, including any forwarded packs.
+fn captured_types(
+    public: &Signature,
+    captured: &[hir::TypePackArgument],
+    at: Location,
+) -> Option<Vec<Type>> {
+    captured
+        .iter()
+        .find(|pack| public.generics[pack.parameter].at == at)
+        .map(hir::TypePackArgument::expanded_types)
+}
+
+/// Bound the cost of substituting the largest captured sequence.
+fn captured_weight(captured: &[hir::TypePackArgument]) -> usize {
+    captured
+        .iter()
+        .map(|pack| pack.types.iter().map(weight).fold(1, usize::saturating_add))
+        .max()
+        .unwrap_or(1)
 }
 
 /// A reflected member written in the candidate's pack and option scope.
@@ -164,6 +185,14 @@ pub(in crate::values) fn parameter_types<'a>(
             }
         }
     }
+    if selector_parents.is_none() {
+        normalized_binding(public, candidate, &mut arguments);
+    }
+    let captured = crate::values::unification::tuple_pack_bindings(
+        &public.generics,
+        &mut arguments,
+        &candidate.generics,
+    );
     // GEN-6b: a sibling can supply N in a parent's N + 1. Fill only
     // missing slots so repeats still use this particular parent's types.
     for (input, reading) in &parents {
@@ -174,7 +203,7 @@ pub(in crate::values) fn parameter_types<'a>(
         check_bindings(
             public,
             candidate,
-            &packs,
+            (&packs, &captured),
             complete,
             true,
             std::slice::from_ref(input),
@@ -183,7 +212,7 @@ pub(in crate::values) fn parameter_types<'a>(
     check_bindings(
         public,
         candidate,
-        &packs,
+        (&packs, &captured),
         arguments.iter().map(Option::as_ref),
         selector_parents.is_some(),
         &inputs,
@@ -195,7 +224,69 @@ pub(in crate::values) fn parameter_types<'a>(
             .collect(),
         packs,
         tuple_pack,
+        captured,
     })
+}
+
+/// GEN-6d, TYPE-9, TYPE-16: matching the payload of an idempotent
+/// wrapper can strip one layer from the binding. Accept the candidate's
+/// reading only if it reproduces every input mentioning that parameter.
+fn normalized_binding(
+    public: &Signature,
+    candidate: &Signature,
+    arguments: &mut [Option<Argument>],
+) {
+    let (Some(Type::Parameter { at, .. }), Some(result @ (Type::Atomic(_) | Type::Delta(_)))) =
+        (&public.result, &candidate.result)
+    else {
+        return;
+    };
+    let Some(index) = public.generics.iter().position(|generic| generic.at == *at) else {
+        return;
+    };
+    if !matches!(&arguments[index], Some(Argument::Type(ty)) if ty != result) {
+        return;
+    }
+    let proposed = Argument::Type(result.clone());
+    let bindings: Vec<_> = public
+        .generics
+        .iter()
+        .zip(arguments.iter())
+        .enumerate()
+        .filter_map(|(i, (generic, arg))| {
+            Some((
+                generic.at,
+                if i == index { &proposed } else { arg.as_ref()? },
+            ))
+        })
+        .collect();
+    let mut normalizes = false;
+    for (input, slot) in public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(candidate))
+    {
+        if !mentions(&input.ty, &[*at]) {
+            continue;
+        }
+        let Some(slot) = slot else {
+            return;
+        };
+        normalizes |= input.ty.any_part(
+            &|ty| matches!(ty,Type::Atomic(inner) | Type::Delta(inner) if mentions(inner,&[*at])),
+            &|_| false,
+        );
+        if same_type(
+            &substitute_within(&input.ty, &bindings),
+            &candidate.parameters[slot].ty,
+        ) != Some(true)
+        {
+            return;
+        }
+    }
+    if normalizes {
+        arguments[index] = Some(proposed);
+    }
 }
 
 /// GEN-6b: use the bindings of this reading for both repeated parameters
@@ -203,7 +294,7 @@ pub(in crate::values) fn parameter_types<'a>(
 fn check_bindings<'a>(
     public: &Signature,
     candidate: &Signature,
-    packs: &HashMap<Location, &ReflectedPack>,
+    pack_inputs: (&HashMap<Location, &ReflectedPack>, &[hir::TypePackArgument]),
     arguments: impl Iterator<Item = Option<&'a Argument>>,
     dispatch: bool,
     inputs: &[(&Type, &Type, Location)],
@@ -229,7 +320,7 @@ fn check_bindings<'a>(
             public,
             candidate,
             &bindings,
-            packs,
+            pack_inputs,
             pattern,
             dispatch.then_some(given),
         )
@@ -247,16 +338,23 @@ fn bound_input(
     public: &Signature,
     candidate: &Signature,
     bindings: &[(Location, &Argument)],
-    packs: &HashMap<Location, &ReflectedPack>,
+    pack_inputs: (&HashMap<Location, &ReflectedPack>, &[hir::TypePackArgument]),
     pattern: &Type,
     dispatch_input: Option<&Type>,
 ) -> Option<Type> {
+    let (packs, captured) = pack_inputs;
     let member = |at, _: &str, key: &Constant| {
         packs
             .get(&at)
             .and_then(|pack| reflected_member(public, candidate, pack, key))
     };
-    let mut bound = substitute_with_members(pattern, bindings, &member, 1);
+    let mut bound = substitute_with_packs(
+        pattern,
+        bindings,
+        &member,
+        &|at| captured_types(public, captured, at),
+        captured_weight(captured),
+    );
     if let Type::Function(callback) = &mut bound
         && let Some(pack) = &mut callback.named_pack
         && let Some(actual) = packs.get(&pack.at)
@@ -289,6 +387,7 @@ fn bound_input(
 pub(in crate::values) struct ParameterTypes<'a> {
     pub(in crate::values) arguments: Vec<Argument>,
     packs: HashMap<Location, &'a ReflectedPack>,
+    pub(in crate::values) captured: Vec<hir::TypePackArgument>,
     tuple_pack: Option<HomogeneousPack<'a>>,
 }
 
@@ -307,7 +406,7 @@ impl ParameterTypes<'_> {
             public,
             candidate,
             bindings,
-            &self.packs,
+            (&self.packs, &self.captured),
             pattern,
             Some(given),
         )
@@ -408,7 +507,7 @@ pub(in crate::values) fn guarantees_success(
         return false;
     };
     **error == Type::Error
-        && !result_types_differ(&expected, requested)
+        && !result_types_differ(&expected, requested, &[])
         && same_type(&expected, implementation) != Some(true)
         && payload_fits(value, implementation, |left, right| {
             same_type(left, right) == Some(true)
@@ -422,4 +521,41 @@ pub(in crate::values) fn payload_fits(
     fits: impl Fn(&Type, &Type) -> bool,
 ) -> bool {
     fits(expected, actual) || matches!(expected, Type::Nullable(inner) if fits(inner, actual))
+}
+
+/// GEN-5c, GEN-6d, FN-17: a callback can expose the complete declared
+/// result when its implementation guarantees the payload. A free output
+/// parameter does not promise either wrapper.
+pub(in crate::values) fn callback_result(
+    public: &Signature,
+    taken: &Signature,
+    role: Role,
+    requested: &Type,
+) -> Option<Type> {
+    let actual = taken.result.as_ref()?;
+    if !matches!(requested, Type::Nullable(_) | Type::Result { .. }) || actual == requested {
+        return None;
+    }
+    let parameters = parameter_types(public, taken, role, None).ok()?;
+    let bindings: Vec<_> = public
+        .generics
+        .iter()
+        .map(|g| g.at)
+        .zip(&parameters.arguments)
+        .collect();
+    let expected = result_in_candidate(
+        public.result.as_ref()?,
+        public,
+        taken,
+        &bindings,
+        &parameters,
+    );
+    if same_type(&expected, requested) != Some(true) {
+        return None;
+    }
+    let fits = |left: &Type, right: &Type| same_type(left, right) == Some(true);
+    let plain = payload_fits(requested, actual, fits);
+    let success = matches!(not_null(Some(requested)),Some(Type::Result {value,error})
+        if **error == Type::Error && payload_fits(value,actual,fits));
+    (plain || success).then_some(expected)
 }

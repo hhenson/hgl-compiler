@@ -1968,12 +1968,10 @@ impl Typer<'_> {
         let program = self.env.program;
         let (module, declaration) = trial.candidate;
         let candidate = &program.modules[module].declarations[declaration];
-        let operator =
-            &program.modules[trial.operator.module].declarations[trial.operator.declaration];
         let (widening, converting) = trial.fit;
         if !self.fits_call(
             (module, candidate, trial.declared, &at_read.taken),
-            (operator, trial.public),
+            (trial.operator, trial.public),
             &at_read.type_packs,
             (&given, trial.bound, &wanted),
             (widening, converting, true),

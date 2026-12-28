@@ -331,7 +331,7 @@ impl<'a> Typer<'a> {
     /// the rest by `&&`, binds the parameter to the constant's value as
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
-    fn bindings(&self) -> Vec<(Location, Argument)> {
+    pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
@@ -2923,7 +2923,7 @@ impl<'a> Typer<'a> {
             let result = requirement
                 .result
                 .or(asks)
-                .or_else(|| declared_result(public, &requirement.operands));
+                .or_else(|| declared_result(self, operator, public, &requirement.operands));
             // GEN-5: "Match candidates against the requested output
             // before inputs". Of two requirements supplied alike, the
             // one that gives what the call's place expects is the
@@ -3056,11 +3056,40 @@ fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
 ///   the operand may be widened (GEN-16c): under `requires listed(T)` a
 ///   `listed<V>(value: V) -> list<V>` may have a candidate that takes a
 ///   `T?`, or a struct that `T` inherits from, and gives a list of those.
-fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
+fn declared_result(
+    typer: &mut Typer,
+    operator: OperatorRef,
+    public: &Signature,
+    operands: &[Type],
+) -> Option<Type> {
     if matches!(public.result, Some(Type::Nullable(_) | Type::Result { .. })) {
         return None;
     }
-    result_for_inputs(public, operands)
+    if let Some(result) = determined_public_result(public) {
+        return Some(result);
+    }
+    // GEN-6b, GEN-16c: even a container can be taken whole as any.
+    // TYPE-9, TYPE-16: atomic and delta can erase a nested wrapper, so
+    // matching their payloads does not determine the original type.
+    let candidates = typer.requirement_candidates(operator, typer.modes.graph());
+    let exact = |index: usize, pattern: &Type| {
+        !pattern.any_part(
+            &|ty| matches!(ty, Type::Atomic(_) | Type::Delta(_)),
+            &|_| false,
+        ) && !candidates.iter().any(|(_, _, candidate)| {
+            public
+                .candidate_parameters(candidate)
+                .nth(index)
+                .flatten()
+                .is_some_and(|slot| {
+                    matches!(
+                        super::fit::not_null(Some(&candidate.parameters[slot].ty)),
+                        Some(Type::Scalar(crate::types::Scalar::Any))
+                    )
+                })
+        })
+    };
+    result_from_patterns(public, operands, exact)
 }
 
 /// GEN-6d, FN-17b: substitute generics fixed by exact input patterns.
@@ -3068,6 +3097,14 @@ fn declared_result(public: &Signature, operands: &[Type]) -> Option<Type> {
 pub(super) fn result_for_inputs<'a>(
     public: &Signature,
     operands: impl IntoIterator<Item = &'a Type>,
+) -> Option<Type> {
+    result_from_patterns(public, operands, |_, _| true)
+}
+
+fn result_from_patterns<'a>(
+    public: &Signature,
+    operands: impl IntoIterator<Item = &'a Type>,
+    exact_input: impl Fn(usize, &Type) -> bool,
 ) -> Option<Type> {
     let result = public.result.as_ref()?;
     if let Some(result) = determined_public_result(public) {
@@ -3078,7 +3115,9 @@ pub(super) fn result_for_inputs<'a>(
         .parameters
         .iter()
         .zip(requirement_inputs(public, operands, &[]))
-        .filter_map(|(parameter, operand)| Some((&parameter.ty, operand?)))
+        .enumerate()
+        .filter(|(index, (parameter, _))| exact_input(*index, &parameter.ty))
+        .filter_map(|(_, (parameter, operand))| Some((&parameter.ty, operand?)))
         .filter(|(pattern, _)| {
             matches!(
                 super::fit::not_null(Some(pattern)),
@@ -4136,6 +4175,7 @@ pub(super) fn declared_requirement(
     scope: &Scope,
     operator: (usize, usize),
     arguments: &[Argument],
+    type_packs: &[hir::TypePackArgument],
 ) -> Option<bool> {
     let (_, condition) = required(scope.program, operator)?;
     requires_holds(
@@ -4160,7 +4200,7 @@ pub(super) fn declared_requirement(
             quantified: &|_, _, _| None,
             unvalued: &std::cell::Cell::new(None),
             open_alternatives: true,
-            type_packs: &[],
+            type_packs,
             caller_pack: &|_| StatedPack::default(),
             member_fault: None,
         },

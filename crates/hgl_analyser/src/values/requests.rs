@@ -889,8 +889,6 @@ impl<'a> Typer<'a> {
         name: &TokenSite,
         given: &[Given],
     ) {
-        let declaration =
-            &self.env.program.modules[operator.module].declarations[operator.declaration];
         let candidates = self.value_candidates(operator);
         if candidates.iter().any(|&(module, _, signature)| {
             let unit = &self.env.program.modules[module];
@@ -898,8 +896,8 @@ impl<'a> Typer<'a> {
             bound(signature, public, given, dependent).is_some_and(|places| {
                 self.fixed_candidate_inputs_supplied(
                     (signature, signature),
-                    (declaration, public),
-                    &places,
+                    (operator, public),
+                    (given, &places, None),
                     None,
                 )
             })

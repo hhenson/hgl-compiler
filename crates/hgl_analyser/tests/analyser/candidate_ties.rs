@@ -3698,10 +3698,8 @@ fn a_nested_tie_is_judged_at_the_result_the_read_call_asks_for() {
 /// judged at the read call so too: its result is the read call's success,
 /// with an arrow or without one, and binds `X` from it. Read, the second
 /// disjunct answers the read without the tie; with `X == i64` there
-/// instead, the tie refuses it. A candidate must guarantee that success at
-/// the read too: `via<X, Y>` gives the `result<T, error>` of `T = str?`
-/// whole, and not once `T` is read to `str`, so the tie stands, though
-/// its second disjunct holds there (#1886).
+/// instead, the tie refuses it. The last example contradicts its public result before
+/// any call can supply a witness (GEN-6d).
 #[test]
 fn a_nested_tie_is_judged_at_the_success_a_result_place_asks_for() {
     let fixed = |second: &str, nullable: &str| {
@@ -3740,11 +3738,15 @@ fn a_nested_tie_is_judged_at_the_success_a_result_place_asks_for() {
          impl const fn via<Z>(t: str, u: Z) -> result<Z, error> => ok(u)\n",
         tied_or("X == str?", "X == str")
     );
-    let asked = "via(A, str?) -> result<str?, error>";
-    let checked = describe_via(&guaranteed, asked, "str?");
-    assert!(no_candidate(&checked), "{}", checked.report);
-    let checked = describe_via(&guaranteed, asked, "str");
-    assert!(!checked.rejected, "{}", checked.report);
+    let checked = describe_via(&guaranteed, "via(A, str?) -> result<str?, error>", "str?");
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "operator/impl.result"),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5 A5, GEN-10: a value pack takes its operands as the read call
@@ -3819,4 +3821,28 @@ fn a_nullable_struct_is_taken_whole_as_its_ancestors_nullable() {
     calls.retain(|call| call.starts_with('o'));
     assert_eq!(calls, wanted, "{}", checked.report);
     assert!(!checked.report.contains("error["), "{}", checked.report);
+}
+
+/// GEN-6h, FN-15: a legal constant or mutable place can witness a tie.
+#[test]
+fn modifiers_and_overlapping_guards_allow_tie_witnesses() {
+    for text in [
+        CROSS.replace(") ->", ", const n: i64) ->"),
+        CROSS.replace("fn amb<B>(a:", "fn amb<B>(var a:"),
+        "operator p(v: i64, const z: i64) -> i64
+impl const fn p(v: i64, const z: i64) -> i64 requires z in {1, 2} => 1
+impl const fn p(v: i64, const z: i64) -> i64 requires z in {2, 3} => 2"
+            .to_string(),
+        "struct Round { radius: f64 }
+struct Square { side: f64 }
+struct Other { size: i64 }
+operator kind<T>(value: T) -> i64
+impl const fn kind<T>(value: T) -> i64 requires T in {Round, Square} => 1
+impl const fn kind<T>(value: T) -> i64 requires T in {Round, Other} => 2"
+            .to_string(),
+    ] {
+        let checked = module(&text);
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(warnings(&checked).len(), 2, "{}", checked.report);
+    }
 }

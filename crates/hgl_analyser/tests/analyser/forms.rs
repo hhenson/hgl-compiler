@@ -707,6 +707,133 @@ fn a_result_contract_checks_repeated_bindings_beside_reflected_packs() {
     );
 }
 
+/// GEN-6d, GEN-10d (condition 6) and GEN-30: the pack that a candidate's
+/// tuple or struct gives its operator is a sequence of types in the
+/// operator's result, and not one tuple type.
+#[test]
+fn a_result_contract_expands_a_pack_of_fixed_types() {
+    let row = "struct Row<...Ts> { id: i64 }\n";
+    for (operator, candidate) in [
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<A, B>(v: tuple<A, B>) -> tuple<A, B> => v",
+        ),
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c(v: tuple<>) -> tuple<> => v",
+        ),
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<A, ...Bs>(v: tuple<A, ...Bs>) -> tuple<A, ...Bs> => v",
+        ),
+        (
+            "(v: tuple<bool, ...Ts>) -> tuple<...Ts>",
+            "c<A, B>(v: tuple<bool, A, B>) -> tuple<A, B> => (v[1], v[2])",
+        ),
+        (
+            "(v: tuple<...list<Ts>>) -> tuple<...Ts>",
+            "c(v: tuple<list<i64>, list<str>>) -> tuple<i64, str> => (1, \"a\")",
+        ),
+        (
+            "(v: tuple<...Ts>) -> tuple<...list<Ts>>",
+            "c<A, B>(v: tuple<A, B>) -> tuple<list<A>, list<B>> => ([], [])",
+        ),
+        (
+            "(v: tuple<...Ts>) -> tuple<bool, ...Ts>",
+            "c<A, B>(v: tuple<A, B>) -> tuple<bool, A, B> => (true, v[0], v[1])",
+        ),
+        (
+            "(v: tuple<...Ts>) -> list<tuple<...Ts>>",
+            "c<A, B>(v: tuple<A, B>) -> list<tuple<A, B>> => [v]",
+        ),
+        (
+            "(v: tuple<...Ts>) -> Row<...Ts>",
+            "c<A, B>(v: tuple<A, B>) -> Row<A, B> => Row<A, B>(id: 1)",
+        ),
+        (
+            "(v: Row<...Ts>) -> tuple<...Ts>?",
+            "c<A, B>(v: Row<A, B>) -> tuple<A, B>? => null",
+        ),
+        (
+            "(v: tuple<...Ts>, w: tuple<...Ts>) -> tuple<...Ts>",
+            "c<A, B>(v: tuple<A, B>, w: tuple<A, B>) -> tuple<A, B> => v",
+        ),
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<...As, ...Bs>(v: tuple<tuple<...As>, tuple<...Bs>>) -> tuple<tuple<...As>, tuple<...Bs>> => v",
+        ),
+        // GEN-3c: the equality makes the two packs one.
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<...As, ...Bs>(v: tuple<tuple<...As>, tuple<...Bs>>) -> tuple<tuple<...Bs>, tuple<...As>> requires tuple<...As> == tuple<...Bs> => made()\nnative const fn made<T>() -> T",
+        ),
+    ] {
+        let source = format!("{row}operator c<...Ts>{operator}\nimpl const fn {candidate}\n");
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{source}\n{}", checked.report);
+    }
+    let checked = module(
+        "operator c<...Ts>(v: tuple<...Ts>) -> tuple<...Ts>\nimpl fn c<A, B>(v: tuple<A, B>) -> tuple<A, B> { return v }\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // GEN-3c: an equality of the operator's makes its two packs one.
+    for (requires, expected) in [
+        ("requires tuple<...Ts> == tuple<...Us>", None),
+        ("", Some("m.hgl:3:68 operator/impl.result GEN-6")),
+    ] {
+        let checked = module(&format!(
+            "operator c<...Ts, ...Us>(v: tuple<...Ts>, w: tuple<...Us>) -> tuple<...Us> {requires}\n\
+             impl const fn c<...As, ...Bs>(v: tuple<...As>, w: tuple<...Bs>) -> tuple<...As> => v\n"
+        ));
+        let expected: Vec<_> = expected.into_iter().collect();
+        assert_eq!(checked.summary(), expected, "{}", checked.report);
+    }
+    for (operator, candidate, column) in [
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<A, B>(v: tuple<A, B>) -> tuple<tuple<A, B>> => (v,)",
+            42,
+        ),
+        (
+            "(v: tuple<...list<Ts>>) -> tuple<...Ts>",
+            "c(v: tuple<list<i64>, list<str>>) -> tuple<str, str> => (\"a\", \"a\")",
+            52,
+        ),
+        // GEN-6d: `A` and `B` are two types there, and their order is the
+        // pack's (#2244).
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<A, B>(v: tuple<A, B>) -> tuple<B, A> => (v[1], v[0])",
+            42,
+        ),
+        // Two packs of the candidate's own are as distinct as `A` and `B`.
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<...As, ...Bs>(v: tuple<tuple<...As>, tuple<...Bs>>) -> tuple<tuple<...Bs>, tuple<...As>> => (v[1], v[0])",
+            72,
+        ),
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<...As, ...Bs>(v: tuple<tuple<...As>, tuple<...Bs>>) -> tuple<tuple<...As>, tuple<...As>> => (v[0], v[0])",
+            72,
+        ),
+        (
+            "(v: tuple<...Ts>) -> tuple<...Ts>",
+            "c<A, ...Bs>(v: tuple<A, ...Bs>) -> tuple<...Bs, A> => made()\nnative const fn made<T>() -> T",
+            50,
+        ),
+    ] {
+        let source = format!("operator c<...Ts>{operator}\nimpl const fn {candidate}\n");
+        let checked = module(&source);
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:3:{column} operator/impl.result GEN-6")],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-6: repeats and expressions inside composite constants must
 /// agree with the binding before it gives a declared result type.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
@@ -1500,4 +1627,170 @@ fn an_assignment_to_a_slice_is_reported_once() {
     assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
     assert_eq!(checked.front_end_findings[0].at, "m.hgl:3:9");
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-6d: a generic parameter of a candidate is a type or a value of its
+/// own where its result is compared with its operator's: it is no written
+/// type and no other parameter (#2244).
+#[test]
+fn a_generic_candidate_gives_the_result_its_operator_does() {
+    for (operator, candidate, body) in [
+        ("<T>(v: T) -> T", "<T>(v: T) -> i64", "1"),
+        ("<T>(v: T) -> T", "<T>(v: T) -> f64", "2.5"),
+        ("<T>(v: T) -> T", "<T>(v: T) -> list<T>", "[v]"),
+        ("<T>(v: T) -> T", "<T>(v: list<T>) -> T", "v[0]"),
+        ("<T>(v: T) -> str", "<T>(v: T) -> T", "v"),
+        ("<A, B>(a: A, b: B) -> A", "<A, B>(a: A, b: B) -> B", "b"),
+        (
+            "<A, B>(a: A, b: B) -> A",
+            "<A, B>(a: A, b: B) -> tuple<A, B>",
+            "(a, b)",
+        ),
+        ("<A, B>(a: A, b: B) -> A", "<B>(a: i64, b: B) -> B", "b"),
+        (
+            "<A, B>(a: A, b: B) -> tuple<A, B>",
+            "<A, B>(a: A, b: B) -> tuple<B, A>",
+            "(b, a)",
+        ),
+        ("<T>(x: list<T>) -> T", "<T>(x: list<T>) -> list<T>", "x"),
+        ("<T>(x: T) -> list<T>", "<T>(x: T) -> list<T?>", "[x]"),
+        ("<T>(x: T) -> list<T>", "<T>(x: T) -> list<str>", "[]"),
+        (
+            "<const N: i64>(a: list<i64, N>) -> list<i64, N>",
+            "<const N: i64>(a: list<i64, N>) -> list<i64, 2>",
+            "[1, 2]",
+        ),
+        // A set of two types makes `T` neither of them.
+        (
+            "<T>(v: T) -> T",
+            "<T>(v: T) -> f64 requires T in {i64, f64}",
+            "2.5",
+        ),
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!("module m\noperator f{operator}\nimpl const fn f{candidate} => {body}\n"),
+        )]);
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|one| one.code.clone())
+            .collect();
+        assert_eq!(
+            codes,
+            ["operator/impl.result"],
+            "{candidate}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6d: the same result under other names, one the inputs do not
+/// decide, one that a value of guarantees, and one an equality of the
+/// candidate's `requires` or its operator's makes the operator's (GEN-3c).
+#[test]
+fn a_generic_candidates_result_may_be_its_operators_by_name_or_equality() {
+    for (operator, candidate, body) in [
+        (
+            "<A, B>(a: A, b: B) -> tuple<A, B>",
+            "<X, Y>(a: X, b: Y) -> tuple<X, Y>",
+            "(a, b)",
+        ),
+        (
+            "<const N: i64>(a: list<i64, N>) -> list<i64, N>",
+            "<const M: i64>(a: list<i64, M>) -> list<i64, M>",
+            "a",
+        ),
+        ("<T>(v: T) -> T", "<T>(v: list<T>) -> list<T>", "v"),
+        ("<T, R>(v: T) -> R", "<T>(v: T) -> list<T>", "[v]"),
+        ("<T>(v: T) -> T?", "<T>(v: T) -> T", "v"),
+        (
+            "<A, B>(a: A, b: B) -> A",
+            "<A, B>(a: A, b: B) -> B requires A == B",
+            "b",
+        ),
+        (
+            "<A, B>(a: A, b: B) -> A requires A == B",
+            "<A, B>(a: A, b: B) -> B",
+            "b",
+        ),
+        (
+            "<T>(v: T) -> T",
+            "<T>(v: T) -> f64 requires T == f64",
+            "2.5",
+        ),
+        (
+            "<T>(v: T) -> T",
+            "<T>(v: T) -> f64 requires T in {f64}",
+            "2.5",
+        ),
+        (
+            "<const N: i64>(a: list<i64, N>) -> list<i64, N>",
+            "<const N: i64>(a: list<i64, N>) -> list<i64, 2> requires N == 2",
+            "[1, 2]",
+        ),
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!("module m\noperator f{operator}\nimpl const fn f{candidate} => {body}\n"),
+        )]);
+        assert!(
+            checked.findings.is_empty(),
+            "{candidate}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6b: result bindings, symbolic shapes and finite candidate
+/// requirements can each put the implementation outside the public set.
+#[test]
+fn a_generic_candidate_must_have_an_admitted_instance() {
+    for (operator, candidate) in [
+        (
+            "<T>(v: T) -> T requires T in {i64, f64}",
+            "<T>(v: T) -> T requires T in {str} => v",
+        ),
+        ("<T>(v: T) requires T in {i64, f64}", "<U>(v: list<U>) {}"),
+        ("<A, B>(a: A, b: B) requires A != B", "<T>(a: T, b: T) {}"),
+        (
+            "<const N: i64>(v: list<i64, N>) requires N == 2",
+            "<const N: i64>(v: list<i64, N>) requires N == 3 {}",
+        ),
+        (
+            "<A, R>(v: A) -> R requires R == A",
+            "(v: i64) -> f64 => 2.5",
+        ),
+        ("<A, R>(v: A) -> R requires R != A", "(v: i64) -> i64 => v"),
+        (
+            "<A, R>(v: A) -> R requires R in {i64}",
+            "(v: i64) -> f64 => 2.5",
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator f{operator}\nimpl const fn f{candidate}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:15 operator/impl.requires GEN-6"],
+            "{operator}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5c, GEN-6d, FN-17: the operator reference exposes the wrapper
+/// promised to the receiver even when the selected body always succeeds.
+#[test]
+fn an_operator_callback_can_guarantee_the_requested_payload() {
+    for result in ["result<i64, error>", "i64?"] {
+        let public = result.replace("i64", "T");
+        let checked = module(&format!(
+            "operator checked<T>(value: T) -> {public}
+impl const fn checked(value: i64) -> i64 => value
+const fn apply(f: const fn(i64) -> {result}, x: i64) -> {result} => f(x)
+const fn named() -> {result} => apply(checked, 1)"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
 }

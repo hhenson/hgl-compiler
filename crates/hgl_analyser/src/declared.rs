@@ -2465,7 +2465,7 @@ pub(crate) fn agrees_with_brace_schema(candidate: &Type, public: &Type) -> bool 
 pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
     if agree_as(left, right, Agreement::Known) {
         Some(true)
-    } else if !agree_as(&opened(left), &opened(right), Agreement::Possible) {
+    } else if !agree_as(&opened(left, &[]), &opened(right, &[]), Agreement::Possible) {
         Some(false)
     } else {
         None
@@ -2532,12 +2532,22 @@ pub(crate) fn forwards(ty: &Type, expected: &Type, own: &[Location]) -> bool {
 /// GEN-6: a declared result contradicts its operator if a known part
 /// differs. An expected list extent that depends on an unresolved value
 /// leaves that extent open, even when the candidate writes no extent.
-pub(crate) fn result_types_differ(expected: &Type, actual: &Type) -> bool {
+/// GEN-6d: a generic parameter in `fixed` is a type or a value of its
+/// own there, and any other may be anything.
+pub(crate) fn result_types_differ(expected: &Type, actual: &Type, fixed: &[Location]) -> bool {
     !agree_as(
-        &opened(expected),
-        &opened(actual),
-        Agreement::CandidateResult,
+        &opened(expected, fixed),
+        &opened(actual, fixed),
+        Agreement::CandidateResult(fixed),
     )
+}
+
+/// GEN-6d: whether one constant is a parameter in `fixed` and the other
+/// is another of them or a known value, two that no call makes one.
+fn known_apart(left: &ConstantValue, right: &ConstantValue, fixed: &[Location]) -> bool {
+    let own = |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed.contains(at));
+    let known = |value: &ConstantValue| own(value) || value.key().is_some();
+    (own(left) && known(right)) || (known(left) && own(right))
 }
 
 /// These forms cannot be judged by outer shape alone. An atomic or a
@@ -2547,23 +2557,26 @@ fn open_result_form(ty: &Type) -> bool {
     matches!(ty, Type::Atomic(_) | Type::Delta(_) | Type::Function(_))
         && ty.any_part(
             &|part| {
-                matches!(part, Type::Unknown)
+                matches!(part, Type::Unknown | Type::Parameter { .. })
                     || matches!(part, Type::Function(template) if template.named_pack.is_some())
             },
             &|constant| constant.value.key().is_none(),
         )
 }
 
-/// `ty` with each generic type parameter it names replaced by a type
-/// that is not known, which agrees with any ([`agree_as`]).
-fn opened(ty: &Type) -> Type {
+/// `ty` with each generic type parameter it names, but one in `fixed`,
+/// replaced by a type that is not known, which agrees with any
+/// ([`agree_as`]).
+fn opened(ty: &Type, fixed: &[Location]) -> Type {
     // `any_part` takes a closure that cannot change what it captures,
     // so the parameters found are kept in a `RefCell`, whose contents
     // may change behind a shared reference.
     let found = std::cell::RefCell::new(Vec::new());
     ty.any_part(
         &|part| {
-            if let Type::Parameter { at, .. } = part {
+            if let Type::Parameter { at, .. } = part
+                && !fixed.contains(at)
+            {
                 found.borrow_mut().push(*at);
             }
             false
@@ -2583,12 +2596,12 @@ fn opened(ty: &Type) -> Type {
 }
 
 #[derive(Clone, Copy)]
-enum Agreement {
+enum Agreement<'a> {
     Known,
     InputPattern,
     BraceInput,
     Possible,
-    CandidateResult,
+    CandidateResult(&'a [Location]),
     AsRead,
 }
 
@@ -2600,7 +2613,7 @@ fn unread(constant: &Constant) -> bool {
 
 /// Compare the known parts, deciding whether an unresolved constant
 /// can agree according to the kind of comparison.
-fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
+fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
     let agree = |left: &Type, right: &Type| agree_as(left, right, agreement);
     // A constant not known agrees with any, as a type not known does:
     // what is wrong with it has been reported, or it is still to be
@@ -2612,7 +2625,10 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
                 .value
                 .same(&right.value)
                 .unwrap_or_else(|| match agreement {
-                    Agreement::Possible | Agreement::CandidateResult => true,
+                    Agreement::Possible => true,
+                    Agreement::CandidateResult(fixed) => {
+                        !known_apart(&left.value, &right.value, fixed)
+                    }
                     Agreement::AsRead => unread(left) || unread(right),
                     _ => false,
                 })
@@ -2687,7 +2703,7 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
                         || size.value.same_extent(&other_size.value)
                         || other_size.value.same_extent(&size.value)
                 }
-                (Some(size), None) if matches!(agreement, Agreement::CandidateResult) => {
+                (Some(size), None) if matches!(agreement, Agreement::CandidateResult(_)) => {
                     size.value.key().is_none()
                 }
                 (Some(size), None) if matches!(agreement, Agreement::InputPattern | Agreement::BraceInput) => {
@@ -2741,7 +2757,7 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
         ) => agree(value, other_value) && agree(error, other_error),
         (left, right) => {
             left == right
-                || (matches!(agreement, Agreement::CandidateResult)
+                || (matches!(agreement, Agreement::CandidateResult(_))
                     && (open_result_form(left) || open_result_form(right)))
                 || (matches!(agreement, Agreement::AsRead)
                     && (unread_form(left) || unread_form(right)))

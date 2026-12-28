@@ -2166,6 +2166,22 @@ impl TypePackArgument {
         }
     }
 
+    /// The pack's types where an expansion of it is written. A pack of the
+    /// enclosing declaration among them stands as its own expansion, so
+    /// that a pattern written for it stays an expansion of it (GEN-30).
+    pub fn expanded_types(&self) -> Vec<Type> {
+        self.types
+            .iter()
+            .map(|ty| match ty {
+                Type::Parameter { at, .. } if self.tuple_sources.contains(at) => Type::Expansion {
+                    pack: *at,
+                    pattern: Box::new(ty.clone()),
+                },
+                other => other.clone(),
+            })
+            .collect()
+    }
+
     /// Types that also matter if this reflection is forwarded to another template.
     pub fn types_with_prefix(&self) -> impl Iterator<Item = &Type> {
         self.types.iter().chain(

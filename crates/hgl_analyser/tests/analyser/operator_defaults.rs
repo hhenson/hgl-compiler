@@ -105,7 +105,7 @@ const fn bad() -> bool => pick(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        ["m.hgl:4:27 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -138,7 +138,10 @@ const fn invalid() -> bool => forward(false)",
     );
     assert_eq!(
         checked.judged(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:8:32 constraint/requires.unmet GEN-3",
+            "m.hgl:9:31 constraint/requires.unmet GEN-3"
+        ],
         "{}",
         checked.report
     );
@@ -244,8 +247,8 @@ const fn rejected() -> i64 => pick(1)",
 
 #[test]
 fn a_specialized_inherited_default_checks_nested_omitted_defaults() {
-    // GEN-16, UNIT-8: the specializer selects the inner bool candidate,
-    // which must check its selected configuration's inherited default.
+    // GEN-16, UNIT-8: the inner bool candidate cannot inherit 1,
+    // so the requirement fails even for an explicit outer argument.
     let checked = module(
         "operator make<T>{fallback: T = 1}() -> T
 impl const fn make{fallback: i64}() -> i64 => fallback
@@ -260,7 +263,11 @@ const fn second_rejected() -> bool => pick(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:9:32 operator/operator.no_candidate GEN-5",
+            "m.hgl:10:38 operator/operator.no_candidate GEN-5",
+            "m.hgl:11:39 operator/operator.no_candidate GEN-5"
+        ],
         "{}",
         checked.report
     );
@@ -312,8 +319,8 @@ const fn accepted() -> bool => pick(false)",
 
 #[test]
 fn a_helper_in_an_inherited_default_checks_its_own_omitted_default() {
-    // GEN-16 forwards the outer evidence to the helper. As a concrete
-    // instance, it checks the selected inner parameter's default (UNIT-8).
+    // GEN-6g, GEN-16: the helper needs evidence that inner() can
+    // supply bool, which its incompatible inherited default prevents.
     let checked = module(
         "operator inner<T>{fallback: T = 1}() -> T
 impl const fn inner{fallback: bool}() -> bool => fallback
@@ -328,7 +335,10 @@ const fn rejected() -> bool => outer(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:33 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:10:32 operator/operator.no_candidate GEN-5",
+            "m.hgl:11:32 operator/operator.no_candidate GEN-5"
+        ],
         "{}",
         checked.report
     );
@@ -469,7 +479,7 @@ const fn invalid() -> bool => forward(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        ["m.hgl:6:31 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -487,7 +497,7 @@ const fn given() -> bool => pick{fallback: false}(true)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:31 type/type.mismatch EXPR-5"],
+        ["m.hgl:4:27 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -641,4 +651,49 @@ const fn written() -> i64 => pick{{cfg: null}}(1)"
         "{}",
         checked.report
     );
+}
+
+/// GEN-6g, EXPR-5: an omitted argument needs an admissible default
+/// before ranking. Supplying that argument bypasses the inherited value.
+#[test]
+fn a_narrowed_input_must_admit_the_inherited_value() {
+    for default in ["1.5", "X", "\"text\""] {
+        let source = format!(
+            "const X: f64 = 1.5
+operator f<T>(v: T, z: T = {default}) -> i64
+impl const fn f(v: i64, z: i64) -> i64 => z
+const fn given() -> i64 => f(2, 3)
+const fn omitted() -> i64 => f(2)"
+        );
+        let checked = module(&source);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:30 operator/operator.no_candidate GEN-5"],
+            "{}",
+            checked.report
+        );
+        let checked = module(&format!(
+            "{source}\nimpl const fn f<T>(v: T, z: T? = null) -> i64 => 2"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+    }
+}
+
+/// GEN-6f, GEN-6g: the omitted value must be admissible before a more
+/// specific implementation can win. A written nullable can use null.
+#[test]
+fn an_incompatible_default_leaves_a_fallback_candidate() {
+    let checked = module(
+        "operator scaled<T, R>(value: T, by: T = 1.5) -> R
+impl const fn scaled(value: i64, by: i64) -> i64 => by
+impl const fn scaled<T>(value: T, by: T? = null) -> str => \"any\"
+const fn use_it() -> str {
+    let r = scaled(2)
+    return r
+}
+operator optional<T>(x: T, y: T = 1.5) -> i64?
+impl const fn optional(x: i64, y: i64?) -> i64? => y
+const fn omitted() -> i64? => optional(1)",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
 }

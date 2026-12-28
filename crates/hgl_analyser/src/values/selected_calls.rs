@@ -363,7 +363,6 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(at, &missing);
             return (self.unselected(given, form), Type::Unknown);
         }
-        self.check_var_places((module, declaration), signature, &bound, at);
         let public = self.inferred_public(operator, &operator_generics);
         let candidate = CalledCandidate {
             module,
@@ -536,35 +535,6 @@ impl<'a> Typer<'a> {
         {
             Detail::Callable(public) => Some(public),
             _ => None,
-        }
-    }
-
-    /// FN-15: a `var` parameter "is always given: it has no default,
-    /// and is not left out where its type is written `T?`". The mark
-    /// takes no part in selecting the candidate, which admits a call
-    /// that leaves a `T?` out (UNIT-8): it is asked for here, of the
-    /// candidate the call resolved to.
-    fn check_var_places(
-        &mut self,
-        (module, declaration): (usize, usize),
-        signature: &Signature,
-        bound: &[Place],
-        at: Location,
-    ) {
-        let program = self.env.program;
-        for (index, parameter) in signature.parameters.iter().enumerate() {
-            if parameter.var && !bound.contains(&Place::Parameter(index)) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::ARGUMENT_MISSING,
-                    at,
-                    format!(
-                        "`{}` is given no `{}`, a `var` parameter, which is always given a place",
-                        program.modules[module].declarations[declaration].name, parameter.name
-                    ),
-                    "FN-15",
-                ));
-            }
         }
     }
 

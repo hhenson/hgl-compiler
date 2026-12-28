@@ -647,7 +647,14 @@ impl<'a> Typer<'a> {
                 .kind
                 .role()
                 == Some(Role::Value);
-            let actual = operator_callback_type(public, taken, value);
+            let mut actual = operator_callback_type(public, taken, value);
+            let role = if value { Role::Value } else { Role::Temporal };
+            if let Some(requested) = &template.result
+                && let Some(result) =
+                    super::candidates::callback_result(public, taken, role, requested)
+            {
+                actual.result = Some(result);
+            }
             let requirements = self.answers_at(
                 module,
                 declaration,
