@@ -12,9 +12,8 @@ pub(super) use super::unification::{
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
-use crate::body::terms::{Aggregate, CollectionMode, Predicate, Term};
+use crate::body::terms::Aggregate;
 use crate::substitution::Specialization;
-use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use crate::values::{SourceUse, operands::ungrouped};
@@ -1581,8 +1580,14 @@ impl<'a> Typer<'a> {
                                 .program
                                 .is_field_name_argument(node.owner, node.used)
                         });
+                    // GEN-8, GEN-17: the declaration reader keeps a pack
+                    // key as its name. Each pass gives its own constant.
+                    let loop_argument = field_argument
+                        || sources[position].is_some()
+                            && matches!(argument, Argument::Constant(constant)
+                                if self.names_pass_key(&constant.value));
                     if let Argument::Constant(constant) = argument
-                        && (field_argument
+                        && (loop_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
                     {
                         let unknown = Argument::Type(Type::Unknown);
@@ -1600,7 +1605,7 @@ impl<'a> Typer<'a> {
                             }
                             _ => None,
                         };
-                        let place = if field_argument {
+                        let place = if loop_argument {
                             format!("`{}` of `{callee}`", generic.name)
                         } else {
                             format!("the generic parameter `{}`", generic.name)
@@ -1608,7 +1613,7 @@ impl<'a> Typer<'a> {
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
-                        let value = if field_argument
+                        let value = if loop_argument
                             || matches!(constant.value, ConstantValue::DeferredTypeQuery(query) if query == *at)
                         {
                             self.resolve_deferred_constant(
@@ -1674,6 +1679,24 @@ impl<'a> Typer<'a> {
             }
         }
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
+    /// read. What a `requires` binds is a parameter of the declaration, and
+    /// is no such key.
+    fn names_pass_key(&self, value: &ConstantValue) -> bool {
+        if self.flow.pack_passes().is_empty() {
+            return false;
+        }
+        let own = self.env.generic_locations();
+        let keys: Vec<Location> = self
+            .flow
+            .bound()
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| !own.contains(at))
+            .collect();
+        value.names_one_of(&keys)
     }
 
     /// An unwritten type pack takes each trace's type from its own
@@ -1757,7 +1780,7 @@ impl<'a> Typer<'a> {
                     })
                     .collect();
                 // GEN-2b, EXPR-9: keep bindings that do not depend on late inputs.
-                let mut reserved = pack_bindings(
+                let mut reserved = quantifiers::pack_bindings(
                     program,
                     &program.modules[module].declarations[declaration],
                     &missing,
@@ -3718,7 +3741,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }
@@ -4277,123 +4300,6 @@ fn supplies_pack(slots: &[Slot], assigned: &[Assigned], index: usize) -> bool {
             .is_some_and(|slot| slots[slot].type_pack == Some(index))
             && !needs_argument_place(&entry.value)
     })
-}
-
-/// GEN-3, GEN-10b: follow only positive bindings from a pack with
-/// evidence. Each equality can supply a single missing parameter.
-/// The actual witness is still chosen by `quantifiers::bind`.
-fn pack_bindings(
-    program: &Program,
-    declaration: &Declaration,
-    unfound: &[Location],
-    evidence: &[Location],
-) -> Vec<Location> {
-    if evidence.is_empty() {
-        return Vec::new();
-    }
-    let Some(condition) = declaration.written_condition(program) else {
-        return evidence.to_vec();
-    };
-    let mut conjuncts = Vec::new();
-    super::quantifiers::positive(&condition, &mut conjuncts);
-    let mut reachable = evidence.to_vec();
-    loop {
-        let before = reachable.len();
-        for term in &conjuncts {
-            let any = term.quantifier() == Some(CollectionMode::Any);
-            let relation = if any {
-                let Some((callee, pack)) = term
-                    .iteration_domain()
-                    .and_then(super::requirements::pack_view)
-                else {
-                    continue;
-                };
-                if program.binding_of(callee.owner, callee.used).is_some()
-                    || !matches!(program.binding_of(pack.owner, pack.used),
-                    Some(Binding::Local { at, .. }) if evidence.contains(at))
-                {
-                    continue;
-                }
-                let Some(body) = term.iteration_body() else {
-                    continue;
-                };
-                body.condition_term()
-            } else {
-                term.condition_term()
-            };
-            let Some((left, right)) = relation.predicate_pair() else {
-                continue;
-            };
-            // GEN-3c.3: value operands have no written type. A value
-            // equality can connect two existential patterns, and one of
-            // its sides can be computed: `M == N + 1`.
-            let value = |operand: &SourceUse| {
-                !any && program.written_of(operand.owner, operand.used).is_none()
-            };
-            let names_value = |operand: &SourceUse| {
-                value(operand) && matches!(operand.ungrouped().term(), Term::Ref(_))
-            };
-            let computed = |operand: &SourceUse, other: &SourceUse| {
-                value(operand) && !names_value(operand) && names_value(other)
-            };
-            let left_computed = computed(&left, &right);
-            let right_computed = computed(&right, &left);
-            // The computed side is evaluated, and never solved for a
-            // parameter it reads: `M == N + 1` does not supply N.
-            let computed_from: Vec<Location> = [(&left, left_computed), (&right, right_computed)]
-                .into_iter()
-                .filter(|(_, computed)| *computed)
-                .flat_map(|(operand, _)| operand.generic_reads(program))
-                .collect();
-            let reads_operand = |operand: &SourceUse, computed: bool, locations: &[Location]| {
-                if let Some(written) = program.written_of(operand.owner, operand.used) {
-                    mentions(&written.ty, locations)
-                } else {
-                    (computed || names_value(operand))
-                        && operand
-                            .generic_reads(program)
-                            .any(|at| locations.contains(&at))
-                }
-            };
-            let alternatives = match relation.predicate() {
-                Some(Predicate::Equal) => vec![right],
-                // GEN-10b: only the alternatives can bind. The subject
-                // has to be known before membership can be tested.
-                Some(Predicate::Membership)
-                    if any
-                        && right.constraint_set()
-                        && !unfound.iter().any(|at| {
-                            !reachable.contains(at) && reads_operand(&left, false, &[*at])
-                        }) =>
-                {
-                    right.parts().collect()
-                }
-                _ => continue,
-            };
-            for right in alternatives {
-                let reads = |locations: &[Location]| {
-                    reads_operand(&left, left_computed, locations)
-                        || reads_operand(&right, right_computed, locations)
-                };
-                if !any && !reads(&reachable) {
-                    continue;
-                }
-                let mut missing = unfound
-                    .iter()
-                    .copied()
-                    .filter(|at| !reachable.contains(at) && reads(&[*at]));
-                if let Some(at) = missing.next()
-                    && missing.next().is_none()
-                    && !computed_from.contains(&at)
-                {
-                    reachable.push(at);
-                }
-            }
-        }
-        if reachable.len() == before {
-            return reachable;
-        }
-    }
 }
 
 /// GEN-2, EXPR-5, EXPR-9: whether the type `node` has turns on its place,
@@ -4967,7 +4873,7 @@ impl Placing<'_, '_> {
         }
         mentions(
             pattern,
-            &pack_bindings(
+            &quantifiers::pack_bindings(
                 program,
                 &program.modules[module].declarations[declaration],
                 &self.unfound,
