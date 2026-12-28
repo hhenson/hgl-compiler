@@ -705,7 +705,7 @@ parser: done
 analyser: partial
 
 - A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
-- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
+- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding. A direct `eval` or test `run` reports at the dispatch's name (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
 - Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
 
 lowering: planned

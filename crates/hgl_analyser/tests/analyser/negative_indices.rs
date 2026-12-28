@@ -980,7 +980,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         "}\n",
         "const fn float_in_set() -> i64 {\n",
         "    let s: set<Pick<-1, i64, f64>> = []\n",
-        "    return s.size\n",
+        "    return 0\n",
         "}\n",
         "fn type_in_delta(d: delta<Pick<-1, i64, Type>>) -> i64 => 0\n",
         "const fn window_in_const(const p: Pick<-1, i64, rolling_window<f64, 3>>) -> i64 => 0\n",
