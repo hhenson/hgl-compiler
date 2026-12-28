@@ -1253,6 +1253,26 @@ fn control_flow_is_written() {
     assert!(unit.contains("::hgraph::Scalar<\"answer#l4\", ::hgraph::Int> configuration_04_"));
 }
 
+/// CTRL-10, EXPR-5, TYPE-8, TYPE-14: nested conditionals emit with the
+/// common type of their value arms, including nullable float and any.
+#[test]
+fn conditional_values_emit_with_their_common_type() {
+    let emitted = emit_with(
+        &[(
+            "demo.conditional_types.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.conditional_types.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for name in [
+        "conditional_literals_widen_to_float",
+        "conditional_any_arms_keep_their_type",
+    ] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// CTRL-15: both passes project from the one producer wired before them.
 /// The sum in the executable case alone cannot distinguish two producer calls.
 #[test]
