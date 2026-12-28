@@ -5,6 +5,8 @@
 //!
 //! A finding is written `file:line:column category/code rule`.
 
+mod equated_sizes;
+
 use crate::common;
 
 use common::{Checked, body, check, locals, module, selected_in_instances};
@@ -6516,136 +6518,6 @@ fn pack_view_requires_one_written_entry() {
         let checked = common::check_broken(&[("m.hgl", &text)]);
         assert_eq!(checked.front_end_errors, 1, "{view}");
         assert_eq!(checked.summary(), expected, "{view}: {}", checked.report);
-    }
-}
-
-/// GEN-7, D1: a body is judged with "each generic parameter standing for
-/// what the `requires` says of it". A parameter the `requires` equates with
-/// a constant, or with another parameter, is that one in every type the
-/// body fits, in a function, a candidate, a graph and a node.
-#[test]
-fn a_size_the_requires_equates_is_that_size_in_the_body() {
-    let checked = module(concat!(
-        "const K: i64 = 3\n",
-        "struct W<const n: i64> { v: list<i64, n> }\n",
-        "const fn left<const n: i64>(x: i64) -> list<i64, n> requires n == 3 => [for i in 0..<n: x]\n",
-        "const fn right<const n: i64>(x: i64) -> list<i64, n> requires 3 == n => [for i in 0..<n: x]\n",
-        "const fn named<const n: i64>(x: i64) -> list<i64, n> requires n == K => [for i in 0..<n: x]\n",
-        "const fn more<const n: i64>(x: i64) -> list<i64, n + 1> requires n == 3 => [for i in 0..<(n + 1): x]\n",
-        "const fn two<const n: i64, const m: i64>(x: i64) -> list<i64, n> requires n == m => [for i in 0..<m: x]\n",
-        "const fn chain<const n: i64, const m: i64, const k: i64>(v: list<i64, k>) -> list<i64, n> requires n == m && m == k && k == n => v\n",
-        "const fn given<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n == 3 => v\n",
-        "const fn single<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n in {3} => v\n",
-        "const fn narrowed<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n in {3, 4} && n in {2, 3} => v\n",
-        "const fn back<const n: i64>(v: list<i64, n>) -> list<i64, 3> requires n == 3 => v\n",
-        "const fn local<const n: i64>(x: i64) -> i64 requires n == 3 {\n",
-        "    let b: list<i64, n> = [for i in 0..<n: x]\n",
-        "    return b[0]\n",
-        "}\n",
-        "const fn field<const n: i64>(x: i64) -> W<n> requires n == 3 => W<3>(v: [for i in 0..<n: x])\n",
-        "fn graph<const n: i64>(x: i64) -> list<i64, n> requires n == 3 => [for i in 0..<n: x]\n",
-        "fn node<const n: i64>(x: i64) -> list<i64, n> requires n == 3 { when { return [for i in 0..<n: x] } }\n",
-        "operator ladder<const n: i64>(price: f64) -> list<f64, n>\n",
-        "impl const fn ladder<const n: i64>(price: f64) -> list<f64, n> requires n == 1 => [for i in 0..<n: price]\n",
-        "impl const fn ladder<const n: i64>(price: f64) -> list<f64, n> requires n != 1 => [for i in 0..<n: price + i]\n",
-        "test calls { assert left<3>(1)[2] == 1 && two<2, 2>(1)[1] == 1 && ladder<1>(2.0)[0] == 2.0 }\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-}
-
-/// GEN-7, D1: a parameter the `requires` equates with an expression of
-/// others stands for that expression in the body, whatever order the
-/// conjuncts are written in (GEN-3c).
-#[test]
-fn a_size_the_requires_computes_is_that_size_in_the_body() {
-    let checked = module(concat!(
-        "struct Flag<const k: bool> { v: i64 }\n",
-        "const fn after<const n: i64, const m: i64>(v: list<i64, m + 1>) -> list<i64, n> requires n == m + 1 => v\n",
-        "const fn turned<const n: i64, const m: i64>(v: list<i64, n>) -> list<i64, m + 1> requires (m + 1) == n => v\n",
-        "const fn inner<const n: i64, const m: i64>(v: list<i64, m + 1 + 1>) -> list<i64, n + 1> requires n == m + 1 => v\n",
-        "const fn along<const n: i64, const m: i64, const k: i64>(v: list<i64, k * 2 + 1>) -> list<i64, n> requires n == m + 1 && m == k * 2 => v\n",
-        "const fn along_turned<const n: i64, const m: i64, const k: i64>(v: list<i64, k * 2 + 1>) -> list<i64, n> requires m == k * 2 && n == m + 1 => v\n",
-        "const fn shared<const n: i64, const m: i64, const k: i64>(v: list<i64, k>) -> list<i64, n> requires n == m + 1 && k == m + 1 => v\n",
-        "const fn known<const n: i64, const m: i64>(v: list<i64, 3>) -> list<i64, n> requires n == m + 1 && m == 2 => v\n",
-        "const fn fixed<const n: i64, const m: i64, const k: i64>(v: list<i64, 3>) -> list<i64, n> requires n == m + 1 && n == k && k == 3 => v\n",
-        "const fn round<const n: i64, const m: i64>(v: list<i64, m + 1>) -> list<i64, n> requires n == m + 1 && m == n - 1 => v\n",
-        "const fn flag<const k: bool, const n: i64>(v: Flag<(n > 2)>) -> Flag<k> requires k == (n > 2) => v\n",
-        "test calls { assert after<3, 2>([1, 2, 3])[2] == 3 }\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-}
-
-/// GEN-7, D1: an expression the `requires` equates is no other one, and one
-/// that names its own parameter, or stands under `||` or `!=`, stands for
-/// nothing.
-#[test]
-fn a_size_the_requires_computes_is_no_other_size() {
-    for (size, condition) in [
-        ("m + 2", "n == m + 1"),
-        ("m", "n == m + 1"),
-        ("m + 1", "n == m + 1 || n == m"),
-        ("m + 1", "n != m + 1"),
-        ("m", "n == n + m"),
-    ] {
-        let checked = module(&format!(
-            "const fn f<const n: i64, const m: i64>(v: list<i64, {size}>) -> list<i64, n> requires {condition} => v\n"
-        ));
-        let summary = checked.summary();
-        assert_eq!(summary.len(), 1, "{condition}: {}", checked.report);
-        assert!(
-            summary[0].contains("type/type.mismatch"),
-            "{condition}: {}",
-            checked.report
-        );
-    }
-}
-
-/// GEN-7: equalities that each double the next are not written out, in
-/// either order.
-#[test]
-fn sizes_the_requires_doubles_stay_bounded() {
-    let count = 40;
-    let parameters: Vec<_> = (0..=count).map(|i| format!("const p{i}: i64")).collect();
-    let mut equalities: Vec<_> = (0..count)
-        .map(|i| format!("p{i} == p{} + p{}", i + 1, i + 1))
-        .collect();
-    for _ in 0..2 {
-        let checked = module(&format!(
-            "const fn f<{}>(v: list<i64, p{count}>) -> list<i64, p0> requires {} => v\n",
-            parameters.join(", "),
-            equalities.join(" && ")
-        ));
-        let summary = checked.summary();
-        assert_eq!(summary.len(), 1, "{}", checked.report);
-        assert!(
-            summary[0].contains("type/type.mismatch"),
-            "{}",
-            checked.report
-        );
-        equalities.reverse();
-    }
-}
-
-/// GEN-3, condition 2: what stands under `||` or `!=` says nothing of a
-/// parameter's value, and condition 4: `k == 0.0` holds of the two zeros,
-/// which are two constants (UNIT-13). Another size is still another size.
-#[test]
-fn a_size_the_requires_does_not_equate_is_no_other_size() {
-    for source in [
-        "const fn f<const n: i64>(x: i64) -> list<i64, n> requires n == 3 => [for i in 0..<4: x]\n",
-        "const fn f<const n: i64>(v: list<i64, 4>) -> list<i64, n> requires n == 3 => v\n",
-        "const fn f<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n == 3 || n == 4 => v\n",
-        "const fn f<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n in {3, 4} => v\n",
-        "const fn f<const n: i64, const m: i64>(v: list<i64, m>) -> list<i64, n> requires n != m => v\n",
-        "struct Z<const k: f64> { v: i64 }\nconst fn f<const k: f64>(x: i64) -> Z<k> requires k == 0.0 => Z<0.0>(v: x)\n",
-    ] {
-        let checked = module(source);
-        assert_eq!(checked.summary().len(), 1, "{source}: {}", checked.report);
-        assert!(
-            checked.summary()[0].contains("type/type.mismatch"),
-            "{source}: {}",
-            checked.report
-        );
     }
 }
 
