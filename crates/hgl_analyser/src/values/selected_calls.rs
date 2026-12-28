@@ -692,18 +692,6 @@ impl<'a> Typer<'a> {
         ty: &Type,
     ) -> Expr {
         let parameter = &candidate.signature.parameters[index];
-        if !parameter.configuration
-            && crate::services::kind_of(self.env.program, (candidate.module, candidate.declaration))
-                == Some(crate::InterfaceKind::Subscribe)
-        {
-            crate::key_types::check_key_value(
-                self.env.program,
-                ty,
-                &input,
-                "SVC-42",
-                self.results.diagnostics,
-            );
-        }
         let place = format!("the parameter `{}`", parameter.name);
         if matches!(input.kind, ExprKind::StaticCallable(_)) {
             input

@@ -1872,7 +1872,7 @@ const fn insert(what: Deal) {
 }
 const fn lookup(what: Deal, book: dict<Instrument, i64>) -> i64 => book[what]
 const fn edit(what: Deal) {
-    var book: dict<Instrument, i64> = {}
+    var book: dict<Instrument, i64> = []
     book[what] = 1
 }
 fn client(what: atomic<Deal>) -> f64 => marks(what)

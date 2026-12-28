@@ -211,11 +211,15 @@ impl<'a> Typer<'a> {
         (value, source)
     }
 
-    /// TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
+    /// TYPE-5, TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
     /// the type of its place, including a `null` a CTRL-16 `if` gives.
     pub(super) fn record_leaf(&mut self, read: Written<'_>, value: &Expr) {
         if read.at() == value.at
-            && (contextual_leaf(read) || matches!(value.kind, ExprKind::Literal(Value::Null)))
+            && (contextual_leaf(read)
+                || matches!(value.kind, ExprKind::Literal(Value::Null))
+                || matches!(value.kind, ExprKind::Construct { .. })
+                    && whole(&value.ty)
+                    && read.ungrouped().keyed())
         {
             self.retain_read(Read::Leaf, value.at, read);
         }
