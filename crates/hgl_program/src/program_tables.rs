@@ -588,6 +588,8 @@ pub enum Read {
     Defaults,
     /// FN-1: a projected value read with substituted const inputs.
     Projection,
+    /// GEN-7, GEN-19: a dot awaiting the type of its base.
+    Member,
     /// CTRL-16: the selected branch can replace a written argument.
     Branch,
     /// TIME-8, TIME-12, FMT-3: a call checked again after graph inference.

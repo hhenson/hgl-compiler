@@ -119,7 +119,7 @@ fn members_and_labels_are_not_looked_up() {
         "    return quote.ask\n",
         "}\n",
     ));
-    assert_eq!(checked.summary(), NONE);
+    assert_eq!(checked.summary(), ["m.hgl:10:44 name/member.unknown EXPR-7"]);
     assert_eq!(checked.prelude_names("m"), NONE);
     let names: Vec<String> = uses(&checked, "m")
         .iter()

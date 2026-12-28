@@ -1302,6 +1302,11 @@ impl<'a> Typer<'a> {
         } else {
             self.expression(place, None)
         };
+        if let Some(report) = self.candidate_member_place(&target) {
+            self.results.diagnostics.emit(report);
+            target.kind = ExprKind::Unread;
+            target.ty = Type::Unknown;
+        }
         // TYPE-14, TYPE-16: the `?` of a window's field marks that it may be
         // left out, and is no part of what is published.
         if is_out && matches!(target.ty.omission_removed(), Type::RollingWindow { .. }) {

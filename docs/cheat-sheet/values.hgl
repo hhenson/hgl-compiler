@@ -338,6 +338,13 @@ test value_code {
 }
 
 enum Side { buy, sell }
+
+test a_program_member {
+    impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"
+    let side: Side = Side.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
 struct Level {
     side: Side
     price: i64

@@ -1489,6 +1489,14 @@ fn check_control(
                         ));
                     }
                 }
+                if let Some(report) = typer.candidate_member_place(place) {
+                    let reported = typer.results.diagnostics.as_slice().iter().any(|earlier| {
+                        earlier.code == report.code && earlier.primary == report.primary
+                    });
+                    if !reported {
+                        typer.results.diagnostics.emit(report);
+                    }
+                }
                 if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind
                 {
                     let given = place_assignment_category(place, value, |part| part.category);

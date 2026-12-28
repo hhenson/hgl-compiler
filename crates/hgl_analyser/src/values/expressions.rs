@@ -438,7 +438,7 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Identity(CoreName::GetAttr),
                 ..
-            } => self.member(node.view()),
+            } => self.member(node.view(), expected),
             // The body has its own scope and result (FN-7, FN-14).
             // The function itself "is no value" (FN-17): what accepts one,
             // a parameter that takes a function or a direct call, reads it

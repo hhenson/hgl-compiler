@@ -2008,6 +2008,33 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-19: select the call of core's `getattr_` that a dot denotes.
+    pub(super) fn call_member(
+        &mut self,
+        operator: OperatorRef,
+        given: Vec<Given>,
+        at: Location,
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let written = given[0].source().parent().map_or(at, |source| source.at());
+        self.report_site(
+            operator,
+            written,
+            at,
+            crate::selections::Form::Named,
+            expected,
+        );
+        let symbol = Symbol {
+            form: Form::Named,
+            text: CoreName::GetAttr.identity(),
+            at,
+            rule: "GEN-19",
+            unjudged: Type::Unknown,
+            place: expected.filter(|ty| !open(ty)).cloned(),
+        };
+        self.call_symbol(symbol, operator, given)
+    }
+
     /// EXPR-33: the call of `operator`, core's `make_set_` or `make_dict_`
     /// called `name`, that a literal at `at` is. `literal` is its type as
     /// the literal alone, and `place` the one expected of it (GEN-5).
@@ -2477,7 +2504,18 @@ impl<'a> Typer<'a> {
         if let Some(place) = &symbol.place {
             takes = format!("{takes} to give `{place}`");
         }
-        let diagnostic = if selected.is_empty() {
+        let missing = if symbol.text == CoreName::GetAttr.identity()
+            && let [base, name] = given.as_slice()
+            && let ExprKind::Literal(crate::hir::Value::Str(name)) = &name.value.kind
+        {
+            super::attribute_reads::missing_member(&base.value.ty, name, symbol.at)
+        } else {
+            None
+        };
+        let diagnostic = if selected.is_empty() && let Some(missing) = missing {
+            self.results.diagnostics.emit(missing);
+            return (ExprKind::Unread, Type::Unknown);
+        } else if selected.is_empty() {
             error(
                 Category::Operator,
                 codes::OPERATOR_NO_CANDIDATE,

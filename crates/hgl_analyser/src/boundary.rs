@@ -575,6 +575,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/format_calls.rs", [0, 1, 0, 0]),
     ("values/graph_instance.rs", [1, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
+    ("values/members.rs", [1, 0, 0, 0]),
     ("values/operators.rs", [2, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),

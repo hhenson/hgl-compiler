@@ -20,7 +20,7 @@ use std::collections::HashSet;
 
 use super::SourceUse;
 use super::operands::Read;
-use crate::body::TokenSite;
+use crate::body::{TokenSite, terms::CoreName};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
 use super::call_terms::Wanted;
@@ -1347,6 +1347,29 @@ impl<'a> Typer<'a> {
             })
     }
 
+    /// GEN-19b: a written call with a constant name reports at that name.
+    fn missing_written_member(
+        &self,
+        call: OperatorCall<'_, 'a>,
+        given: &[Given],
+    ) -> Option<Diagnostic> {
+        let operator = call.operator;
+        let named = [operator.declaration];
+        let (_, _, name) = self.projection_operands(
+            call.list.view(),
+            CoreName::GetAttr,
+            (operator.module, &named),
+        )?;
+        let super::member_calls::MemberName::Field(field) = self.member_name(name)? else {
+            return None;
+        };
+        let base = given
+            .iter()
+            .find(|arg| arg.key.public_parameter(call.public) == Some(0))?;
+        let report = super::attribute_reads::missing_member(&base.value.ty, &field, name.at())?;
+        (report.code.as_str() == codes::MEMBER_UNKNOWN).then_some(report)
+    }
+
     /// The one candidate of those `selected` that the call takes. None
     /// where there is not one, or it cannot be called, which is reported.
     fn one_candidate(
@@ -1393,12 +1416,19 @@ impl<'a> Typer<'a> {
                 return None;
             }
             self.report_decision((at, None), operator, report, given, &selected, excluded);
-            let diagnostic = self.no_one_candidate(
-                (name.text.as_ref(), at),
-                public,
-                (given, wanted),
-                (!candidates.is_empty(), &selected),
-            );
+            let missing = if selected.is_empty() {
+                self.missing_written_member(call, given)
+            } else {
+                None
+            };
+            let diagnostic = missing.unwrap_or_else(|| {
+                self.no_one_candidate(
+                    (name.text.as_ref(), at),
+                    public,
+                    (given, wanted),
+                    (!candidates.is_empty(), &selected),
+                )
+            });
             let diagnostic = if selected.is_empty() {
                 let operator = (operator.module, operator.declaration);
                 self.with_law_note(diagnostic, operator, public, given)

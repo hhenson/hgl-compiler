@@ -15,13 +15,43 @@ use super::held::held_type;
 use super::member_calls::MemberName;
 use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
-use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
+use crate::hir::{self, Callee, DeferredOperator, Expr, ExprKind, Local, Stmt, Value};
 use crate::program::LocalKind;
-use crate::types::{Argument, CallArguments, ConstantValue, Scalar, Signature, Type};
+use crate::types::{Argument, CallArguments, ConstantValue, NamedKind, Scalar, Signature, Type};
 use crate::{codes, error};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 impl<'a> Typer<'a> {
+    /// GEN-20e: a candidate returns a value. Core has no `setattr_`
+    /// candidate that could write it back to a place.
+    pub(super) fn candidate_member_place(&self, place: &Expr) -> Option<Diagnostic> {
+        let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    operator: (module, declaration),
+                    ..
+                },
+            arguments,
+            ..
+        } = &Self::root_through_parts(place).kind
+        else {
+            return None;
+        };
+        let program = self.env.program;
+        if Some(*module) != program.core()
+            || program.modules[*module].declarations[*declaration].name != CoreName::GetAttr.identity()
+        {
+            return None;
+        }
+        let [base, name] = arguments.as_slice() else {
+            return None;
+        };
+        let ExprKind::Literal(Value::Str(field)) = &name.value.kind else {
+            return None;
+        };
+        missing_member(&base.value.ty, field, name.value.at)
+    }
+
     /// GEN-19: "`getattr_(x, name)` written with a name that is a
     /// constant (CTRL-15) is the read `x.name` and binds as that read
     /// does." The call names core's `getattr_` with its two arguments, and
@@ -57,7 +87,13 @@ impl<'a> Typer<'a> {
             // DeferredMember keep the fact and check its category later.
             let guarded = matches!(&read, MemberName::Field(field)
                 if base.ty == Type::Unknown && self.payload_proven(&base, field));
+            let unsettled = self.modes.graph()
+                && base.ty == Type::Unknown
+                && !matches!(base.kind, ExprKind::Unread)
+                && generics.is_none()
+                && matches!(&read, MemberName::Field(_));
             if !guarded
+                && !unsettled
                 && !language_member(&base.ty, &read)
                 && !self.generic_struct(owner_shape(&base.ty), &read)
             {
@@ -124,7 +160,8 @@ impl<'a> Typer<'a> {
         let MemberName::Field(field) = read else {
             return self.awaited_member(base, name, at);
         };
-        let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
+        let (kind, ty) =
+            self.member_of(base, &field, at, Some((call.owner, call.used)), None);
         // GEN-8: V is the type of the field. The read stays as the dot
         // gives it, for its own checks in a hook (TIME-1, FN-16).
         self.written_result(field_type, kind, ty, call.at())
@@ -653,6 +690,43 @@ fn owner_shape(ty: &Type) -> &Type {
         }
         ty => ty,
     }
+}
+
+/// GEN-19 and GEN-20: a missing member of a language type uses EXPR-7.
+/// A memberless enum value uses the candidate diagnostic.
+pub(super) fn missing_member(ty: &Type, name: &str, at: Location) -> Option<Diagnostic> {
+    let shape = owner_shape(ty.omission_removed());
+    let report = match shape {
+        Type::Named {
+            kind: NamedKind::Enum,
+            ..
+        } => error(
+            Category::Operator,
+            codes::OPERATOR_NO_CANDIDATE,
+            at,
+            format!("no candidate takes member `{name}` of `{ty}`"),
+            "GEN-19",
+        ),
+        Type::Scalar(scalar) if *scalar != Scalar::Bytes => language_missing(ty, name, at),
+        Type::Tuple(_)
+        | Type::List { .. }
+        | Type::Dict { .. }
+        | Type::Set(_)
+        | Type::RollingWindow { .. }
+        | Type::Signal => language_missing(ty, name, at),
+        _ => return None,
+    };
+    Some(report)
+}
+
+fn language_missing(ty: &Type, name: &str, at: Location) -> Diagnostic {
+    error(
+        Category::Name,
+        codes::MEMBER_UNKNOWN,
+        at,
+        format!("`{ty}` has no member `{name}`"),
+        "EXPR-7",
+    )
 }
 
 /// GEN-7e: a wrapped parameter can gain members or brackets in an instance.

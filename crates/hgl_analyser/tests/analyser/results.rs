@@ -254,6 +254,7 @@ fn a_guard_proves_a_results_tag() {
             "m.hgl:14:28 type/result.required_variant ERR-3",
             "m.hgl:16:43 type/result.required_variant ERR-3",
             "m.hgl:31:35 type/result.propagation_type ERR-5",
+            "m.hgl:31:43 name/member.unknown EXPR-7",
             "m.hgl:32:18 type/type.mismatch ERR-3",
         ]
     );

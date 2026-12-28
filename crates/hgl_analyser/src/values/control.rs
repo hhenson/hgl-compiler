@@ -1169,7 +1169,7 @@ impl<'a> Typer<'a> {
             if let (Some(value), Some(base)) = (names.get(1), &base) {
                 let value_at = Location::new(self.env.file, value.span);
                 let (kind, ty) =
-                    self.member_value(base.clone(), &field.name, value_at, false, None);
+                    self.member_value(base.clone(), &field.name, value_at, false, None, None);
                 let local = self.declare(
                     &value.text,
                     value_at,
