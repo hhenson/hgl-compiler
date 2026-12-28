@@ -1639,11 +1639,18 @@ impl const fn f<...Ts>(items: ...Ts) -> i64 => 1
 operator g<A, ...Ts>(a: A, items: ...Ts) -> i64
 impl const fn g<A, ...Ts>(a: A, items: ...Ts) -> i64 => 1
 ";
-    for declared in [function, operator] {
+    let graph = "fn f<...Ts>(items: ...Ts) -> i64 => 1
+fn g<A, ...Ts>(a: A, items: ...Ts) -> i64 => 1
+";
+    for (declared, kind) in [
+        (function, "const fn"),
+        (operator, "const fn"),
+        (graph, "fn"),
+    ] {
         let relayed = |pack: &str, body: &str, call: &str| {
             format!(
-                "{declared}const fn relay<{pack}>(xs: ...Us) -> i64 => {body}
-const fn t() -> i64 => relay({call})
+                "{declared}{kind} relay<{pack}>(xs: ...Us) -> i64 => {body}
+{kind} t() -> i64 => relay({call})
 "
             )
         };
@@ -1667,14 +1674,21 @@ const fn t() -> i64 => relay({call})
         // The pack of another parameter: the types are held to it.
         let beside = |call: &str| {
             format!(
-                "{declared}const fn relay<...Us, ...Ws>(xs: ...Us, ys: ...{{Ws}}) -> i64 => f<...Ws>(...xs)
-const fn t() -> i64 => relay({call})
+                "{declared}{kind} relay<...Us, ...Ws>(xs: ...Us, ys: ...{{Ws}}) -> i64 => f<...Ws>(...xs)
+{kind} t() -> i64 => relay({call})
 "
             )
         };
         accepts(&beside("1, a: 2"));
         rejects_with(&beside("1, a: \"x\""), "type/type.mismatch");
+        // The arguments written out, from a tuple of the pack.
+        accepts(&format!(
+            "{declared}{kind} relay<...Us{{2}}>(xs: tuple<...Us>) -> i64 => f<bool, ...Us>(true, xs[0], xs[1])
+{kind} t() -> i64 => relay((1, \"a\"))
+"
+        ));
     }
+    // A graph also lifts a value function over the pack it passes on.
     accepts(&format!(
         "{function}fn relay<...Us>(xs: ...Us) -> i64 => f<...Us>(...xs)
 fn t(a: i64, b: str) -> i64 => relay(a, b)
@@ -1703,6 +1717,23 @@ const fn t() -> i64 => relay({call})
     ] {
         accepts(&relayed(parameter, body, fits));
         rejects_with(&relayed(parameter, body, differs), "type/type.mismatch");
+    }
+}
+
+/// GEN-8, GEN-10: a type the call writes beside the pack, and the pack, stand
+/// together in the one input that takes both, given by a spread or written out.
+#[test]
+fn an_operator_input_takes_a_written_type_beside_the_written_pack() {
+    let declared = "operator o<A, ...Ts>(v: tuple<A, ...Ts>) -> i64
+impl const fn o<A, ...Ts>(v: tuple<A, ...Ts>) -> i64 => 1
+const fn relay<...Us>(xs: ...Us) -> i64 => o<bool, str>(...xs)
+";
+    for call in ["relay", "o<bool, str>"] {
+        let given = |tuple: &str| format!("{declared}const fn t() -> i64 => {call}({tuple})\n");
+        accepts(&given("(true, \"a\")"));
+        for differs in ["(true, 1)", "(1, \"a\")", "(true, \"a\", 1)"] {
+            rejects_with(&given(differs), "type/type.mismatch");
+        }
     }
 }
 

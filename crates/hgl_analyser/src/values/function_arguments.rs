@@ -112,29 +112,7 @@ impl<'a> Typer<'a> {
                 inputs.anonymous_entries,
             ),
         )?;
-        let map = signature
-            .generics
-            .iter()
-            .zip(&generics)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect::<Vec<_>>();
-        let mut taken = in_instance(signature, &map);
-        // GEN-10: ordinary specialization above keeps each scalar
-        // generic as one type; pack projection expands tuple sequences.
-        let packs = PackTypes::new(&signature.generics, &type_packs);
-        // GEN-17b.5: this read selects the target. A missing member
-        // in either an input or the result must survive replay.
-        let inputs = taken
-            .parameters
-            .iter_mut()
-            .map(|parameter| &mut parameter.ty);
-        for ty in inputs.chain(&mut taken.result) {
-            *ty = packs
-                .project(ty, &map)
-                .inspect_err(|fault| self.pack_member_fault(node.at(), fault))
-                .ok()?;
-        }
+        let taken = self.specialized_signature(node.at(), signature, (&generics, &type_packs))?;
         // GEN-3: an earlier argument's binding cannot discard a different
         // member type another argument supplies to the same generic.
         if let Some(given) = given.filter(|read| read.projected)
@@ -223,6 +201,34 @@ impl<'a> Typer<'a> {
             options,
         };
         Some((callee, actual))
+    }
+
+    /// FN-17: the `signature` of a function or an operator given at `at`,
+    /// with the arguments of its reference in place.
+    fn specialized_signature(
+        &mut self,
+        at: Location,
+        signature: &Signature,
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+    ) -> Option<Signature> {
+        let map = scalar_arguments(&signature.generics, generics);
+        let mut taken = in_instance(signature, &map);
+        // GEN-10: ordinary specialization above keeps each scalar
+        // generic as one type; pack projection expands tuple sequences.
+        let packs = PackTypes::new(&signature.generics, type_packs);
+        // GEN-17b.5: this read selects the target. A missing member
+        // in either an input or the result must survive replay.
+        let inputs = taken
+            .parameters
+            .iter_mut()
+            .map(|parameter| &mut parameter.ty);
+        for ty in inputs.chain(&mut taken.result) {
+            *ty = packs
+                .project(ty, &map)
+                .inspect_err(|fault| self.pack_member_fault(at, fault))
+                .ok()?;
+        }
+        Some(taken)
     }
 
     /// GEN-7b, FN-17: an operator given as a function whose type names a
@@ -970,27 +976,8 @@ impl<'a> Typer<'a> {
             return None;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        let map: Vec<_> = public
-            .generics
-            .iter()
-            .zip(&generics)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect();
-        let mut taken = in_instance(public, &map);
-        // GEN-10, FN-17: an input `tuple<...Ts>` has the pack's types in
-        // place, as a function's has (`declared_target`).
-        let packs = PackTypes::new(&public.generics, &type_packs);
-        let inputs = taken
-            .parameters
-            .iter_mut()
-            .map(|parameter| &mut parameter.ty);
-        for ty in inputs.chain(&mut taken.result) {
-            *ty = packs
-                .project(ty, &map)
-                .inspect_err(|fault| self.pack_member_fault(node.at(), fault))
-                .ok()?;
-        }
+        let map = scalar_arguments(&public.generics, &generics);
+        let taken = self.specialized_signature(node.at(), public, (&generics, &type_packs))?;
         let signature = function_type(&taken, template.value);
         // FN-17a: the candidate says whether it is lifted, and is checked
         // against the template once it is selected.
@@ -1561,6 +1548,20 @@ impl<'a> Typer<'a> {
         ));
         true
     }
+}
+
+/// Each of `arguments` that stands for one type or value, by the parameter
+/// it is given to. A pack is a sequence, and is placed apart (GEN-10).
+fn scalar_arguments<'g>(
+    generics: &[GenericParameter],
+    arguments: &'g [Argument],
+) -> Vec<(Location, &'g Argument)> {
+    generics
+        .iter()
+        .zip(arguments)
+        .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|(generic, argument)| (generic.at, argument))
+        .collect()
 }
 
 /// The public operator signature and its resolved generic arguments (FN-17).

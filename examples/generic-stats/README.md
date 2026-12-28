@@ -63,6 +63,9 @@ function compares two values of any struct field by field.
   trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- An operator given as a function with the types of its pack written,
+  `complete<str, i64>`, to check the cells of an audit row
+  ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
@@ -436,6 +439,29 @@ row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 ```
 
+`row_passes` applies a check to those cells. The check is the operator
+`complete`, given with the types of its pack: in `complete<str, i64>` they
+stand in the input `tuple<...Ts>`, so it fits a function of a
+`tuple<str, i64>` ([FN-17][functions], [GEN-8][generics]):
+
+```hgl
+/** Whether the cells of an audit row are filled in, whatever their types. */
+operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
+
+/** Apply a check to the cells of an amount's audit row. */
+const fn row_passes(check: const fn(tuple<str, i64>) -> bool, row: AuditRow<str, i64>) -> bool =>
+    check(audit_cells(row.cells))
+
+test an_audit_row_passes_a_check_of_its_cells {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let unnamed = Money(currency: "", minor: 250)
+    assert row_passes(complete<str, i64>, audit_row(before, after))
+    assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
+```
+
 `audit_row` makes the row of a change to an amount. Called with
 connections of `Money`, it runs for each change and publishes the row
 as a temporal value, its tuple field a child for each cell
@@ -767,8 +793,9 @@ passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fi
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
+passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 rejection cases: 1 passed, 0 failed
-executable cases: 20 passed, 0 failed, 0 not run
+executable cases: 21 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

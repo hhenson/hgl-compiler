@@ -54,8 +54,7 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
 
 /// GEN-10: the type `name` declares, as the subject of a view: the `Row` of
 /// `field_types(Row)`. A struct, or an enum or a native type, over which
-/// neither quantifier holds. A struct that takes generic arguments names no
-/// one type.
+/// neither quantifier holds. The type reader supplies any defaults.
 pub(in crate::values) fn named_subject(program: &Program, name: &SourceUse) -> Option<Type> {
     let Binding::Declarations {
         module,
@@ -68,6 +67,16 @@ pub(in crate::values) fn named_subject(program: &Program, name: &SourceUse) -> O
         let declared = &program.modules[*module].declarations[declaration];
         let kind = match declared.kind {
             DeclarationKind::Struct => {
+                if let Some(written) = program.written_of(name.owner, name.used)
+                    && let Type::Named {
+                        kind: NamedKind::Struct,
+                        arguments,
+                        ..
+                    } = &written.ty
+                    && !arguments.is_empty()
+                {
+                    return Some(written.ty.clone());
+                }
                 match program.modules[*module].details.get(declaration) {
                     // GEN-10: "one whose only parameter is a pack that
                     // admits none may be named bare", with the empty pack.

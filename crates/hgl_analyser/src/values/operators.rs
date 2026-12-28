@@ -30,7 +30,7 @@ use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
-use super::inference::{ExplicitGenerics, mentions};
+use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
@@ -51,6 +51,9 @@ use crate::{codes, error};
 /// Public input evidence known before candidate matching (GEN-2, TYPE-5).
 struct OperatorContext<'a> {
     generics: Option<&'a [Option<Argument>]>,
+    /// The generic arguments the call writes, for the inputs whose types
+    /// they fix where `generics` is not known (GEN-8).
+    said: &'a [Option<Argument>],
     brace_schemas: &'a [Option<Type>],
     probing_callback: bool,
     /// One for each of the operator's parameters ([`lambda_kinds`]).
@@ -351,7 +354,8 @@ impl<'a> Typer<'a> {
         {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        if !self.written_operator_inputs_fit(public, &request.explicit, &given) {
+        let said = (request.explicit.as_slice(), request.pack.as_ref());
+        if !self.written_operator_inputs_fit(public, said, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -644,6 +648,7 @@ impl<'a> Typer<'a> {
                 request.operands.iter().cloned(),
                 OperatorContext {
                     generics: Some(&inferred),
+                    said: &request.explicit,
                     brace_schemas,
                     probing_callback: true,
                     lambda_kinds: &request.lambda_kinds,
@@ -913,6 +918,7 @@ impl<'a> Typer<'a> {
             written,
             OperatorContext {
                 generics: context.as_deref(),
+                said: &request.explicit,
                 brace_schemas: &brace_schemas,
                 probing_callback: false,
                 lambda_kinds: &request.lambda_kinds,
@@ -1804,6 +1810,7 @@ impl<'a> Typer<'a> {
         written: impl IntoIterator<Item = (Key, super::SourceUse, Option<Expr>)>,
         OperatorContext {
             generics: context,
+            said,
             brace_schemas,
             probing_callback,
             lambda_kinds,
@@ -1816,7 +1823,7 @@ impl<'a> Typer<'a> {
             &self.env.program.modules[operator.module].declarations[operator.declaration];
         let mut defaulted = Vec::new();
         let resolved: Vec<_> = context
-            .unwrap_or_default()
+            .unwrap_or(said)
             .iter()
             .zip(&public.generics)
             .enumerate()
@@ -1934,7 +1941,7 @@ impl<'a> Typer<'a> {
             .into_iter()
             .enumerate()
             .map(|(position, (key, node, ready))| {
-                let public_type =public_function(public, &key);
+                let public_type = public_function(public, &key);
                 let public_slot = key.public_parameter(public);
                 let dependent_function = dependent.is_some_and(|pack| {
                     public_slot.is_some_and(|index| public.parameters[index].at == pack.function)
@@ -2499,7 +2506,7 @@ impl<'a> Typer<'a> {
     fn written_operator_inputs_fit(
         &mut self,
         public: &Signature,
-        explicit: &[Option<Argument>],
+        (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &[Given],
     ) -> bool {
         let written: Vec<_> = public
@@ -2511,14 +2518,16 @@ impl<'a> Typer<'a> {
                     .then_some(parameter.at)
             })
             .collect();
-        if written.is_empty() {
+        if written.is_empty() && pack.is_none() {
             return true;
         }
+        let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
         let inputs: Vec<_> = given
             .iter()
             .filter_map(|argument| {
                 let parameter = written_input_parameter(public, &argument.key)?;
-                let fixed = mentions(&parameter.ty, &written);
+                let fixed = mentions(&parameter.ty, &written)
+                    || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
                 (fixed && argument.dependent_callback.is_none()).then_some((argument, parameter))
             })
             .collect();
@@ -2527,12 +2536,19 @@ impl<'a> Typer<'a> {
         }
 
         let mut found = explicit.to_vec();
+        if let Some(pack) = pack {
+            found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+        }
         self.infer_operator_inputs(public, &mut found, &public_inputs(public, given));
         let own: Vec<_> = public
             .generics
             .iter()
             .map(|parameter| parameter.at)
             .collect();
+        // GEN-10: a pack is a sequence, spread where an input's type spreads
+        // it beside the types and values the call fixes.
+        let packs = tuple_pack_bindings(&public.generics, &mut found, &self.env.signature.generics);
+        let packs = PackTypes::new(&public.generics, &packs);
         let bindings: Vec<_> = own
             .iter()
             .copied()
@@ -2541,7 +2557,8 @@ impl<'a> Typer<'a> {
             .collect();
         let mut rejected = Vec::new();
         for (argument, parameter) in inputs {
-            let ty = placed(substitute_within(&parameter.ty, &bindings), &own);
+            let ty = packs.project(&parameter.ty, &bindings);
+            let ty = placed(ty.unwrap_or(Type::Unknown), &own);
             if !whole(&ty) || open(&ty) {
                 continue;
             }
