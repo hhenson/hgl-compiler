@@ -3056,9 +3056,7 @@ impl<'a> Typer<'a> {
             // does (`fit_input`).
             || !value_candidate
                 && self.composes(&given.value)
-                && crate::signals::crosses(ty, given.ty(), &|expected, ty| {
-                    self.admits(expected, ty)
-                })
+                && self.crosses(ty, given.ty())
             || (value_candidate
                 || constant && self.category(&given.value) == hir::ValueCategory::Value)
                 && place.parameter().is_some()

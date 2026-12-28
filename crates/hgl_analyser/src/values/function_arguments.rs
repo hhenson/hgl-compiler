@@ -56,9 +56,7 @@ impl<'a> Typer<'a> {
             return None;
         };
         let declared = &unit.declarations[declaration];
-        // SVC-3a item 3: the options of a service are fixed here.
-        let options = self.reference_options(node, name, signature)?;
-        if let Some(parameter) = missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, node) {
             self.callback_configuration(node.at(), parameter);
             return None;
         }
@@ -136,6 +134,14 @@ impl<'a> Typer<'a> {
                 .inspect_err(|fault| self.pack_member_fault(node.at(), fault))
                 .ok()?;
         }
+        // MESH-1.5, SVC-3a: an option can have the type of a callback
+        // generic. Fit it after projecting the signature, including packs.
+        let options = self.reference_options(
+            node,
+            name,
+            &taken,
+            declared.kind == crate::program::DeclarationKind::Mesh,
+        )?;
         // GEN-3: an earlier argument's binding cannot discard a different
         // member type another argument supplies to the same generic.
         if let Some(given) = given.filter(|read| read.projected)

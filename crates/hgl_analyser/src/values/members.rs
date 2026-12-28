@@ -551,7 +551,7 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() {
             if matches!(ty, Type::Delta(of)
                 if matches!(of.as_ref(), Type::Nullable(payload)
-                    if matches!(payload.as_ref(), Type::Parameter { .. } | Type::PackMember { .. })))
+                    if crate::declared::names_parameter(payload)))
             {
                 program.defer_to_instances(owner, origin, DeltaMember, at);
             }
@@ -987,7 +987,7 @@ impl<'a> Typer<'a> {
             // FN-20: a node's condition reads an entry as a hook does,
             // its payload (FN-12, TYPE-11).
             let ty = if input && (self.modes.hook().is_some() || self.node_condition()) {
-                hook_payload_type(&ty)
+                hook_payload_type(super::held::omission_removed(self.env.program, &ty))
             } else {
                 ty
             };

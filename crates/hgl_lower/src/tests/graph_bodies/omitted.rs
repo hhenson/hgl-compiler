@@ -239,3 +239,66 @@ fn root(p: i64) -> bool => pass<{argument}>(p)
         assert_eq!(nulls, [left_out], "{shape} of {argument}");
     }
 }
+
+/// TYPE-12, TYPE-14, ERR-12: a connection whose `?` marks omission publishes
+/// no null. It is given on as it is, in either direction, whether a window or
+/// a struct that has one makes its type non-ordinary. An ordinary `V?` is read
+/// where a V is taken, and a V is viewed as a `V?` (#2064).
+#[test]
+fn a_mark_of_omission_adds_no_step_to_a_connection() {
+    for (ty, ordinary) in [
+        ("list<rolling_window<i64, 2>>", false),
+        ("list<Live>", false),
+        ("list<Box<Live>>", false),
+        ("list<Saved>", true),
+    ] {
+        let source = format!(
+            r#"module m
+struct Live {{ w: rolling_window<i64, 2> }}
+struct Saved {{ w: delta<list<rolling_window<i64, 2>>> }}
+struct Box<T> {{ member: T }}
+fn need(xs: {ty}) -> bool {{ when {{ return true }} }}
+fn may(xs: {ty}?) -> bool {{ when {{ return true }} }}
+fn open_need<T>(xs: list<T>) -> bool {{ when {{ return true }} }}
+fn open_may<T>(xs: list<T>?) -> bool {{ when {{ return true }} }}
+operator chosen<T>(xs: T) -> bool
+impl fn chosen(xs: {ty}) -> bool {{ when {{ return true }} }}
+fn read_need(xs: {ty}?) -> bool => need(xs)
+fn read_open(xs: {ty}?) -> bool => open_need(xs)
+fn read_chosen(xs: {ty}?) -> bool => chosen(xs)
+fn read_result(xs: {ty}?) -> {ty} => xs
+fn read_let(xs: {ty}?) -> bool {{
+    let ys: {ty} = xs
+    return need(ys)
+}}
+fn read_branch(ys: {ty}, const p: bool, xs: {ty}?) -> bool => need(if p {{ xs }} else {{ ys }})
+fn view_may(xs: {ty}) -> bool => may(xs)
+fn view_open(xs: {ty}) -> bool => open_may(xs)
+fn view_branch(ys: {ty}, const p: bool, xs: {ty}?) -> bool => may(if p {{ xs }} else {{ ys }})
+fn kept(xs: {ty}?) -> bool => may(xs)
+"#
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let lowered = lower(&program);
+        for name in [
+            "read_need",
+            "read_open",
+            "read_chosen",
+            "read_result",
+            "read_let",
+            "read_branch",
+            "view_may",
+            "view_open",
+            "view_branch",
+            "kept",
+        ] {
+            // The steps of the branches of a choice are inside its own.
+            let body = graph(&lowered, name).unwrap().as_ref().unwrap();
+            let steps = format!("{:?}", body.graph.body);
+            let read = steps.contains("NullRead");
+            let view = steps.contains("View {");
+            assert_eq!(read, ordinary && name.starts_with("read"), "{name}: {ty}");
+            assert_eq!(view, ordinary && name.starts_with("view"), "{name}: {ty}");
+        }
+    }
+}

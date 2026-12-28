@@ -30,7 +30,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::held::{
-    marks_omission, ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type,
+    input_marks_omission, ordinary_place, publications, settled_input_type, takes_ticks,
+    trace_input_type, trace_pack_type,
 };
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
@@ -1583,8 +1584,14 @@ impl<'a> Typer<'a> {
                                 .program
                                 .is_field_name_argument(node.owner, node.used)
                         });
+                    // GEN-8, GEN-17: the declaration reader keeps a pack
+                    // key as its name. Each pass gives its own constant.
+                    let loop_argument = field_argument
+                        || sources[position].is_some()
+                            && matches!(argument, Argument::Constant(constant)
+                                if self.names_pass_key(&constant.value));
                     if let Argument::Constant(constant) = argument
-                        && (field_argument
+                        && (loop_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
                     {
                         let unknown = Argument::Type(Type::Unknown);
@@ -1602,7 +1609,7 @@ impl<'a> Typer<'a> {
                             }
                             _ => None,
                         };
-                        let place = if field_argument {
+                        let place = if loop_argument {
                             format!("`{}` of `{callee}`", generic.name)
                         } else {
                             format!("the generic parameter `{}`", generic.name)
@@ -1610,7 +1617,7 @@ impl<'a> Typer<'a> {
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
-                        let value = if field_argument
+                        let value = if loop_argument
                             || matches!(constant.value, ConstantValue::DeferredTypeQuery(query) if query == *at)
                         {
                             self.resolve_deferred_constant(
@@ -1676,6 +1683,24 @@ impl<'a> Typer<'a> {
             }
         }
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
+    /// read. What a `requires` binds is a parameter of the declaration, and
+    /// is no such key.
+    fn names_pass_key(&self, value: &ConstantValue) -> bool {
+        if self.flow.pack_passes().is_empty() {
+            return false;
+        }
+        let own = self.env.generic_locations();
+        let keys: Vec<Location> = self
+            .flow
+            .bound()
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| !own.contains(at))
+            .collect();
+        value.names_one_of(&keys)
     }
 
     /// An unwritten type pack takes each trace's type from its own
@@ -3350,20 +3375,10 @@ impl<'a> Typer<'a> {
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).
-        if may_omit
-            && whole(&ty)
-            && (marks_omission(program, &ty)
-                || (ty.trace_payload().as_ref()).is_some_and(|ty| marks_omission(program, ty)))
-        {
+        if may_omit && whole(&ty) && input_marks_omission(program, &ty) {
             return None;
         }
-        // TST-5, TYPE-16a: a cell of a generic input was a stand-in for its
-        // type, whose `?` the call's arguments may make a mark of omission.
-        let ty = match ty.trace_payload() {
-            _ if form_trace => trace_input_type(program, ty),
-            Some(of) if marks_omission(program, &of) => trace_input_type(program, of),
-            _ => ty,
-        };
+        let ty = settled_input_type(program, ty, form_trace);
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body
@@ -3728,7 +3743,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }

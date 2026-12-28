@@ -11,7 +11,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
-use crate::values::operands::DeclarationOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -104,9 +104,9 @@ pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
 /// records it on the value (`Expr::widened`), so that a later stage
 /// compares no types. The `?` that only marks an input that may be left
-/// out is no nullable (`Type::omission_removed`).
-pub(super) fn mark_widened(value: &mut Expr, expected: &Type) {
-    if let Type::Nullable(payload) = expected.omission_removed()
+/// out is no nullable, also where the fields of a struct say so (TYPE-12).
+pub(super) fn mark_widened(program: &Program, value: &mut Expr, expected: &Type) {
+    if let Type::Nullable(payload) = super::held::omission_removed(program, expected)
         && !matches!(value.ty, Type::Nullable(_))
         && **payload == value.ty
     {
@@ -115,8 +115,8 @@ pub(super) fn mark_widened(value: &mut Expr, expected: &Type) {
 }
 
 /// [`mark_widened`] of a value taken by its owner.
-fn mark_widened_value(mut value: Expr, expected: &Type) -> Expr {
-    mark_widened(&mut value, expected);
+fn mark_widened_value(program: &Program, mut value: Expr, expected: &Type) -> Expr {
+    mark_widened(program, &mut value, expected);
     value
 }
 
@@ -258,8 +258,14 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
             // TYPE-14: the `f64` it becomes may itself be taken by an `f64?`.
-            mark_widened(&mut widened, expected);
+            mark_widened(self.env.program, &mut widened, expected);
             return widened;
+        }
+        // TYPE-14: a connection whose `?` marks omission publishes no null, so
+        // no place that takes what is under it reads one.
+        let published = super::held::omission_removed(self.env.program, &value.ty);
+        if *published != value.ty && self.composes(&value) && self.admits(expected, published) {
+            return value;
         }
         // EXPR-5: "Two are the exception, read by the place and not
         // converted: a `result<T, error>`, a call's or a binding's, takes
@@ -297,7 +303,7 @@ impl<'a> Typer<'a> {
             return value;
         }
         let mut value = as_tuple_delta(value, expected);
-        mark_widened(&mut value, expected);
+        mark_widened(self.env.program, &mut value, expected);
         if let Some(report) = self.conformance_fault(&value.ty, expected, value.at, what) {
             self.report_conversion_failure(report, [&value.ty, written_place]);
         }
@@ -426,6 +432,17 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether a temporal place of `expected` takes a connection of `given`
+    /// (`signals::crosses`), a `?` that marks omission being no part of
+    /// either. The fields of a struct may say that it does (TYPE-12, TYPE-14).
+    pub(super) fn crosses(&self, expected: &Type, given: &Type) -> bool {
+        crate::signals::crosses(
+            super::held::omission_removed(self.env.program, expected),
+            super::held::omission_removed(self.env.program, given),
+            &|expected, given| self.admits(expected, given),
+        )
+    }
+
     /// [`Self::fit`], for a function's argument or a graph's result. In
     /// composition a connection is taken there by a `signal`, and where
     /// the `?` of an input that may be left out is no part of it
@@ -433,12 +450,8 @@ impl<'a> Typer<'a> {
     /// input constraint with no readable payload". A `ref` parameter of
     /// T takes a connection of T as any parameter of T does (FN-16).
     pub(super) fn fit_input(&mut self, value: Expr, expected: &Type, what: &str) -> Expr {
-        if self.composes(&value)
-            && crate::signals::crosses(expected, &value.ty, &|expected, ty| {
-                self.admits(expected, ty)
-            })
-        {
-            return mark_widened_value(value, expected);
+        if self.composes(&value) && self.crosses(expected, &value.ty) {
+            return mark_widened_value(self.env.program, value, expected);
         }
         self.fit(value, expected, what)
     }
@@ -459,7 +472,7 @@ impl<'a> Typer<'a> {
         value: &Expr,
         takes: Takes,
     ) -> bool {
-        let given = value.ty.omission_removed();
+        let given = super::held::omission_removed(self.env.program, &value.ty);
         let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
         takes == Takes::Parameters
             && listed
@@ -1938,25 +1951,27 @@ impl<'a> Typer<'a> {
             return any;
         }
         if first == any && second == nullable(any.clone()) {
-            widen_tail(then, &second);
+            widen_tail(self.env.program, then, &second);
             return second;
         }
         if second == any && first == nullable(any) {
-            widen_tail(other, &first);
+            widen_tail(self.env.program, other, &first);
             return first;
         }
         if open(&first) || open(&second) {
             return Type::Unknown;
         }
         if agree(&first, &second) || self.admits(&first, &second) {
-            widen_tail(other, &first);
+            widen_tail(self.env.program, other, &first);
             return first;
         }
         if self.admits(&second, &first) {
-            widen_tail(then, &second);
+            widen_tail(self.env.program, then, &second);
             return second;
         }
-        if let Some(ty) = fit_float_arms(then, other).or_else(|| fit_float_arms(other, then)) {
+        if let Some(ty) = fit_float_arms(self.env.program, then, other)
+            .or_else(|| fit_float_arms(self.env.program, other, then))
+        {
             return ty;
         }
         self.results.diagnostics.emit(error(
@@ -1985,49 +2000,49 @@ impl<'a> Typer<'a> {
 ///
 /// Each block on the way is marked too: a selection reads a branch
 /// through one block less than the branch is written in.
-pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
+pub(super) fn widen_tail(program: &Program, branch: &mut Expr, ty: &Type) {
     // TYPE-16d: a tuple beside the delta it widens to becomes that delta.
     if let Some(delta) = tuple_delta(ty, &branch.ty) {
         if let ExprKind::Block {
             value: Some(tail), ..
         } = &mut branch.kind
         {
-            widen_tail(tail, ty);
+            widen_tail(program, tail, ty);
             branch.ty = delta;
         } else {
             *branch = as_tuple_delta(branch.clone(), ty);
         }
     }
-    mark_widened(branch, ty);
+    mark_widened(program, branch, ty);
     if let ExprKind::Block {
         value: Some(tail), ..
     } = &mut branch.kind
     {
-        widen_tail(tail, ty);
+        widen_tail(program, tail, ty);
     }
 }
 
 /// CTRL-10, EXPR-5: reconcile a float arm with integer literal tails,
 /// keeping the common type nullable if either arm can be null.
-fn fit_float_arms(float: &mut Expr, integer: &mut Expr) -> Option<Type> {
+fn fit_float_arms(program: &Program, float: &mut Expr, integer: &mut Expr) -> Option<Type> {
     if not_null(Some(&float.ty)) != Some(&Type::Scalar(Scalar::F64)) {
         return None;
     }
-    let mut widened = float_branch(integer)?;
+    let mut widened = float_branch(program, integer)?;
     let ty = if matches!(widened.ty, Type::Nullable(_)) {
         widened.ty.clone()
     } else {
         float.ty.clone()
     };
-    widen_tail(float, &ty);
-    widen_tail(&mut widened, &ty);
+    widen_tail(program, float, &ty);
+    widen_tail(program, &mut widened, &ty);
     *integer = widened;
     Some(ty)
 }
 
 /// CTRL-10, EXPR-5: widen the integer literals at a branch's value
 /// tails. Build a replacement only when all value paths can widen.
-fn float_branch(branch: &Expr) -> Option<Expr> {
+fn float_branch(program: &Program, branch: &Expr) -> Option<Expr> {
     use crate::hir::IfInference;
 
     if not_null(Some(&branch.ty)) != Some(&Type::Scalar(Scalar::I64)) {
@@ -2040,8 +2055,8 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
         float
     };
     let widen_arm = |arm: &Expr| {
-        let mut widened = float_branch(arm)?;
-        widen_tail(&mut widened, &ty);
+        let mut widened = float_branch(program, arm)?;
+        widen_tail(program, &mut widened, &ty);
         Some(Box::new(widened))
     };
     let kind = match &branch.kind {
@@ -2050,7 +2065,7 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
             value: Some(value),
         } => ExprKind::Block {
             statements: statements.clone(),
-            value: Some(Box::new(float_branch(value)?)),
+            value: Some(Box::new(float_branch(program, value)?)),
         },
         ExprKind::If {
             condition,
@@ -2216,7 +2231,7 @@ pub(super) fn lifted_template<'t>(
     }
     let mut lifted = template.clone();
     for input in &mut lifted.parameters {
-        let given = input.ty().omission_removed();
+        let given = super::held::omission_removed(program, input.ty());
         *input.ty_mut() = super::held::held_type(program, given);
     }
     Cow::Owned(lifted)
@@ -2265,7 +2280,7 @@ fn template_agrees(
         if expected.value || !actual.value {
             return false;
         }
-        let given = input.ty().omission_removed();
+        let given = super::held::omission_removed(program, input.ty());
         let read = super::held::held_type(program, given);
         read != *given && fits(&read, parameter.ty())
     };
@@ -2333,6 +2348,20 @@ fn template_agrees(
             (Some(_), None) => expected.result_admits_none,
             (None, Some(_)) => possible && actual.result_admits_none,
         }
+}
+
+/// MESH-1.5: the reference itself can supply required options.
+pub(super) fn missing_reference_configuration<'a>(
+    signature: &'a Signature,
+    node: &super::SourceUse,
+) -> Option<&'a Parameter> {
+    signature.parameters.iter().find(|parameter| {
+        parameter.configuration
+            && !parameter.has_default
+            && !node
+                .configuration()
+                .any(|(name, _)| name.text.as_ref() == parameter.name.as_str())
+    })
 }
 
 /// A candidate can take its operator's configuration default (GEN-6).

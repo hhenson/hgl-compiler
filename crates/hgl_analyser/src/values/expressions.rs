@@ -1463,7 +1463,7 @@ impl<'a> Typer<'a> {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
-                hook_payload_type(&ty)
+                hook_payload_type(super::held::omission_removed(self.env.program, &ty))
             } else {
                 held_type(self.env.program, self.omission_removed(&ty))
             }

@@ -546,6 +546,24 @@ pub(super) fn trace_input_type(program: &Program, ty: Type) -> Type {
     }
 }
 
+/// UNIT-8: [`marks_omission`] of an input's type, or of what the trace of
+/// one is of (TST-5).
+pub(super) fn input_marks_omission(program: &Program, ty: &Type) -> bool {
+    marks_omission(program, ty)
+        || (ty.trace_payload().as_ref()).is_some_and(|ty| marks_omission(program, ty))
+}
+
+/// TST-5, TYPE-16a: an input's type once the call's arguments are known, as
+/// its trace where `form_trace` asks for one. A cell of a generic input was a
+/// stand-in for its type, whose `?` the arguments may make a mark of omission.
+pub(super) fn settled_input_type(program: &Program, ty: Type, form_trace: bool) -> Type {
+    match ty.trace_payload() {
+        _ if form_trace => trace_input_type(program, ty),
+        Some(of) if marks_omission(program, &of) => trace_input_type(program, of),
+        _ => ty,
+    }
+}
+
 /// TST-5: true for the trace of a parameter that is a `signal`, or that a
 /// generic argument makes one (GEN-2). It has "no value (TYPE-12) and no
 /// delta (TYPE-16) for a cell to be", so it takes "a trace of ticks".

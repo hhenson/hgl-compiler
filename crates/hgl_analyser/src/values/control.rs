@@ -842,12 +842,12 @@ impl<'a> Typer<'a> {
         // widened at the branch's value.
         if matches!(ty, Type::Nullable(_)) {
             if matches!(then.outcome, Outcome::Value(_)) {
-                widen_tail(&mut then.value, &ty);
+                widen_tail(self.env.program, &mut then.value, &ty);
             }
             if let Some(other) = &mut other
                 && matches!(other.outcome, Outcome::Value(_))
             {
-                widen_tail(&mut other.value, &ty);
+                widen_tail(self.env.program, &mut other.value, &ty);
             }
         }
         // CTRL-10: record the surviving branch from the same outcomes

@@ -487,6 +487,10 @@ hgraph: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A window of a nullable scalar or enum, a list, a fixed list, a set, a dictionary or a
+  tuple holds each value whole, as an `atomic<V>` does. A published null is an
+  arrival and counts, and the window's delta is the nullable's own (#4073). The nullable
+  scalars `timezone?` and `zoned_time?` are excepted: see Left.
   A lifted `len` on an optional window input waits for the minimum and
   gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
@@ -508,8 +512,12 @@ hgraph: partial
   A generic struct's window field whose value type or tick count is a
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
-- Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (an atomic tuple position, say) are declined. A generic
+- Left: Windows of `timezone?` and `zoned_time?` are declined, though those of `timezone` and
+  `zoned_time` are written. Windows of nullable composites and nullable native
+  types, of `any`, of structs whose TYPE-9 bundle is declined (an atomic tuple
+  position, say) and of tuples and fixed lists that hold either are declined. So is a
+  temporal struct with a field that holds a window of a nullable, a collection
+  or a tuple: its bundle has another form of the samples (#4092). A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
@@ -585,7 +593,7 @@ analyser: partial
 
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
-- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). Tests: `omission_shapes`.
+- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
 - Left: a member, an index or a null test of an input whose `?` only a struct's fields show to mark omission still reads it as a nullable.
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)

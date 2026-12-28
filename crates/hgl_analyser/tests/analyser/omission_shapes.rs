@@ -222,6 +222,10 @@ fn published(a: atomic<list<i64>?>) -> bool => whole<list<i64>?>(a)
 fn windows(a: list<rolling_window<i64, 2>>) -> bool => listed(a) #! name/member.unknown TYPE-16
 fn structs(a: list<Live<i64>>) -> bool => listed(a) #! name/member.unknown TYPE-16
 fn atomics(a: atomic<Saved<i64>>) -> bool => whole<Saved<i64>>(a) #! name/member.unknown EXPR-7
+fn lists(a: atomic<list<i64>>) -> bool => whole<list<i64>>(a) #! name/member.unknown EXPR-7
+fn sets(a: atomic<set<i64>>) -> bool => whole<set<i64>>(a) #! name/member.unknown EXPR-7
+fn dicts(a: atomic<dict<i64, i64>>) -> bool => whole(a) #! name/member.unknown EXPR-7
+fn tuples(a: atomic<tuple<i64, i64>>) -> bool => whole(a) #! name/member.unknown EXPR-7
 "#
     );
     marked(&[("m.hgl", &source)]);
