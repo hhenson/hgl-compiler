@@ -353,6 +353,40 @@ fn member_base_shape(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// GEN-7 D1, TIME-1: require whole admission in the declaration
+    /// where every type the requirement permits needs it.
+    pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
+        super::children::read_whole_all_valid(ty)
+            || (matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+                && (self.has_struct_requirement(ty)
+                    || self.declared_type_bound(ty).is_some_and(|types| {
+                        !types.is_empty() && types.iter().all(super::children::read_whole_all_valid)
+                    })))
+    }
+
+    /// GEN-19b, TIME-1: a struct requirement can identify a projection
+    /// while its receiver type and field name both await fitting.
+    pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
+        self.continues_child_chain(node, ty, || self.has_struct_requirement(ty))
+    }
+
+    /// GEN-3: a category requirement can prove that a type is a struct.
+    fn has_struct_requirement(&self, ty: &Type) -> bool {
+        super::requirements::category_holds(
+            self.env.program,
+            ty,
+            super::requirements::Categories::ANY_STRUCT,
+        ) == Some(true)
+    }
+
+    /// TIME-1: check the child when the projection ends.
+    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
+        if !self.reads_children() || self.continues_chain(node, &value.ty) {
+            return value;
+        }
+        self.read_child_leaf(node, value, Self::requires_whole_admission)
+    }
+
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
     pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {
@@ -466,13 +500,68 @@ impl<'a> Typer<'a> {
                 ExprKind::DeferredMember {
                     base: Box::new(base),
                     name: name.to_owned(),
+                    instance_name: None,
                     at,
                     variant_proven,
                 },
                 Type::Unknown,
             );
         }
+        if self.check_nullable_delta_member(&base.ty, name, origin, at) {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         self.member_value(base, name, at, variant_proven, origin)
+    }
+
+    /// GEN-7 I9, TYPE-16a: a hook's optional delta layout can change when
+    /// its instance supplies an atomic input or a window. Keep the
+    /// provisional type in the declaration, and check the same selection
+    /// again if the concrete delta turns into a scalar.
+    fn check_nullable_delta_member(
+        &mut self,
+        ty: &Type,
+        name: &str,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) -> bool {
+        use crate::obligations::Entry::DeltaMember;
+        if self.modes.hook().is_none() || name != "value" {
+            return false;
+        }
+        let Some(origin) = origin else {
+            return false;
+        };
+        let program = self.env.program;
+        let owner = self.env.declaration.typing_owner();
+        if self.env.instance().is_empty() {
+            if matches!(ty, Type::Delta(of)
+                if matches!(of.as_ref(), Type::Nullable(payload)
+                    if matches!(payload.as_ref(), Type::Parameter { .. } | Type::PackMember { .. })))
+            {
+                program.defer_to_instances(owner, origin, DeltaMember, at);
+            }
+        } else if matches!(ty, Type::Scalar(scalar) if *scalar != Scalar::Bytes)
+            && program
+                .deferred_uses
+                .borrow()
+                .of(owner)
+                .is_some_and(|uses| {
+                    uses.iter().any(|obligation| {
+                        obligation.entry == DeltaMember
+                            && obligation.origin == (origin.0, Some(origin.1))
+                    })
+                })
+        {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                format!("`{ty}` has no field `{name}`"),
+                "EXPR-7",
+            ));
+            return true;
+        }
+        false
     }
 
     /// Replay a projection when its input becomes concrete. A saved
@@ -610,12 +699,6 @@ impl<'a> Typer<'a> {
                     return (ExprKind::Unread, Type::Unknown);
                 }
                 Type::Delta(of) => {
-                    // GEN-7 I9, TYPE-16a: a generic nullable delta has
-                    // a provisional optional layout. A concrete window
-                    // or atomic input may publish a different shape.
-                    if matches!(of.as_ref(), Type::Nullable(_)) {
-                        self.defer_dependent_member(of, origin, at);
-                    }
                     let of = of.clone();
                     return self.delta_property(base, name, at, &of);
                 }
@@ -651,20 +734,12 @@ impl<'a> Typer<'a> {
                     ExprKind::DeferredMember {
                         base: Box::new(base),
                         name: name.to_owned(),
+                        instance_name: None,
                         at,
                         variant_proven,
                     },
                     Type::Unknown,
                 );
-            }
-            if matches!(whole, Type::Scalar(_)) {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    at,
-                    format!("`{}` has no field `{name}`", base.ty),
-                    "EXPR-7",
-                ));
             }
             return (ExprKind::Unread, Type::Unknown);
         };

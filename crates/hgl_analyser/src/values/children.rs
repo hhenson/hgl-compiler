@@ -159,21 +159,6 @@ pub(super) fn read_whole_all_valid(ty: &Type) -> bool {
 }
 
 impl<'a> Typer<'a> {
-    /// GEN-7 D1, TIME-1: require whole admission in the declaration
-    /// where every type the requirement permits needs it.
-    pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
-        read_whole_all_valid(ty)
-            || (dependent_child_type(ty)
-                && (super::requirements::category_holds(
-                    self.env.program,
-                    ty,
-                    super::requirements::Categories::ANY_STRUCT,
-                ) == Some(true)
-                    || self.declared_type_bound(ty).is_some_and(|types| {
-                        !types.is_empty() && types.iter().all(read_whole_all_valid)
-                    })))
-    }
-
     /// True in a hook that reads a temporal input's payload where it is
     /// admitted: a `when`, and `stop` (TIME-4, TIME-5). `start` reads no
     /// input at all, and a `state`'s or a `cache`'s initializer none
@@ -235,6 +220,7 @@ impl<'a> Typer<'a> {
             sliced: false,
             steps: Some(Vec::new()),
             deferred: None,
+            dependent: false,
             parent: None,
             may_be_absent: false,
         })
@@ -257,7 +243,12 @@ impl<'a> Typer<'a> {
     /// declaration-time checks while the HIR still awaits specialization.
     fn declaration_child_type(&self, value: &Expr) -> Type {
         let ty = match &value.kind {
-            ExprKind::DeferredMember { base, name, .. } if dependent_projection(value) => {
+            ExprKind::DeferredMember {
+                base,
+                name,
+                instance_name: None,
+                ..
+            } if dependent_projection(value) => {
                 let ty = self.declaration_child_type(base);
                 self.field_at(&ty, name)
                     .and_then(|member| self.stepped_type(&ty, &Step::Field(member)))
@@ -344,35 +335,45 @@ impl<'a> Typer<'a> {
             }
             // GEN-7, GEN-8c: the instance gives the field's position,
             // from the base type or from a generic field name.
-            ExprKind::DeferredMember { base, name, .. }
-                if (matches!(
+            ExprKind::DeferredMember {
+                base,
+                name,
+                instance_name,
+                ..
+            } => {
+                let dependent = dependent_projection(value);
+                if !(matches!(
                     base.ty,
                     Type::Named {
                         kind: NamedKind::Struct,
                         ..
                     }
-                ) || dependent_projection(value))
-                    && !self.reads_atomic(base) =>
-            {
-                let (mut origin, at) =
-                    self.projection_steps(base, dependent_child_type(&base.ty))?;
-                if !self.may_have_dependent_field(&base.ty) {
+                ) || dependent)
+                    || self.reads_atomic(base)
+                    || !self.may_have_dependent_field(&base.ty)
+                {
                     return None;
                 }
-                let dependent = dependent_projection(value);
+                let (mut origin, at) =
+                    self.projection_steps(base, dependent_child_type(&base.ty))?;
                 let field = if dependent {
                     let receiver = self.declaration_child_type(base);
                     match receiver {
                         Type::Named {
                             kind: NamedKind::Struct,
                             ..
-                        } => self.field_at(&receiver, name),
+                        } if instance_name.is_none() => self.field_at(&receiver, name),
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        } => None,
                         Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
                         _ => return None,
                     }
                 } else {
                     None
                 };
+                origin.dependent |= dependent;
                 if origin.steps.is_some() || !dependent {
                     origin.parent.clone_from(&origin.steps);
                 }
@@ -472,6 +473,7 @@ impl<'a> Typer<'a> {
                     entry: Some(key),
                     steps: Some(Vec::new()),
                     deferred: None,
+                    dependent: false,
                     sliced: false,
                     parent: None,
                     may_be_absent: false,
@@ -796,7 +798,12 @@ impl<'a> Typer<'a> {
     /// read from: `parts` of `parts[1]`, `quote` of `quote.bid`. What is
     /// read is then the child, and that read is judged where the child
     /// is (`child_read`): the collection is not read whole.
-    pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
+    pub(super) fn continues_child_chain(
+        &self,
+        node: Written<'_>,
+        ty: &Type,
+        is_struct_parameter: impl FnOnce() -> bool,
+    ) -> bool {
         let Some(parent) = self.following_read(node) else {
             return false;
         };
@@ -814,10 +821,20 @@ impl<'a> Typer<'a> {
                         .is_some_and(|name| self.struct_member(ty, &MemberName::Field(name.into())))
             }
             _ => self.member_call(parent).is_some_and(|(_, name)| {
-                (dependent_child_type(ty)
-                    && matches!(name, MemberName::Field(_))
-                    && self.may_have_dependent_field(ty))
-                    || self.struct_member(ty, &name)
+                self.struct_member(ty, &name)
+                    || (dependent_child_type(ty)
+                        && match name {
+                            MemberName::Field(_) => self.may_have_dependent_field(ty),
+                            // GEN-19b: the name can wait if every permitted
+                            // receiver has structural fields.
+                            MemberName::Instance(_) => {
+                                is_struct_parameter()
+                                    || self.declared_type_bound(ty).is_some_and(|types| {
+                                        !types.is_empty()
+                                            && types.iter().all(|ty| self.struct_member(ty, &name))
+                                    })
+                            }
+                        })
             }),
         }
     }
@@ -936,10 +953,12 @@ impl<'a> Typer<'a> {
     /// [`ExprKind::CheckedChild`] records. TIME-4: "A child's guard is a
     /// test of `all_valid` of its input, or of `valid` of the child as
     /// the read names it, `valid(parts[1])` for `parts[1]`".
-    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
-        if !self.reads_children() || self.continues_chain(node, &value.ty) {
-            return value;
-        }
+    pub(super) fn read_child_leaf(
+        &mut self,
+        node: Written<'_>,
+        value: Expr,
+        requires_whole_admission: fn(&Self, &Type) -> bool,
+    ) -> Expr {
         // ERR-14: the alias selects the same entry and child as its
         // initializer. Judge the full projection once, at its use.
         if let ExprKind::BoundChild(local) = value.kind
@@ -990,7 +1009,7 @@ impl<'a> Typer<'a> {
         // still supplies the actual HIR projection and checks open paths.
         if dependent_projection(&value) {
             if let Some(Child::Named(path)) = self.child_of(&value) {
-                let whole = self.requires_whole_admission(&self.declaration_child_type(&value));
+                let whole = requires_whole_admission(self, &self.declaration_child_type(&value));
                 self.admit_child(path, node, value.at, whole);
             }
             return value;
@@ -1018,7 +1037,7 @@ impl<'a> Typer<'a> {
                 self.checked_child(value, admitted)
             }
             Some(Child::Named(path)) => {
-                let whole = self.requires_whole_admission(&value.ty);
+                let whole = requires_whole_admission(self, &value.ty);
                 // FN-14: asked before a direct call is given the child,
                 // which reads it whether or not the body does.
                 if !whole && self.may_be_absent(&path, &value) {
@@ -1783,20 +1802,14 @@ impl<'a> Typer<'a> {
         if let Some(path) = self.tested_child(child) {
             return child_facts(operation, path);
         }
-        // TIME-9, GEN-7: a guard on a dependent leaf can already
-        // prove its known ancestors valid. The leaf's all_valid fact
-        // must wait for specialization.
-        if dependent_projection(child)
-            && let Some((
-                ChildOrigin {
-                    input,
-                    entry,
-                    parent: Some(steps),
-                    ..
-                },
-                _,
-            )) = self.steps_of(child)
+        // TIME-9, GEN-7, ERR-14: a guard on a dependent leaf or its
+        // inferred alias already proves its known ancestors valid.
+        // The leaf's all_valid fact must wait for specialization.
+        if let Some((origin, _)) = self.steps_of(child)
+            && origin.dependent
+            && let Some(steps) = origin.parent
         {
+            let (input, entry) = (origin.input, origin.entry);
             if entry.is_none() && steps.is_empty() {
                 return vec![Fact::Valid(input)];
             }
@@ -1895,6 +1908,7 @@ impl<'a> Typer<'a> {
             steps: None,
             sliced: self.selects_in_slice(entry),
             deferred: Some(path),
+            dependent: false,
             parent: None,
             may_be_absent: false,
         })
@@ -1913,8 +1927,16 @@ impl<'a> Typer<'a> {
                     origin.deferred.as_mut()?.extend(suffix.into_iter().rev());
                     return Some(origin);
                 }
-                ExprKind::DeferredMember { base, name, .. } => {
-                    suffix.push(WrittenStep::Member(name.clone()));
+                ExprKind::DeferredMember {
+                    base,
+                    name,
+                    instance_name,
+                    ..
+                } => {
+                    suffix.push(match instance_name {
+                        Some(selector) => WrittenStep::InstanceMember(selector.value.clone()),
+                        None => WrittenStep::Member(name.clone()),
+                    });
                     root = base;
                 }
                 ExprKind::Index { base, index } => {
@@ -1936,6 +1958,7 @@ impl<'a> Typer<'a> {
                         steps: None,
                         sliced: selected.is_some_and(|of| self.selects_in_slice(of.view())),
                         deferred: Some(suffix),
+                        dependent: false,
                         parent: None,
                         may_be_absent: false,
                     });
