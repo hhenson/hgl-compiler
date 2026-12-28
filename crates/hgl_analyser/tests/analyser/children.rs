@@ -7,7 +7,7 @@
 
 use crate::common;
 
-use common::{Checked, body, check, module};
+use common::{Checked, body, check};
 use hgl_analyser::hir::{
     AnonymousFunction, BinaryOperator, Body, Callee, EndpointOperation, Expr, ExprKind, Stmt,
     walk_statements,
@@ -2100,10 +2100,10 @@ fn guarded_fields_read_through_groups_and_branch_blocks() {
         "struct Quote { bid: i64
     ask: i64 }
 fn grouped(quote: Quote) -> i64 {
-    when valid(quote.bid) { return (quote.bid) * 2 }
+    when valid(quote.bid) { return (quote.bid) + 2 }
 }
-fn branch(quote: Quote) -> i64 {
-    when valid(quote.bid) { return if quote.bid == 2 { 5 } else { quote.bid } }
+fn branch(quote: Quote, choose: bool) -> i64 {
+    when valid(quote.bid) { return if choose { 5 } else { quote.bid } }
 }
 ",
     );
