@@ -1523,6 +1523,8 @@ impl CheckedInstance {
     }
 }
 
+/// TYPE-25.6 preserves selector identity. GEN-13 and UNIT-13 compare
+/// constant arguments by value across equivalent spellings.
 #[test]
 fn instance_keys_keep_selectors_and_compare_inner_arguments_by_value() {
     let key = |text: &str, selector: &str| {

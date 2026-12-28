@@ -1944,6 +1944,12 @@ fn the_full_comparison_sits_with_the_comparisons() {
 
 #[test]
 fn a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type() {
+    // EXPR-34.7: the cast binds before equality and takes a type.
+    assert_eq!(
+        statements("a as Round == b"),
+        "ExprStmt[BinaryExpr[IsExpr[NameExpr[\"a\"] \"as\" NamedType[\"Round\"]] \"==\" \
+         NameExpr[\"b\"]]]"
+    );
     // EXPR-34: "It stands at the tier of a comparison (EXPR-1). S is a type
     // written with its generic arguments".
     assert_eq!(

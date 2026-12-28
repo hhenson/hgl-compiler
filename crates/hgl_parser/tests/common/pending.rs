@@ -29,8 +29,6 @@ const MESHES: &str = "hgl_spec/spec/language/meshes.md";
 
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
-const TEMPORAL: &str = "hgl_spec/spec/language/temporal-model.md";
-
 const TESTS: &str = "hgl_spec/spec/language/tests-and-eval.md";
 
 /// Each fragment that the parser and analyser expect to fail parsing.
@@ -59,16 +57,6 @@ pub const PENDING: &[Pending] = &[
         file: SOURCE_DOCS,
         opening: "module examples.documented_choice",
         reason: "MESH-1, SDOC-1: the documented `sum_to` declaration (#3899)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "module examples.is_test",
-        reason: "EXPR-34: the `as` cast (#3868)",
-    },
-    Pending {
-        file: TEMPORAL,
-        opening: "module examples.shape_held",
-        reason: "EXPR-34, TIME-9a: the `as` cast and leaf rule, including `moved_end` and `fixed_end` (#3868)",
     },
     Pending {
         file: DIAGNOSTICS,

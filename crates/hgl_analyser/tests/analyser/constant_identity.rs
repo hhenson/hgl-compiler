@@ -478,6 +478,8 @@ fn projected_keys_preserve_unordered_collections_and_result_arms() {
     );
 }
 
+/// TYPE-25, EXPR-9, EXPR-22 and TYPE-16h.2,4 apply the same selected
+/// fields to repeated dictionary keys, set members and overlapping deltas.
 #[test]
 fn named_keys_share_repeated_children_and_keep_the_initializer_source() {
     let mut source = String::from(
@@ -507,6 +509,8 @@ fn named_keys_share_repeated_children_and_keep_the_initializer_source() {
     );
 }
 
+/// TYPE-25, EXPR-22 and TYPE-16h.2,4 compare a default set and an
+/// explicit set by their members, regardless of order.
 #[test]
 fn folded_and_explicit_string_sets_have_one_key() {
     expect(

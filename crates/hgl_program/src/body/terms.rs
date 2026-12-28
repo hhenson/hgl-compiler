@@ -399,6 +399,8 @@ pub enum Predicate {
     Membership,
     /// `T is Shape`.
     Is,
+    /// `x as Shape`, the value cast at comparison precedence (EXPR-34).
+    Cast,
     /// `a == b`.
     Equal,
     /// `a != b`.

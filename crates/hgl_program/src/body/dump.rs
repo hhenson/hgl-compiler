@@ -513,6 +513,7 @@ fn primitive_text(primitive: Primitive) -> String {
                 Predicate::Not => "not",
                 Predicate::Membership => "membership",
                 Predicate::Is => "is",
+                Predicate::Cast => "as",
                 Predicate::Equal => "equal",
                 Predicate::NotEqual => "not_equal",
                 Predicate::Call => "call",
