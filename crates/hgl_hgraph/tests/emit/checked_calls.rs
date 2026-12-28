@@ -277,32 +277,20 @@ fn a_configured_link_reads_no_unchecked_optional() {
 }
 
 /// EXPR-6, EXPR-20, CTRL-16 (#4095): a configured link in value code is
-/// written as the call of its candidate, with a block for an operand. The
-/// case of `is_tests.configured_proofs` of the full tier.
+/// written as the call of its candidate, with a block for an operand.
 #[test]
 fn a_configured_link_of_values_is_written() {
-    let source = r#"module m
-struct Point { x: i64 }
-const POINT: Point = Point(x: 1)
-impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs
-const fn both<T>(x: str?, args: ...Point) -> i64 {
-    let check = x != null &&{strict: true} {
-        let y = x
-        for name in POINT {
-            if type(y) == type("") { if T is Point { let s: set<i64>? = null } }
-        }
-        true
-    }
-    return 0
-}
-test scalar_proofs {
-    assert both<i64>("text") == 0
-    assert both<i64>(null) == 0
-}
-"#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    let emitted = emit_with(
+        &[(
+            "is_tests.configured_proofs.hgl",
+            include_str!(
+                "../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl"
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
     assert_eq!(emitted.blocked("scalar_proofs"), None);
-    module(emitted);
 }
 
 /// GEN-8, GEN-17, CTRL-16 (#4095): each pass over a pack gives its key as a

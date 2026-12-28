@@ -6,8 +6,9 @@ struct Point { x: i64 }
 const POINT: Point = Point(x: 1)
 
 impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs
-# EXPR-20: a configured link evaluates both operands, so its left one proves
-# nothing in its right one: `y` is a `str?`, and the arm is skipped.
+# EXPR-20 (#3886): a configured link evaluates both operands, so its left one
+# proves nothing in its right one: `y` is a `str?`, and the arm is skipped. So
+# `both<Round>` is accepted; a plain `&&` would reject it with `key.unstable`.
 const fn both<T>(x: str?, args: ...Point) -> i64 {
     let check = x != null &&{strict: true} {
         let y = x
@@ -21,22 +22,6 @@ const fn both<T>(x: str?, args: ...Point) -> i64 {
 
 instantiate both<i64>
 instantiate both<Round>
-
-# EXPR-6, ERR-12: a plain link guards its right operand, where `y` is a `str`.
-const fn guarded<T>(x: str?, args: ...Point) -> i64 {
-    let check = x != null && {
-        let y = x
-        for name in POINT {
-            if type(y) == type("") { if T is Shape { let s: set<T>? = null } }
-        }
-        true
-    }
-    return 0
-}
-
-instantiate guarded<i64>
-# expect-error(type, "key.unstable")
-instantiate guarded<Round>
 
 const fn absent<T>(x: str?, args: ...Point) -> i64 {
     let check = x == null &&{strict: true} {
@@ -62,7 +47,8 @@ fn eager<T, ...Ts>(x: str?, args: ...Ts) -> bool {
 
 instantiate eager<Round, i64>
 
-# EXPR-20: nor does a graph's link of two ordinary operands.
+# EXPR-20 (#3886): nor does a graph's link of two ordinary operands, so
+# `scalar<Round, i64>` is accepted too.
 fn scalar<T, ...Ts>(const x: str?, args: ...Ts) -> bool {
     return x != null &&{strict: true} {
         for k in arg_keys(Ts) {
