@@ -54,6 +54,8 @@ pub(super) enum ExpressionFit {
     InputPattern,
     /// TYPE-10: an unsized list parameter accepts a sized block tail.
     ListParameter,
+    /// ERR-12, TYPE-14: an intrinsic presence test needs no payload type.
+    NullTest,
 }
 
 // ---- Anonymous bodies (FN-7, FN-14) ----
