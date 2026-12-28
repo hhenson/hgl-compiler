@@ -1,5 +1,7 @@
 //! Writes struct declarations, templates, layouts and their C++ traits.
 
+use hgl_analyser::LayoutChecks;
+use hgl_analyser::TypeValues;
 use std::collections::{BTreeSet, HashMap};
 
 use hgl_analyser::{
@@ -53,6 +55,10 @@ pub(crate) struct Layout {
     /// definition: its fields (`hglrt::fields`) and its hash
     /// (`std::hash`).
     pub(crate) traits: String,
+    /// Nominal descendants to register once every schema is defined.
+    pub(crate) registration: String,
+    /// A concrete generic bundle with one or more nominal parents.
+    pub(crate) generic_leaf: bool,
     /// The module's structs its definition needs defined before it: each
     /// it holds, and for an abstract one each it inherits from.
     pub(crate) holds: BTreeSet<usize>,
@@ -60,6 +66,15 @@ pub(crate) struct Layout {
 
 type Decl = (usize, usize);
 type ApplicationEntry<T> = (Vec<GenericArgument>, T);
+
+/// TYPE-3, GEN-10: only register a leaf when the analyser can infer
+/// a valid application from its parent, even for a silent endpoint.
+pub(crate) fn specialized_leaf(program: &Program, owner: Decl, parent: &Type) -> Option<String> {
+    ancestors(program, owner).iter().find_map(|pattern| {
+        let leaf = hgl_analyser::infer_struct_from_parent(program, owner, pattern, parent)?;
+        cpp_type(program, &leaf)
+    })
+}
 
 /// Shared memo and cycle-tracking state for [`template_keeps`] across
 /// recursive type checks and delta probes (#2800).
@@ -172,12 +187,51 @@ pub(super) fn struct_delta_type(
     ))
 }
 
+/// TYPE-6, TYPE-18: determine the declaration's layout before applying
+/// generic arguments. Both emission and parent selection must agree.
+fn declares_delta(program: &Program, owner: Decl) -> Option<bool> {
+    let Detail::Struct(read) = program.modules[owner.0].details.get(owner.1)? else {
+        return None;
+    };
+    let mut holds_type = false;
+    for member in &read.members {
+        holds_type |= program.holds_type_value(&member.ty).ok()?;
+    }
+    Some(!holds_type && !recursive_delta(program, owner, &[]))
+}
+
+/// TYPE-3, TYPE-9: a parent needs its own nominal schema when it can be
+/// temporal itself or connects a leaf to a temporal ancestor.
+pub(in crate::emit) fn nominal_layout(program: &Program, owner: Decl) -> bool {
+    declares_delta(program, owner) == Some(true)
+        || has_temporal_ancestor(
+            program,
+            &ancestors(program, owner),
+            &layout_queries(program, owner),
+        )
+}
+
+fn has_temporal_ancestor(program: &Program, ancestors: &[Type], queries: &[ConstantValue]) -> bool {
+    // TYPE-3: the parent arguments can name the leaf template's parameters.
+    let within = Declaring {
+        queries,
+        delta: true,
+    };
+    ancestors
+        .iter()
+        .any(|parent| has_delta_in(program, parent, Some(within)))
+}
+
 /// True where the struct application `ty` has an emitted C++ delta layout
 /// (`hglrt::delta_of<S>`, TYPE-6, TYPE-16, TYPE-18): its required deltas are
 /// acyclic, neither its declared fields nor this application holds a `Type`
 /// value, each declared field's delta property has a C++ type, and the
 /// application's C++ delta type is written.
 pub(in crate::emit) fn has_delta(program: &Program, ty: &Type) -> bool {
+    has_delta_in(program, ty, None)
+}
+
+fn has_delta_in(program: &Program, ty: &Type, within: Option<Declaring>) -> bool {
     let Type::Named {
         module,
         declaration,
@@ -203,7 +257,7 @@ pub(in crate::emit) fn has_delta(program: &Program, ty: &Type) -> bool {
         program,
         (*module, *declaration),
         arguments,
-        None,
+        within,
         &mut keeps,
     )
     .is_none()
@@ -1124,20 +1178,13 @@ impl Emitter<'_> {
         let delta = format!("{namespace}::d_::{name}{arguments}");
         // TYPE-18, Proposed: these remain ordinary values, but have
         // no temporal form or auxiliary delta layout (TYPE-16).
-        let stored = read
-            .members
-            .iter()
-            .map(|member| program.holds_type_value(&member.ty))
-            .collect::<Result<Vec<_>, _>>();
-        let Ok(stored) = stored else {
+        let Some(has_delta) = declares_delta(program, owner) else {
             self.refuse(at, &reasons::STORED_GENERIC_TYPE_LIMIT);
             return;
         };
         // The ordinary nullable representation and the availability of
         // the delta layout are independent (TYPE-6, TYPE-16).
         let self_holding = holds_itself(program, owner);
-        let recursive_properties = recursive_delta(program, owner, &[]);
-        let has_delta = !recursive_properties && !stored.into_iter().any(|holds| holds);
         // Each member: its name, its C++ type, and its delta's property's.
         let value = Declaring {
             queries: &queries,
@@ -1319,20 +1366,13 @@ impl Emitter<'_> {
             traits.push_str(&hash_of(&delta));
         }
         // TYPE-9: what hgraph needs to hold it as a temporal value
-        // (`structs`). An abstract struct has no nominal bundle of its own,
-        // but `type_named` lets hgraph register it as an atomic value and
-        // lets traces name it (TYPE-3, TYPE-9). TYPE-6: name even a struct
+        // (`structs`). An abstract struct declares a nominal parent, with
+        // the actual fields supplied by its leaf. TYPE-6: name even a struct
         // without a delta. Independently, result_or_null (ERR-15) needs
         // nullable_of to agree with the ordinary nullable representation.
-        if is_abstract {
-            traits.push_str(&self.type_named_traits(
-                index,
-                &qualified,
-                has_delta.then_some(delta.as_str()),
-                &specialized,
-                &parameters[..read.generics.len()],
-            ));
-        } else if has_delta {
+        // TYPE-6, TYPE-18: a whole leaf and the intermediate schemas
+        // connecting it to a temporal parent need no delta of their own.
+        if has_delta || has_temporal_ancestor(program, &ancestors, &queries) {
             let bundle = self.bundle_traits(
                 index,
                 &qualified,
@@ -1343,35 +1383,35 @@ impl Emitter<'_> {
             // hgraph describes an atomic tuple position by position, so a
             // struct with no bundle is registered by its name there, as a
             // list is (values.h).
-            if bundle.is_empty() {
+            if bundle.is_empty() && !is_abstract {
                 traits.push_str(&named_scalar(&specialized, &qualified));
+            }
+            // TYPE-3, TYPE-9: a silent input or an all-null field can
+            // need the hierarchy before any leaf constructor is used.
+            // The module header registers generic leaves once the
+            // applications and their type headers are known (assemble).
+            if !is_abstract && !bundle.is_empty() && !parents.is_empty() {
+                if parameters.is_empty() {
+                    layout.registration = format!(
+                        "inline const auto* const leaf_{index}_ = ::hgraph::value_schema_descriptor<{qualified}>::value_meta();\n"
+                    );
+                } else {
+                    layout.generic_leaf = true;
+                }
             }
             traits.push_str(&bundle);
-            // TYPE-3, TYPE-9, TST-4: named with a bundle or without one, by
-            // which an atomic collection of it is registered and a trace's
-            // mismatch says what it holds.
-            traits.push_str(&self.type_named_traits(
-                index,
-                &qualified,
-                Some(&delta),
-                &specialized,
-                &parameters[..read.generics.len()],
-            ));
-        } else {
-            // As for a self-holding struct, a value whose delta requires
-            // one is still a named scalar. TYPE-18 values only need the
-            // name for ordinary use through any or an abstract struct.
-            if recursive_properties {
-                traits.push_str(&named_scalar(&specialized, &qualified));
-            }
-            traits.push_str(&self.type_named_traits(
-                index,
-                &qualified,
-                None,
-                &specialized,
-                &parameters[..read.generics.len()],
-            ));
+        } else if !is_abstract && recursive_delta(program, owner, &[]) {
+            traits.push_str(&named_scalar(&specialized, &qualified));
         }
+        // TYPE-3, TYPE-9, TST-4: the name is also needed for a value
+        // without a bundle, for example when a trace mismatch prints it.
+        traits.push_str(&self.type_named_traits(
+            index,
+            &qualified,
+            has_delta.then_some(delta.as_str()),
+            &specialized,
+            &parameters[..read.generics.len()],
+        ));
         if self_holding {
             traits.push_str(&format!(
                 "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
@@ -1440,8 +1480,13 @@ fn abstract_class(
     parents: &[String],
 ) -> String {
     let ns = runtime::NAMESPACE;
-    let mut asked = String::new();
-    let mut answered = String::new();
+    // TYPE-3, TYPE-9: only the concrete S_ knows its aggregate type at
+    // the boundary between an ordinary value and HGraph's bundle.
+    let mut asked =
+        format!("{INDENT}{INDENT}[[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;\n");
+    let mut answered = format!(
+        "{INDENT}{INDENT}[[nodiscard]] ::hgraph::Value bundle_() const override {{ return ::{ns}::detail::leaf_bundle(this->held_); }}\n"
+    );
     let mut read = String::new();
     for (member, ty, _) in members {
         asked.push_str(&format!(
@@ -1486,7 +1531,8 @@ fn abstract_class(
          {INDENT}{INDENT}using ::{ns}::held_as<of_, S_>::held_as;\n{answered}{INDENT}}};\n\n\
          {INDENT}{name}() = default;\n\
          {INDENT}template <class S_>\n{INDENT}{INDENT}requires ::{ns}::inherits<S_, {name}>\n\
-         {INDENT}{name}(S_ value_) : held_{{::std::make_shared<as_<S_>>(::std::move(value_))}}\n{INDENT}{{\n{INDENT}}}\n\n\
+         {INDENT}{name}(S_ value_) : held_{{::std::make_shared<as_<S_>>(::std::move(value_))}}\n{INDENT}{{\n\
+         {INDENT}{INDENT}::{ns}::detail::register_leaf<S_>();\n{INDENT}}}\n\n\
          {read}\
          {INDENT}friend bool operator==(const {name}& lhs_, const {name}& rhs_) {{ return lhs_.held_ && rhs_.held_ ? lhs_.held_->equal_(*rhs_.held_) : !lhs_.held_ && !rhs_.held_; }}\n\n\
          {INDENT}::{ns}::shared_held<of_> held_;\n}};\n"

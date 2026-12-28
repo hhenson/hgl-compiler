@@ -1,0 +1,9 @@
+module cycle.right
+# TYPE-7, GEN-2: instantiation makes both headers refer to the other module’s enum
+use cycle.left::{Side, same}
+export enum Mood { calm, keen }
+const fn flip(side: Side) -> Side => if side == .up { .down } else { .up }
+test each_names_the_other {
+    assert flip(.up) == .down
+    assert same(Mood.keen) == Mood.keen
+}

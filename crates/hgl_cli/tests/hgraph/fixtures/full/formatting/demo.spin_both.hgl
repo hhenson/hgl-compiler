@@ -1,0 +1,10 @@
+module demo.spin_both
+
+# GEN-10, GEN-16, GEN-8
+struct Row { item: i64 }
+operator spin<T>(x: T) -> str
+impl const fn spin<T>(x: T) -> str => "base"
+impl const fn spin(x: Row) -> str requires each F in field_types(Row) { spin(Row) -> str } => "row"
+const fn via<T>(x: T) -> str requires spin(T) -> str => spin(x)
+test directly { assert spin(Row(item: 2)) == "row" }
+test forwarded { assert via(Row(item: 2)) == "row" }

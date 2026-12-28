@@ -55,9 +55,11 @@ ignoring case.
 ## The hgl-rust target
 
 `--target hgl-rust` is accepted, and neither the help nor the list of possible
-values names it. Its transpiler writes graphs with core's native arithmetic
-between connections. Tests can run an `eval`, compare its result with a literal
-[trace](runner.md#a-trace-on-the-hgl-rust-target) or check an escaping failure. It writes no node of HGL yet ([the plan](../design/hgl-rust/PLAN.md), slices R2.1 to R2.7).
+values names it. Its transpiler writes scalar nodes with `when` handlers
+and graphs with core's native arithmetic between connections. Tests can run an
+`eval`, compare its result with a literal
+[trace](runner.md#a-trace-on-the-hgl-rust-target) or check an escaping failure.
+The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
 
 | Command | What it does |
 | --- | --- |
@@ -255,8 +257,9 @@ nothing.
 ## Precompiled C++ header
 
 By default, `hgl build`, `hgl test --target hgraph` and `hgl run` precompile
-the runtime header once per toolchain. Use `--no-pch` to skip building and
-using it when a compiler cache such as ccache bypasses those compilations.
+the runtime header once per toolchain. A large build can also precompile
+the generated Core header once in the workspace. Use `--no-pch` to skip
+both when a compiler cache such as ccache bypasses those compilations.
 Set `HGL_NO_PCH=true` for the same effect across commands, including commands
 started by a test suite. Unset it or set it to `false` for the default.
 
@@ -360,10 +363,9 @@ while the run goes.
 
 `hgl check --open-calls ROOT...` is for a library whose own calls no program
 may redirect, as core's (CORE-11). It checks as `hgl check` does, with the same
-diagnostics on standard error and the same exit status, and writes one JSON
-object to standard output in place of the summary. A program with an error gets
-no list, and its status is 1. The list decides nothing: a library's gate fails
-where it is not empty.
+diagnostics on standard error, and writes one JSON object to standard output
+in place of the summary. Exit status is 1 when the list contains an `open` or
+`undecided` call. A program with an error gets no list and exits with status 1.
 
 ```json
 {"version": 1, "calls": [{

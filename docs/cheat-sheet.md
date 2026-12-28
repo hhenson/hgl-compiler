@@ -7,6 +7,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 
 | Spelling | What it is | Why |
 | --- | --- | --- |
+| `(one_more)(3)` | A call with a grouped function name | It selects the same declaration as `one_more(3)` ([EXPR-1][expr], [FN-17][fn]) |
 | `map{join: .outer}(sum, bids, asks)` | An option: braces after the name | It sets how the call works and is no input ([EXPR-10][expr], [FN-18][fn]) |
 | `conflate(wire("go"))` | A form: it goes around the call | It changes how that call is received; `burst` is the other ([SVC-16][svc]) |
 | `wire.status` | A property: after a dot | It reads what is there already, and has no arguments ([SVC-17][svc]) |
@@ -18,7 +19,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `map{join: .outer}(sum, bids, asks)` | Keys in any; `.left` in the first | `.inner`: in all | [MAP-5][map] |
 | `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
-| `map{key: "name"}(label, bids)` | The parameter that takes the key | `"key"` | [MAP-9][map] |
+| `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |
 | `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary. Of a `list<T, 0>`, the start value where given, else no value | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map] |
 | `reduce(digits, items, 0)` | In order, from a start value | | [RED-5][map] |
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
@@ -37,7 +38,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `day +{rolling_rule: Rolling.modified_following} 1M` | `Rolling.following`, `Rolling.preceding`<br>or `Rolling.modified_...` of each | not moved | [TEN-8][ten], [TYPE-7][types] |
 | `format{require_valid: false, not_valid: "-"}("{} {}", a, b)` | A missing value written, as this text | `true`, `"<not valid>"` | [FMT-8][fmt] |
 | `format{ticked: "!"}("{*} {*}", a, b)` | The mark `{*}` puts on what ticked | `"*"` | [FMT-9][fmt] |
-| `format{sample: 2}`, `format{trigger: beat}` | Each second line; one as `beat` ticks | `1`; when an argument ticks | [FMT-8][fmt] |
+| `format{sample: 2}`, `format{trigger: beat}`, `format{sample: 1}("open {engine_time:%H:%M}")` | Each second line; one as `beat` ticks; with no inputs, one as the graph starts | `1`; when an argument ticks | [FMT-8][fmt] |
 | `format{print_delta: false}("{}", book)` | Whole, not the change; **not yet** ([core 423][c423]) | `true` | [FMT-8][fmt] |
 | `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked` | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
 | `price{path: "venue.b"}(symbol)` | That instance of the service | the unnamed one | [SVC-3][svc] |
@@ -79,12 +80,15 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | --- | --- | --- |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
+| `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
-| `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are | [EXPR-9][expr], [GEN-2][gen] |
+| `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for empty brackets beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
+| `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
+| `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
 | `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
@@ -95,14 +99,17 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
 | `word[0]`, `word[-1]`, `data[0]`, `held<GREETING[0]>()` | A character of a `str`, as a `str`, or an octet of a `bytes`, as an `i64`. Read-only. An index outside raises `value.index_out_of_range`. One of a constant may be a generic value argument. There the checker rejects one outside that it can work out, of a `convert<bytes>` of a text and of `+` of such constants too. Of a constant that a function such as `paired()` makes, it raises when the program runs ([1041][i1041]). In a graph the index may be a connection. An unguarded nullable or `result` connection rejects, including when a generic instance determines that it is a connection | [EXPR-7][expr], [GEN-7][gen], [GEN-19][gen] |
-| `row[1:]`, `row[::-1]`, `pair[:1]` | The tuple of the positions taken ([an audit row's cells](../examples/generic-stats/README.md)); of a `list<T, N>`, a fixed list where one is expected. The ends and the step are constants; an end outside is cut short, and a step of 0 rejects. Refused for now: of a `str`, a `bytes` or any other list ([core 835][c835]), and of a connection in a graph ([2936][i2936]) | [EXPR-35][expr], [GEN-19][gen] |
+| `row[1:]`, `row[::-1]`, `pair[:1]`, `(slice)(pair, 0, 1)` | The tuple of the positions taken ([an audit row's cells](../examples/generic-stats/README.md)); of a `list<T, N>`, a fixed list where one is expected. The ends and the step are constants; an end outside is cut short, and a step of 0 rejects. In a graph, of a connection, `prices[-2:]` is the connections taken, a `list<T, M>`, and makes no node. A connection of a `result` has no children to select. | [EXPR-1][expr], [EXPR-35][expr], [GEN-19][gen], [GEN-21][gen] |
+| `word[:2]`, `data[1:3]`, `sizes[-2:]`, `sizes[first::by]` | What Python's slice takes, of a `str`, a `bytes`, a list or a window, in a `const fn` or a node; `null` is an end left out. No end is outside. A constant step of 0 rejects; one known as the program runs raises `numeric.out_of_range` | [EXPR-35][expr], [GEN-19][gen] |
+| `sizes[:count]`, `levels[:depth]` | In a graph, of a connected `list<T>`, or by a connected `count`: a call each time one ticks. Of a connected `levels: list<T, N>` by a `const depth`, it is the connections taken, a `list<T>`, and ticks when one of those does. The call waits for an end and a step that are connections; an end of `i64?` with no value is one left out, and a step of `i64?` rejects. Not of a connection of a `list<T>?` or a `result` | [GEN-21][gen] |
+| `slice{closed: .both}(sizes, 1, 3)` | The entry at the end too, where the walk comes to it; `.end`, `.neither`. In a graph it waits for a begin of `i64`, and for an end of `i64` beside one; not for an end alone, an `i64?` or a step | [IDX-10][idx] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value | [EXPR-33][expr] |
 | `Side(n)`, `Side(name)` | In a graph, of a connection: the member with that number or name | [TYPE-7][types] |
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
-| `delta<Quote>(ask: 3)` | A change, written out | [TYPE-16][types] |
+| `delta<Quote>(ask: 3)` | A change, written out. A window given as `T` in a generic `delta<T>` publishes its arriving value | [TYPE-16][types], [GEN-1][gen] |
 | `delta<Quote>(bid: 1, removed: ["ask"])`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: [1])` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
 | `delta_value(pair).updated[0]` | The change of a tuple's first position; null where it has none | [TYPE-16][types], [END-3][end] |
 | `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`; the rest do not tick | [FILT-1][filt] |
@@ -145,10 +152,12 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
+| `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
+| `let leg = what.leg`<br>`if leg != null { return worth(leg, spot) }` | The guard narrows `atomic<Leg?>` to `atomic<Leg>` in the call. This graph checks but does **not yet** run on hgraph ([#3826][i3826]) | [ERR-12][err], [TYPE-9][types] |
 | `fn ack(x: tuple<>?) -> bool => x != null` | A presence-only nullable connection: `()` is present, `null` is absent | [TYPE-14][types] |
 | `if open { return }`<br>`return x` | In a graph with a result, a bare `return` publishes nothing while that path runs; reaching the end with no value is `return.missing` | [CTRL-14][ctrl], [FN-7][fn] |
-| `switch side { case .buy: { return a } default: { return b } }` | A statement: the arm that matches runs.<br>There is no `match` | [CTRL-6][ctrl] |
+| `switch side { case .buy: { return a } default: { return b } }` | The matching arm runs. If a temporal selector loses its value, the arm stops. Even the same value starts a fresh arm when it returns. | [CTRL-2][ctrl], [CTRL-6][ctrl] |
 | `switch muted { case true: return default: return x }` | The next label can follow a bare `return` on the same line. This graph publishes nothing while muted. | [LEX-6][lex], [CTRL-6][ctrl], [CTRL-14][ctrl] |
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case` | [CTRL-6][ctrl] |
@@ -244,7 +253,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
 | `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code | an `if` and a `raise` | [FN-20][fn] |
-| `errors { "lots.negative" }` | The codes of a module's own failures | none | [ERR-16][err] |
+| `errors { "lots.negative" }` | Declare a module's own codes here. Use `"impl.unmatched"` and `"graph.instance_limit"` directly in `error(...)`. Declaring either gives `name/error_code.duplicate` | none | [ERR-16][err], [GEN-42][gen] |
 | `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |
 | `assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]` | In a test, one that is captured: its message and code are compared, its `.context` is not | `eval_node` | [ERR-4][err] |
 
@@ -262,6 +271,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
+| `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A constructor in a trace takes ordinary field values. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
 
 ## Source documentation
 
@@ -276,9 +286,13 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | --- | --- | --- | --- |
 | `fn cost(price: i64, lots: i64) -> i64 => nodes::costed(price, lots)` | A graph: no `when`, `state` or `yield` | `@graph` | [FN-2][fn] |
 | `when modified(price) && valid(lots) { return price * lots }` | A node: a tick of `price` alone wakes it | `@compute_node`, `active=`, `valid=` | [TIME-3][time] |
+| `when { return price * lots + 1 }` | A scalar node calculates on each tick. On hgl-rust, integer overflow and integer division by zero report the operator’s line | `@compute_node` | [FN-7][fn], [ERR-17][err] |
+| `when modified(price) && valid(price, open) { if open { return price } }` | The open flag must be valid and true for a price tick to publish. The flag itself is passive. Works on hgraph and hgl-rust | `@compute_node`, `active=`, `valid=` | [TIME-3][time], [TIME-4][time] |
 | `when valid([])` | Runs whatever is valid; with no `valid` there, each input must be | `valid=()` | [TIME-4][time] |
 | `let c = items[0].bid`, `if valid(c) { return c }` | Hold a pack entry's child and read it under its guard | `valid` on the child | [TIME-4][time], [ERR-14][err] |
+| `fn constrained_bid<T>(q: T) -> i64 requires T == Quote`, `when valid(q.bid) && valid([]) { return q.bid }` | Query and read a field of a constrained generic input under its own guard | `valid` on the child | [GEN-7][gen], [TIME-1][time], [TIME-9][time] |
 | `fn told(price: i64)` | A node with no result (a sink). Stays live even in an unread branch, `capture` or `map`, where what a kept child returns also runs (and can fail), while an unread node with a result is wired out | `@sink_node` | [FN-2][fn], [FN-3][fn] |
+| `fn retain<T>(input: T) { when modified([]) { } }` | A generic sink keeps its input live without waking. It works on hgl-rust for `i64`, `f64` and `bool`, including through a direct graph call whose result is unread | `@sink_node`, `active=()` | [GEN-2][gen], [FN-3][fn], [TIME-3][time] |
 | `yield 1s: 1` | A source: a value, so long after the last | `@generator` | [SOURCE-1][ctrl], [SOURCE-2][ctrl] |
 | `start { append(seen, 0) }`, `stop { write("done\n", .err) }` | Run once, as the node starts and as it stops | `@f.start`, `@f.stop` | [TIME-5][time] |
 | `valid()`, `modified()` | Select every temporal input. In `start` they reject with `input.lifecycle` if the node has a temporal input. `valid([])` and `modified([])` select none | `valid`, `modified` | [TIME-3][time], [TIME-5][time] |
@@ -308,17 +322,22 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `module sheet.nodes.test`, `application sheet.backtest.test`, `module sheet..nodes` | A reserved word or an empty segment gives a syntax error. The file joins no module and claims no application path | none | [UNIT-1][unit], [UNIT-14][unit] |
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `application sheet.backtest` | Before the final run, use `bind`, `inject run_config`, `inject global_state` and `put` on the store. A `let`, an assignment or a call such as `bind<i64>{limit: 2}(1)` reports `application.statement`. | `evaluate_graph` | [UNIT-14][unit] |
+| `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str` | Declare a graph function on a whole abstract struct and a candidate for a descendant. An optional body supplies the default. Execution is pending ([#3848][i3848]) | `dispatch_` | [GEN-39][gen] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
+| `kind(Square(name: "b", sides: 4))`, with candidates for `Flat` and `Shape` | When `Square` inherits from `Flat` and `Flat` inherits from `Shape`, the call takes the `Flat` candidate | The selected candidate | [GEN-41][gen] |
 | `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `const offset: tuple<...Ts> = (0, 0)`, `origin(point)` | When `point` binds `Ts` to two `f64` types, the lifted call takes `(0.0, 0.0)` for `offset` | none | [GEN-10d][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
+| `requires N in {-1, -2}`, `from_end<-1>([3.0, 5.0])` | The negative numbers make `N` a value parameter. Here `-1` selects the last reading | none | [GEN-13a][gen], [EXPR-7][expr] |
+| `type(U) == any`, `x: any = U`, `held<type(1)>()` | The query requires `U` itself to have type `any`, which conflicts with `U in {i64, f64}`. The default can box a descriptor while `U` still has type `Type` | none | [GEN-13b][gen], [GEN-5d][gen], [TYPE-8][types], [TYPE-18][types] |
 | `const fn none<P>() -> P requires P == i64? => null` | `none()` returns a null `i64?`. For a membership, every remaining type must admit `null` and at least one must remain | none | [GEN-3b][gen], [GEN-7d][gen], [TYPE-14][types] |
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
 | `instantiate same<i64>` | That instance is made, though nothing calls it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
 | `requires any p in arg_keys(Ts) { n == p } && n != 0` | The first key must also pass the sibling test. `first_data_key("header", 7, 8)` skips 0 and returns 1 | `requires=` | [GEN-3c][gen], [GEN-10b][gen] |
+| `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack gives `combined` to `regrouped`, whose required law is checked at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` is an input itself, not its value | a C++ node | [NATIVE-1][native], [TIME-9][time] |
@@ -333,7 +352,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `make_set_(1, 2)`, `make_dict_(("a", 1))` | The set or the dictionary of its arguments, `{1, 2}` and `{"a": 1}` | none | [COLL-7][coll] |
 | `len(sizes)` | How many a list, set, dictionary, `str` or `bytes` holds | `len_` | [COLL-1][coll] |
 | `has(book, "a")`, `remove(next, "a")` | Of a dictionary or a set: whether it is there; taken out of a `var` or a `state` | `contains_`; none | [COLL-2][coll], [COLL-4][coll] |
-| `sizes + more`, `sizes + 3`, `book + late`, `book - late` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
+| `sizes + more`, `sizes + 3`, `book + late`, `book - late`, `marks + gone`, `marks - gone` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out; sets, or a set and a member, together and apart | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
 | `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
@@ -367,7 +386,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
-| `sizes - gone` | Of sets, and `+` of two; hgraph's `sub_`, `add_`. **Not yet** ([core 751][c751]) | [COLL-8][coll], [COLL-9][coll] |
 | `sqrt(value)` | **Not yet** ([core 745][c745]) | [NUM-14][num] |
 | `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
@@ -407,8 +425,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [c718]: https://github.com/hhenson/hgl_core/issues/718
 [c744]: https://github.com/hhenson/hgl_core/issues/744
 [c745]: https://github.com/hhenson/hgl_core/issues/745
-[c751]: https://github.com/hhenson/hgl_core/issues/751
-[c835]: https://github.com/hhenson/hgl_core/issues/835
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1042]: https://github.com/hhenson/hgl-compiler/issues/1042
@@ -417,6 +433,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
-[i2936]: https://github.com/hhenson/hgl-compiler/issues/2936
+[i3826]: https://github.com/hhenson/hgl-compiler/issues/3826
+[i3848]: https://github.com/hhenson/hgl-compiler/issues/3848
 [p645]: https://github.com/hhenson/hgl_spec/issues/645
 [s1]: https://github.com/hhenson/hgl_std/issues/1

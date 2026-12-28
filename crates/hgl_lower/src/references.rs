@@ -10,6 +10,7 @@
 //! designation follower, and which of those are also statically projected into
 //! a child so the boundary can keep a value route beside the reference route.
 
+use hgl_analyser::ConstInputs;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -2349,7 +2350,7 @@ impl<'a> RefUseAnalysis<'a> {
                     );
                 }
             }
-            ExprKind::Widen(inner) => {
+            ExprKind::Widen(inner) | ExprKind::NullableValue(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
                 let val = value_target.unwrap_or_else(|| demand.fresh_node());
                 demand.seed_proj(val);

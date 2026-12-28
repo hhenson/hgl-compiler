@@ -11,18 +11,21 @@
 //! [`blocked`](crate::Test::blocked) by the first form that it needs
 //! ([`hgl_lower::pieces::blocked`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use hgl_analyser::instance_set::{GenericArg, TypeKey};
 use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
+use hgl_lower::instances::Instance;
 use hgl_lower::pieces::{Found, Used, blocked};
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refusal, unsupported};
 use crate::names::{Names, ProgramNames};
+use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
 use crate::{Crate, File, Output, PROGRAM, Test, directory};
 
@@ -45,12 +48,30 @@ fn failed(fault: hgl_value_rules::Fault, at: Place) -> Fault {
 ";
 
 /// The pieces of one module.
-#[derive(Default)]
 pub(crate) struct Pieces {
     /// One for each declaration, in their order.
     pub(crate) declarations: Vec<Piece>,
+    /// Concrete functions, by declaration and GEN-2 suffix.
+    instances: Vec<BTreeMap<String, Piece>>,
     /// One for each named test, in their order.
     pub(crate) tests: Vec<TestPiece>,
+}
+
+impl Pieces {
+    /// Every function written or declined, in declaration order.
+    fn functions(&self) -> impl Iterator<Item = &Piece> {
+        self.declarations
+            .iter()
+            .zip(&self.instances)
+            .flat_map(|(declared, instances)| std::iter::once(declared).chain(instances.values()))
+    }
+
+    fn function(&self, declaration: usize, suffix: Option<&str>) -> Option<&Piece> {
+        match suffix {
+            Some(suffix) => self.instances.get(declaration)?.get(suffix),
+            None => self.declarations.get(declaration),
+        }
+    }
 }
 
 /// A test as it is written.
@@ -67,30 +88,31 @@ pub(crate) struct TestPiece {
 pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     let program = lowered.program;
     let core = program.core();
-    let names = ProgramNames::of(program);
+    let names = ProgramNames::of(lowered);
     let written: Vec<Pieces> = (0..program.modules.len())
-        .map(|module| {
-            if core == Some(module) {
-                Pieces::default()
-            } else {
-                pieces(lowered, &names, module)
-            }
-        })
+        .map(|module| pieces(lowered, &names, module))
         .collect();
-    let reached = |(module, declaration, _): &Used| {
-        let piece = written[*module].declarations.get(*declaration);
-        piece.map(|piece| &piece.reach).into_iter().collect()
+    let function = |(module, declaration, suffix): &Used| {
+        written[*module].function(*declaration, suffix.as_deref())
+    };
+    let reached = |used: &Used| {
+        function(used)
+            .map(|piece| &piece.reach)
+            .into_iter()
+            .collect()
     };
     let mut found = Found::new();
     let mut blocked = |piece: &Piece| blocked(reached, &mut found, &piece.reach);
 
     let mut output = Output::default();
     let mut runs = Vec::new();
+    let mut core_uses = BTreeSet::new();
+    let mut pending = Vec::new();
     for (index, (module, made)) in program.modules.iter().zip(&written).enumerate() {
         if core == Some(index) {
             continue;
         }
-        let own = made.declarations.iter();
+        let own = made.functions();
         let own = own.chain(made.tests.iter().map(|test| &test.piece));
         for broken in own.filter_map(|piece| piece.reach.broken.as_ref()) {
             diagnostics.emit(broken.clone());
@@ -99,8 +121,10 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         if let Some(run) = &module.run_body {
             diagnostics.emit(unsupported(run.at, "an application's run statement"));
         }
-        let clear = made.declarations.iter();
-        let clear: Vec<&Piece> = clear.filter(|piece| blocked(piece).is_none()).collect();
+        let clear: Vec<&Piece> = made
+            .functions()
+            .filter(|piece| !piece.text.is_empty() && blocked(piece).is_none())
+            .collect();
         let reasons: Vec<_> = made.tests.iter().map(|test| blocked(&test.piece)).collect();
         let runnable: Vec<&TestPiece> = made
             .tests
@@ -108,6 +132,13 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
             .zip(&reasons)
             .filter_map(|(test, reason)| reason.is_none().then_some(test))
             .collect();
+        for piece in clear
+            .iter()
+            .copied()
+            .chain(runnable.iter().map(|test| &test.piece))
+        {
+            pending.extend(piece.reach.uses.iter().filter(|used| Some(used.0) == core));
+        }
         if !clear.is_empty() || !runnable.is_empty() {
             let (file, made) = krate(lowered, &names, index, &clear, &runnable);
             output.files.push(file);
@@ -120,6 +151,22 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
             }
             output.tests.push(test);
         }
+    }
+    // UNIT-11: core contributes only the functions reached by emitted code.
+    while let Some(used) = pending.pop() {
+        if core_uses.insert(used)
+            && let Some(piece) = function(used)
+        {
+            pending.extend(piece.reach.uses.iter().filter(|used| Some(used.0) == core));
+        }
+    }
+    if let Some(core) = core
+        && !core_uses.is_empty()
+    {
+        let functions: Vec<_> = core_uses.into_iter().filter_map(function).collect();
+        let (file, made) = krate(lowered, &names, core, &functions, &[]);
+        output.files.push(file);
+        output.crates.push(made);
     }
     if !runs.is_empty() {
         let (file, made) = main(&names, &runs);
@@ -165,32 +212,103 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
     });
     Pieces {
         declarations: declarations
-            .map(|declaration| declared(lowered, names, module, declaration))
+            .clone()
+            .map(|declaration| declared(lowered, names, (module, declaration), None))
+            .collect(),
+        instances: declarations
+            .map(|declaration| {
+                lowered
+                    .instances
+                    .declared(module, declaration)
+                    .iter()
+                    .filter(|_| {
+                        unit.declarations[declaration].kind
+                            == DeclarationKind::Function(Role::Temporal)
+                    })
+                    .map(|instance| {
+                        let piece = declared(lowered, names, (module, declaration), Some(instance));
+                        (instance.suffix.clone(), piece)
+                    })
+                    .collect()
+            })
             .collect(),
         tests: tests.collect(),
     }
 }
 
-/// The piece of one declaration: the function of a graph. Every other one is
-/// left out, by its kind and name.
-fn declared(lowered: &Lowered, names: &ProgramNames, module: usize, declaration: usize) -> Piece {
+/// The piece of one declaration: the function of a graph or a node.
+fn declared(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    (module, declaration): (usize, usize),
+    instance: Option<&Instance>,
+) -> Piece {
     let unit = &lowered.program.modules[module];
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
-    match (written.kind, unit.phases[declaration]) {
-        (DeclarationKind::Function(Role::Temporal), Some(Phase::Node)) => return named("node"),
-        (DeclarationKind::Function(Role::Temporal), Some(Phase::Graph)) => {}
+    let phase = match (written.kind, unit.phases[declaration]) {
+        (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
+            phase
+        }
         (kind, _) => return named(&kind.describe()),
-    }
-    let graph = lowered.graphs.body(BodyId::Declared((module, declaration)));
-    let Detail::Callable(signature) = &unit.details[declaration] else {
-        return named("graph");
     };
-    match graph {
-        Some(Ok(graph)) => Writer::new(lowered, names, module).graph(declaration, signature, graph),
+    let Detail::Callable(signature) = &unit.details[declaration] else {
+        return named("temporal function");
+    };
+    if let Some(instance) = instance {
+        // GEN-2: only the engine's three scalar types can specialize a Rust
+        // function here. A program type could require a reverse crate dependency.
+        let key = instance.key();
+        let types = key.generics.iter().flat_map(|generic| match generic {
+            GenericArg::Type(ty) => std::slice::from_ref(ty),
+            GenericArg::Pack(pack) => &pack.types,
+            _ => &[],
+        });
+        let arguments = key.pack_entries.iter().flatten().map(|(_, _, ty)| ty);
+        if let Some(ty) = types
+            .chain(arguments)
+            .filter_map(TypeKey::whole)
+            .find(|ty| !matches!(*ty, "i64" | "f64" | "bool"))
+        {
+            return Piece::left_out(
+                written.at,
+                format!("the type `{ty}` in an instance of `{}`", written.name),
+            );
+        }
+        if !key.functions.is_empty() {
+            return named("function specialized with a callable argument");
+        }
+        if let Some(at) = instance.pack_use {
+            return Piece::left_out(at, "a read of a pack as a whole");
+        }
+    } else if !signature.generics.is_empty() {
+        // GEN-2: only its concrete instances have functions.
+        return Piece::default();
+    }
+    if phase == Phase::Node {
+        // FN-20: a check that did not specialize still blocks the node.
+        if instance.is_some_and(|instance| instance.expectations.is_none())
+            && let Some(line) = unit.expectations[declaration].lines.first()
+        {
+            return Piece::left_out(line.at, "an `expect` line");
+        }
+        let suffix = instance.map(|instance| instance.suffix.as_str());
+        return match lowered
+            .nodes
+            .declared((module, declaration), suffix)
+            .first()
+        {
+            Some(node) => nodes::write(lowered, names, node, instance),
+            None => named("node"),
+        };
+    }
+    let id = instance.map_or(BodyId::Declared((module, declaration)), |instance| {
+        BodyId::Instance(instance.position())
+    });
+    match lowered.graphs.body(id) {
+        Some(Ok(graph)) => Writer::new(lowered, names, module).graph(declaration, instance, graph),
         Some(Err(unwritten)) => Piece::left_out(unwritten.at, refusal(unwritten.reason, None)),
-        // GEN-2: its body is lowered for each instance (slice R2.7).
-        None if !signature.generics.is_empty() => named("generic function"),
+        None if instance.is_some() => named("graph instance"),
         None => {
             // FN-8, FN-17, FN-19: a pack or a callable can require a separate
             // body for each call even on a declaration with no generics.

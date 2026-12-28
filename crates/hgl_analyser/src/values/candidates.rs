@@ -7,6 +7,7 @@
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
+use crate::constant::ConstantSubstitution;
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
@@ -14,7 +15,15 @@ use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
+use crate::substitution::Specialization;
 use crate::values::SourceUse;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::slices::GivenSlices;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,13 +33,17 @@ pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 use exact::callback_input_from_arguments;
 mod literals;
+mod parent_order;
+use parent_order::parent_order;
 mod public_conditions;
 mod report;
 mod sequence_readings;
 mod slices;
 mod success;
 mod tag_tests;
-pub(super) use success::{guarantees_success, parameter_types, payload_fits, result_in_candidate};
+pub(super) use success::{
+    ParameterTypes, guarantees_success, parameter_types, payload_fits, result_in_candidate,
+};
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
 mod unselected;
@@ -1526,7 +1539,7 @@ impl<'a> Typer<'a> {
         }
         let (admits, ties) = self.with_tie_frame(ties, |typer| {
             typer.admits_call(
-                (tried.candidate, taken),
+                (tried.candidate, tried.signature, taken),
                 (operator_declaration, public),
                 declared,
                 (given, bound, wanted),
@@ -2429,9 +2442,20 @@ impl<'a> Typer<'a> {
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
         let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
             selection::outranks(
-                (left.declared, &left.type_packs),
-                (right.declared, &right.type_packs),
+                (left.declared, &left.taken, &left.type_packs),
+                (right.declared, &right.taken, &right.type_packs),
                 public,
+                &|supplied, left, right| parent_order(program, supplied, left, right),
+                |left_index, right_index| {
+                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
+                        |((argument, left_place), right_place)| {
+                            (left_place.parameter() == Some(left_index)
+                                && right_place.parameter() == Some(right_index))
+                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
+                            .flatten()
+                        },
+                    )
+                },
             )
         };
         let (mut selected, pending) = selection::rank(
@@ -2571,11 +2595,12 @@ impl<'a> Typer<'a> {
     /// as the call takes it, fits the call before its `requires` is told:
     /// its result fits the place and the operator's own requirement of
     /// it, each supplied argument fits its parameter, and each parameter
-    /// left out has a default or is nullable. [`Typer::admits_call`] asks
-    /// this first; a nested tie asks it of the call once read (#1886).
+    /// left out has a default or was declared nullable.
+    /// [`Typer::admits_call`] asks this first; a nested tie asks it of the
+    /// call once read (#1886).
     pub(super) fn fits_call(
         &mut self,
-        (module, candidate, signature): (usize, &Declaration, &Signature),
+        (module, candidate, written, signature): (usize, &Declaration, &Signature, &Signature),
         (operator, public): (&Declaration, &Signature),
         type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
@@ -2600,16 +2625,6 @@ impl<'a> Typer<'a> {
         if !result_fits || !among {
             return false;
         }
-        let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
-            .parameters
-            .iter()
-            .zip(public.candidate_parameters(signature))
-        {
-            if let Some(index) = index {
-                declared[index] = Some(parameter);
-            }
-        }
         // Match each supplied argument, including every entry a pack captures.
         let value_candidate = candidate.kind.role() == Some(Role::Value);
         for (given, &place) in given.iter().zip(bound) {
@@ -2633,43 +2648,28 @@ impl<'a> Typer<'a> {
                 return false;
             }
         }
-        for (index, parameter) in signature.parameters.iter().enumerate() {
-            let count = bound
-                .iter()
-                .filter(|place| place.parameter() == Some(index))
-                .count() as u64;
-            let admitted = if parameter.pack.is_some() {
+        signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| parameter.pack.is_some())
+            .all(|(index, parameter)| {
+                let count = bound
+                    .iter()
+                    .filter(|place| place.parameter() == Some(index))
+                    .count() as u64;
                 let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
                 count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
-            } else {
-                // GEN-6 and UNIT-8: an omitted fixed argument must have
-                // a default or a nullable type.
-                count != 0
-                    || parameter.has_default
-                    || wanted
-                        .callback
-                        .as_ref()
-                        .and_then(|callback| callback.reflected)
-                        .is_some_and(|excluded| {
-                            let name =
-                                declared[index].map_or(&parameter.name, |public| &public.name);
-                            excluded.contains(&name.as_str())
-                        })
-                    || declared[index].is_some_and(|public| {
-                        public.has_default
-                            // GEN-6: the public default `null` does not
-                            // supply a narrowed, non-nullable candidate input.
-                            && (!matches!(public.ty, Type::Nullable(_))
-                                || default_at(self.env.program, operator, public)
-                                    .is_none_or(|default| !written_null(&default)))
-                    })
-                    || matches!(parameter.ty, Type::Nullable(_))
-            };
-            if !admitted {
-                return false;
-            }
-        }
-        true
+            })
+            && self.fixed_candidate_inputs_supplied(
+                (signature, written),
+                (operator, public),
+                bound,
+                wanted
+                    .callback
+                    .as_ref()
+                    .and_then(|callback| callback.reflected),
+            )
     }
 
     /// True when the candidate `signature`, of an operator whose public
@@ -2680,7 +2680,7 @@ impl<'a> Typer<'a> {
     /// candidate's implicit result or nullable read admits it (GEN-16).
     fn admits_call(
         &mut self,
-        (candidate, taken): (&Declaration, &TakenCandidate<'_>),
+        (candidate, written, taken): (&Declaration, &Signature, &TakenCandidate<'_>),
         (operator, public): (&Declaration, &Signature),
         (module, declaration): (usize, usize),
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
@@ -2691,7 +2691,7 @@ impl<'a> Typer<'a> {
         let generics = taken.generics.as_slice();
         let type_packs = taken.type_packs.as_slice();
         if !self.fits_call(
-            (module, candidate, signature),
+            (module, candidate, written, signature),
             (operator, public),
             type_packs,
             (given, bound, wanted),
@@ -3271,6 +3271,14 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|&index| (checking[index].key.name(), &checking[index].value))
                     .collect();
+                let anonymous_entries: Vec<_> = reading
+                    .supplied
+                    .iter()
+                    .map(|&index| &checking[index])
+                    .filter(|argument| self.forwarded_function(argument))
+                    .filter_map(|argument| argument.node.as_ref())
+                    .filter(|node| node.ungrouped().lambda())
+                    .collect();
                 let excluded: Vec<_> = reading.excluded.iter().map(String::as_str).collect();
                 let Type::Function(written) = &parameter.ty else {
                     return None;
@@ -3322,6 +3330,7 @@ impl<'a> Typer<'a> {
                 let inferred = std::cell::Cell::default();
                 let inputs = CallbackInputs {
                     supplied: Some(&supplied),
+                    anonymous_entries: &anonymous_entries,
                     excluded: &excluded,
                     evidence: Some(&evidence),
                     inferred: Some(&inferred),
@@ -3992,6 +4001,8 @@ struct Found {
     fits: HashMap<(usize, String), bool>,
 }
 
+/// What a call gives a parameter, by its operand.
+#[ext(GivenOperands)]
 impl Given {
     /// Only actual calls can be committed, replayed or read as symbols.
     /// A GEN-6 witness stops at candidate admission.
@@ -4016,7 +4027,7 @@ impl Given {
         })
     }
 
-    fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
+    pub(super) fn operand<'p>(&self, program: &'p Program) -> Option<super::Written<'p>> {
         let node = self.node.as_ref()?;
         Some(program.operand_use(node.owner, node.used))
     }
@@ -5408,9 +5419,8 @@ mod tests {
     #[test]
     fn configured_unary_is_not_a_written_integer() {
         for (expr, expected) in [("-{k: 1} x", false), ("-{k: x} 1", false), ("-1", true)] {
-            let tree = crate::body::tests::store(&format!(
-                "module m\nconst fn f(x: i64) -> i64 => {expr}\n"
-            ));
+            let tree =
+                crate::tests::store(&format!("module m\nconst fn f(x: i64) -> i64 => {expr}\n"));
             let owner = crate::body::OwnerId(0);
             let body = tree.owner(owner);
             let root = SourceUse {
@@ -5519,7 +5529,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
         // GEN-3: the ordinary parameter rejects where the `requires`
         // names it. It still tells which candidate a call is for.
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");

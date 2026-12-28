@@ -21,6 +21,8 @@
 //! out where it is core's `convert` of a constant `str`, or such joined
 //! with `+` ([`octets`]).
 
+use crate::constant::ConstantSubstitution;
+use easy_ext::ext;
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -1083,12 +1085,14 @@ pub(crate) fn position(index: i64, length: usize) -> Option<usize> {
     usize::try_from(index).ok().filter(|_| index < length)
 }
 
+/// The entries and fields of a constant.
+#[ext(ConstantParts)]
 impl ConstantValue {
     /// What `self[key]` selects of a `str`, of a `bytes` whose octets are
     /// known, or of a list or a tuple whose
     /// elements are worked out. The type of a tuple's read has held its
     /// index within its length.
-    pub(super) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
+    pub(crate) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
         match (self, key) {
             (
                 ConstantValue::List(values) | ConstantValue::Tuple(values),
@@ -1146,7 +1150,7 @@ impl ConstantValue {
 
     /// True for a generic value parameter, a constant held by its name,
     /// and an expression of one.
-    fn unsettled(&self) -> bool {
+    pub(crate) fn unsettled(&self) -> bool {
         matches!(
             self,
             ConstantValue::Parameter { .. }

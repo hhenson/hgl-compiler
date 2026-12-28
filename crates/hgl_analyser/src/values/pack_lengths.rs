@@ -2,6 +2,8 @@
 //! and which element of a tuple that holds one an index then selects (GEN-7,
 //! GEN-10, EXPR-7). Layer 8, below every reader of a body.
 
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::Location;
 
 use super::SourceUse;
@@ -65,8 +67,10 @@ pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
                 Some(Binding::Local { at, .. }) if *at == pack)
         })
     };
-    matches!(declaration.kind, DeclarationKind::Function(_))
-        && !signature.parameters.iter().any(|one| applied(&one.ty))
+    matches!(
+        declaration.kind,
+        DeclarationKind::Function(_) | DeclarationKind::Dispatch
+    ) && !signature.parameters.iter().any(|one| applied(&one.ty))
         && !signature.result.as_ref().is_some_and(applied)
         && !declaration
             .written_condition(program)
@@ -218,6 +222,7 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
                             value: ConstantValue::Int(key),
                         },
                         by_position: keyed_by_name(program, at),
+                        sequence: None,
                     };
                     return Some(match pattern {
                         Some(pattern) => expand_pattern(pattern, at, &member),
@@ -253,6 +258,7 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
                         value: ConstantValue::Int(position),
                     },
                     by_position: keyed_by_name(program, at),
+                    sequence: None,
                 };
                 return Some(match pattern {
                     Some(pattern) => expand_pattern(pattern, at, &member),

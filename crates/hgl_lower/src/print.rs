@@ -27,6 +27,7 @@
 //!   parameters, what it gives, and each of its statements (#1657). An
 //!   anonymous function's graph follows the call that is made of it.
 //! * [`nodes`] follows the graphs with written nodes and their variants.
+//! * [`functions`] follows the nodes with the value functions (#3782).
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -46,6 +47,7 @@
 //!
 //! Nothing printed is an address or the order of a hash table.
 
+use std::cell::Cell;
 use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
@@ -71,7 +73,7 @@ mod nodes;
 mod services;
 mod tests;
 
-pub use nodes::nodes;
+pub use nodes::{functions, nodes};
 #[cfg(test)]
 pub(crate) use nodes::{node_actions, node_headers};
 
@@ -240,6 +242,14 @@ pub fn graphs(lowered: &Lowered, only: Option<usize>) -> String {
     out
 }
 
+/// How many statements and values of value code were printed as `typed`:
+/// lowering has not moved them (#3782).
+#[derive(Default)]
+struct Typed {
+    statements: Cell<usize>,
+    values: Cell<usize>,
+}
+
 /// Prints lowering's per-place values: runs, steps, graphs and their
 /// parts. It names a local by the body's locals and an instance by its
 /// suffix where it is given them.
@@ -247,6 +257,8 @@ pub struct Printer<'a> {
     program: &'a Program,
     instances: Option<&'a Instances>,
     locals: &'a [Local],
+    /// Where the typed forms it prints of value code are counted.
+    typed: Option<&'a Typed>,
 }
 
 impl<'a> Printer<'a> {
@@ -256,6 +268,7 @@ impl<'a> Printer<'a> {
             program,
             instances: None,
             locals: &[],
+            typed: None,
         }
     }
 
@@ -263,6 +276,12 @@ impl<'a> Printer<'a> {
     #[must_use]
     pub fn with_instances(mut self, instances: &'a Instances) -> Self {
         self.instances = Some(instances);
+        self
+    }
+
+    /// Counts in `typed` what it prints of value code that is still typed.
+    fn counting(mut self, typed: &'a Typed) -> Self {
+        self.typed = Some(typed);
         self
     }
 
@@ -636,15 +655,18 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// The instance at the pass's position `index`, by its suffix (GEN-2).
+    fn instance(&self, index: usize) -> String {
+        self.instances
+            .and_then(|instances| instances.at(index))
+            .map_or_else(|| format!("#{index}"), |item| format!("`{}`", item.suffix))
+    }
+
     fn call(&self, line: &mut Line, call: &Call) -> String {
         let callee = self.callee(line, &call.callee);
         let mut text = callee;
         if let Some(index) = call.instance {
-            let suffix = self
-                .instances
-                .and_then(|instances| instances.at(index))
-                .map_or_else(|| format!("#{index}"), |item| format!("`{}`", item.suffix));
-            let _ = write!(text, " instance {suffix}");
+            let _ = write!(text, " instance {}", self.instance(index));
         }
         if let Some(variant) = call.variant {
             let _ = write!(text, " variant {variant}");

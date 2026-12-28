@@ -3,6 +3,10 @@
 //! [`super`], whose ranking asks it after the reads (R1, R4).
 
 use super::*;
+use crate::body::terms::Operand;
+use crate::values::Written;
+use crate::values::operands::SourceOperands;
+use crate::values::shared_packs::dictionary_entries;
 
 impl<'a> Typer<'a> {
     /// GEN-5: the exact match wins where it takes an argument as it is
@@ -44,16 +48,23 @@ impl<'a> Typer<'a> {
                     match (wired(left), wired(right)) {
                         (None, Some(_)) => Specific::More,
                         (Some(_), None) => Specific::Less,
-                        (held_left, held_right) => match (
-                            widens(held_left.as_ref().unwrap_or(left)),
-                            widens(held_right.as_ref().unwrap_or(right)),
-                        ) {
-                            (Some(false), Some(true)) => Specific::More,
-                            (Some(true), Some(false)) => Specific::Less,
-                            _ if lifted(left, right) => Specific::More,
-                            _ if lifted(right, left) => Specific::Less,
-                            _ => Specific::Same,
-                        },
+                        (held_left, held_right) => {
+                            let left_payload = held_left.as_ref().unwrap_or(left);
+                            let right_payload = held_right.as_ref().unwrap_or(right);
+                            let outer =
+                                match widening_order(widens(left_payload), widens(right_payload)) {
+                                    Specific::Same if lifted(left, right) => Specific::More,
+                                    Specific::Same if lifted(right, left) => Specific::Less,
+                                    outer => outer,
+                                };
+                            outer.and(self.aggregate_entry_match(
+                                &argument.value,
+                                argument.node.as_ref().map(SourceUse::view),
+                                left_payload,
+                                right_payload,
+                                widening && argument.explicit.is_none(),
+                            ))
+                        }
                     }
                 } else {
                     Specific::Same
@@ -61,6 +72,88 @@ impl<'a> Typer<'a> {
                 order.and(preference)
             },
         )
+    }
+
+    /// GEN-5l.2, GEN-5l.6 and GEN-5e.3: compare written aggregate entries
+    /// in their own places. Keep the source alongside the first reading
+    /// for contextual members whose type has yet to be read.
+    fn aggregate_entry_match(
+        &self,
+        value: &Expr,
+        node: Option<Written<'_>>,
+        left: &Type,
+        right: &Type,
+        widening: bool,
+    ) -> Specific {
+        let mut written = node
+            .map(Written::ungrouped)
+            .filter(|node| node.aggregate().is_some())
+            .into_iter()
+            .flat_map(Written::entries);
+        let compare = |entry: &Expr, node: Option<Written<'_>>, left, right| {
+            let member = node.is_some_and(writes_member);
+            let widens = |expected| {
+                self.placed_widening(entry, expected, widening, member)
+                    .or_else(|| {
+                        self.type_widening(
+                            &entry.ty,
+                            expected,
+                            widening && is_integer_literal(entry),
+                        )
+                    })
+            };
+            widening_order(widens(left), widens(right))
+                .and(self.aggregate_entry_match(entry, node, left, right, widening))
+        };
+        match (&value.kind, not_null(Some(left)), not_null(Some(right))) {
+            (ExprKind::Tuple(entries), Some(Type::Tuple(left)), Some(Type::Tuple(right)))
+                if entries.len() == left.len() && entries.len() == right.len() =>
+            {
+                entries.iter().zip(left).zip(right).fold(
+                    Specific::Same,
+                    |order, ((entry, left), right)| {
+                        order.and(compare(entry, written.next(), left, right))
+                    },
+                )
+            }
+            (
+                ExprKind::Sequence(entries),
+                Some(Type::List { element: left, .. } | Type::Set(left)),
+                Some(Type::List { element: right, .. } | Type::Set(right)),
+            ) => entries.iter().fold(Specific::Same, |order, entry| {
+                order.and(compare(entry, written.next(), left, right))
+            }),
+            (
+                ExprKind::Pairs(_) | ExprKind::Sequence(_),
+                Some(Type::Dict {
+                    key: left_key,
+                    value: left_value,
+                }),
+                Some(Type::Dict {
+                    key: right_key,
+                    value: right_value,
+                }),
+            ) => {
+                let mut pairs = written.filter(|node| node.direct() && node.pair());
+                dictionary_entries(value).fold(Specific::Same, |order, (key, value)| {
+                    let pair = pairs.next();
+                    order
+                        .and(compare(
+                            key,
+                            pair.and_then(|node| node.operand(Operand::Key)),
+                            left_key,
+                            right_key,
+                        ))
+                        .and(compare(
+                            value,
+                            pair.and_then(|node| node.operand(Operand::Value)),
+                            left_value,
+                            right_value,
+                        ))
+                })
+            }
+            _ => Specific::Same,
+        }
     }
 
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
@@ -89,14 +182,15 @@ impl<'a> Typer<'a> {
         if !whole(expected) {
             return None;
         }
-        // GEN-5l.6, TYPE-7: a `.member` takes its enum from each place.
         // A requirement witness has the source but no literal HIR.
         let member = (argument.by_place || argument.constant.is_some())
-            && argument.node.as_ref().is_some_and(writes_member);
+            && argument
+                .node
+                .as_ref()
+                .map(SourceUse::view)
+                .is_some_and(writes_member);
         if argument.by_place || member {
-            return self
-                .written_widening(&argument.value, expected, widening)
-                .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))));
+            return self.placed_widening(&argument.value, expected, widening, member);
         }
         // GEN-5d: lifting passes an atomic as its payload and a window as
         // the list it reads as, and neither is a widening (TYPE-9, TYPE-11).
@@ -123,12 +217,24 @@ impl<'a> Typer<'a> {
         self.type_widening(actual, expected, literal)
     }
 
+    /// GEN-5l.6, TYPE-7: a `.member` takes its enum from each place.
+    fn placed_widening(
+        &self,
+        value: &Expr,
+        expected: &Type,
+        widening: bool,
+        member: bool,
+    ) -> Option<bool> {
+        self.written_widening(value, expected, widening)
+            .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))))
+    }
+
     /// GEN-5l (R5): the same for an argument its place gives a type.
     /// Admission has already checked it in each candidate's reading.
     fn written_widening(&self, value: &Expr, expected: &Type, widening: bool) -> Option<bool> {
         match &value.kind {
-            // EXPR-8, EXPR-9: only the outer value can widen here. Both
-            // list extents are exact until R6.
+            // EXPR-8, EXPR-9: compare the outer value here and the entries
+            // separately at R5. Both list extents are exact until R6.
             ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_) => Some(
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
                     || wider_delta(expected),
@@ -190,9 +296,18 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// GEN-5l: the exact place outranks a widening of the same operand.
+fn widening_order(left: Option<bool>, right: Option<bool>) -> Specific {
+    match (left, right) {
+        (Some(false), Some(true)) => Specific::More,
+        (Some(true), Some(false)) => Specific::Less,
+        _ => Specific::Same,
+    }
+}
+
 /// GEN-5l.2,6: once both candidates admit an aggregate, each written
 /// entry compares its own places. Integer-to-float is settled by R3/R7.
-fn option_entry_match(node: crate::values::Written<'_>, left: &Type, right: &Type) -> Specific {
+fn option_entry_match(node: Written<'_>, left: &Type, right: &Type) -> Specific {
     use crate::body::terms::Aggregate;
     let node = node.ungrouped();
     let widened = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Scalar(Scalar::Any));
@@ -237,14 +352,10 @@ fn wider_delta(ty: &Type) -> bool {
 
 /// True where `node` is an enum member written `.member` (TYPE-7), or a
 /// block or an `if` that comes to one (CTRL-10).
-fn writes_member(node: &SourceUse) -> bool {
-    let node = &node.ungrouped();
+fn writes_member(node: Written<'_>) -> bool {
+    let node = node.ungrouped();
     match node.term() {
-        Term::Region { .. } => node.tail().is_some_and(|value| writes_member(&value)),
-        Term::Select { .. } if node.conditional() => [true, false]
-            .into_iter()
-            .filter_map(|yes| node.branch(yes))
-            .any(|branch| writes_member(&branch)),
+        Term::Region { .. } | Term::Select { .. } => node.contextual_values().any(writes_member),
         _ => node.implied(),
     }
 }

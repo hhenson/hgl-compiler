@@ -3,6 +3,7 @@
 //! specification's own examples, with the bodies it leaves out written
 //! short.
 
+use hgl_analyser::ServiceInstances;
 use std::path::PathBuf;
 
 use hgl_analyser::hir::{Expr, ExprKind, ServiceMember, walk_statements};
@@ -24,9 +25,15 @@ pub(super) const LIMITS: CallableLimits = CallableLimits {
 pub(super) const MARKET: (&str, &str) =
     ("market.hgl", include_str!("fixtures/services/market.hgl"));
 pub(super) const LIVE: (&str, &str) = ("live.hgl", include_str!("fixtures/services/live.hgl"));
-pub(super) const DESK: (&str, &str) = ("desk.hgl", include_str!("fixtures/services/desk.hgl"));
-const SAME_NAME: &str = include_str!("fixtures/services/same_name.hgl");
-const WIRE: (&str, &str) = ("wire.hgl", include_str!("fixtures/services/wire.hgl"));
+pub(super) const DESK: (&str, &str) = (
+    "desk.hgl",
+    include_str!("../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.desk.hgl"),
+);
+const SAME_NAME: &str = include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/services/m.hgl");
+const WIRE: (&str, &str) = (
+    "wire.hgl",
+    include_str!("../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.wire.hgl"),
+);
 
 /// The printed services of `lowered`, each place as its source text.
 fn printed(sources: &SourceMap, lowered: &Lowered) -> String {

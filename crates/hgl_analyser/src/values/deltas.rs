@@ -5,6 +5,8 @@
 
 use super::Written;
 use crate::body::terms::Aggregate;
+use crate::declared::MemberTypes;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
@@ -16,6 +18,8 @@ use crate::program::Program;
 use crate::types::{ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
+/// What a delta literal may write.
+#[ext(DeltaProperties)]
 impl Program {
     /// The properties of the delta of `of`, each with its type, in
     /// the order TYPE-16 has them. `None` for a type whose delta is no
@@ -520,7 +524,7 @@ impl Typer<'_> {
         }
     }
 
-    /// TYPE-16i.4: a constant position in the `removed` of a tuple's delta
+    /// TYPE-16i.5: a constant position in the `removed` of a tuple's delta
     /// `ty` that the tuple does not have rejects (`delta.index_bounds`).
     /// TYPE-16h.2: so does one of a position that `updated`, written out,
     /// gives a value that cannot be null (`delta.overlap`). `written` are

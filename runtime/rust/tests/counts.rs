@@ -401,6 +401,32 @@ fn a_turn_of_a_map_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// G2, END-10. Stopping several members without a return needs no index
+/// of cycle positions. A single prior stop gives the host room in its list
+/// of stopped frames without warming the table for a batch of removals.
+#[test]
+fn stopping_two_members_without_a_return_allocates_nothing() {
+    use common::keyed::mapped;
+    use common::members::Act::{Remove, Set};
+    use common::members::dict;
+
+    let mut wiring = Wiring::new();
+    let script = vec![
+        (1, vec![Set(1, 1), Set(2, 2), Set(3, 3)]),
+        (2, vec![Remove(1)]),
+        (3, vec![Remove(2), Remove(3)]),
+    ];
+    let input = dict(&mut wiring, script);
+    let result = mapped(&mut wiring, input);
+    wiring.result(result);
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+    walk(&mut run, 2);
+    assert_eq!(counted(|| walk(&mut run, 1)), ((), NOTHING));
+    let result = run.root().result::<hgl_engine::Dict<i64, i64>>().unwrap();
+    assert_eq!(result.removed().count(), 2);
+    run.end().unwrap();
+}
+
 /// Keys that come and go in one of two dictionaries, and never have a member. The
 /// host gives their places to the next ones.
 #[test]
@@ -1047,4 +1073,49 @@ fn text_shares_one_long_block_and_lends_the_layout() {
     let (first, made) = counted(|| view::<Vec<Str>>(&buffer).unwrap().iter().next());
     assert_eq!(made, NOTHING);
     assert_eq!(first, Some(s));
+}
+
+/// CAP-4, CRUN-4. Replacing one pending wake must not leave a backlog
+/// for the first next() after cancellation (DESIGN §2).
+#[test]
+fn bounded_timer_replacements() {
+    let n = if cfg!(miri) { 10 } else { 1000 };
+    let mut w = Wiring::new();
+    // At T the delay 3N - 2T asks for the absolute deadline 3N - T.
+    let x = w.replay(
+        (1..=n)
+            .map(|t| (t - 1, 3 * n - 2 * t))
+            .chain([(n, 0)])
+            .collect(),
+    );
+    let asks = w.node::<common::timed::Asks>((), (x,));
+    w.result(asks);
+    let mut sched = Sched::new(1, FOREVER);
+    let instance = Instance::start(&Arc::new(w.plan()), 1, &mut sched).unwrap();
+    let mut held = Held {
+        instances: vec![instance],
+        asked: 0,
+    };
+    let mut peak = 0;
+    let mut warm = counts();
+    for now in 1..=n + 1 {
+        assert_eq!(sched.next(&mut held, Driver::Simulation), Next::Cycle(now));
+        sched.begin(&mut held, now).unwrap();
+        held.instances[0].cycle(now, &mut sched).unwrap();
+        peak = peak.max(sched.hints());
+        if now == 1 {
+            warm = counts();
+        }
+    }
+    held.asked = 0;
+    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
+    let growth = counts() - warm;
+    println!(
+        "{n} replacements, peak {peak}, final lookups {}, growth {growth:?}",
+        held.asked
+    );
+    held.instances[0].end(sched.given()).unwrap();
+    assert_eq!(peak, 2); // Replay and Asks.
+    assert_eq!(held.asked, 0);
+    assert_eq!(growth, NOTHING);
 }

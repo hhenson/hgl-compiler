@@ -58,6 +58,7 @@ pub struct Plan {
     /// What the wiring put in the store, that of the graphs in it too (FN-9). Each run
     /// begins with a copy.
     pub(crate) globals: Entries,
+    pub(crate) services: Box<[crate::services::Service]>,
 }
 
 /// The nodes that hear what happens at one port, by `seq`.
@@ -297,15 +298,13 @@ fn is_due<P: Piece>(own: &mut P) -> bool {
     timer.is_some_and(|timer| timer.wakes().delivered())
 }
 
-/// Settles the wakes of a node after its body: asks for a hint of the first one,
-/// at `earliest` or later, where there is none. After a failure, which ends the
-/// instance, no wake comes.
+/// CAP-4. Settle the timer's one hint after a successful body or start.
+/// A failure ends the instance.
 fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &mut Cx<'_>) {
     if done.is_ok()
         && let Some(timer) = own.timer()
-        && let Some(at) = timer.wakes().after(earliest)
     {
-        cx.hint(at);
+        timer.wakes().after(earliest, cx);
     }
 }
 
@@ -322,6 +321,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         begins,
         clocked,
         globals,
+        services,
         ..
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
@@ -343,7 +343,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let (mut starts, mut stops) = (Vec::new(), Vec::new());
     let mut room = Room::default();
     let levels = Levels::new(count);
-    layout.begin(levels.words(), count);
+    layout.begin(levels.words() + graph.retired_words(&used, count), count);
     for &node in &order {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
         let woken = readers.woken(node).count();
@@ -409,6 +409,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         key,
         clocked,
         globals: globals.into_entries(),
+        services: services
+            .into_iter()
+            .map(|s| s.expect("finished service"))
+            .collect(),
     }
 }
 

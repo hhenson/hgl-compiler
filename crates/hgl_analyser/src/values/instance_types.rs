@@ -17,6 +17,9 @@
 //! tuple or `delta_value` of it, is judged by reading the body again
 //! ([`Need::Signal`](crate::obligations::Need::Signal)).
 
+use crate::substitution::Specialization;
+use crate::values::tables::BranchTables;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::Slot;
@@ -455,6 +458,12 @@ impl Miscount {
     }
 }
 
+/// GEN-10c.4: an inferred application must meet the same bounds as a
+/// written one, including spreads in its parents and fields.
+pub(super) fn valid_struct_counts(program: &Program, ty: &Type) -> bool {
+    application_fault(program, ty, (&[], 0), &mut Vec::new()).is_none()
+}
+
 /// The first miscounted struct application in `ty`, a type with the
 /// instance's arguments in place, itself or in the fields of a struct it
 /// applies. `path` is the fields followed to it, and `depth` how many
@@ -685,7 +694,7 @@ fn miscounted(
 /// argument before the instance check (#3193).
 #[test]
 fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
-    let program = crate::body::tests::analyse_callback(
+    let program = crate::tests::analyse_callback(
         "module m\n\
          fn value<...Ts>(f: const fn(...{Ts}) -> bool) -> bool => true\n\
          fn temporal<...Ts>(f: fn(...{Ts}) -> bool) -> bool => true\n\

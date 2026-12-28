@@ -5,10 +5,13 @@
 //! Also whether a function fits the template of a callback (FN-17).
 //! Part of the typing pass ([`super`]).
 
+use crate::declared::MemberTypes;
+use crate::substitution::Specialization;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
+use crate::values::operands::DeclarationOperands;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -598,13 +601,15 @@ impl<'a> Typer<'a> {
                 &self.without_empty_splices_in(ty),
             );
         }
-        // A delayed declaration query has no identity until this body is
-        // checked at its making call. Keep checking the known parts here.
+        // TYPE-18, GEN-17: a delayed query or forwarded struct pack
+        // member is decided when the making call supplies its arguments.
+        let deferred = |ty: &Type| {
+            crate::constant::type_has_instance_query(ty) || crate::declared::has_pack_projection(ty)
+        };
         if !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && self.env.inputs.pack_inputs.is_none()
-            && (crate::constant::type_has_instance_query(expected)
-                || crate::constant::type_has_instance_query(ty))
+            && (deferred(expected) || deferred(ty))
             && crate::declared::same_type(expected, ty) != Some(false)
         {
             self.results.defer_type_fit();
@@ -735,6 +740,7 @@ impl<'a> Typer<'a> {
         facts_met(
             &|ty, parent| self.is_or_stated(ty, parent),
             &|guard, child| self.path_may_admit(guard, child),
+            &|pack, found, wanted| gives_entry(found, wanted, self.pack_cardinality(pack)),
             paths,
         )
     }
@@ -861,8 +867,20 @@ pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Opt
 /// GEN-7a: a branch with an unresolved selector can support the other
 /// branch's specific entry. Keep that constraint for the instance. A
 /// fixed entry cannot give the same proof for every possible selector.
-fn gives_entry(found: Option<&EntryKey>, wanted: Option<&EntryKey>) -> bool {
-    found == wanted || matches!(found, None | Some(EntryKey::Parameter(_)))
+/// For opposite ends, keep the front position if the pack can have the
+/// length at which the two positions coincide.
+fn gives_entry(
+    found: Option<&EntryKey>,
+    wanted: Option<&EntryKey>,
+    bounds: (u64, Option<u64>),
+) -> bool {
+    found == wanted
+        || matches!(found, None | Some(EntryKey::Parameter(_)))
+        || matches!(
+            (found, wanted),
+            (Some(from_end @ EntryKey::FromEnd(_)), Some(front @ EntryKey::Key(_)))
+                if from_end.may_match(front, bounds)
+        )
 }
 
 /// GEN-7a: a parameter or an opposite-sign index can match a fixed
@@ -888,10 +906,13 @@ fn gives_path(guard: &[WrittenStep], path: &[WrittenStep]) -> bool {
         })
 }
 
+type EntryGives<'a> = dyn Fn(LocalId, Option<&EntryKey>, Option<&EntryKey>) -> bool + 'a;
+
 /// TIME-1, TIME-4: a branch guarding a whole collection with `all_valid`
 /// also admits the immediate child tested on another branch. Preserve
 /// just that child's validity when the two alternatives meet.
 fn gives_deferred_child(
+    entry_gives: &EntryGives<'_>,
     found: &Fact,
     pack: LocalId,
     key: Option<&EntryKey>,
@@ -904,11 +925,11 @@ fn gives_deferred_child(
             key: entry,
             path: guard,
             proof: given,
-        } if *input == pack && gives_entry(entry.as_ref(), key) => (guard.as_slice(), *given),
+        } if *input == pack && entry_gives(pack, entry.as_ref(), key) => (guard.as_slice(), *given),
         Fact::AllValid(parent)
             if parent.input == pack
                 && parent.steps.is_empty()
-                && gives_entry(parent.entry.as_ref(), key) =>
+                && entry_gives(pack, parent.entry.as_ref(), key) =>
         {
             (&[][..], DeferredProof::AllValid)
         }
@@ -1068,6 +1089,7 @@ fn sliced_children(paths: &[&[Fact]]) -> Vec<Fact> {
 fn facts_met(
     within: &dyn Fn(&Type, &Type) -> bool,
     one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
+    entry_gives: &EntryGives<'_>,
     paths: &[&[Fact]],
 ) -> Vec<Fact> {
     let gives = |found: &Fact, fact: &Fact| match (found, fact) {
@@ -1080,14 +1102,15 @@ fn facts_met(
                 path,
                 proof,
             },
-        ) => gives_deferred_child(found, *pack, key.as_ref(), path, *proof),
+        ) => gives_deferred_child(entry_gives, found, *pack, key.as_ref(), path, *proof),
         (Fact::ChildValid(parent), Fact::ChildValid(child))
             if parent.entry.is_some()
                 && child.entry.is_some()
                 && parent.steps.is_empty()
                 && child.steps.is_empty() =>
         {
-            parent.input == child.input && gives_entry(parent.entry.as_ref(), child.entry.as_ref())
+            parent.input == child.input
+                && entry_gives(child.input, parent.entry.as_ref(), child.entry.as_ref())
         }
         (
             Fact::ChildValid(guard) | Fact::ChildAdmitted(guard),
@@ -1105,6 +1128,19 @@ fn facts_met(
                 guard.steps.push(last.clone());
                 gives_sliced(one_child, &guard, child)
             }) =>
+        {
+            true
+        }
+        // GEN-7a: keep the fixed selector and typed path when an
+        // alternative's constant parameter could select that same entry.
+        (
+            Fact::ChildValid(guard) | Fact::ChildAdmitted(guard),
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child),
+        ) if matches!(guard.entry, Some(EntryKey::Parameter(_)))
+            && child.entry.is_some()
+            && !matches!(child.entry, Some(EntryKey::Parameter(_)))
+            && guard.input == child.input
+            && guard.steps == child.steps =>
         {
             true
         }
@@ -1496,9 +1532,9 @@ pub(super) fn arithmetic(value: &Expr) -> Option<(BinaryOperator, &Expr, &Expr)>
     value.kind.binary().filter(|_| is_plain(&value.kind, 2))
 }
 
-/// True when two types are applications of one struct, whatever their
+/// True when two named types refer to one declaration, whatever their
 /// generic arguments.
-fn same_declaration(left: &Type, right: &Type) -> bool {
+pub(super) fn same_declaration(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (
             Type::Named {

@@ -461,16 +461,20 @@ test each_sale_leaves_one_lot_fewer {
 ```
 
 To find the first trade that leaves the position short, carry the balance
-across both passes. A negative balance returns immediately. If both trades
-leave it covered, the graph returns zero. [CTRL-5][sources], [CTRL-15][sources]
+across both passes. A negative balance returns from the graph ([CTRL-5][sources]).
+Otherwise the block gives its last expression to `position` ([CTRL-10][sources]).
+If both trades leave it covered, the graph returns zero ([CTRL-15][sources]).
 
 ```hgl
 /** The first short position after a trade, or zero if the position stays covered. */
 export fn first_short(opening: i64, trades: list<i64, 2>) -> i64 {
     var position = opening
     for trade in trades {
-        position = position + trade
-        if position < 0 { return position }
+        position = {
+            let balance = position + trade
+            if balance < 0 { return balance }
+            balance
+        }
     }
     return 0
 }

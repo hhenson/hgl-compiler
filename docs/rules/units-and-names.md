@@ -30,6 +30,7 @@ hgraph: done
 
 analyser: partial
 
+- A dispatch is private unless exported and imports as a graph function (GEN-39a).
 - Functions, types, constants and operators are private unless exported. A candidate is reached through its operator (GEN-4). Private imports and import cycles reject.
 - A source import can use a private type reached through an exported signature without importing that type by name.
 - Left: carrying the reachable types and defining metadata in a compiled module interface (#132).
@@ -67,6 +68,7 @@ analyser: partial
 
 - Any parameter but a pack may have a default; a pack's is rejected under FN-8
 - A parameter that may be omitted follows every one that may not within the parentheses. Configuration parameters in braces can stand in any order. A value function's call may omit a parameter written `T?`.
+- Operator candidate admission uses the declared type for implicit null defaults. A bare `T` bound to a nullable type still requires an argument when no applicable default exists (GEN-6f, GEN-6g, #3365).
 - A default is read as a value of its parameter's type (`type.mismatch`) and kept for the stages after, `Module::defaults`
 - A `null` default of a parameter whose type is written with no `?`, `value: T = null` or a window's among them, rejects where it is declared, once (`type.mismatch`, #1294)
 - A `null` written for an optional `signal`, or for an omission-only `V?`, takes its place and counts there before leaving the input out (EXPR-2, #1306, #1295). A bare `null` omits a concrete `list<rolling_window<i64, 2>>?` in calls and evals. A generic function's input shape after substitution distinguishes an omitted argument from an ordinary null. For a reflected window, the input type decides omission before the trace takes the arrival type (GEN-17b, TST-5, TYPE-9, TYPE-12, TYPE-14, #3294). Left: declaration-dependent shapes and composite deltas and trace cells (#2064), and an option only a candidate declares (GEN-6).
@@ -109,7 +111,7 @@ analyser: done
 - Inherited defaults are not compared (owner ruling q-cedb9211, whose text hgl_spec#496 pins). The declarations must agree on the field's name and type, which TYPE-4 checks as `field.conflict`; differing defaults are accepted.
 - The default a construction that omits the field takes is the last one given, reading the struct's parents in the order of its list and then its own body. A parent gives the default it itself constructs with, with the arguments the struct gives it (GEN-2); the struct's own `x: T = v` or `x = v` gives one.
 - A parent with no default for the field, and a declaration that writes none, give none and remove none (TYPE-5). A field reached by two paths is one field, keeps the first path's slot for layout and checks (CTRL-12/15, TYPE-4), and takes the later parent's default.
-- Tested in `crates/hgl_analyser/tests/analyser/declared.rs`, both parent orders among them, including the applied value of a generic parent's default. The cases run on hgraph in `crates/hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl`.
+- Tested in `crates/hgl_analyser/tests/analyser/declared.rs`, both parent orders among them, including the applied value of a generic parent's default. The cases run on hgraph in `crates/hgl_cli/tests/hgraph/fixtures/full/generics/demo.inherited_defaults.hgl`.
 
 ## UNIT-10
 
@@ -133,6 +135,7 @@ analyser: done
 
 analyser: done
 
+- An `impl fn` naming a dispatch binds no name of its own (GEN-4a).
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
 - A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).

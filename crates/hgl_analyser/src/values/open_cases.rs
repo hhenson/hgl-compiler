@@ -6,6 +6,8 @@
 //! in a reader of its own, so nothing but the observation stays
 //! ([`super::reports`]).
 
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -368,7 +370,10 @@ impl Typer<'_> {
                 least,
                 most,
                 // GEN-6: the operator can bound a candidate's pack further.
-                occurs: matches!(self.env.declaration.kind, DeclarationKind::Function(_)),
+                occurs: matches!(
+                    self.env.declaration.kind,
+                    DeclarationKind::Function(_) | DeclarationKind::Dispatch
+                ),
             }
         })
     }

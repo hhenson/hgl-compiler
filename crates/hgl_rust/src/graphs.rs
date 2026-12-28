@@ -20,13 +20,13 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
-use hgl_analyser::{
-    Argument, ConstantValue, DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type,
-};
+use hgl_analyser::{DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type};
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
 use hgl_lower::each::{Each, Over};
+use hgl_lower::instances::Instance;
+use hgl_lower::operations::{Form as OperationForm, OperationId};
 use hgl_lower::pieces::Reach;
 use hgl_lower::reasons::Reason;
 use hgl_lower::selection::{Form, Output, Step};
@@ -35,7 +35,7 @@ use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
 use crate::names::{self, ProgramNames};
-use crate::natives::{self, Node, Policy};
+use crate::natives::{self, Node};
 use crate::program::place;
 use crate::{TARGET, codes};
 
@@ -88,6 +88,16 @@ pub(crate) fn refusal(reason: &Reason, detail: Option<&str>) -> String {
     reason.text.replacen("{}", detail.unwrap_or("unknown"), 1)
 }
 
+/// A scalar represented directly by the engine.
+pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
+    match ty {
+        Type::Scalar(Scalar::I64) => Some("i64"),
+        Type::Scalar(Scalar::F64) => Some("f64"),
+        Type::Scalar(Scalar::Bool) => Some("bool"),
+        _ => None,
+    }
+}
+
 /// Writes one piece of module `module`.
 pub(crate) struct Writer<'a> {
     lowered: &'a Lowered<'a>,
@@ -125,7 +135,7 @@ impl<'a> Writer<'a> {
     pub(crate) fn graph(
         mut self,
         declaration: usize,
-        signature: &Signature,
+        instance: Option<&Instance>,
         graph: &GraphBody,
     ) -> Piece {
         let unit = &self.lowered.program.modules[self.module];
@@ -134,11 +144,20 @@ impl<'a> Writer<'a> {
         if let Some(line) = unit.expectations[declaration].lines.first() {
             self.decline(line.at, "an `expect` line");
         }
-        if let Some(written) = &unit.bodies[declaration] {
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            unreachable!("a graph has a callable signature");
+        };
+        let (signature, written) = match instance {
+            Some(instance) => (&instance.signature, Some(&instance.body)),
+            None => (signature, unit.bodies[declaration].as_ref()),
+        };
+        if let Some(written) = written {
             let locals = &graph.body(written).locals;
             self.locals = names::locals(locals.iter().map(|local| local.name.as_str()));
-            let vars = locals.iter().map(|local| local.kind == LocalKind::Var);
-            self.vars = vars.collect();
+            self.vars = locals
+                .iter()
+                .map(|local| local.kind == LocalKind::Var)
+                .collect();
         }
         self.piece.engine.insert("Wiring");
         let mut parameters = String::from("wiring: &mut Wiring");
@@ -154,11 +173,11 @@ impl<'a> Writer<'a> {
             Some(ty) => format!(" -> {}", self.wire_type(ty, declared.at)),
             None => String::new(),
         };
-        let body = self.statements(&graph.graph.body, 1, true);
+        let body = self.statements(&graph.graph.body, 1, signature.result.is_some());
         self.piece.text = format!(
             "{}fn {}({parameters}){result} {{\n{}{body}}}\n",
             if declared.exported { "pub " } else { "" },
-            self.names.functions[self.module][declaration],
+            self.names.function((self.module, declaration), instance),
             self.nodes,
         );
         self.piece
@@ -180,15 +199,10 @@ impl<'a> Writer<'a> {
 
     /// The Rust of a value's type.
     fn scalar(&mut self, ty: &Type, at: Location) -> &'static str {
-        match ty {
-            Type::Scalar(Scalar::I64) => "i64",
-            Type::Scalar(Scalar::F64) => "f64",
-            Type::Scalar(Scalar::Bool) => "bool",
-            _ => {
-                self.decline(at, format!("the type `{ty}`"));
-                "()"
-            }
-        }
+        scalar_type(ty).unwrap_or_else(|| {
+            self.decline(at, format!("the type `{ty}`"));
+            "()"
+        })
     }
 
     /// The Rust of a connection's type.
@@ -197,13 +211,16 @@ impl<'a> Writer<'a> {
         format!("Wire<{}>", self.scalar(ty, at))
     }
 
-    /// `statements`, at `depth`. `ends` where they are a function's whole
-    /// body, whose last `return` is written as Rust's last expression.
+    /// `statements`, at `depth`. `ends` where they are a value-returning
+    /// function's whole body: a trailing `return` is written as Rust's tail
+    /// expression, and a trailing `for` ends in `;` so Rust does not take its
+    /// `()` as the function's result (FN-3, CTRL-5, CTRL-15).
     fn statements(&mut self, statements: &[Statement], depth: usize, ends: bool) -> String {
         let mut text = String::new();
         for (index, statement) in statements.iter().enumerate() {
             let ends = ends && index + 1 == statements.len();
-            for step in &statement.steps {
+            for (step_index, step) in statement.steps.iter().enumerate() {
+                let ends = ends && step_index + 1 == statement.steps.len();
                 text.push_str(&self.step(step, statement.at, depth, ends));
             }
         }
@@ -214,7 +231,7 @@ impl<'a> Writer<'a> {
     fn step(&mut self, step: &Step, at: Location, depth: usize, ends: bool) -> String {
         match step {
             Step::Wire(wire) => return self.wire(wire, depth, ends),
-            Step::Each(each) => return self.each(each, depth),
+            Step::Each(each) => return self.each(each, depth, ends),
             Step::Refused { error, .. } => self.refuse(error),
             Step::KeyedMap(_) => self.decline(at, "a `map`"),
             Step::Reduction(_) => self.decline(at, "a `reduce`"),
@@ -296,15 +313,17 @@ impl<'a> Writer<'a> {
             return String::new();
         };
         let declared = &program.modules[module].declarations[declaration];
-        // Core's functions are written once a program can reach one (R2.7).
-        if program.core() == Some(module) {
-            self.decline(at, format!("a call of core's `{}`", declared.name));
+        if declared.kind != DeclarationKind::Function(Role::Temporal) {
+            self.piece.reach.uses.insert((module, declaration, None));
             return String::new();
         }
-        // GEN-2: a function for each instance comes with slice R2.7.
-        if call.instance.is_some() {
-            self.decline(at, format!("a call of the generic `{}`", declared.name));
-        }
+        // GEN-2: the call and emitted body share the same lowered instance.
+        let instance = call.instance.map(|position| {
+            self.lowered
+                .instances
+                .at(position)
+                .expect("a lowered call names a lowered instance")
+        });
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
@@ -319,8 +338,12 @@ impl<'a> Writer<'a> {
                 }
             };
         }
-        self.piece.reach.uses.insert((module, declaration, None));
-        let function = &self.names.functions[module][declaration];
+        self.piece.reach.uses.insert((
+            module,
+            declaration,
+            instance.map(|instance| instance.suffix.clone()),
+        ));
+        let function = self.names.function((module, declaration), instance);
         let path = if module == self.module {
             "crate".to_string()
         } else {
@@ -342,11 +365,13 @@ impl<'a> Writer<'a> {
         let program = self.lowered.program;
         let declared = &program.modules[module].declarations[declaration];
         let name = &declared.name;
-        if let DeclarationKind::NativeCandidate(Role::Value, _) = declared.kind
-            && program.core() == Some(module)
-            && let Detail::Callable(signature) = &program.modules[module].details[declaration]
-        {
-            return self.native(name, signature, lifted, at);
+        if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
+            let selected = self.lowered.operations.get(module, declaration);
+            if selected.is_some_and(|id| id.get().form == OperationForm::Candidate)
+                || natives::boolean_equality(program, module, declaration, call.callee.generics())
+            {
+                return self.native(name, signature, selected, lifted, at);
+            }
         }
         self.decline(at, format!("the lifted call of `{name}`"));
         let (mut consts, mut inputs) = (Vec::new(), String::new());
@@ -379,49 +404,46 @@ impl<'a> Writer<'a> {
         &mut self,
         name: &str,
         signature: &Signature,
+        operation: Option<OperationId>,
         lifted: &Lifted,
         at: Location,
     ) -> String {
         let call = &lifted.call;
-        let mut candidates = natives::candidates(name, signature).peekable();
-        if candidates.peek().is_none() {
-            self.decline(at, format!("the lifted call of `{name}`"));
-            return String::new();
-        }
-        // NUM-3, NUM-12, OPS-7, OPS-8: only the supplied member selects a body.
-        let policy = signature
-            .generics
-            .iter()
-            .zip(call.callee.generics())
-            .find_map(|(generic, argument)| {
-                let member = match argument {
-                    Argument::Constant(constant) => match &constant.value {
-                        ConstantValue::Member(member) => Some(&*member.name),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                match generic.name.as_str() {
-                    "zero" => Some(("zero", member, Policy::Zero(member))),
-                    "invalid" => Some(("invalid", member, Policy::Invalid(member))),
-                    _ => None,
-                }
-            });
-        let selected = policy.map_or(Policy::None, |(_, _, selected)| selected);
-        let result = signature.result.as_ref().map(Type::to_string);
-        let Some((row, native)) = candidates.find(|(_, native)| {
-            native.policy == selected && Some(native.result) == result.as_deref()
-        }) else {
-            if let Some((option, member, _)) = policy {
-                let option = match member {
-                    Some(member) => format!("`{option}: .{member}`"),
-                    None => format!("a `{option}` that is not known"),
-                };
-                self.decline(at, format!("the lifted call of `{name}` with {option}"));
-            } else {
-                self.decline(at, format!("the lifted call of `{name}`"));
+        // NUM-11. Validate options before selecting or sharing a body.
+        for (parameter, input) in signature.parameters.iter().zip(&call.inputs) {
+            if name != "eq_" || !parameter.configuration || !natives::is_tolerance(&parameter.name)
+            {
+                continue;
             }
-            return String::new();
+            let from = match &input.from {
+                Ok(from) => from,
+                Err(unwritten) => {
+                    self.refuse(unwritten);
+                    return String::new();
+                }
+            };
+            if !natives::zero_tolerance(from.fitted_literal()) {
+                self.decline(
+                    at,
+                    format!(
+                        "the lifted call of `{name}` with a nondefault `{}`",
+                        parameter.name
+                    ),
+                );
+                return String::new();
+            }
+        }
+        let (row, native) = match operation {
+            None => (natives::boolean_equality_row(), &natives::BOOL_EQUAL),
+            Some(id) => match natives::resolve(id, signature, call.callee.generics()) {
+                Ok(body) => body,
+                Err(option) => {
+                    let suffix =
+                        option.map_or_else(String::new, |option| format!(" with {option}"));
+                    self.decline(at, format_args!("the lifted call of `{name}`{suffix}"));
+                    return String::new();
+                }
+            },
         };
         let result = self.scalar(signature.result.as_ref().unwrap(), at);
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
@@ -434,13 +456,21 @@ impl<'a> Writer<'a> {
         let mut node = Node::default();
         for (parameter, input) in signature.parameters.iter().zip(&call.inputs) {
             let from = match &input.from {
-                Ok(from) => self.operand(from, at),
+                Ok(from) => from,
                 Err(unwritten) => {
                     self.refuse(unwritten);
                     continue;
                 }
             };
-            let ty = self.scalar(&parameter.ty, at);
+            if name == "eq_" && parameter.configuration && natives::is_tolerance(&parameter.name) {
+                continue;
+            }
+            let from = self.operand(from, at);
+            let ty = if operation.is_none() {
+                "bool"
+            } else {
+                self.scalar(&parameter.ty, at)
+            };
             // The entries of `admits` are in the order of the arguments written.
             let admits = input.written.and_then(|written| lifted.admits.get(written));
             match admits {
@@ -450,7 +480,7 @@ impl<'a> Writer<'a> {
                         Some("with a fallback value".to_string())
                     } else if admits.holds_back {
                         Some("that can hold back the call".to_string())
-                    } else if admits.input != parameter.ty {
+                    } else if scalar_type(&admits.input) != Some(ty) {
                         Some(format!("with connection type `{}`", admits.input))
                     } else {
                         None
@@ -548,8 +578,10 @@ impl<'a> Writer<'a> {
     }
 
     /// `for k in a..<b` over an ordinary range (CTRL-15, EXPR-16): each pass
-    /// wires in this graph, as the graph is built.
-    fn each(&mut self, each: &Each, depth: usize) -> String {
+    /// wires in this graph, as the graph is built. `ends` is true where the
+    /// loop ends a value-returning function's body (FN-3, CTRL-5), so a
+    /// trailing `;` keeps Rust from taking the loop's `()` as the result.
+    fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
         let what = match (&each.over, each.names.as_slice(), &each.entry) {
             // EXPR-17: a comprehension collects connections even over a range.
             (_, _, Some(_)) => "a list comprehension in a graph",
@@ -559,7 +591,7 @@ impl<'a> Writer<'a> {
             }
             (Over::Values(_), _, _) => "a `for` loop over an ordinary collection in a graph",
             (Over::Range { lower, upper }, [name], _) => {
-                return self.range(lower, upper, *name, &each.pass, depth);
+                return self.range((lower, upper), *name, &each.pass, depth, ends);
             }
             (Over::Range { .. }, _, _) => "a range `for` loop without a single binding",
         };
@@ -570,11 +602,11 @@ impl<'a> Writer<'a> {
     /// The single binding and body of a half-open range loop (CTRL-15).
     fn range(
         &mut self,
-        lower: &Ordinary,
-        upper: &Ordinary,
+        (lower, upper): (&Ordinary, &Ordinary),
         name: usize,
         pass: &[Statement],
         depth: usize,
+        ends: bool,
     ) -> String {
         let mut bound = |bound: &Ordinary| {
             let simple = bound.simple();
@@ -590,7 +622,8 @@ impl<'a> Writer<'a> {
         let name = self.locals[name].clone();
         let pass = self.statements(pass, depth + 1, false);
         let indent = indent(depth);
-        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}\n")
+        let end = if ends { ";" } else { "" };
+        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}{end}\n")
     }
 }
 
@@ -603,6 +636,6 @@ fn keyword(form: Form) -> String {
     format!("{article} `{}`", form.keyword())
 }
 
-fn indent(depth: usize) -> String {
+pub(crate) fn indent(depth: usize) -> String {
     "    ".repeat(depth)
 }

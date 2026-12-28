@@ -1682,3 +1682,18 @@ fn capture_restart_option() {
         }
     }
 }
+
+/// EXPR-1, ERR-13, CTRL-10: the other arm gives a grouped tag its place.
+#[test]
+fn grouped_result_tags_take_the_other_arms_type() {
+    let checked = crate::common::module(
+        r#"
+const fn tagged(c: bool, other: result<i64, error>, e: error) -> result<i64, error> {
+    let yes = if c { (ok)(1) } else { other }
+    let no = if c { ((err))(e) } else { yes }
+    return no
+}
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}

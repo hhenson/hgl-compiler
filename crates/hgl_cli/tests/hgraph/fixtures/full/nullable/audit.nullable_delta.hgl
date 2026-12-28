@@ -1,0 +1,52 @@
+module audit.nullable_delta
+
+# TYPE-16g, OPS-2, TYPE-14
+abstract struct Event { id: i64 }
+struct Fill: Event { }
+struct Link: Event {
+    next: Link? = null
+}
+const fn same(d: delta<i64?>?, c: i64?) -> bool => d == c
+const fn turned(d: delta<i64?>?, c: i64?) -> bool => c == d
+const fn differ(d: delta<i64?>?, c: i64?) -> bool => d != c
+const fn plain(c: i64, d: delta<i64?>?) -> bool => d == c && c == d
+const fn whole(d: delta<atomic<list<i64>?>>?, c: list<i64>?) -> bool => d == c
+const fn above(d: delta<atomic<Event?>>?, c: Fill?) -> bool => d == c
+const fn linked(d: delta<atomic<Link?>>?, c: Link?) -> bool => c == d
+const fn over(d: delta<atomic<Event?>>?, c: Link?) -> bool => c == d
+const fn first(c: list<i64>) -> i64? => c[0]
+const fn made(c: list<i64>) -> delta<i64?>? => delta<i64?>(value: c[0])
+const fn ordered(c: list<i64>) -> bool => made(c) == first(c) && first(c) == made(c)
+test a_count {
+    assert same(delta<i64?>(value: 7), 7)
+    assert !same(delta<i64?>(value: 7), 8)
+    assert !same(delta<i64?>(value: 7), null)
+    assert same(null, null)
+    assert !same(null, 7)
+    assert !same(delta<i64?>(), null)
+    assert !same(delta<i64?>(), 7)
+    assert turned(delta<i64?>(value: 7), 7)
+    assert turned(null, null)
+    assert !turned(delta<i64?>(), null)
+    assert !turned(null, 7)
+    assert !differ(delta<i64?>(value: 7), 7)
+    assert differ(delta<i64?>(), null)
+    assert plain(7, delta<i64?>(value: 7))
+    assert !plain(7, delta<i64?>())
+    assert !plain(7, null)
+    assert ordered([7])
+}
+test a_whole_value {
+    assert whole(delta<atomic<list<i64>?>>(value: [1]), [1])
+    assert !whole(delta<atomic<list<i64>?>>(), null)
+    assert whole(null, null)
+    assert above(delta<atomic<Event?>>(value: Fill(id: 1)), Fill(id: 1))
+    assert !above(delta<atomic<Event?>>(), null)
+    assert above(null, null)
+    assert linked(delta<atomic<Link?>>(value: Link(id: 1)), Link(id: 1))
+    assert !linked(delta<atomic<Link?>>(), null)
+    assert linked(null, null)
+    assert over(delta<atomic<Event?>>(value: Link(id: 1)), Link(id: 1))
+    assert !over(delta<atomic<Event?>>(), null)
+    assert over(null, null)
+}

@@ -13,11 +13,13 @@
 use super::{Reads, Value, ValueKind, Values};
 use crate::calls::{LeftOut, changes, left_out, runtime_arguments};
 use crate::copies::{Copies, place_of};
+use crate::graphs::returning;
 use crate::instances::{CallableLimit, Instances, NativePack};
 use crate::operations::{OperationId, Operations, provider_order};
 use crate::optimise::{constant_with_bytes, reads_no_parameter};
 use crate::types::unwidened;
 use crate::wire::{anonymous_arguments, anonymous_signature};
+use hgl_analyser::StoreKeys;
 use hgl_analyser::hir::{
     AnonymousFunction, Argument as Written, Body, Callee, Expr, ExprKind, LocalId, Value as Literal,
 };
@@ -75,6 +77,8 @@ impl Target {
 pub struct Call {
     /// What it calls.
     pub target: Result<Target, Open>,
+    /// The written binary operator symbol, where the call uses infix syntax.
+    pub symbol: Option<&'static str>,
     /// The module and the position of the declaration it names, if any.
     pub declaration: Option<(usize, usize)>,
     /// The generic arguments, in the declaration's order (GEN-8).
@@ -95,6 +99,10 @@ pub struct Call {
     /// An argument runs statements of its own or assigns a place, which may
     /// change what another reads.
     pub changing: bool,
+    /// CTRL-10: an argument that could not be bound, and so is not in
+    /// `arguments`, returns from the enclosing body. The target reports the
+    /// call, but the value it stands in is still one that may return.
+    pub exits: bool,
     /// What could not be bound, and how many of the arguments precede it.
     pub stop: Option<(usize, Location, Stop)>,
 }
@@ -132,6 +140,8 @@ pub struct Argument {
     pub parameter: usize,
     /// What is evaluated. A place stays typed until its path is lowered.
     pub value: Value,
+    /// The written scalar literal after numeric fitting (EXPR-5, EXPR-13).
+    pub literal: Option<crate::simple::Simple>,
     /// How the callee takes it.
     pub pass: Pass,
     /// Where it comes from.
@@ -323,7 +333,29 @@ pub struct Calls<'a> {
     pub written: Option<&'a Expr>,
 }
 
+impl<'a> Calls<'a> {
+    /// Bind calls in a value function, node, default or test using the
+    /// body's copy analysis.
+    pub(crate) fn of(
+        instances: &'a Instances,
+        operations: &'a Operations,
+        copies: &'a Copies,
+        pending: &'a Pending,
+    ) -> Self {
+        Self {
+            instances,
+            operations,
+            copies,
+            pending,
+            recorder: false,
+            graph: false,
+            written: None,
+        }
+    }
+}
+
 /// Reads of a default, whose scope has no input (UNIT-7).
+/// A test's locals are likewise ordinary values (TST-3).
 struct Settled;
 
 impl Reads for Settled {
@@ -333,6 +365,27 @@ impl Reads for Settled {
 
     fn checked(&self, _: LocalId) -> bool {
         false
+    }
+}
+
+impl<'a> Values<'a> {
+    /// UNIT-7, TST-3. Use ordinary locals for a default or test. A default
+    /// shares the caller's pending expansions to detect recursion (UNIT-8).
+    pub(crate) fn settled(
+        program: &'a Program,
+        body: &'a Body,
+        instances: &'a Instances,
+        operations: &'a Operations,
+        copies: &'a Copies,
+        pending: &'a Pending,
+    ) -> Self {
+        Self {
+            program,
+            locals: &body.locals,
+            reads: &Settled,
+            selected_empty: false,
+            calls: Calls::of(instances, operations, copies, pending),
+        }
     }
 }
 
@@ -462,6 +515,10 @@ impl Values<'_> {
         let updating = pending.updating.take();
         let mut call = Call {
             target: Target::of(self.calls.operations, callee),
+            symbol: whole
+                .kind
+                .binary()
+                .map(|(operator, _, _)| operator.symbol()),
             declaration: callee.declaration(),
             generics: callee.generics().to_vec(),
             tests: callee.test_candidates(),
@@ -471,12 +528,20 @@ impl Values<'_> {
             assigns: false,
             gives: false,
             changing: false,
+            exits: false,
             stop: None,
         };
+        // CTRL-10: what an unbound call keeps of the arguments it drops.
+        let leaves = || {
+            let mut dropped = runtime_arguments(arguments);
+            dropped.any(|(_, argument)| returning(Some(&argument.value)))
+        };
         match &call.target {
-            Err(_) => {}
+            Err(_) => call.exits = leaves(),
             Ok(Target::Anonymous(function)) => {
-                if function.template.value {
+                if !function.template.value {
+                    call.exits = leaves();
+                } else {
                     let signature = anonymous_signature(function);
                     let bound = anonymous_arguments(self.locals, function, arguments);
                     if bound.is_none() {
@@ -499,6 +564,7 @@ impl Values<'_> {
                     program.modules[module].details.get(declaration)
                 else {
                     call.target = Err(Open::Unread);
+                    call.exits = leaves();
                     return Some(call);
                 };
                 let instances = self.calls.instances;
@@ -512,6 +578,7 @@ impl Values<'_> {
                     let Some(position) = found.filter(|_| instance.is_some()) else {
                         let limit = instances.callable_limit(program, callee, arguments);
                         call.instance = Instance::Missing(limit);
+                        call.exits = leaves();
                         return Some(call);
                     };
                     call.instance = Instance::Made(position);
@@ -620,6 +687,7 @@ impl Values<'_> {
             let Some(slot) = binding.parameter(argument) else {
                 call.stop
                     .get_or_insert((call.arguments.len(), expr.at, Stop::Unplaced));
+                call.exits |= returning(Some(expr));
                 continue;
             };
             let parameter = &signature.parameters[slot];
@@ -679,6 +747,7 @@ impl Values<'_> {
             call.arguments.push(Argument {
                 parameter: slot,
                 value,
+                literal: crate::simple::fitted_literal(expr),
                 pass,
                 source: Source::Written,
                 held,
@@ -709,9 +778,10 @@ impl Values<'_> {
                 continue;
             }
             let declared = binding.declared(slot);
-            let argument = |value, pass, source, held, fits| Argument {
+            let argument = |value, literal, pass, source, held, fits| Argument {
                 parameter: slot,
                 value,
+                literal,
                 pass,
                 source,
                 held,
@@ -725,19 +795,14 @@ impl Values<'_> {
                     let of = (module, declaration, declared);
                     let body = default.body();
                     let copies = Copies::of(program, &body);
-                    let values = Values {
+                    let values = Values::settled(
                         program,
-                        locals: &body.locals,
-                        reads: &Settled,
-                        selected_empty: false,
-                        calls: Calls {
-                            copies: &copies,
-                            recorder: false,
-                            graph: false,
-                            written: None,
-                            ..self.calls
-                        },
-                    };
+                        &body,
+                        self.calls.instances,
+                        self.calls.operations,
+                        &copies,
+                        self.calls.pending,
+                    );
                     let expanding = &self.calls.pending.expanding;
                     let value = if expanding.borrow().contains(&of) {
                         // Written inside itself, it would have no end.
@@ -765,7 +830,14 @@ impl Values<'_> {
                         Pass::Value
                     };
                     let source = Source::Default(Box::new(Scoped { body, of }));
-                    argument(value, pass, source, held, binding.fits(slot))
+                    argument(
+                        value,
+                        crate::simple::fitted_literal(&default),
+                        pass,
+                        source,
+                        held,
+                        binding.fits(slot),
+                    )
                 }
                 // UNIT-8: "A parameter whose type is written `T?` needs no
                 // default to be omitted: it is taken to have a default of
@@ -780,7 +852,14 @@ impl Values<'_> {
                         kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
                     };
                     let held = parameter.ty.clone();
-                    argument(value, Pass::Value, Source::Null, held, None)
+                    argument(
+                        value,
+                        Some(crate::simple::Simple::Null),
+                        Pass::Value,
+                        Source::Null,
+                        held,
+                        None,
+                    )
                 }
                 None => {
                     stop(Stop::Missing(parameter.name.clone()), at);

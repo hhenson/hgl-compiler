@@ -35,6 +35,7 @@ hgl-rust: partial
 - Value rules use distinct Unicode text and unsigned octet sequences. Shared
   cases check their length and order.
 - The Rust engine distinguishes `bool`, `i64`, `f64` and UTF-8 `str`. Its key metadata excludes `f64` even through nested parts.
+- Written node inputs, settings and results use the distinct `bool`, `i64` and `f64` scalar representations.
 - Engine storage and key operations for `bytes`, dynamic key checks and in-place append for both text and bytes remain open.
 
 ## TYPE-2
@@ -88,9 +89,12 @@ hgraph: partial
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Writes `atomic<Shape>` (alone, as `atomic<Shape?>`, in a dictionary or list, and as
-  a field of an atomic struct `atomic<Box>`) by registering the abstract struct class
-  with hgraph as an atomic value and converting `atomic<Child>` connections with
-  `hglrt::atomic_parent` (#2778 part 1).
+  a field of an atomic struct `atomic<Box>`). HGraph's nominal bundles record
+  the nearest parents with schemas. A whole value retains its concrete type and fields
+  through an upcast, even when the concrete type changes on the next tick (#3854).
+  A null field can require a generic leaf before any constructor runs.
+  Registration follows substituted fields. The analyser infers leaf arguments
+  from the parent and checks pack bounds, repeated captures, sizes and requirements.
 - Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
   structs (#2778 part 2), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
@@ -270,9 +274,11 @@ analyser: partial
 - `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept)
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
+- A null guard on an immutable graph binding of `atomic<T?>` preserves the atomic boundary for a composite T. A lifted helper receives the held T (ERR-12, FN-12, #3815).
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
+- A constructor in an eval trace cell takes ordinary values for fields that hold atomics, including literal and bound dictionaries and lists (TST-5, #3838, analyser `evals` tests).
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
 - Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
@@ -361,8 +367,12 @@ hgraph: partial
   element, and takes partial deltas, the nullable field's among them.
 - Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
   a dictionary or list, and as a field of an atomic struct (`atomic<Box>`), converting
-  `atomic<Child>` connections to `atomic<Parent>` with `hglrt::atomic_parent` and
-  projecting fields in a graph with `hglrt::atomic_field` (#2778 part 1).
+  `atomic<Child>` connections to `atomic<Parent>` with HGraph's nominal
+  `copy_value_from` and projecting fields in a graph with `hglrt::atomic_field`
+  (#3854). A whole leaf can carry a recursive nullable or a `Type` field
+  through a supported parent. Nested list and dictionary fields, atomic
+  tuples (including fixed lists) and nullable atomic tuple entries in
+  dictionaries preserve a field's concrete leaf.
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
@@ -505,10 +515,10 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired ring holds ordinary engine values by count or inclusive age
-  and checks the minimum. Count window wires carry both bounds in their type
-  and lend the held list under `all_valid` (#3628). Duration endpoints and
-  emission remain open.
+- Hand-wired count and duration endpoints carry both bounds in the wire
+  type. Readers borrow the held list oldest first under `all_valid` and
+  read arrivals and departures separately (#3628, #3798). Duration inputs
+  require a stored value type. Window emission remains open.
 
 ## TYPE-12
 
@@ -588,6 +598,8 @@ hgraph: partial
   compares a nullable value with its T. Writes nullable scalar and enum connections and
   lifts T to a supported `T?` connection. A refined read in a temporal branch
   uses a connection of the payload's type (ERR-12).
+- Generic value arguments written as payload literals, null, or named payload
+  constants have the concrete nullable representation inside the instance (GEN-8).
 - A live map child can widen an input or a local node field from `T` to
   `T?` on entry. Its output has the declared nullable schema (FN-9, MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
@@ -638,7 +650,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
-- Generated nullable values, temporal widening and collection key checks remain open.
+- Generated scalar handlers use ordinary nullable locals and test their presence.
+- Left: nullable temporal interfaces, temporal widening and collection key checks.
 
 ## TYPE-15
 
@@ -709,6 +722,7 @@ hgraph: partial
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
+- Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed-list size change alone fails without a code.
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
@@ -717,7 +731,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
-- Window storage distinguishes an arriving null from no arrival. Emitting
+- Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.
 
 ## TYPE-17

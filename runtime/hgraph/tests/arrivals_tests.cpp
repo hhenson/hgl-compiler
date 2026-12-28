@@ -7,6 +7,45 @@
 
 using namespace hglrt_arrivals_test;
 
+namespace hglrt_arrivals_test {
+using FixedRows = TSL<Rows, 1>;
+
+struct RowRecord {
+    hglrt::schema_value_t<FixedRows> rows{};
+};
+
+struct RowRecordD {
+    std::optional<Change<FixedRows>> rows{};
+    set<str> removed_{};
+    friend bool operator==(const RowRecordD&, const RowRecordD&) = default;
+};
+} // namespace hglrt_arrivals_test
+
+template <>
+struct hglrt::delta_of<t::RowRecord> {
+    using type = t::RowRecordD;
+};
+template <>
+struct hglrt::fields<t::RowRecord> {
+    static constexpr auto members = std::tuple{&t::RowRecord::rows};
+};
+template <>
+struct hglrt::fields<t::RowRecordD> {
+    static constexpr auto members = std::tuple{&t::RowRecordD::rows};
+};
+template <>
+struct hglrt::type_named<t::RowRecordD> {
+    static constexpr std::string_view name = "delta<test::RowRecord>";
+    static constexpr std::array<std::string_view, 1> fields{"rows"};
+    static constexpr bool delta = true;
+};
+template <>
+struct hgraph::native_bundle<t::RowRecord> {
+    using schema = NominalBundle<"test.arrivals", "RowRecord", false, BundleParents<>, BundleArguments<>,
+                                 Field<"rows", ::hglrt::list_value<::hglrt::list_value<Int>, 1>>>;
+    static constexpr auto members = ::hglrt::fields<t::RowRecord>::members;
+};
+
 namespace {
 
 /// What `conflate` publishes of `offers`, made before a cycle begins.
@@ -259,6 +298,55 @@ TEST_CASE("CSVC-11, TYPE-16i: a whole tuple does not hide a removal from a nulla
     CHECK(conflated<MaybeTuple>({null, removal}) == std::vector<MaybeTupleD>{null});
 }
 
+TEST_CASE("CSVC-11, TYPE-16i.4–5: invalid removals survive conflation for publication to report") {
+    const PairD bad_field{.removed_ = {str{"missing"}}};
+    const PairD given{.a = 1};
+    CHECK(conflated<PairTS>({bad_field, given}) == std::vector<PairD>{bad_field, given});
+
+    using Tuple = hgraph::UnNamedTSB<Field<"_0", Int>, Field<"_1", Int>>;
+    using TupleD = Change<Tuple>;
+    const TupleD bad_position{{}, {2}};
+    const TupleD update{{i64{1}, std::nullopt}};
+    CHECK(conflated<Tuple>({update, update}) == std::vector<TupleD>{update});
+    const auto taken = conflated<Tuple>({bad_position, update});
+    REQUIRE(taken == std::vector<TupleD>{bad_position, update});
+    try {
+        hglrt::detail::check_removed(taken.front(), std::source_location::current());
+        FAIL("expected publication's removal check to reject the position");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == "value.index_out_of_range");
+    }
+
+    // The parent must check its child even though the tuple's own children are scalars.
+    using Nested = hgraph::UnNamedTSB<Field<"_0", Tuple>>;
+    using NestedD = Change<Nested>;
+    const NestedD bad_child{{bad_position}};
+    const NestedD update_child{{update}};
+    CHECK(conflated<Nested>({update_child, bad_child, update_child}) ==
+          std::vector<NestedD>{update_child, bad_child, update_child});
+    CHECK(conflated<hgraph::UnNamedTSB<>>({{}, {}}) == std::vector<std::tuple<>>{{}});
+
+    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePairD = Change<MaybePair>;
+    const MaybePairD null_pair{};
+    const MaybePairD remove_field{bad_field};
+    CHECK(conflated<MaybePair>({null_pair, remove_field}) == std::vector<MaybePairD>{null_pair, remove_field});
+
+    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeepD = Change<MaybeDeep>;
+    const MaybeDeepD null_deep{};
+    const MaybeDeepD remove_nested_field{t::d_::Deep{.pair = bad_field}};
+    CHECK(conflated<MaybeDeep>({null_deep, remove_nested_field}) ==
+          std::vector<MaybeDeepD>{null_deep, remove_nested_field});
+
+    using MaybeTuple = TS<Optional<std::tuple<i64, i64>>>;
+    using MaybeTupleD = Change<MaybeTuple>;
+    const MaybeTupleD null_tuple{};
+    const MaybeTupleD remove_position{MaybeTupleD::delta_type{{}, {2}}};
+    CHECK(conflated<MaybeTuple>({null_tuple, remove_position}) ==
+          std::vector<MaybeTupleD>{null_tuple, remove_position});
+}
+
 TEST_CASE("CSVC-11, TYPE-16i: the removal of what holds a nullable does not hide a removal from it") {
     using MaybePair = TS<Optional<t::Pair>>;
     const Change<MaybePair> removal{PairD{.removed_ = {str{"a"}}}};
@@ -336,6 +424,106 @@ TEST_CASE("CSVC-11, TYPE-16h: a removed list keeps its size where it had no valu
     }
     pending.begin_cycle();
     CHECK(pending.take() == std::vector<ListedD>{empty, removal});
+}
+
+TEST_CASE("CSVC-11, TYPE-16h.6: a list removal sees the value left by earlier offers") {
+    using Nested = Growing<Rows>;
+    using NestedD = Change<Nested>;
+    const NestedD size_only{.updated = {{0, RowsD{.size_modified = 2}}}};
+    const NestedD remove_row{.removed = {0}};
+    const NestedD update_row{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+    const std::vector<NestedD> offers{size_only, remove_row, update_row, remove_row};
+    CHECK(conflated<Nested>(offers) == offers);
+
+    using Listed = hgraph::UnNamedTSB<Field<"_0", Rows>, Field<"_1", Int>>;
+    using Fixed = TSL<Listed, 2>;
+    using FixedD = Change<Fixed>;
+    Change<Listed> clear_scalar;
+    clear_scalar.removed = {1};
+    const FixedD clear_field{.updated = {{0, clear_scalar}}};
+    const FixedD remove_tuple{.removed = {0}};
+    const std::vector<FixedD> nested_offers{clear_field, remove_tuple};
+    CHECK(conflated<Fixed>(nested_offers) == nested_offers);
+}
+
+TEST_CASE("CSVC-11, TYPE-16h.6: repeated removals of a row share one publication step") {
+    using Fixed = TSL<Rows, 1>;
+    using D = Change<Fixed>;
+    const D remove{.removed = {0}};
+    const D update{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+
+    Conflated<D, Fixed> pending;
+    for (int i = 0; i < 10'000; ++i) {
+        pending.push(D{remove});
+    }
+    pending.push(D{update});
+    for (int i = 0; i < 10'000; ++i) {
+        pending.push(D{remove});
+    }
+    pending.begin_cycle();
+    CHECK(pending.take() == std::vector<D>{remove, update, remove});
+}
+
+TEST_CASE("CSVC-11, TYPE-16h.6: alternating row removals share a step until an offer changes the list") {
+    using Fixed = TSL<Rows, 2>;
+    using D = Change<Fixed>;
+    const D first{.removed = {0}};
+    const D second{.removed = {1}};
+    const D both{.removed = {0, 1}};
+    const D update{.updated = {{0, RowsD{.updated = {{0, 7}}}}}};
+    std::vector<D> offers;
+    for (int i = 0; i < 10'000; ++i) {
+        offers.push_back(i % 2 == 0 ? first : second);
+    }
+    offers.push_back(update);
+    offers.push_back(second);
+    offers.push_back(first);
+    CHECK(conflated<Fixed>(std::move(offers)) == std::vector<D>{both, update, both});
+
+    for (const D& malformed : {D{.removed = {-1}}, D{.removed = {2}}}) {
+        CHECK(conflated<Fixed>({first, malformed, second}) == std::vector<D>{first, malformed, second});
+    }
+
+    using Nested = Growing<Rows>;
+    using NestedD = Change<Nested>;
+    const NestedD remove_first{.removed = {0}};
+    const NestedD remove_second{.removed = {1}};
+    const NestedD shrink{.size_modified = 1};
+    CHECK(conflated<Nested>({remove_first, shrink, remove_second}) ==
+          std::vector<NestedD>{remove_first, shrink, remove_second});
+}
+
+TEST_CASE("CSVC-11, TYPE-16h.6: repeated row removals share a step inside structs, tuples and dictionaries") {
+    using D = Change<FixedRows>;
+    const auto check = []<class Schema>(const auto& wrap) {
+        using OuterD = Change<Schema>;
+        const OuterD remove = wrap(D{.removed = {0}});
+        const OuterD update = wrap(D{.updated = {{0, RowsD{.updated = {{0, 7}}}}}});
+        const OuterD resize = wrap(D{.updated = {{0, RowsD{.size_modified = 2}}}});
+        const OuterD malformed = wrap(D{.removed = {1}});
+
+        std::vector<OuterD> offers(10'000, remove);
+        for (const OuterD& intervening : {update, resize, malformed}) {
+            offers.push_back(intervening);
+            offers.insert(offers.end(), 10'000, remove);
+        }
+        CHECK(conflated<Schema>(std::move(offers)) ==
+              std::vector<OuterD>{remove, update, remove, resize, remove, malformed, remove});
+        CHECK(conflated<Schema>({malformed, malformed}) == std::vector<OuterD>{malformed, malformed});
+    };
+
+    using Record = hgraph::NativeTSB<RowRecord>;
+    check.template operator()<Record>([](D rows) { return RowRecordD{.rows = std::move(rows)}; });
+    using Tuple = hgraph::UnNamedTSB<Field<"_0", FixedRows>>;
+    check.template operator()<Tuple>([](D rows) {
+        Change<Tuple> change;
+        std::get<0>(change.updated) = std::move(rows);
+        return change;
+    });
+    using Keyed = TSD<i64, Record>;
+    check.template operator()<Keyed>([](D rows) {
+        return Change<Keyed>{{{1, RowRecordD{.rows = std::move(rows)}}}, {}};
+    });
 }
 
 TEST_CASE("CSVC-11, TYPE-16f: a delta that no list can take merges with none, and fails where it is published") {

@@ -418,3 +418,114 @@ fn the_order_of_two_constraints_says_nothing() {
         checked.report
     );
 }
+
+/// GEN-13a/b, TYPE-18: an exact query excludes descriptors even
+/// when the default or forwarded slot would accept one.
+#[test]
+fn any_settles_value_kind_evidence() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pick<X, N> requires X in {i64, N} && type(N) == any { v: i64 } #! type/generic.kind_unresolved GEN-13
+const fn bad_query<U>() -> i64 requires type(U) == any && U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+const fn bad_default<U>(x: any = U) -> i64 requires type(U) == any && U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+struct AnySlot<const K: any> { v: i64 }
+struct BadSlot<U> requires U == i64 && type(U) == any { s: AnySlot<U> } #! type/generic.kind_conflict GEN-13
+const fn optional<U>(x: any? = U) -> i64 requires type(U) == any? && U in {i64, f64} => 1 #! type/generic.kind_conflict GEN-13
+"#,
+    )]);
+}
+
+/// TYPE-8, TYPE-18, GEN-5d: a default boxes a descriptor without
+/// changing the type of the value parameter that supplies it.
+#[test]
+fn any_default_boxes_a_type_descriptor() {
+    let checked = module(concat!(
+        "const fn held<U>(x: any = U) -> i64 requires type(U) == Type && U == i64 => 1\n",
+        "const fn use_held() -> i64 => held<type(1)>()\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13a, GEN-5d, TYPE-8: the destination alone leaves a descriptor
+/// possible for both defaults and forwarded value parameters.
+#[test]
+fn any_destinations_allow_descriptors() {
+    let checked = module(concat!(
+        "const fn defaulted<U>(x: any = U) -> i64 requires U in {i64, f64} => 1\n",
+        "const fn optional<U>(x: any? = U) -> i64 requires U in {i64, f64} => 1\n",
+        "struct AnySlot<const K: any> { v: i64 }\n",
+        "struct Forward<U> requires U == i64 { s: AnySlot<U> }\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-2, EXPR-9: empty brackets leave nested collection types to the
+/// nonempty branches or entries beside them, in either order.
+#[test]
+fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
+    let checked = module(concat!(
+        "const fn deep<K, T>(values: dict<K, set<T>>) -> i64 => 5\n",
+        "const fn deep_list<T>(values: list<dict<str, set<T>>>) -> i64 => 6\n",
+        "const fn first(c: bool) -> i64 => deep(if c { [] } else { [\"a\": [1, 2]] })\n",
+        "const fn last(c: bool) -> i64 => deep(if c { [\"a\": [1, 2]] } else { [] })\n",
+        "const fn entry_first() -> i64 => deep_list([[], [\"a\": [1, 2]]])\n",
+        "const fn entry_last() -> i64 => deep_list([[\"a\": [1, 2]], []])\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-1a, FN-1, TYPE-12: type pack entries in a value function stand
+/// in ordinary positions.
+#[test]
+fn a_value_function_pack_requires_ordinary_types() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "const fn kept_pack<...Ts>(xs: ...Ts) -> i64 => 1\n",
+        "const fn good() -> i64 => kept_pack<i64, str>(1, \"bid\")\n",
+        "fn bad_pack(q: atomic<Quote>) -> i64 => kept_pack<atomic<Quote>>(q)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:41 type/type.not_ordinary FN-1"],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-10, EXPR-9: a nested conditional can supply the type of an
+/// empty sibling through its own nonempty arm.
+#[test]
+fn a_nested_conditional_supplies_an_empty_branch_type() {
+    let checked = module(concat!(
+        "const fn first(a: bool, b: bool) -> list<i64> {\n",
+        "    let xs = if a { [] } else { if b { [] } else { [1] } }\n",
+        "    return xs\n",
+        "}\n",
+        "const fn last(a: bool, b: bool) -> list<i64> {\n",
+        "    let xs = if a { if b { [] } else { [1] } } else { [] }\n",
+        "    return xs\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-1a, GEN-17: the call's constant key selects the reflected member
+/// that stands in the ordinary signature. The temporal callback can hold
+/// the atomic member itself.
+#[test]
+fn a_constant_key_selects_a_pack_member_in_an_ordinary_position() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64 }\n",
+        "fn read_quote(quote: atomic<Quote>, count: i64) -> i64 => count\n",
+        "fn select<const K: str, ...Ps>(read: fn(...{Ps}) -> i64, apply: const fn(Ps[K]) -> i64) -> i64 => 1\n",
+        "fn accepted() -> i64 => select<\"count\">(read_quote, fn(x) => 1)\n",
+        "fn rejected() -> i64 => select<\"quote\">(read_quote, fn(x) => 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:25 type/type.not_ordinary FN-1"],
+        "{}",
+        checked.report
+    );
+}

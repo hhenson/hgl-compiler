@@ -6267,7 +6267,8 @@ fn graph_instances_check_dependent_function_defaults() {
         "const fn choose<U, const Fallback: U = 1>(value: U) -> U => Fallback\n",
         "fn real<T>(const input: T) -> f64 {\n",
         "    let chosen = if predicate(input) { 2.5 }\n",
-        "    let copied = choose(chosen)\n",
+        // EXPR-1: late recovery follows the grouped callee to its declaration.
+        "    let copied = (choose)(chosen)\n",
         "    return copied\n",
         "}\n",
         "fn wrong<T>(const input: T) -> bool {\n",
@@ -7614,4 +7615,54 @@ fn a_settled_conditional_marks_the_branch_widened_to_it() {
         }
     });
     assert_eq!(tails, [true]);
+}
+
+/// FN-15, GEN-7: a dependent member's type waits for an instance,
+/// while the declaration can already check the argument's root place.
+#[test]
+fn a_dependent_member_argument_requires_a_place_at_declaration() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Counter { count: i64 }
+const fn set_count(var n: i64) { n = 1 }
+
+export const fn immutable_base<T>(counter: T) requires T == Counter {
+    set_count(counter.count) #! name/binding.immutable FN-15
+}
+export const fn rvalue_base<T>(var counter: T) requires T == Counter {
+    set_count((if true { counter } else { counter }).count) #! type/argument.place FN-15
+}
+const fn mutable_base<T>(var counter: T) requires T == Counter {
+    set_count(counter.count)
+}
+const fn update(var counter: Counter) { mutable_base<Counter>(counter) }
+"#,
+    )]);
+}
+
+/// EXPR-1, GEN-5, GEN-7: replay a grouped operator once the type of
+/// the conditional settles. A valid instance must have a candidate.
+#[test]
+fn grouped_operators_settle_in_graph_instances() {
+    let checked = common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn good<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { 1 }
+    return ((add_))(chosen, 1)
+}
+fn bad<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { 1 }
+    return (add_)(chosen, true)
+}
+fn admitted() -> i64 => good(1)
+fn rejected() -> i64 => bad(1) #! operator/operator.no_candidate GEN-5
+"#,
+    )]);
+    let instance = instance_called_by(&checked, body(&checked, "admitted"));
+    assert!(called(&checked, &instance).contains(&"add_(i64, i64)".to_string()));
 }

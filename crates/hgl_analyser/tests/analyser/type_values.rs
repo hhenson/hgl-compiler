@@ -1,6 +1,8 @@
 //! Ordinary Type values, cold queries and constant identity (TYPE-18, GEN-13).
 
 use crate::common;
+use hgl_analyser::InstanceDefaults;
+use hgl_analyser::TypeValues;
 
 use common::check;
 use hgl_analyser::hir::{ExprKind, Stmt, Value};
@@ -1783,6 +1785,45 @@ fn indexed_storage_rejects_only_the_type_containing_deltas() {
         &format!("{definitions}\nconst fn good(value: delta<Forward<0, i64, Type>>) {{}}\n"),
     )]);
     assert_eq!(good.summary(), Vec::<String>::new(), "{}", good.report);
+}
+
+/// TYPE-16, TYPE-18, GEN-10 and GEN-17: a delta checks only the member
+/// selected from the expanded parent pack, including a patterned expansion.
+#[test]
+fn indexed_inherited_storage_follows_the_expanded_pack() {
+    let definitions = concat!(
+        "module m\n",
+        "const FIRST: i64 = 0\n",
+        "const SECOND: i64 = 1\n",
+        "abstract struct First<...Ts> { value: Ts[FIRST] }\n",
+        "abstract struct Second<...Ts> { value: Ts[SECOND] }\n",
+        "struct ChildFirst<...Us> : First<...Us> {}\n",
+        "struct ChildSecond<...Us> : Second<...Us, i64> {}\n",
+        "struct Pattern<...Us> : Second<...list<Us>, i64> {}\n",
+    );
+    for (ty, rejects) in [
+        ("ChildFirst<Type, i64>", true),
+        ("ChildSecond<i64, Type>", true),
+        ("Pattern<i64, Type>", true),
+        ("ChildFirst<i64, Type>", false),
+        ("ChildSecond<Type, i64>", false),
+        ("Pattern<Type, i64>", false),
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!("{definitions}export const fn inspect(d: delta<{ty}>) {{}}\n"),
+        )]);
+        let codes: Vec<_> = checked
+            .judging()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: &[_] = if rejects {
+            &["shape/delta.unsupported_shape"]
+        } else {
+            &[]
+        };
+        assert_eq!(codes, expected, "{ty}\n{}", checked.report);
+    }
 }
 
 /// GEN-7/13: a generic value key must also trigger the existing making-

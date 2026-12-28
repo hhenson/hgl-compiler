@@ -20,6 +20,10 @@ function compares two values of any struct field by field.
 
 ## Features
 
+- `magnitude` declares a dispatch on a whole `Reading` and a candidate
+  that converts a `Count` to `f64` ([GEN-39][generics]). The compiler
+  checks these declarations. Executing a dispatch is still pending.
+
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
@@ -64,6 +68,8 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
+  desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -440,6 +446,14 @@ const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
 ```
 
+The two negative positions in `from_end` make `N` a value parameter
+([GEN-13a][generics]). Position `-2` selects the first of the two readings.
+
+```hgl
+const fn from_end<N>(values: list<f64, 2>) -> f64
+    requires N in {-1, -2} => values[N]
+```
+
 The `reading` helper uses one module constant for the conversion policy
 in both the requirement and the call ([GEN-16][generics]).
 
@@ -595,8 +609,11 @@ export struct SpotTrade : Trade {
     price: Money
 }
 
-/** A trade settled later. */
-export struct ForwardTrade : Trade {
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
     months: i64
 }
 
@@ -662,13 +679,35 @@ test reverse_active_fills {
 }
 ```
 
+The raw fill stream can be returned while the same graph still checks that
+fills can be used as the denominator of a ratio. The generic sink keeps
+the calculation live and has no wake of its own
+([GEN-2][generics], [FN-3][functions], [TIME-3][temporal]).
+
+```hgl
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:238 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:250 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -683,10 +722,12 @@ passed   executable  examples.generic_stats::quotes_compare_by_their_own_equalit
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
+passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
+passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 rejection cases: 1 passed, 0 failed
-executable cases: 16 passed, 0 failed, 0 not run
+executable cases: 18 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

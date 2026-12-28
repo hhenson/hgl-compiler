@@ -1,5 +1,6 @@
 //! The walk over a graph's statements and expressions.
 
+use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Case, Expr, ExprKind, LabelValue, LocalId, ServiceMember, Stmt, Value,
 };
@@ -485,6 +486,7 @@ impl<'a> Flows<'a> {
             ExprKind::PackedEndpoint { inputs, .. } => self.node(inputs, path),
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }

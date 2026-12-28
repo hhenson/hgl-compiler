@@ -113,7 +113,8 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         &[
             (8, "warning/requires.unused"),
             (11, "warning/requires.incomplete"),
-            (16, "warning/requires.excluded"),
+            (15, "warning/requires.unused"),
+            (23, "warning/requires.excluded"),
         ],
     ),
 ];
@@ -157,6 +158,16 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_covered",
+        "GEN-39d: coverage of the program’s structs (#3845)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.dispatch_generic",
+        "GEN-39d: coverage per generic instance (#3845)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_of_callee",
         "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
     ),
@@ -192,18 +203,8 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_exact_match",
-        "GEN-5l: an `if` with a literal and a `.member` (#2328), and the entries of a tuple written out (#2438)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_integer_literals",
         "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_specificity",
-        "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -274,16 +275,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/temporal-model.md",
         "examples.shape_held",
         "TIME-9a: `valid` of an endpoint declared as an abstract struct (hgl_spec#617)",
-    ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.slices",
-        "GEN-19f: Core does not declare `slice` yet (hgl_core#835); `slices.rs` reads the module with one",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.composition_slices",
-        "GEN-21h: slices in a graph, `xs[a:b:c]` (#2936)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

@@ -12,7 +12,17 @@ use super::read_state::{self, Expected};
 use super::readings::plain;
 use crate::RESULT_FORMS;
 use crate::hir;
+use crate::instance::InstanceReads;
 use crate::program::OperatorRef;
+use crate::type_values::TypeValues;
+use crate::values::call_terms::GivenTerms;
+use crate::values::capabilities::KeyedFieldSource;
+use crate::values::deltas::DeltaProperties;
+use crate::values::evals::EvalSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::borrow::Cow;
 
 use super::lifting::sequence_element;
@@ -31,7 +41,7 @@ use super::fit::{
     is_integer_literal, not_null, nullable, open, whole,
 };
 use super::held::{held_type, ordinary_place};
-use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
 use super::{Fact, Typer};
 use crate::hir::{
@@ -1200,7 +1210,8 @@ impl<'a> Typer<'a> {
             );
         }
         let (ty, present) = self.flow.local_read_type(local);
-        let ty = self.membership_type(ty.clone());
+        let narrowed = present && *ty != self.flow.locals()[local].ty;
+        let ty = self.membership_type(ty.into_owned());
         if let Some((_, Argument::Constant(value))) = self
             .flow
             .field_passes()
@@ -1233,7 +1244,7 @@ impl<'a> Typer<'a> {
         // payload, which the read records (`ExprKind::Narrowed`).
         let kind = if present && !whole(&ty) && self.deferred_presence(local) {
             ExprKind::DeferredPresent(local)
-        } else if present && matches!(self.flow.locals()[local].ty, Type::Nullable(_)) {
+        } else if narrowed {
             ExprKind::Narrowed(local)
         } else {
             ExprKind::Local(local)
@@ -1274,7 +1285,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// EXPR-33: a set with an entry that is a connection, and a dictionary
+    /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
     /// with a key that is one, are calls of core's `make_set_` and
     /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
     /// which hold for it. Where core's own candidate is selected it stays
@@ -1895,10 +1906,14 @@ impl<'a> Typer<'a> {
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
+        // EXPR-9: defer empty brackets when another entry can supply a
+        // type. Otherwise read them now so the missing type is reported
+        // at the empty brackets, including in `[[]]`.
+        let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
             .map(|item| {
-                if branch_takes_its_type(item) {
+                if branch_takes_its_type(item) || has_typed_sibling && branch_needs_context(item) {
                     return None;
                 }
                 if !ordered {
@@ -2079,6 +2094,8 @@ pub(super) fn holds_block(node: &SourceUse) -> bool {
         .any(|(_, origin)| origin.form == crate::body::WrittenForm::Block)
 }
 
+/// The entries of a literal.
+#[ext(EntrySource)]
 impl SourceUse {
     /// EXPR-5, EXPR-9: literals, aggregates and prefix operations
     /// that can be read against the lifted payload of a delta.
@@ -2096,9 +2113,10 @@ impl SourceUse {
     }
 
     /// EXPR-5, EXPR-9: entries in the aggregate's written order.
-    fn entries(&self) -> Vec<Self> {
+    fn entries(&self) -> Vec<SourceUse> {
         self.view().entries().map(Written::retain).collect()
     }
+
     /// EXPR-9: the key of a pair entry. A non-pair, which recovery keeps
     /// after the parser rejects a mixed sequence, has no key (#1618).
     fn pair_key(&self) -> Option<Written<'_>> {
@@ -2109,6 +2127,7 @@ impl SourceUse {
             None
         }
     }
+
     /// GEN-14, LEX-27: a rejected generic application suppresses a second
     /// bare-name diagnostic. A function's opening angle must touch its name.
     fn before_less(&self, attached: bool) -> bool {

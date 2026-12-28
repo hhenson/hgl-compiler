@@ -1,6 +1,7 @@
 //! Lowering queries about the structs named by a field and the parents
 //! of a struct, with their generic arguments (TYPE-6, TYPE-3).
 
+use hgl_analyser::LayoutChecks;
 use std::collections::HashSet;
 
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
@@ -26,6 +27,58 @@ pub fn visit_structs(ty: &Type, visit: &mut dyn FnMut(Decl, &[Argument])) {
             visit((*module, *declaration), arguments);
         }
     });
+}
+
+/// TYPE-4: visit a generic struct application and those reached through
+/// its substituted fields. Report the declaration, type identity and
+/// applied type, including repeats. Non-generic declarations name their
+/// fields directly, so the walk stops there.
+pub fn visit_applied_structs(
+    program: &Program,
+    ty: &Type,
+    visit: &mut dyn FnMut(Decl, &str, &Type),
+) {
+    fn walk(
+        program: &Program,
+        ty: &Type,
+        seen: &mut HashSet<String>,
+        path: &mut Vec<Decl>,
+        visit: &mut dyn FnMut(Decl, &str, &Type),
+    ) {
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return;
+        };
+        let owner = (*module, *declaration);
+        let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+            return;
+        };
+        // A non-generic declaration already names its concrete fields.
+        if read.generics.is_empty() {
+            return;
+        }
+        let Some(key) = ty.identity() else { return };
+        visit(owner, &key, ty);
+        // TYPE-6: stop a recursive declaration even when its arguments
+        // grow. Share completed applications between sibling fields.
+        if path.contains(&owner) || !seen.insert(key) {
+            return;
+        }
+        path.push(owner);
+        if let Some(fields) = program.field_types(ty) {
+            for field in fields {
+                walk_types(&field, &mut |part| walk(program, part, seen, path, visit));
+            }
+        }
+        path.pop();
+    }
+
+    walk(program, ty, &mut HashSet::new(), &mut Vec::new(), visit);
 }
 
 /// The declarations found by [`visit_structs`] in order, including repeats

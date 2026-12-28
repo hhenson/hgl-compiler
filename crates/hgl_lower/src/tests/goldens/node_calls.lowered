@@ -1,6 +1,6 @@
 === fixture nodes/calls/m.hgl
 === instances 7
---- core instance 0 `join` @s3:174902..174906 line 4523
+--- core instance 0 `join` @s3:175969..175973 line 4548
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:174907..174916,
+          at: @s3:175974..175983,
           configuration: true,
           constant: false,
           var: false,
@@ -33,7 +33,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:174929..174935,
+          at: @s3:175996..176002,
           configuration: false,
           constant: false,
           var: false,
@@ -450,7 +450,7 @@
       to 0 Value @0:1079..1080 i64 read #0
       to 1 Value default @0:160..161 i64 literal Written(Int(2))
       to 2 Value default @0:173..177 i64? literal Written(Null)
-    @0:1090..1108 publish out whole @0:1097..1108 i64 fails call core sub_(i64, i64) hold No
+    @0:1090..1108 publish out whole @0:1101..1102 i64 fails call core sub_(i64, i64) hold No
       to 0 Refer @0:1097..1100 i64 read #2
       to 1 Refer @0:1103..1108 i64 read #3
     @0:1090..1108 leave
@@ -466,7 +466,7 @@
     holds @0:1365..1378 bool fails ask AllValid Some([0])
     @0:1381..1413 publish out whole @0:1388..1413 i64 fails call m.diff order [1, 0] hold InTurn
       to 1 Value @0:1396..1401 i64 fails typed
-      to 0 Value @0:1406..1412 i64 fails call core floordiv_(i64, i64) hold No
+      to 0 Value @0:1408..1410 i64 fails call core floordiv_(i64, i64) hold No
         to 0 Value @0:1406..1407 i64 literal Written(Int(1))
         to 1 Value @0:1411..1412 i64 read #1
     @0:1381..1413 leave
@@ -482,10 +482,10 @@
     holds @0:1546..1559 bool fails ask AllValid Some([0])
     @0:1562..1606 publish out whole @0:1569..1606 i64 fails call m.three order [1, 2, 0] hold InTurn
       to 2 Value @0:1578..1583 i64 fails typed
-      to 0 Value @0:1588..1594 i64 fails call core floordiv_(i64, i64) hold No
+      to 0 Value @0:1590..1592 i64 fails call core floordiv_(i64, i64) hold No
         to 0 Value @0:1588..1589 i64 literal Written(Int(1))
         to 1 Value @0:1593..1594 i64 read #1
-      to 1 Value @0:1599..1605 i64 fails call core floordiv_(i64, i64) hold No
+      to 1 Value @0:1601..1603 i64 fails call core floordiv_(i64, i64) hold No
         to 0 Value @0:1599..1600 i64 literal Written(Int(2))
         to 1 Value @0:1604..1605 i64 read #1
     @0:1562..1606 leave
@@ -546,7 +546,7 @@
       to 1 Value @0:2506..2535 i64 fails changes do Statements
         @0:2508..2519 typed
         @0:2532..2533 i64 literal Written(Int(1))
-    @0:2545..2565 publish out whole @0:2552..2565 i64 fails call core add_(i64, i64) hold No
+    @0:2545..2565 publish out whole @0:2558..2559 i64 fails call core add_(i64, i64) hold No
       to 0 Refer @0:2552..2557 i64 read #2
       to 1 Refer @0:2560..2565 i64 read #3
     @0:2545..2565 leave

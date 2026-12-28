@@ -166,3 +166,55 @@ fn empty_blocks_preserve_trace_bindings_and_comparisons() {
     assert!(cpp.contains("const auto saved_hgl = seen_hgl;"));
     assert!(cpp.contains("::testing::expect_same("));
 }
+
+/// CTRL-12, TST-4, TST-10, TST-11: both copies of the assertion have the
+/// same place, but each checks its own local inside the expected failure.
+#[test]
+fn field_passes_check_their_own_values_inside_raises() {
+    let cpp = written(
+        r#"struct Pair {
+    a: bool
+    b: bool
+}
+test fields {
+    let pair = Pair(a: true, b: true)
+    for name, val in pair {
+        assert raises("numeric.division_by_zero") {
+            assert val
+            let zero = 0
+            1 // zero
+        }
+    }
+    assert true
+}"#,
+    );
+    let (_, fields) = cpp.split_once("void fields_hgl()").unwrap();
+    let blocks: Vec<_> = fields.split("::testing::raises(").skip(1).collect();
+    assert_eq!(blocks.len(), 2, "{fields}");
+    for (block, local) in blocks.iter().zip([3, 6]) {
+        let (inside, _) = block.split_once("});").unwrap();
+        assert!(inside.contains("numeric.division_by_zero"), "{inside}");
+        assert!(
+            inside.contains(&format!("::testing::check(val_hgl_l{local}_);")),
+            "{inside}"
+        );
+    }
+    assert_eq!(fields.matches("::testing::check(").count(), 3, "{fields}");
+}
+
+/// TST-3, EXPR-3, FN-13, FN-15: the test plan's copy analysis covers
+/// ordinary bindings too. Only the binding before the mutation needs a copy.
+#[test]
+fn a_test_keeps_a_snapshot_across_a_mutation() {
+    let cpp = written(
+        "test snapshot {
+    var items = [1]
+    let saved = items
+    append(items, 2)
+    let view = items
+    assert eval pass([saved[0]]) == [view[0]]
+}",
+    );
+    assert!(cpp.contains("> saved_hgl = items_hgl;"), "{cpp}");
+    assert!(cpp.contains(">& view_hgl = items_hgl;"), "{cpp}");
+}

@@ -8,9 +8,11 @@ parser: done
 
 - Precedence, associativity, grouping; a tuple has a comma
 
-analyser: done
+analyser: partial
 
 - A chained comparison is typed as written, `(a < b) < c`, not as a conjunction
+- Parentheses preserve the declaration selected by a named call (FN-17) and the node requirement for `scheduled()` (TIME-9). Instance replay, result-tag checking and fixed-size slice arguments use the same callee through grouping (GEN-7, ERR-13, GEN-19f, #3834).
+- Grouping just the tag in `(ok)([1])` still hides the list or set choice of its payload during candidate ranking (GEN-5g, #3840).
 
 ## EXPR-2
 
@@ -41,6 +43,14 @@ hgraph: partial
   a failure. Calls with no resolved target or argument slot have defensive reports.
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- Scalar native calls in node handlers use lowering's hold decision. Named
+  arguments reach the native in parameter order after any ordered evaluations.
+  The release tests cover two failing operands in positional and named calls
+  and skip both operands in an untaken arm.
+- Left: HGL function calls and passing places.
+
 ## EXPR-3
 
 analyser: partial
@@ -62,7 +72,7 @@ optimiser: done
 
 lowering: partial
 
-- A hook’s value `let` records `Own` or `Refer` in `hgl_lower::code` (#3296).
+- A value `let` of a hook (#3296) or a value function (#3782) records `Own` or `Refer` in `hgl_lower::code`.
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -81,6 +91,11 @@ hgraph: partial
 - Left: Unsupported assignment places include graph connection children other
   than struct fields and tuple positions (EXPR-15). A connection local must be a
   `var` for whole reassignment.
+
+hgl-rust: partial
+
+- Emits immutable scalar and nullable-scalar locals in supported node handlers.
+- Left: mutable bindings, place assignments and other value types.
 
 ## EXPR-4
 
@@ -114,6 +129,12 @@ lowering: partial
 - Records integer literal widening in hook values as `Convert` (#3556).
 - Left: conversions inside still-typed constructions.
 
+hgl-rust: partial
+
+- Emits a lowered integer literal widening to `f64` in a written node. The native probe
+  checks an integer that rounds on conversion.
+- Left: other conversions and target value types outside scalar node emission.
+
 ## EXPR-6
 
 analyser: partial
@@ -138,6 +159,12 @@ hgraph: partial
   guarding a payload read.
 - A Boolean call over connections wires every connected operand as an input (FN-6, FN-11).
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- Scalar node handlers evaluate `!`, `&&` and `||` with Rust's short
+  circuiting forms. The generated Boolean case exercises all three.
+- Left: these forms on connections beyond the target's supported lifted calls.
 
 ## EXPR-7
 
@@ -217,6 +244,7 @@ hgraph: partial
 - Writes a tuple with an entry that is a connection as a structural port of its positions, which makes no node: each is the connection or the constant it is given (`hglrt::made`, FN-3) (#1327).
 - Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
 - Traces a connection of `tuple<>` and wires `()` as a constant one, which ticks once (TIME-7, #1173).
+- Prints the singleton comma in tuple values and tuple delta updates in application and trace failure text.
 
 ## EXPR-9
 
@@ -229,7 +257,7 @@ analyser: partial
 - An inferred struct keeps nested empty brackets until a sibling supplies the field type. A complete tuple key is checked at the literal even when a sibling waits for the graph instance. The instance checks newly inferred set and struct keys. A complete dictionary entry before or after a sibling can type a null inside that sibling’s nested tuples and collections. Without a place or such a sibling, the null needs a type (GEN-7, TYPE-1, TYPE-14, #3115).
 - A sequence of values is a list or a set by the type expected, and with none a list of its values' one type, nullable when a `null` is among them; entries of two types, and entries that give no type, rejected
 - An inferred list with unfinished entries keeps its element type open until graph specialization can join them and widen eligible literals (EXPR-5, GEN-7).
-- Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
+- Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets leave nested collection types to nonempty entries or branches beside them, in either order (#3080). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
 - Bracketed colon entries in an ordinary list abbreviate ordered tuples, including repeated first elements. A dictionary context reads each key and value as its declared type.
 - Braces give a set or dictionary its kind. Their contents and the surrounding type determine the member, key and value types. An empty set or dictionary requires these types from its context.
 - A keyed brace can construct a known concrete struct with bare field names, with the same field defaults, validation and written evaluation order as a named construction. A dictionary evaluates bare keys as expressions.
@@ -378,9 +406,10 @@ analyser: partial
 lowering: partial
 
 - Where the count is known only when building the graph, the step's entry has none, and gives the connected `list<T>` (#1327).
-- Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
+- Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry. At every nesting level the return check visits the source and skips the entry when the extent is zero (CTRL-5, #3833).
 - Reads in the entry tail and in ordinary branches count when checking whether a binding escapes a temporal `switch`. This includes nested case declarations, captured reduction inputs and store injections (UNIT-12, CTRL-15, FN-14, RED-5, CAP-6). A refused branch keeps its `CASE_BINDING` diagnostic and skips its result expression (CTRL-13, #3489).
 - Left: a composed comprehension without a supported fixed size, and one over a connection without a fixed size, are reported (`COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
+- Left: a return to the enclosing graph needs the remaining passes and graph continuation (CTRL-5). Lowering reports `COMPREHENSION_RETURN` (#3833).
 
 hgraph: partial
 
@@ -543,9 +572,11 @@ analyser: partial
 - In value code and in a hook, a slice of a `str`, a `bytes` or a list is the call of core's `slice`, and one of a type of a program the call of its candidate (GEN-19f). A tuple's slice is written out as the elements taken, and a fixed list's, where a fixed list is expected, is the loop form over the positions taken (EXPR-17): its ends and its step are constants, and `x` is evaluated once. A fixed list's is a `list<T, M>` too for an operator's candidate whose parameter is one (GEN-5), a branch of an `if` among them, whatever stands in its other branch: each is held to the place (CTRL-10). So is an entry of a tuple, a list or a loop form, `pick((xs[:2], 0))` (EXPR-8, EXPR-9, EXPR-17), and what `ok` or `err` takes (ERR-2). A generic function's parameter written `list<T, 2>` is such a place too, and the list sliced says what T is (GEN-2). Units: `values/slices`, `values/slice_constants`, `values/sliced_operands`, `values/slice_walks`. Tests: `slices`.
 - A constant step of 0 is `slice.step`, whatever the row's length, in an instance too where a generic argument gives it. A constant of a `T?` is read as its value, and a null one is `constant.failure` (ERR-9). A part that decides a tuple's elements and is no constant is `tuple.index`, or `connection.as_constant`.
 - Left: a slice of a tuple whose type is past the bound of a type's size (GEN-10) is `slice.unsupported`.
-- Left: the pinned core declares no `slice` (hgl_core#835), so a slice that calls it is `slice.unsupported`; a slice of a connection, or by one (GEN-21h), is that too (#2936).
+- A slice of a connection, or by one, is as GEN-21 has it (#3720).
 
 hgraph: partial
 
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
-- Left: a slice that calls core's `slice`, and a slice of a connection (#2936).
+- A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
+- A slice of a connection, or by one, runs (GEN-21h, #3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
+- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351), and a null of a connection of a tuple's `T?`, which fails the slice as it does an index (#3771).

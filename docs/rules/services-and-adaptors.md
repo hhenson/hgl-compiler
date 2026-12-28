@@ -67,6 +67,10 @@ hgraph: done
 
 - Shares one `feed` across every client of an instance. A client built while the run is under way samples what it holds.
 
+hgl-rust: partial
+
+- Hand-wired feeds share the assigned wire, including late map members. Generation remains.
+
 ## SVC-5
 
 analyser: done
@@ -80,6 +84,10 @@ lowering: done
 hgraph: done
 
 - Shares one stream across clients with equal keys on an instance. A key may be an id, a struct, a tuple or a growing list, which a client gives as a connection of its parts and the instance takes whole.
+
+hgl-rust: partial
+
+- The hand-wired book counts valid i64 arguments, sharing a stream per key. Other key types and generation remain.
 
 ## SVC-6
 
@@ -126,6 +134,10 @@ hgraph: done
 - Gives an adaptor's body `keys` or `requests` as an input, and its instance what the body assigns. The entries of a client that is removed leave.
 - Gives the body what is sent on a channel, and the channel what the body assigns.
 - Gives the body of one that serves a `publish` its dictionary (SVC-52).
+
+hgl-rust: partial
+
+- Hand-wired feeds and subscriptions share an assigned connection per instance. The other forms and generation remain.
 
 ## SVC-10
 
@@ -194,7 +206,7 @@ analyser: partial
 
 - Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
 - Item 2 rejects a second composed site of one channel. Temporal branches count together (SVC-40). For ordinary choices the bounded constant reader follows known `let` values and short circuits (EXPR-6, CTRL-1, CTRL-15). An exhaustive Boolean or enum switch leaves no default path, including where distinct labels cover every valid instance (CTRL-6, GEN-7).
-- Builtin operators, indexing and field access use selected arm and block results (EXPR-7, CTRL-10). The reader keeps definite `let` bindings from a switch (CTRL-11, UNIT-12).
+- Builtin operators, indexing and field access use selected arm and block results (EXPR-7, CTRL-10). List and tuple projections retain known entries beside unknown ones. A dictionary projection uses the last matching entry where no later key could replace it (EXPR-9). The walk counts calls in all composed operands. The reader keeps definite `let` bindings from a switch (CTRL-11, UNIT-12).
 - Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
 - For an unknown choice the analyser checks each possible branch and carries forward only calls common to all. Choices that depend on adaptor configuration, mutable locals or expressions beyond the reader can leave a second call to graph construction (RUN-4).
 - A site in a loop counts once for each pass where the source writes the number of passes, a literal range or a list of a written size.
@@ -320,6 +332,10 @@ hgraph: done
 
 - Opens an instance with what its clients send given at once or through a feedback, as the plan says.
 
+hgl-rust: partial
+
+- Hand wiring chooses direct or feedback delivery of subscription keys. The generated choice and other service forms remain.
+
 ## SVC-24
 
 lowering: partial
@@ -384,6 +400,7 @@ hgraph: partial
 
 - Item 5: `hgl prepare` writes the class a provider implements from the adaptor's options and its channel's types, and a build holds the provider to it, compiles and links it.
 - A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
+- The native channel integration fixture sends an empty list and receives an empty atomic set of an enum with no members (TYPE-7, #2815).
 - The class is given a whole value of scalars, enums, nullables, results, lists, sets, dictionaries, tuples and structs, at any depth, and offers `delta<R>` where that is a type of its own. A module that needs more than format 1 has a header of format 2.
 - The class is given and offers the id of a client and of a request, so a request's key (CSVC-6), as the library's own types. Such a module has a header of format 3 (#2832).
 - Left: a generic adaptor (#3145); a value with a generic, abstract or recursive struct, a struct or an id as the key of a set or a dictionary, a native type that a module declares, `any` or a window; and the delta of a tuple. These have no class yet (#2106).
@@ -446,6 +463,10 @@ hgraph: done
 
 - Follows the entry of a client's key with the node a graph's `dictionary[key]` has (TIME-10). A client that joins samples its stream, and a window in the sample has no delta.
 
+hgl-rust: partial
+
+- Hand-wired clients use the engine dictionary resolver for i64 keys and copyable entries. Window samples and generation remain.
+
 ## SVC-38
 
 parser: done
@@ -492,6 +513,7 @@ analyser: done
 - No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` that remains after normalization at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578).
 - The analyser accepts a generic channel with parameter `atomic<T>?` and checks each instance after substitution. It accepts `i64` because the parameter becomes `i64?` and rejects a struct because the `atomic` remains (TYPE-9, TYPE-14, #3074). It rejects `atomic<list<T>>?` at declaration because the list stays composite.
 - A type that names type packs rejects where it is declared only when it does for every length they may have, one for each pack in the whole channel (GEN-10, GEN-30, #3055). Each instantiation a call, a `serves` or a `bind` gives is tested.
+- A symbolic pack key requires a nonempty pack wherever the member is written. For a nullable input, a struct field selecting a member by such a key needs an ordinary candidate. Forwarded arguments can supply that member. The declaration check tries positional keys consistently across fields and applications, counting from both ends. The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
 
 ## SVC-42
 

@@ -2,10 +2,9 @@
 //! a frame. `registered!` checks the engine's own types. This file and
 //! `memory` are the only places that write `unsafe` in the engine.
 
-use std::collections::BinaryHeap;
 use std::marker::PhantomData;
 
-use crate::memory::{Link, Slab, Stored};
+use crate::memory::{Frame, Link, Slab, Stored};
 use crate::numbers::ByNumber;
 
 /// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses
@@ -70,7 +69,7 @@ macro_rules! given {
     )*};
 }
 given!(Stored: (), bool, i64, f64);
-given!(Part: u8, u16, u32, u64, usize, Slab, std::sync::Arc<str>, &'static str);
+given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str);
 
 // SAFETY: the same requirements as `Stored`.
 unsafe impl<T: Stored> Part for T {}
@@ -79,8 +78,6 @@ unsafe impl<T: 'static + Send + Sync> Part for Vec<T> {}
 // SAFETY: as for `Vec`. A downstream crate could implement `Stored` for
 // `Box` of its own type, so a separate `Part` impl would overlap.
 unsafe impl<T: 'static + Send + Sync + ?Sized> Stored for Box<T> {}
-// SAFETY: the elements are owned by a `Vec`.
-unsafe impl<T: 'static + Send + Sync> Part for BinaryHeap<T> {}
 // SAFETY: the entries lie in the map's allocation and are dropped by it.
 // Its hasher is stateless.
 unsafe impl<K: 'static + Send + Sync, V: 'static + Send + Sync> Part for ByNumber<K, V> {}
@@ -102,7 +99,7 @@ unsafe impl<T: 'static> Part for Link<T> {}
 macro_rules! registered {
     ([$($of:tt)*] $name:ty {
         $(Self $(::$variant:ident)? $(($($at:ident),* $(,)?))? $({ $($field:ident),* $(,)? })?),* $(,)?
-    } $(fn keys_at(&$receiver:ident) -> $time:ty $body:block)?) => {
+    } $( $method:item )*) => {
         const _: () = {
             fn part<T: $crate::stored::Part>(_: &T) {}
 
@@ -126,7 +123,7 @@ macro_rules! registered {
         // SAFETY: the exhaustive match checks that every field is a `Part`.
         #[allow(unsafe_code, reason = "each field is checked")]
         unsafe impl<$($of)*> $crate::memory::Stored for $name {
-            $(fn keys_at(&$receiver) -> $time $body)?
+            $( $method )*
         }
     };
 }

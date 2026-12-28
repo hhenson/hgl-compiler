@@ -1,6 +1,6 @@
 //! The wiring of a graph: which nodes there are, and what each one reads.
 //!
-//! Generated code calls [`Wiring::node`] or [`Wiring::lifted`], sources first,
+//! Generated code calls [`Wiring::written`] or [`Wiring::lifted`], sources first,
 //! and [`Wiring::plan`] at the end. Until then nothing is placed: what the
 //! graph uses, its order and its layout are known only when it is complete.
 //!
@@ -22,14 +22,17 @@ use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, St
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
 use crate::store::Store;
+use crate::stored::registered;
 
 mod branch;
+mod capture;
 mod lifted;
 mod map;
 mod reduce;
 mod refs;
 
 pub use branch::{BranchScalar, Cases};
+pub use capture::Captured;
 use map::Outer;
 pub use map::Splits;
 pub use reduce::{ReduceStep, Reduction};
@@ -147,7 +150,8 @@ pub(crate) struct Wired {
     /// Its type, as an index into [`Kinds`], and its index among those.
     kind: u32,
     of_kind: u32,
-    /// One more than the highest rank it reads, and 0 for a source (TIME-2).
+    /// One above its highest input, 0 for a source. A reference follower
+    /// shares its producer's rank (TIME-2, TIME-10).
     pub(crate) rank: u32,
     /// Where its inputs begin in [`Graph::edges`]. They end where those of the
     /// next node begin.
@@ -158,11 +162,23 @@ pub(crate) struct Wired {
 #[derive(Default)]
 pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
+    /// Captures which can stop hearing their inputs permanently.
+    terminal: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
 }
 
 impl Graph {
+    /// ERR-8, FN-3. Reserve a retirement bitmap only when a permanent
+    /// capture survives pruning.
+    pub(crate) fn retired_words(&self, used: &[bool], count: usize) -> u32 {
+        if self.terminal.iter().any(|&node| used[node as usize]) {
+            (count as u32).div_ceil(64)
+        } else {
+            0
+        }
+    }
+
     /// What a node reads, in the order of its inputs. All of it was wired
     /// before the node.
     pub(crate) fn inputs(&self, node: u32) -> &[Edge] {
@@ -484,6 +500,7 @@ pub(crate) type AnyLink = Box<dyn Any + Send + Sync>;
 /// place.
 pub(crate) struct RunResult {
     pub(crate) node: u32,
+    pub(crate) ty: TypeId,
     pub(crate) link: fn(&Kinds, &Wired) -> AnyLink,
 }
 
@@ -541,6 +558,8 @@ pub struct Wiring {
     pub(crate) kinds: Kinds,
     /// FN-3: the first node of each lifted call, used only while wiring.
     lifted: HashMap<lifted::Call, u32>,
+    /// FN-3: a table of scalar bindings for each generated piece type.
+    written: HashMap<TypeId, Box<dyn Any>>,
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
@@ -557,6 +576,8 @@ pub struct Wiring {
     /// What the calls so far put in the store of the run. While the graph of a member is
     /// wired, that one has it.
     pub(crate) globals: Store,
+    /// A slot is reserved while its clients are wired.
+    pub(crate) services: Vec<Option<crate::services::Service>>,
 }
 
 impl Default for Wiring {
@@ -573,6 +594,7 @@ impl Wiring {
             graph: Graph::default(),
             kinds: Kinds::default(),
             lifted: HashMap::new(),
+            written: HashMap::new(),
             sinks: Vec::new(),
             result: None,
             storage: Storage::default(),
@@ -581,6 +603,7 @@ impl Wiring {
             begins: Vec::new(),
             outer: None,
             globals: Store::default(),
+            services: Vec::new(),
         }
     }
 
@@ -699,8 +722,24 @@ impl Wiring {
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
             node,
+            ty: TypeId::of::<T>(),
             link: |kinds, node| Box::new(kinds.links::<Link<T>>(node)),
         });
+    }
+
+    /// CEVAL-4, CEVAL-6. Observe the result through a dependent node, at
+    /// the recorder's place in the schedule. Panics if the result has another type.
+    pub fn record_result<T: Stored + Clone + Default>(&mut self) {
+        let Some(result) = self.result.take() else {
+            return;
+        };
+        assert!(
+            result.ty == TypeId::of::<T>(),
+            "the result has another type"
+        );
+        let input = self.wire(result.node);
+        let recorded = self.node::<RecordResult<T>>((), (input,));
+        self.result(recorded);
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing
@@ -720,8 +759,48 @@ impl Wiring {
     /// Ends the wiring. A node whose output reaches no sink and not the
     /// result is left out (FN-3): it has no record, no memory and no hook.
     pub fn plan(mut self) -> Plan {
-        // Release the sharing table before allocating the plan.
+        // Release the sharing tables before allocating the plan.
         self.lifted = HashMap::new();
+        self.written = HashMap::new();
         plan::assemble(self)
+    }
+}
+
+/// The result observed at recorder rank, even if a later node fails.
+struct RecordResult<T> {
+    of: PhantomData<fn(T) -> T>,
+}
+
+registered! {
+    [T: Stored] RecordResult<T> { Self { of } }
+}
+
+impl<T: Stored + Clone + Default> Piece for RecordResult<T> {
+    const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
+        name: "record",
+        at: crate::Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = ();
+    type In = (T,);
+    type Out = T;
+
+    fn init((): &()) -> Result<Self, crate::Fault> {
+        Ok(Self { of: PhantomData })
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (input,): (crate::In<'_, T>,),
+        output: &mut crate::Out<'_, T>,
+        _: &mut crate::Cx<'_>,
+    ) -> Result<(), crate::Fault> {
+        if let Some(value) = input.value() {
+            output.write(value.clone());
+        }
+        Ok(())
     }
 }

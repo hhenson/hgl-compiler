@@ -2,6 +2,9 @@
 //! while the graph is built, and the places that take no connection
 //! (FN-3, FN-6, CTRL-14, EXPR-14). Part of the typing pass ([`super`]).
 
+use crate::layout_queries::LayoutChecks;
+use crate::values::deltas::DeltaProperties;
+use crate::values::operands::SourceOperands;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -703,7 +706,7 @@ fn category_with_functions(
                     ..
                 } if matches!(
                     program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal)
+                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(Role::Temporal)
                         | DeclarationKind::Interface(_)
                 ) =>
@@ -769,7 +772,7 @@ fn category_with_functions(
                 Unsettled,
             )
         }
-        ExprKind::Widen(inner) => category(inner),
+        ExprKind::Widen(inner) | ExprKind::NullableValue(inner) => category(inner),
         // OPS-6: the list converted is what it is given, lifted
         // over a connection as a conversion is (FN-6).
         ExprKind::ParentList(inner) => category(inner),

@@ -43,10 +43,16 @@ impl Printer<'_> {
                     let op = if *negated { "!=" } else { "==" };
                     format!("assert {left} {op} {right}")
                 }
+                TestStatement::Assert { holds } => {
+                    line.text = format!("{} assert", at(place));
+                    self.flush(out, indent, line);
+                    out.push_str(&" ".repeat(indent + INDENT));
+                    self.site(out, holds, indent + 2 * INDENT, true);
+                    continue;
+                }
                 TestStatement::Raises { code, .. } => format!("raises {code:?}"),
                 TestStatement::Other(reason) => match reason {
                     Other::Bind => "other bind",
-                    Other::Assert => "other value assertion",
                     Other::Value(_) => "other value statement",
                 }
                 .to_string(),

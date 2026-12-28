@@ -12,6 +12,7 @@
 //! default, retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
+use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
@@ -65,19 +66,7 @@ fn materialize_module(
     if module.instantiation_checks.is_empty() {
         return Vec::new();
     }
-    let (written, calls) = tables(module);
-    let selecting = RefCell::new(Vec::new());
-    let found = super::Tables {
-        annotations: &written,
-        applications: &calls,
-        selecting: &selecting,
-    };
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
+    let readers = tables::BareReaders::new(program, module);
     let mut requests = Vec::new();
 
     // FN-4, GEN-8: the reader records the accepting roles of a
@@ -108,7 +97,7 @@ fn materialize_module(
             false,
         );
         let mut silent = Diagnostics::new();
-        let mut typer = Typer::bare(program, module, &stand_in, &empty, found, &mut silent);
+        let mut typer = readers.reader(&stand_in, &mut silent);
         // GEN-8, GEN-10b: one request includes every role, candidate
         // and retry. Do not publish a partial result on exhaustion.
         let before = faults.len();
@@ -123,14 +112,16 @@ fn materialize_module(
                 };
                 let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
                 match callee_decl.kind {
-                    DeclarationKind::Function(_) => selected.extend(materialize_function(
-                        typer,
-                        check.at,
-                        check.callee,
-                        signature,
-                        &arguments,
-                        faults,
-                    )),
+                    DeclarationKind::Function(_) | DeclarationKind::Dispatch => {
+                        selected.extend(materialize_function(
+                            typer,
+                            check.at,
+                            check.callee,
+                            signature,
+                            &arguments,
+                            faults,
+                        ))
+                    }
                     DeclarationKind::Operator => selected.extend(materialize_operator(
                         typer,
                         check.at,

@@ -8,6 +8,8 @@ use super::{Typer, Written};
 use crate::body::terms::{CoreName, Role};
 use crate::program::DeclarationKind;
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Signature, Type};
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 
 /// The member a constant name reads (GEN-19b).
 pub(super) enum MemberName {

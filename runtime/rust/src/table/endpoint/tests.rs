@@ -195,6 +195,39 @@ fn a_rewalk_cannot_reuse_an_exhausted_slot() {
     assert_eq!(slots(&place), 3);
 }
 
+/// END-10. A later walk restores the key but the old target has ended.
+#[test]
+fn a_returning_key_leaves_its_old_value_until_the_next_cycle() {
+    let value = Arc::new(());
+    let mut place = Stamped::never(Dict::<i64, Box<Arc<()>>>::default());
+    Evaluation::new(&mut place, 1).set(1, Box::new(value.clone()));
+    let old = place.inside().slots().entry_id(0);
+    Evaluation::new(&mut place, 2).remove(1);
+    assert!(place.inside().named(old).is_none());
+    Evaluation::new(&mut place, 2).set(1, Box::default());
+    let dict = place.inside();
+    assert!(dict.named(old).is_none());
+    assert!(Arc::ptr_eq(dict.place(old.slot).unwrap().inside(), &value));
+    assert_eq!(Arc::strong_count(&value), 2);
+    Evaluation::new(&mut place, 3).remove(7);
+    assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// END-10. A removal undone before the evaluation ends keeps the target.
+#[test]
+fn restoration_in_one_evaluation_updates_the_same_target() {
+    let value = Arc::new(());
+    let mut place = Stamped::never(Dict::<i64, Box<Arc<()>>>::default());
+    Evaluation::new(&mut place, 1).set(1, Box::new(value.clone()));
+    let old = place.inside().slots().entry_id(0);
+    let mut out = Evaluation::new(&mut place, 2);
+    out.remove(1);
+    out.set(1, Box::default());
+    drop(out);
+    assert!(place.inside().named(old).is_some());
+    assert_eq!(Arc::strong_count(&value), 1);
+}
+
 /// END-10. Nothing is freed inside a cycle: the value that left stays where it
 /// was, also where the key has another slot by then.
 #[test]
@@ -329,4 +362,38 @@ fn a_text_is_a_key() {
     assert_eq!(view.get(text("b")).unwrap().value(), Some(&2));
     assert!(view.get(text("a")).is_none());
     assert!(view.keys().eq([text("b")]));
+}
+
+/// END-4, END-10, END-11. The whole loses even this walk's edits. No
+/// delta survives, and the old designation never finds a returning key.
+#[test]
+fn invalidating_the_whole_retires_the_entries() {
+    let mut place = Stamped::never(Dict::default());
+    at(&mut place, 1, &|out| out.set(7, 42));
+    let saved = place.inside().slots().entry_id(0);
+    let lost = at(&mut place, 2, &|out| {
+        out.set(8, 51);
+        out.invalidate();
+    });
+    assert_eq!(lost, (News::Value, vec![], vec![]));
+    let view = In::new(&place, 2);
+    assert!(!view.valid());
+    assert!(view.get(7).is_none());
+    assert_eq!(view.keys().count(), 0);
+    let again = at(&mut place, 3, &|out| out.invalidate());
+    assert_eq!(again, (News::None, vec![], vec![]));
+    at(&mut place, 4, &|out| out.set(7, 43));
+    assert!(place.inside().named(saved).is_none());
+    assert!(In::new(&place, 4).get(8).is_none());
+}
+
+/// END-4. A later walk of the same cycle cannot turn a whole loss into removals.
+#[test]
+fn an_invalid_dictionary_stays_without_deltas_on_a_second_walk() {
+    let mut place = Stamped::never(Dict::default());
+    at(&mut place, 1, &|out| out.set(7, 42));
+    at(&mut place, 2, &|out| out.invalidate());
+    let (_, updated, removed) = at(&mut place, 2, &|out| out.remove(99));
+    assert!(!In::new(&place, 2).valid());
+    assert_eq!((updated, removed), (vec![], vec![]));
 }

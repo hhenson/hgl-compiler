@@ -7,15 +7,20 @@
 
 use super::arguments::{applies, given_none};
 use super::held::holds_trace;
-use super::held::{atomic_in_ordinary, ordinary_place};
+use super::held::{connection_in_ordinary, ordinary_place};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, settled_packs, spreads_two_packs,
     supplies_pack, waiting_for_part, without_packs,
 };
 use crate::body::TokenSite;
+use crate::declared::MemberTypes;
 use crate::declared::is_optional;
+use crate::layout_queries::LayoutChecks;
+use crate::substitution::Specialization;
 use crate::values::SourceUse;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location};
@@ -238,9 +243,7 @@ impl<'a> Typer<'a> {
         let Some(parent) = node.parent() else {
             return false;
         };
-        parent
-            .callee()
-            .is_some_and(|callee| callee.ungrouped() == *node)
+        parent.callee().is_some_and(|callee| callee == *node)
             || (parent.list_site().is_some()
                 && self
                     .call_entries(&parent)
@@ -1003,7 +1006,8 @@ impl<'a> Typer<'a> {
         }
         let omitted = settle(self, &defaults, found);
         if !read.unstated.is_empty() {
-            // A pack may have supplied another binding before defaults.
+            // GEN-10b: dependencies must use the bindings from the
+            // reflected packs, before any law default is taken.
             read.bound = before_defaults(found, &omitted.fallback);
         }
         let mut defaulted = omitted.defaults();
@@ -1021,7 +1025,7 @@ impl<'a> Typer<'a> {
         for (value, &resolved) in found.iter_mut().zip(&omitted.resolved) {
             if resolved
                 && matches!(value, Some(Argument::Constant(constant))
-                    if matches!(constant.value, ConstantValue::Unknown))
+                    if crate::constant::contains_unknown(&constant.value))
             {
                 *value = None;
             }
@@ -1207,7 +1211,7 @@ impl<'a> Typer<'a> {
                 (name.text.as_ref(), call.listed),
                 Location::new(self.env.file, name.span),
                 signature,
-                found.iter().map(Option::as_ref),
+                (found.iter().map(Option::as_ref), &packs.known),
             );
         }
         Judgement {
@@ -1426,50 +1430,70 @@ impl<'a> Typer<'a> {
         (name, value): (&str, bool),
         at: Location,
         signature: &Signature,
-        arguments: impl Iterator<Item = Option<&'g Argument>>,
+        (arguments, packs): (
+            impl Iterator<Item = Option<&'g Argument>> + Clone,
+            &[hir::TypePackArgument],
+        ),
     ) {
-        // The types that stand in the signature's ordinary positions.
-        let positions: Vec<&Type> = if value {
-            (signature.result.iter())
-                .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
-                .filter(|ty| !matches!(ty, Type::Endpoint(_)))
-                .collect()
-        } else {
-            (signature.parameters.iter())
-                .filter_map(|parameter| match &parameter.ty {
-                    Type::Function(function) if function.value => Some(function.types()),
-                    _ => None,
-                })
-                .flatten()
-                .collect()
-        };
-        for (generic, found) in signature.generics.iter().zip(arguments) {
-            let Some(Argument::Type(ty)) = found else {
-                continue;
+        // Keep the other type slots symbolic so a rejection is attributed
+        // to this pack. Its member keys still need their resolved values.
+        let constants: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(arguments.clone())
+            .filter_map(|(generic, argument)| match argument {
+                Some(argument @ Argument::Constant(_)) => Some((generic.at, argument)),
+                _ => None,
+            })
+            .collect();
+        let inputs = || signature.parameters.iter().map(|parameter| &parameter.ty);
+        for (index, (generic, found)) in signature.generics.iter().zip(arguments).enumerate() {
+            let pack = packs.iter().find(|pack| pack.parameter == index);
+            let given = match (pack, found) {
+                (Some(pack), _) if !pack.types.is_empty() => None,
+                (None, Some(given @ Argument::Type(_))) => Some(given),
+                _ => continue,
             };
-            let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
-            let unfit = positions
-                .iter()
-                .filter(|position| mentions(position, &[generic.at]))
-                .any(|position| {
-                    let given = Argument::Type(ty.clone());
-                    ty.any_part(&window, &|_| false)
-                        || atomic_in_ordinary(
-                            self.env.program,
-                            &substitute_within(position, &[(generic.at, &given)]),
-                        )
-                });
-            if !unfit {
+            let pack_types =
+                pack.map(|pack| PackTypes::new(&signature.generics, std::slice::from_ref(pack)));
+            let program = self.env.program;
+            let unfit = |position: &Type| {
+                if matches!(position, Type::Endpoint(_)) || !mentions(position, &[generic.at]) {
+                    return false;
+                }
+                let placed = if let Some(given) = given {
+                    substitute_within(position, &[(generic.at, given)])
+                } else if let Some(pack_types) = &pack_types {
+                    // A bare variadic parameter spreads just as it does in a tuple.
+                    pack_types
+                        .project_known(&Type::Tuple(vec![position.clone()]), &constants, &[])
+                        .0
+                } else {
+                    return false;
+                };
+                connection_in_ordinary(program, &placed)
+            };
+            let rejected = if value {
+                inputs().chain(&signature.result).any(unfit)
+            } else {
+                inputs().any(|input| {
+                    matches!(input, Type::Function(function) if function.value && function.types().any(unfit))
+                })
+            };
+            if !rejected {
                 continue;
             }
+            let problem = match given {
+                Some(Argument::Type(ty)) => format!("`{ty}` is not an ordinary value type"),
+                _ => "a pack member is not an ordinary value type".to_string(),
+            };
             self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::TYPE_NOT_ORDINARY,
                     at,
                     format!(
-                        "`{ty}` is not an ordinary value type, and the `{}` of the {}`{name}` \
-                         stands for it here",
+                        "{problem}, and the `{}` of the {}`{name}` stands for it here",
                         generic.name,
                         if value {
                             "value function "
@@ -1754,7 +1778,7 @@ impl<'a> Typer<'a> {
             (&declared.name, listed),
             call.at,
             signature,
-            resolved.iter().map(Some),
+            (resolved.iter().map(Some), &packs),
         );
         if !sources.is_empty() {
             self.index_instance_locals();
@@ -3360,9 +3384,13 @@ impl<'a> Typer<'a> {
         dependent: &[usize],
     ) -> Option<DependentValues> {
         let call = self.retained_operand(Read::Defaults, at)?.retain();
-        let callee = call.callee().or_else(|| {
-            crate::body::walk::written_callee(call.body(), call.used).map(|used| call.to(used))
-        })?;
+        // EXPR-1: recover the declaration from the same name as the first read.
+        let callee = call
+            .callee()
+            .or_else(|| {
+                crate::body::walk::written_callee(call.body(), call.used).map(|used| call.to(used))
+            })?
+            .ungrouped();
         if !matches!(self.binding(&callee), Some(Binding::Declarations {
             module: bound_module,
             declarations,
@@ -3629,6 +3657,7 @@ pub(super) fn function_pair(
                 value.get_or_insert(index);
             }
             DeclarationKind::Function(Role::Temporal)
+            | DeclarationKind::Dispatch
             | DeclarationKind::NativeFunction(Role::Temporal)
             | DeclarationKind::Interface(_) => {
                 temporal.get_or_insert(index);
@@ -4114,7 +4143,7 @@ pub(crate) mod tests {
         pub(crate) static ANONYMOUS_READS: Cell<usize> = const { Cell::new(0) };
     }
 
-    use crate::body::tests::{check_with_phase_count, check_with_read_counts};
+    use crate::tests::{check_with_phase_count, check_with_read_counts};
 
     /// FN-4: phase probes can cross a computed spread without probing
     /// the same three calls again during the selected call's reading.

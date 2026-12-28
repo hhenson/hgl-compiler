@@ -9,6 +9,11 @@ use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
 use crate::body::{Slot, TokenSite};
+use crate::values::control::StatementSource;
+use crate::values::node::NodeSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
@@ -97,6 +102,7 @@ impl<'a> Typer<'a> {
         } else if matches!(
             self.env.declaration.kind,
             DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _)
         ) {
             // A node or a source, outside its hooks.
@@ -909,6 +915,8 @@ pub(crate) fn node_endpoint_reads(
     pending
 }
 
+/// The shape of an endpoint.
+#[ext(EndpointShapes)]
 impl Type {
     /// TIME-9: `all_valid` takes a window or a type with children. An unknown
     /// or parameterised type can be checked where the instance supplies it.

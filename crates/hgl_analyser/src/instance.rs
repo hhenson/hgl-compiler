@@ -33,6 +33,16 @@
 //! types (GEN-7: "Each instance then selects its own candidate";
 //! [`crate::values::Selecting`]).
 
+use crate::const_inputs::ConstInputs;
+use crate::constant::ConstantLiterals;
+use crate::layout_queries::LayoutChecks;
+use crate::obligations::ObligationReading;
+use crate::obligations::ObligationReads;
+use crate::obligations::Obligations;
+use crate::substitution::Specialization;
+use crate::values::ContextualPacks;
+use crate::values::OperatorDefaultReads;
+use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -59,7 +69,7 @@ pub(crate) use crate::instance_set::{CheckedInstance, ResultUseChecks};
 
 /// The enclosing declaration and the arguments common to its body and
 /// any anonymous bodies written inside it.
-struct InstanceArguments<'a> {
+pub(crate) struct InstanceArguments<'a> {
     program: &'a Program,
     declaration: (usize, usize),
     generics: &'a [Argument],
@@ -96,6 +106,8 @@ impl InstanceArguments<'_> {
     }
 }
 
+/// Defaults with an instance's arguments in place.
+#[ext(InstanceDefaults)]
 impl Program {
     /// Places the operator's generic arguments in a checked configuration default.
     /// Its declaration references still name the operator's defining scope (UNIT-7).
@@ -311,7 +323,11 @@ impl Program {
         }
         default
     }
+}
 
+/// A body read again for the arguments of one call.
+#[ext(InstanceReads)]
+impl Program {
     /// Instantiate a body and report any configuration that fails to fit
     /// the selected candidate (FN-18, GEN-16). Collect new body reports
     /// separately so the instance walk can point them at its caller (GEN-7).
@@ -575,7 +591,7 @@ impl Program {
     /// a generic candidate or membership authorizes is selected with
     /// the instance's types in place (GEN-5 and GEN-7), including in an
     /// anonymous body.
-    fn place_body(
+    pub(crate) fn place_body(
         &self,
         body: &mut Body,
         instance: &InstanceArguments<'_>,
@@ -611,7 +627,8 @@ impl Program {
                 self.place_tuple_index(base, index);
             }
             if let ExprKind::Narrowed(local) = expression.kind
-                && !matches!(&locals[local].ty, Type::Nullable(payload) if **payload == expression.ty)
+                && crate::values::non_null_read(&locals[local].ty).as_deref()
+                    != Some(&expression.ty)
             {
                 expression.kind = ExprKind::Local(local);
             }
@@ -620,7 +637,7 @@ impl Program {
 
     /// Writes out the `path` a service is given with where only the
     /// instance knows it, `quotes{path: P}` (SVC-3 item 2, SVC-3a item 3).
-    fn place_path(
+    pub(crate) fn place_path(
         &self,
         callee: &mut Callee,
         instance: &InstanceArguments<'_>,
@@ -649,7 +666,7 @@ impl Program {
     /// still left with a part the instance does not decide
     /// ([`open_part`]): a target declines the instance then, and no line
     /// is left unchecked.
-    fn placed_expectations(
+    pub(crate) fn placed_expectations(
         &self,
         lines: &Expectations,
         instance: &InstanceArguments<'_>,
@@ -671,7 +688,7 @@ impl Program {
 
     /// Puts the instance's arguments in place in an expression's type,
     /// in what it calls, and where it reads a generic value parameter.
-    fn place(
+    pub(crate) fn place(
         &self,
         expression: &mut Expr,
         instance: &InstanceArguments<'_>,
@@ -810,7 +827,7 @@ impl Program {
     /// EXPR-7: normalize a negative constant tuple index once specialization
     /// fixes the tuple's element count (including in defaults with `GEN-16`
     /// required calls that are placed without rereading).
-    fn place_tuple_index(&self, base: &Expr, index: &mut Expr) {
+    pub(crate) fn place_tuple_index(&self, base: &Expr, index: &mut Expr) {
         let ExprKind::Literal(Value::Int(position)) = &mut index.kind else {
             return;
         };
@@ -832,7 +849,7 @@ impl Program {
     /// The result type a candidate gives with its generic arguments and
     /// packs in place: `None` for a callee that is no candidate, one
     /// that gives no result, or one whose result is not fully known.
-    fn candidate_result(&self, callee: &Callee) -> Option<Type> {
+    pub(crate) fn candidate_result(&self, callee: &Callee) -> Option<Type> {
         let Callee::Candidate {
             module,
             declaration,
@@ -870,7 +887,7 @@ impl Program {
 
     /// A GEN-16 call records public parameter indices. The chosen
     /// candidate may arrange or add configuration slots (FN-18).
-    fn place_required_arguments(
+    pub(crate) fn place_required_arguments(
         &self,
         callee: &Callee,
         arguments: &mut [crate::hir::Argument],
@@ -937,7 +954,7 @@ impl Program {
         }
     }
 
-    fn place_target(
+    pub(crate) fn place_target(
         &self,
         callee: &mut Callee,
         instance: &InstanceArguments<'_>,
@@ -1002,12 +1019,42 @@ impl Program {
         ty: &Type,
         at: Location,
     ) -> Option<ExprKind> {
-        // TYPE-14: "`T?` denotes an ordinary value that is either a T or
-        // null": a value of it other than null is a T.
-        let of = match ty {
-            Type::Nullable(inner) if !matches!(value, ConstantValue::Null) => inner.as_ref(),
-            other => other,
+        // UNIT-13: retain the declaration's type when reading a name,
+        // field or entry. TYPE-14, GEN-8: a payload becomes a nullable
+        // value at the generic parameter's type.
+        let read = match value {
+            ConstantValue::Named { .. }
+            | ConstantValue::Field(..)
+            | ConstantValue::Entry(..)
+            | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            _ => None,
         };
+        if let Type::Nullable(payload) = ty {
+            let inner = match read {
+                Some(read) if read.ty == *ty => return Some(read.kind),
+                Some(read) if read.ty == **payload => read,
+                Some(_) => return None,
+                None if matches!(value, ConstantValue::Null) => Expr {
+                    kind: ExprKind::Literal(Value::Null),
+                    ty: ty.clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+                None => Expr {
+                    kind: self.constant(value, payload, at)?,
+                    ty: (**payload).clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+            };
+            return Some(ExprKind::NullableValue(Box::new(inner)));
+        }
+        if let Some(read) = read {
+            return (read.ty == *ty).then_some(read.kind);
+        }
+        let of = ty;
         // A constant under `any`, an element of a `list<any>`, says its
         // own type: a member its enum, and a list's or a tuple's
         // elements are each an `any` in turn.
@@ -1100,16 +1147,6 @@ impl Program {
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Tuple)
             }
-            // UNIT-13: one held by its name is read from its declaration,
-            // and a field or an entry of one from what declares it. The read is of the
-            // declared type, so a `T` is no reading of a `T?` (TYPE-14).
-            ConstantValue::Named { .. }
-            | ConstantValue::Field(..)
-            | ConstantValue::Entry(..)
-            | ConstantValue::Octets { .. } => {
-                let read = self.declared_constant(value, at)?;
-                (read.ty == *ty).then_some(read.kind)
-            }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
         }
@@ -1119,7 +1156,7 @@ impl Program {
     /// (UNIT-13), or a field or an entry of one: `settings`, `outer.inner`,
     /// `DATA[0]`. `None` for any other, and for one that is no compile-time
     /// constant (LEX-12).
-    fn declared_constant(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
+    pub(crate) fn declared_constant(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
         let (kind, ty) = match value {
             ConstantValue::Octets { read, .. } => return self.declared_constant(read, at),
             ConstantValue::Named {
@@ -1181,7 +1218,12 @@ impl Program {
     /// The index or key `key` of a constant of type `of`, written at `at`,
     /// and the type of the entry there (EXPR-7). A position of a tuple is
     /// given from its start.
-    fn declared_entry(&self, of: &Type, key: &ConstantValue, at: Location) -> Option<(Expr, Type)> {
+    pub(crate) fn declared_entry(
+        &self,
+        of: &Type,
+        key: &ConstantValue,
+        at: Location,
+    ) -> Option<(Expr, Type)> {
         let whole = Type::Scalar(Scalar::I64);
         let from_start;
         let mut key = key;

@@ -20,11 +20,13 @@
 //! the same time. So 1 and 2 run once per turn and 4 when no member is due,
 //! and what a later step needs of an earlier one is kept in [`State`].
 
+pub mod mesh;
+
 use std::sync::Arc;
 
 use crate::branch::{Nested, Saved};
 use crate::due::Due;
-use crate::failure::{Failure, Phase, Step};
+use crate::failure::{Failure, Phase, Step, caught};
 use crate::flow::{Flow, Job};
 use crate::given::Given;
 use crate::graph::{self, Walked};
@@ -33,7 +35,7 @@ use crate::memory::{
     Called, FrameMut, Layout, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
 use crate::outer::{
-    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot, slot_at_stop,
+    ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot,
 };
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
@@ -903,7 +905,7 @@ impl<K: Key> Template<K> {
     ) -> Option<Result<Walked, Box<Failure>>> {
         #[cfg(test)]
         self.disturb_for_trial(turn);
-        let slot = turn.own.due.take()?;
+        let slot = turn.own.due.next_member()?;
         let started = turn.started(slot);
         let own = &mut *turn.own;
         #[cfg(test)]
@@ -1008,9 +1010,7 @@ impl<K: Key> Template<K> {
         }
         let first = hints.first_wake(|at, hint| find(&self.plan, (keys, slab), members, at, hint));
         wakes.pending = first.unwrap_or(NEVER);
-        if let Some(at) = wakes.after(turn.now + 1) {
-            cx.hint(at);
-        }
+        wakes.after(turn.now + 1, cx);
     }
 
     /// The end of the graph around: every member stops. None of them is walked
@@ -1021,25 +1021,39 @@ impl<K: Key> Template<K> {
         }
         turn.own.wakes = Wakes::new();
         let mut first = turn.own.unstopped.take().map_or(Ok(()), Err);
-        // CTRL-2, MAP-7. A flip can precede gather. Resolve each live
-        // member against the current splits, even where it had no entry.
-        // Outside branches only a replacement can invalidate an old slot.
+        // MAP-7, TIME-5. A flip or failure can precede gather. Even an
+        // in-place edit can supply a split that was absent last time.
+        // Skip only a table already gathered at this revision outside
+        // a branch (a flip can change the binding, CTRL-2).
         let in_branch = !self.sources.is_empty();
         for split in 0..self.splits.len() {
             let Some(keys) = turn.from(split) else {
                 continue;
             };
-            if !in_branch && !turn.own.splits[split].replaced(keys) {
+            if !in_branch && turn.own.splits[split] == keys.stamp() {
                 continue;
             }
             for (slot, member) in turn.own.members.iter().enumerate() {
                 let at = &mut turn.own.slots[slot * self.splits.len() + split];
-                if member.live() && (in_branch || is_slot(*at)) {
+                if member.live() {
                     let key = turn.keys.key(slot as u32);
-                    let current = slot_at_stop(keys, key, member.current() & 1 << split != 0);
-                    // Preserve ABSENT and earlier loss marks if still missing.
-                    if is_slot(current) || is_slot(*at) {
+                    // CRUN-6. Native hashing or equality can panic. Still stop
+                    // every member, without reading a possibly reassigned slot.
+                    let current = caught(|| keys.member(key)).unwrap_or_else(|said| {
+                        if first.is_ok() {
+                            first = Err(Box::new(Failure::panicked(said, self.desc, Phase::Stop)));
+                        }
+                        None
+                    });
+                    if let Some(current) = current {
                         *at = current;
+                    } else if is_slot(*at) {
+                        // Preserve ABSENT and earlier loss marks if still missing.
+                        *at = if member.current() & 1 << split != 0 {
+                            GONE
+                        } else {
+                            LEFT
+                        };
                     }
                 }
             }
@@ -1253,6 +1267,18 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
             Job::Describe(node) => *node = Some(self.template.desc),
         }
         Flow::Idle
+    }
+}
+
+/// Step 3 has one choice of order per host kind. Static dispatch keeps rank
+/// storage and comparisons out of a map.
+trait MemberOrder {
+    fn next_member(&mut self) -> Option<u32>;
+}
+
+impl MemberOrder for Due {
+    fn next_member(&mut self) -> Option<u32> {
+        self.take()
     }
 }
 

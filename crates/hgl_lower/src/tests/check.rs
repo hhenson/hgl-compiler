@@ -1182,7 +1182,10 @@ fn hook_value_allows_open_takes() {
 #[test]
 fn hook_value_accepts_a_placed_nullable_constant() {
     use crate::code::{Constant, ValueKind as K};
-    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+    use hgl_analyser::{
+        Scalar, Type,
+        hir::{ExprKind, Value as Literal},
+    };
 
     let mut node = checked_node(
         "module m
@@ -1197,10 +1200,15 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
     );
-    assert!(matches!(
-        value.kind,
-        K::Literal(Constant::Written(Literal::Int(1)))
-    ));
+    let K::Typed(placed) = &value.kind else {
+        panic!("expected a typed nullable value");
+    };
+    let ExprKind::NullableValue(payload) = &placed.kind else {
+        panic!("expected a materialized nullable value");
+    };
+    assert_eq!(placed.ty, value.ty);
+    assert_eq!(payload.ty, Type::Scalar(Scalar::I64));
+    assert!(matches!(payload.kind, ExprKind::Literal(Literal::Int(1))));
     breaks(&node, 0, "wrong literal type", |value| {
         value.kind = K::Literal(Constant::Written(Literal::Bool(true)));
     });
@@ -1323,4 +1331,72 @@ fn a_broken_hook_value_fails_at_the_changed_operand() {
         };
         block.statements.pop();
     });
+}
+
+/// Break each invariant of a value function separately (FN-1, FN-7, FN-20,
+/// GEN-2).
+#[test]
+fn a_broken_function_fails_at_the_changed_fact() {
+    use crate::code::{Function, Raises, StatementKind, ValueKind as K};
+
+    let program = program(&[("m.hgl", include_str!("fixtures/functions/m.hgl"))]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let limits = CallableLimits {
+        size: 128,
+        depth: 16,
+        growth: 16,
+    };
+    let lowered = crate::lower(&program, limits, super::PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty());
+    let module = program.modules.iter().position(|unit| unit.path == "m");
+    let module = module.expect("the fixture module");
+    let find = |name: &str| {
+        let index = super::declaration(&program.modules[module], name);
+        lowered.functions.get((module, index), None)
+    };
+    // GEN-2. A generic declaration is lowered by instance alone.
+    assert!(find("first_of").is_none());
+    let priced = find("priced").expect("a function");
+    let breaks = |function: &Function, reason, change: fn(&mut Function)| {
+        assert_eq!(check::functions(std::slice::from_ref(function)), Ok(()));
+        let mut copy = function.clone();
+        change(&mut copy);
+        assert_eq!(check::functions(&[copy]), Err((0, reason)));
+    };
+    breaks(priced, "missing parameter", |f| f.locals.clear());
+    breaks(priced, "wrong failure of a check", |f| {
+        f.raises = Raises::GivesErr;
+    });
+    breaks(priced, "non-boolean check", |f| {
+        f.checks[0].holds.ty = hgl_analyser::Type::Error;
+    });
+    // FN-20. A check reads the locals of the checks, not of the body.
+    breaks(priced, "invalid let local", |f| f.checked.truncate(1));
+    breaks(priced, "a function leaves a hook", |f| {
+        f.body.statements[0].kind = StatementKind::Leave;
+    });
+    let twice = find("twice").expect("a function");
+    breaks(twice, "missing read local", |f| {
+        let StatementKind::Give(Some(value)) = &mut f.body.statements[0].kind else {
+            panic!("a value given")
+        };
+        value.kind = K::Read(9);
+    });
+    assert_eq!(
+        check::functions(&[twice.clone(), twice.clone()]),
+        Err((1, "duplicate function id"))
+    );
+}
+
+/// FN-7. A hook publishes and leaves. It gives no value.
+#[test]
+fn a_hook_that_gives_a_value_fails() {
+    let mut node = checked_node(
+        "module m\nfn seen(x: i64) {\n    when { return }\n}\n",
+        "seen",
+    );
+    let crate::nodes::Work::Handlers(handlers) = &mut node.work;
+    let statements = &mut handlers[0].body.code.statements;
+    statements[0].kind = crate::code::StatementKind::Give(None);
+    assert_eq!(check::nodes(&[node]), Err((0, "a hook gives a value")));
 }

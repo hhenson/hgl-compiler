@@ -34,6 +34,7 @@ pub struct Instance {
     walk: u64,
     completed: bool,
     publications: Publications,
+    services: crate::services::Books,
     /// Whether a hint for its first cycle is still pending (TIME-10).
     begins: bool,
     ended: bool,
@@ -67,10 +68,11 @@ impl Instance {
         // TIME-10. An ordinary wire gives its reference on the first possible
         // cycle. Start hooks and their timers still use the requested time.
         let first_cycle = sched.first_cycle(now);
-        let made = graph::make(plan, |inits| {
-            Frame::start(&plan.layout, first_cycle, |start| inits.run(start))
-        });
-        let mut frame = made.map_err(|first| Failures::new(*first, Ok(())))?;
+        let mut frame = Frame::empty(plan.frame_bytes());
+        graph::make(plan, |inits| {
+            frame.make(&plan.layout, first_cycle, |start| inits.run(start))
+        })
+        .map_err(|first| Failures::new(*first, Ok(())))?;
         let id = sched.number();
         let in_cycle = sched.began(now);
         let (hints, given) = sched.shared();
@@ -81,7 +83,7 @@ impl Instance {
         let first = plan.begins.first().filter(|_| !in_cycle);
         if let Some(first) = first {
             cx.node = *first;
-            cx.hint(now);
+            cx.update_hint(None, Some(now));
         }
         let begins = first.is_some();
         Ok(Instance {
@@ -92,6 +94,7 @@ impl Instance {
             walk: 0,
             completed: false,
             publications: Publications::default(),
+            services: crate::services::Books::new(plan.services.len()),
             begins,
             ended: false,
             #[cfg(test)]
@@ -169,7 +172,7 @@ impl Instance {
             return Ok(());
         }
         assert!(now >= self.now, "a cycle lies before the last one");
-        assert!(now < FOREVER, "a cycle lies before `forever`");
+        sched.check_end(now);
         if now != self.now {
             self.walk = 0;
         } else if self.completed {
@@ -179,6 +182,9 @@ impl Instance {
         self.now = now;
         self.begins = false;
         let (hints, given) = sched.shared();
+        if !self.plan.services.is_empty() {
+            self.enter_services(now, given);
+        }
         let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
         cx.walk = self.walk;
         if self.walk != 0 {
@@ -187,6 +193,10 @@ impl Instance {
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
         let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
+        if !self.plan.services.is_empty() {
+            std::mem::swap(&mut self.services, &mut given.services.borrow_mut());
+            self.services.paused = matches!(walked, Ok(Walked::Waits));
+        }
         // Those that the walk did not reach wait for the next one.
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
@@ -199,6 +209,23 @@ impl Instance {
             Ok(Walked::Waits) => Ok(()),
             Err(failure) => Err(*failure),
         }
+    }
+
+    /// SVC-23. A gather runs after its hosts even when a member left
+    /// without changing the host's result. A wait resumes the same due set.
+    fn enter_services(&mut self, now: Time, given: &Given) {
+        if !self.services.paused {
+            for index in 0..self.plan.services.len() {
+                let service = self.plan.services[index];
+                if let Some(entry) = service.entry
+                    && self.services.delivers(index, now)
+                {
+                    self.wake(entry);
+                }
+                self.wake(service.gather);
+            }
+        }
+        std::mem::swap(&mut self.services, &mut given.services.borrow_mut());
     }
 
     /// The result of the run as the last cycle left it, or `None` where the
@@ -229,6 +256,7 @@ impl Instance {
         if std::mem::replace(&mut self.ended, true) {
             return Ok(());
         }
+        self.services = Default::default();
         let frame = &mut self.frame.write();
         graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, given)
     }

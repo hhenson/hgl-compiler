@@ -125,7 +125,8 @@ rejection cases selected by the other filters.
 
 The runner still checks all sources given as roots, including dependencies
 outside the selected paths. A native build's inventory records the file of
-every case. Changing the selection reuses the same workspace build. A path
+every case. With `--test NAME`, hgraph builds only the selected entries
+and their dependencies. A later request can extend that build. A path
 selection with no cases reports that no case was selected and prints zero
 counts for rejection and executable cases.
 
@@ -216,6 +217,8 @@ feed:
   the cycle that failed among them where the target still has them. The hgraph
   target has: hgraph stops a failed graph's nodes, core's `record` puts its
   entries in the store as it stops, and the host reads the store after that.
+  The Rust test host also observes the result through a dependent node.
+  It keeps a cell on a failed cycle if that node ran before the failure.
 - **A run cut short**, as its process stopped or its test reached its time
   limit (TST-17), has no `ended` or `broke`.
 - **A failure's message** is in no line: it names a target's nodes.
@@ -321,7 +324,12 @@ It prints the first difference of each test, then the counts. A test that ran
 on one side alone differs too, unless the other side's target lists it as not
 run yet (its `unsupported_cases.toml`). A test that ran on neither side needs
 an entry in both targets' lists. A listed test that did run must be taken off
-its target's list. `pending` counts the tests whose skips were all listed.
+its target's list. Record comparisons account for cases present in at least one
+record, including when the run was filtered. The Rust baseline checks every
+entry in its list against the full kept HGraph record. A case can occur only
+once in a target's list. The Rust list accepts only the top-level executable
+entries.
+`pending` counts the tests whose skips were all listed.
 Status 0 requires at least one comparison and no unresolved differences.
 Status 1 reports a failed comparison. Status 2 reports unreadable or invalid
 input, including a record with only a target header.
@@ -336,9 +344,9 @@ same module.
 
 ### The baseline programs
 
-The Rust target writes no node of HGL yet. So the record of its engine
-(`hgl_engine`) for these programs is made from graphs wired by hand, and compared
-with hgraph's in every `cargo test`:
+The engine's baseline programs use hand-wired graphs and compare their records
+with hgraph in every `cargo test`. The Rust driver also checks records from
+generated scalar nodes in `crates/hgl_rust_driver/tests/goldens/nodes`.
 
 | File | Holds |
 | --- | --- |

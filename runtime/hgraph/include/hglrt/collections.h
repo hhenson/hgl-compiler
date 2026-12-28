@@ -378,6 +378,9 @@ namespace detail {
 /// Fails where `removed` holds a position that a tuple of `positions` does not
 /// have (TYPE-16i, `value.index_out_of_range`).
 void no_strangers(const std::set<i64>& removed, std::size_t positions, std::source_location where);
+
+/// The first invalid removal, or nullptr where all removals name known parts (TYPE-16i).
+const i64* first_stranger(const std::set<i64>& removed, std::size_t positions);
 } // namespace detail
 
 /// The order of two values of the struct `S`, each held by a value of one
@@ -570,6 +573,9 @@ std::string set_text(const set<K>& members) {
 /// published, names what is none of the struct's `fields` (TYPE-16i).
 void no_strangers(const set<str>& removed, std::span<const std::string_view> fields, std::source_location where);
 
+/// The first invalid removal, or nullptr where all removals name known parts (TYPE-16i).
+const str* first_stranger(const set<str>& removed, std::span<const std::string_view> fields);
+
 /// A dictionary's entries as the language writes them.
 template <class K, class V>
 std::string dict_text(const dict<K, V>& entries) {
@@ -751,15 +757,10 @@ struct hgraph::scalar_descriptor<hglrt::dict<K, V>> {
     }
 };
 
-/// TYPE-3, TYPE-9: an abstract struct is registered with hgraph as an atomic
-/// value, holding any concrete struct that inherits from it.
+/// TYPE-3, TYPE-9: the abstract class is the C++ interface to the nominal
+/// bundle. HGraph owns the active leaf, including in a bundle field.
 template <hglrt::abstract_value A>
-struct hgraph::scalar_descriptor<A> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<A>();
-    }
-};
+struct hgraph::scalar_descriptor<A> : hgraph::value_schema_descriptor<A> {};
 
 template <class K>
 struct std::hash<hglrt::set_delta<K>> {

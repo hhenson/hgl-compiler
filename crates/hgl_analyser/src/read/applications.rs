@@ -1,5 +1,6 @@
 //! Resolves named types and reads generic arguments and constants.
 
+use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
 use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
@@ -11,7 +12,7 @@ use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error, local_error};
 
-use super::declarations::{Form, Kind, generic_forms};
+use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
 use super::lengths::{Range as Beside, Stretch, Tries, Undecided, some_lengths_fit};
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
@@ -1197,6 +1198,15 @@ impl Reader<'_> {
             let place = at
                 .zip(target.or(values_of))
                 .and_then(|(at, of)| self.parameter_place(of, &parameters, at));
+            // GEN-10, GEN-13a: a slot of a type that is read only with the
+            // program's types, `const K: dict<str, i64>`, still says
+            // whether a type fits it.
+            if raw_expected.is_none()
+                && let Some((at, of)) = at.zip(target.or(values_of))
+                && let Some(admits) = self.slot_admits(of, at)
+            {
+                self.note_admits(argument, Some(admits));
+            }
             // A pack of several types fills as many places as it holds
             // at least. Each after the first is a type given to that
             // parameter too, and a value parameter among them takes
@@ -1812,6 +1822,7 @@ impl Reader<'_> {
                 }
             }
         }
+        self.note_held(node, expected);
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let forwarded = expected
             .filter(|_| place.is_some())
@@ -2016,6 +2027,23 @@ impl Reader<'_> {
                 Form::Plain | Form::Pack(..) => None,
             })
             .collect()
+    }
+
+    /// Whether a type can be the value of the value parameter at `slot` of
+    /// `target` (TYPE-18), by the form its type is written in; `None` for
+    /// another parameter, and where the form does not tell.
+    fn slot_admits(&self, (module, index): Id, slot: usize) -> Option<bool> {
+        let (owner, body) = self.body_of((module, index))?;
+        let (parameter, _, Form::Value) = generic_forms(body).into_iter().nth(slot)? else {
+            return None;
+        };
+        let written = written_type(body, parameter.annotation)?;
+        let declaration = &self.program.modules[module].declarations[index];
+        self.written_admits(
+            (owner, body, written),
+            declaration.at.file,
+            DescriptorUse::Destination,
+        )
     }
 
     /// The generic parameters of `target`, by where each is declared.

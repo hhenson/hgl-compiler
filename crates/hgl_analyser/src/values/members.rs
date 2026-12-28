@@ -3,6 +3,9 @@
 //! tuple, a `str`, a `bytes`, a window or a dictionary (TYPE-7, EXPR-7,
 //! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
+use crate::declared::MemberTypes;
+use crate::values::deltas::DeltaProperties;
+use crate::values::written::OperandUses;
 use std::collections::HashSet;
 
 use super::Written;
@@ -34,6 +37,16 @@ use crate::program::{Binding, DeclarationKind, Program};
 
 use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Pack, Scalar, Type};
 use crate::{codes, error};
+
+/// GEN-19e, GEN-21h: which projection needs the connection's value.
+pub(super) enum Projection {
+    /// An element of a scalar or window.
+    Element,
+    /// Tuple or fixed-list children, accessible through a nullable.
+    Children,
+    /// A slice lifted over the whole row.
+    Slice,
+}
 
 enum PackEntryKey {
     Known(Option<PackKey>, Constant),
@@ -489,7 +502,9 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        Some(self.member_value(base.clone(), name, at, variant_proven, None))
+        let resolved = self.member_value(base.clone(), name, at, variant_proven, None);
+        // A type parameter is whole but may still need a fitted instance.
+        (!matches!(resolved.0, ExprKind::DeferredMember { .. })).then_some(resolved)
     }
 
     /// GEN-7: a member read through a type parameter or pack member
@@ -622,7 +637,20 @@ impl<'a> Typer<'a> {
             ..
         } = whole
         else {
-            self.defer_dependent_member(whole, origin, at);
+            if self.defer_dependent_member(whole, origin, at)
+                || matches!(base.kind, ExprKind::DeferredMember { .. })
+                || super::children::dependent_projection(&base)
+            {
+                return (
+                    ExprKind::DeferredMember {
+                        base: Box::new(base),
+                        name: name.to_owned(),
+                        at,
+                        variant_proven,
+                    },
+                    Type::Unknown,
+                );
+            }
             return (ExprKind::Unread, Type::Unknown);
         };
         if atomic && *kind != NamedKind::Struct {
@@ -1206,6 +1234,7 @@ impl<'a> Typer<'a> {
                 value: ConstantValue::Unknown,
             },
             by_position: false,
+            sequence: None,
         };
         (ExprKind::DeferredPackRead, member)
     }
@@ -1274,36 +1303,59 @@ impl<'a> Typer<'a> {
             ));
             return;
         }
-        let given = match &base.kind {
-            ExprKind::NullRead { value, .. } => value,
-            ExprKind::Raised { result, .. } => result,
-            _ => return,
-        };
-        // A nullable success is read in two steps, the result's first.
-        let given = match &given.kind {
-            ExprKind::Raised { result, .. } => result,
-            _ => given,
-        };
-        let element_of_a_value = matches!(
+        if matches!(
             atomic_payload(&base.ty),
             Type::Scalar(Scalar::Str | Scalar::Bytes) | Type::RollingWindow { .. }
-        );
-        // ERR-5: a result of another E has its own report.
-        let reported = matches!(&given.ty, Type::Result { error, .. } if **error != Type::Error);
-        if !element_of_a_value || reported || !self.composes(base) {
-            return;
+        ) {
+            self.check_connection_read(base, Projection::Element);
         }
+    }
+
+    /// GEN-19e, GEN-21h: follow implicit reads back to the connection
+    /// that supplied them. A result has no structural children (TYPE-13).
+    pub(super) fn check_connection_read(&mut self, base: &Expr, projection: Projection) -> bool {
+        if !matches!(
+            base.kind,
+            ExprKind::NullRead { .. } | ExprKind::Raised { .. }
+        ) || !self.composes(base)
+        {
+            return true;
+        }
+        let mut given = base;
+        let mut raised = false;
+        loop {
+            match &given.kind {
+                ExprKind::NullRead { value, .. } => given = value,
+                ExprKind::Raised { result, .. } => {
+                    // ERR-5: an incompatible failure already has its report.
+                    if matches!(&result.ty, Type::Result { error, .. } if **error != Type::Error) {
+                        return false;
+                    }
+                    raised = true;
+                    given = result;
+                }
+                _ => break,
+            }
+        }
+        if !raised && matches!(projection, Projection::Children) {
+            return true;
+        }
+        let (action, rule) = match projection {
+            Projection::Element => ("an element is read from", "GEN-19"),
+            Projection::Slice | Projection::Children => ("a slice is taken of", "GEN-21"),
+        };
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             base.at,
             format!(
-                "this is a connection of `{}`, and an element is read from a `{}`: \
+                "this is a connection of `{}`, and {action} a `{}`: \
                  read it in a node, which says what a null or a failure does",
                 given.ty, base.ty
             ),
-            "GEN-19",
+            rule,
         ));
+        false
     }
 
     /// EXPR-7, GEN-21 and GEN-33: fixed list reads and writes count

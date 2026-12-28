@@ -332,6 +332,22 @@ pub const CHOICE_RETURN: Reason = Reason {
     issue: None,
 };
 
+/// CTRL-5, CTRL-10: a block used without its enclosing continuation.
+pub const BLOCK_RETURN: Reason = Reason {
+    name: "BLOCK_RETURN",
+    text: "a `return` in a connection block used inside another expression",
+    rule: Some("CTRL-5"),
+    issue: None,
+};
+
+/// CTRL-5, EXPR-17: the enclosing graph owns the return, not the pass.
+pub const COMPREHENSION_RETURN: Reason = Reason {
+    name: "COMPREHENSION_RETURN",
+    text: "a `return` from the enclosing graph in a list comprehension",
+    rule: Some("CTRL-5"),
+    issue: None,
+};
+
 /// CTRL-10: a block that gives a connection.
 pub const WIRE_BLOCK: Reason = Reason {
     name: "WIRE_BLOCK",
@@ -470,6 +486,8 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_CONNECTION,
     &WIRE_WIDEN,
     &CHOICE_RETURN,
+    &BLOCK_RETURN,
+    &COMPREHENSION_RETURN,
     &WIRE_BLOCK,
     &COMPOSED_LIST_SIZE,
     &COMPOSED_SOURCE_SIZE,

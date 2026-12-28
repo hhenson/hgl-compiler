@@ -222,6 +222,15 @@ impl Builder<'_, '_> {
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
                 let (taken, omitted) =
                     left_out_with_parameter(program, callee, original(index), parameter);
+                // GEN-21h, condition 4: brackets wait for an end and a step of
+                // a type with no `?`. Neither a default nor a null stands in.
+                // What is sliced, the first ordinary parameter, follows FN-11.
+                let ordinary =
+                    (signature.parameters.iter()).position(|parameter| !parameter.configuration);
+                let waits = *form == Form::Slice
+                    && ordinary != Some(index)
+                    && !matches!(ty.omission_removed(), Type::Nullable(_));
+                let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
                     LeftOut::Default(default) => default_operand(original(index), default),
                     LeftOut::Null => Operand::Null {},
@@ -415,7 +424,7 @@ impl Builder<'_, '_> {
 /// ERR-17.3, RUN-5: a named or prefix call already starts at its operation.
 /// For an infix call the typed tree gives the symbol and the two operand
 /// spans. Locate that symbol between them, before any configuration (EXPR-10).
-fn binary_symbol(program: &Program, value: &Expr) -> Option<Location> {
+pub(crate) fn binary_symbol(program: &Program, value: &Expr) -> Option<Location> {
     let (operator, left, right) = value.kind.binary()?;
     let mut at = value.at;
     if left.at.file != at.file || right.at.file != at.file {

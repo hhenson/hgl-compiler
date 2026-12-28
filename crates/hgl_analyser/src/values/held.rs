@@ -6,6 +6,7 @@
 use crate::declared::names_parameter;
 use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
+use crate::layout_queries::LayoutChecks;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, StructType, Type,
 };
@@ -56,17 +57,19 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
     Cow::Borrowed(ty)
 }
 
-/// GEN-1a, TYPE-12: true where `ty` has an `atomic` in an ordinary position
-/// of its own: at any depth, but inside a `delta`, which asks what TYPE-16
-/// asks. A struct's argument stands where its fields have the parameter.
-///
-/// An `atomic<U>` that may yet be a U, as `atomic<U?>` is for an `i64`
-/// (TYPE-9), is not told while U is not known.
-pub(super) fn atomic_in_ordinary(program: &Program, ty: &Type) -> bool {
+/// GEN-1a, TYPE-12: true where a window or an `atomic` stands outside a
+/// `delta`, which asks what TYPE-16 asks. A struct's argument stands where
+/// its fields have the parameter. An `atomic<U>` that may yet normalize
+/// to U is left to the caller that knows U (TYPE-9).
+pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
     outside_a_delta(
         program,
         ty,
-        &|part| matches!(part, Type::Atomic(payload) if stays_atomic(payload)),
+        &|part| match part {
+            Type::RollingWindow { .. } => true,
+            Type::Atomic(payload) => stays_atomic(payload),
+            _ => false,
+        },
         &|asked| has_outside_a_delta(program, asked),
     )
 }

@@ -17,95 +17,16 @@
 //! reads it, not that each tree is the right one. `rules.rs` checks trees.
 
 mod common;
+#[path = "common/pending.rs"]
+mod pending;
 
 use common::{corpus, entry_for, hgl_blocks, run};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{TokenKind, lex};
-use hgl_parser::documentation::documented_lines;
+use hgl_parser::documentation::{documented_comment_spans, documented_lines};
 use hgl_parser::{Entry, SyntaxNode};
 use hgl_source::SourceMap;
-
-/// A sample that awaits specific grammar work or a documentation correction.
-struct Pending {
-    /// The document's path under `spec/`.
-    file: &'static str,
-    /// The sample's opening line, stable when the document's line numbers move.
-    opening: &'static str,
-    /// The missing rules and the issues that will remove this entry.
-    reason: &'static str,
-}
-
-const COLLECTION_OPS: &str = "hgl_core/spec/collection-operations.md";
-
-const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
-
-const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
-
-const MAPPING: &str = "hgl_core/spec/mapping.md";
-
-const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
-
-const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
-
-const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
-
-const PENDING: &[Pending] = &[
-    Pending {
-        file: DIAGNOSTICS,
-        opening: "export operator debug_print<...As, ...Ks>(",
-        reason: "FN-19 pack spreading (#434)",
-    },
-    Pending {
-        file: COMPOUND,
-        opening: "export operator iadd_<L, R>(var lhs: L, rhs: R)",
-        reason: "ASG-1, ASG-5: `var` in a requirement's argument (#1051)",
-    },
-    Pending {
-        file: COMPOUND,
-        opening: "struct Money { pence: i64 }",
-        reason: "ASG-1, ASG-2: a configured compound operator, `//={zero: .fail}` (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "const fn tally(words: list<str>, step: i64) -> str {",
-        reason: "EXPR-18: a configured compound operator, `//={zero: .fail}` (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "enum Mode { fast, exact }",
-        reason: "EXPR-18: a configured compound operator, `+={mode: .fast}` (#1051)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
-        reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
-    },
-    Pending {
-        file: EXPRESSIONS,
-        opening: "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
-    },
-    Pending {
-        file: COLLECTION_OPS,
-        opening: "export operator len<C>(values: C) -> i64",
-        reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
-    },
-    Pending {
-        file: COLLECTION_OPS,
-        opening: "module examples.collections",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
-    },
-    Pending {
-        file: MAPPING,
-        opening: "export enum Join { inner, outer, left }",
-        reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
-    },
-    Pending {
-        file: SOURCE_DOCS,
-        opening: "/** Runs `started`. */",
-        reason: "SDOC-1: a documentation comment before `application` (#2373)",
-    },
-];
+use pending::PENDING;
 
 /// 1-based `(line, code)` pairs from front-end `# expect-error(parse, "<code>")` annotations.
 fn expected_parse_errors(text: &str, root: &SyntaxNode) -> Vec<(usize, String)> {
@@ -180,9 +101,8 @@ fn matched_line(text: &str, root: &SyntaxNode, line: usize, column: usize) -> us
                 return start.0;
             }
             // The lines of the pairs are counted from 0.
-            return documented_lines(source, root)
-                .iter()
-                .find(|(comment, _)| comment + 1 == start.0)
+            return documented_comment_spans(source, root)
+                .find(|(comment, _)| *comment == token.span)
                 .map_or(start.0, |(_, declaration)| declaration + 1);
         }
     }
@@ -227,6 +147,9 @@ fn an_error_in_an_unclosed_token_is_matched_where_the_token_begins() {
     let documented = "module m\n/** Says\nwhat it is. */\nconst A: i64 = 1\n";
     assert_eq!(matched(documented, 3, 1), 4, "the declaration's line");
     assert_eq!(matched(documented, 4, 1), 4);
+    let same_line = "module m\n# annotation\n/** A */ /* gap */ /** B */\nconst X: i64 = 1\n";
+    assert_eq!(matched(same_line, 3, 1), 3);
+    assert_eq!(matched(same_line, 3, 20), 4);
 }
 
 #[test]

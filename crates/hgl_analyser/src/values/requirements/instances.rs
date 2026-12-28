@@ -2,6 +2,13 @@
 //! makes, the `requires` of every instance they reach, and the reports at
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
+use crate::const_inputs::ConstInputReads;
+use crate::obligations::ObligationReads;
+use crate::substitution::Specialization;
+use crate::values::inference::ContextualPacks;
+use crate::values::instance_requests::InstanceRequests;
+use crate::values::operands::DeclarationOperands;
+use crate::values::tables::BranchTables;
 use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
@@ -387,6 +394,8 @@ pub(in crate::values) fn instances_hold(
                 .filter(move |&position| {
                     module.selects_per_instance(position)
                         || program.has_contextual_pack((index, position))
+                        || matches!(&module.details[position], Detail::Struct(read)
+                            if !read.field_agreements.is_empty())
                 })
                 .map(move |position| (index, position))
         })
@@ -1315,9 +1324,9 @@ struct InstanceChain<'a> {
 }
 
 impl InstanceChain<'_> {
-    /// Reports what makes a type that the declaration writes none in this
-    /// instance: its deltas (TYPE-16), of the terms that `judged` admits, or
-    /// else [`written_type_reports`]. True where something does.
+    /// Checks inherited field agreement (TYPE-4), deltas (TYPE-16) of the
+    /// terms that `judged` admits, and other written types in this instance.
+    /// Returns true if any check rejects the instance.
     fn rejects_types(
         &self,
         program: &Program,
@@ -1326,6 +1335,20 @@ impl InstanceChain<'_> {
         diagnostics: &mut Diagnostics,
     ) -> bool {
         let callee = self.made.callee;
+        if let Detail::Struct(read) = &program.modules[callee.0].details[callee.1]
+            && !read.field_agreements.is_empty()
+        {
+            let mut reports = Diagnostics::new();
+            crate::declared::instance_field_agreements(
+                program,
+                read,
+                &self.made.generics,
+                &mut reports,
+            );
+            if self.rejects(program, &reports, diagnostics) {
+                return true;
+            }
+        }
         let mut deltas = Diagnostics::new();
         crate::type_values::instance_deltas(program, callee, judged, &project, &mut deltas);
         if deltas.has_errors() {

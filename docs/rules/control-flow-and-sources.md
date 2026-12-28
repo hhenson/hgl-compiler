@@ -42,7 +42,11 @@ lowering: partial
 hgraph: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
-  child on selection changes and leaves outside producers running.
+  child on selection changes and leaves outside producers running. Losing the
+  condition or selector stops the child in that cycle, including a sink.
+  No case or default runs until a value returns. The fresh child samples
+  its held inputs even if the key is unchanged (`demo.branch_samples`,
+  #3524, #3834).
 - Captured inputs that flow to a reference input cross the parent `switch_` boundary
   as `::hgraph::REF<S>` so the original designation survives, including across nested
   forwarding graphs and sink branches (#2051). When the same input also requires a value
@@ -96,6 +100,8 @@ hgl-rust: partial
 - A reader starts with no prior scalar value. A later walk at the same time
   can lose a value first seen then, including at stop before gather
   (`outside_history_starts_with_the_reader` and `loss_at_stop`, #3615).
+- A starting map member samples a valid outer window as modified,
+  with no delta or removed value even on a coincident tick (#3798).
 - Composite deltas on selection remain open (4e).
 
 ## CTRL-3
@@ -151,6 +157,14 @@ analyser: done
 
 lowering: partial
 
+- A connection block with a temporal exit used directly in a declaration,
+  assignment to a local or return takes its consumer and the remaining graph
+  into the continuing path (#3833, CTRL-10). An anonymous graph, including
+  a `map` callback, owns its own returns (FN-14).
+- A wiring-time exit in an operand returns before the call runs.
+- Left: a temporal exit in a nested connection block (`BLOCK_RETURN`)
+  and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
+  are reported where lowering cannot carry the continuation.
 - A temporal return in a fixed-position or resolved constant-range loop selects the
   enclosing graph result. Only its continuing arm runs the rest of that pass,
   later passes and the graph tail. A return inside a statement block has the same
@@ -199,7 +213,7 @@ analyser: partial
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, a field or an entry of one (FN-1), and a constant expression of those. One whose evaluation fails is `constant.failure` (ERR-9)
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
-- A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
+- A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
@@ -291,8 +305,10 @@ analyser: done
 lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
-- A hook’s statement `if` lowers each arm to its own block, dropping the tail value (#3296).
-- In a graph, a block with no statements gives its tail as a connection, and one with statements is a `Block` step, whose statements are lowered with it. The target refuses that one, and a block with neither is reported defensively (`WIRE_BLOCK`).
+- A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
+- In a graph, a block with no statements gives its tail as a connection. A returning
+  block follows CTRL-5 above. Other blocks with statements are `Block` steps.
+  A block with neither statements nor a tail is reported defensively (`WIRE_BLOCK`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -302,11 +318,21 @@ hgraph: partial
   or a parameter default.
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
+- In a graph, a block that gives a connection is its statements, written before
+  the statement that reads it, and then its tail (#3720). Tests: `demo.graph_slices`.
 - Left: one that returns is reported in the condition of a `while`, in an operand
   that runs only sometimes (EXPR-6), after an operand that acts, reads an
   endpoint or may fail (EXPR-2), and where it assigns a variable that an operand
   before it reads. A call, a constructed struct, a set and a dictionary count as
   ones that may fail.
+
+hgl-rust: partial
+
+- Written scalar handlers use Rust branches as statements and values, with
+  scoped locals and early returns. Null-only arms and blocks take the expected
+  optional type, and a tail after an unconditional return is discarded.
+  The generated node tests exercise both arms and early exits.
+- Left: branches whose expressions or statements have unsupported forms.
 
 ## CTRL-11
 
@@ -451,6 +477,10 @@ analyser: partial
 
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
+- Before folding a guard in a pack-key pass, the body reader checks its
+  `type(...)` queries with the pass's bindings. A query of an entry at a
+  literal key uses that entry in every pass. A nested guard in a computed
+  spread entry also reads the current pass's types (TYPE-18, GEN-17, FN-19, #3493).
 - A pack-key condition with a resolved module constant or generic value parameter checks only the selected branch. A generic pack supplies its keys in the making instance. Ordinary `const` and runtime parameters cannot supply the key (FN-1, GEN-17).
 - The name of a graph range is a constant in each pass only where both bounds are compile-time constants (GEN-8c). With a local or a `const` parameter in a bound it is an ordinary value, and cannot select a pack entry or its branch (#2605).
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).

@@ -1,6 +1,7 @@
 //! A typing operand and its owner. Carry the use, including a group's
 //! origin, across calls to other readers and candidate trials.
 
+use easy_ext::ext;
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
@@ -57,6 +58,8 @@ impl<'w> WrittenSlice<'w> {
     }
 }
 
+/// A use in the body tree as an operand.
+#[ext(OperandUses)]
 impl Program {
     /// Read a term without borrowing any of the typer's mutable results.
     pub(super) fn operand_use(&self, owner: OwnerId, used: Use) -> Written<'_> {
@@ -75,6 +78,16 @@ impl Program {
 }
 
 impl<'a> Typer<'a> {
+    /// ERR-7 and ERR-8: this application supplies the boundary's callable
+    /// and options. An application nested inside an argument does not.
+    pub(super) fn names_captured_call(&self, call: Written<'_>) -> bool {
+        self.modes.callable().is_some_and(|site| {
+            call.arguments()
+                .next()
+                .is_some_and(|(_, first)| first.site() == site)
+        })
+    }
+
     /// EXPR-2: omit the callable already supplied by a capture.
     pub(super) fn supplied<'b>(
         &self,
@@ -487,7 +500,7 @@ mod tests {
     /// `same_operand` compares lowered terms across interior comments.
     #[test]
     fn bare_name_and_same_operand_ignore_interior_comments() {
-        let store = crate::body::tests::store(concat!(
+        let store = crate::tests::store(concat!(
             "module m\n",
             "const fn f<A, B, ...Ps>(xs: ...{Ps}) -> i64\n",
             "    requires a::Row in struct || a /* c */ :: /* c */ Row in abstract struct\n",

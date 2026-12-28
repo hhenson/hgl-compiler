@@ -87,6 +87,8 @@ pub struct Cx<'r> {
     pub(crate) says: Says,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
+    /// Failure while rolling back a child whose host did not finish starting.
+    pub(crate) rollback: Option<Box<crate::Failure>>,
     /// Whether this is inside a cycle, and not between two.
     pub(crate) in_cycle: bool,
     /// The number of the graph's instance and the queue for its wakes, or
@@ -137,6 +139,7 @@ impl<'r> Cx<'r> {
             node: 0,
             says: Says::default(),
             woken: false,
+            rollback: None,
             in_cycle: false,
             run: None,
             walk: 0,
@@ -181,13 +184,14 @@ impl<'r> Cx<'r> {
         wants.set(*member, node, want, wanted);
     }
 
-    /// Adds a hint for the node whose body ran.
-    pub(crate) fn hint(&mut self, at: Time) {
-        let node = self.node;
-        if let Some((instance, hints)) = &mut self.run {
-            let instance = *instance;
-            hints.push(at, Hint { instance, node });
-        }
+    /// Move or cancel this node's hint, returning its new place if queued.
+    pub(crate) fn update_hint(&mut self, old: Option<u32>, at: Option<Time>) -> Option<u32> {
+        let (instance, hints) = self.run.as_mut()?;
+        let hint = Hint {
+            instance: *instance,
+            node: self.node,
+        };
+        hints.update(old, at, hint)
     }
 
     /// The time of the cycle, HGL's `clock.evaluation_time`. In `start` it is the
@@ -203,6 +207,11 @@ impl<'r> Cx<'r> {
 
     fn graph(&self) -> (&'r Plan, &'r Given) {
         self.of.expect("a body runs in a graph")
+    }
+
+    /// Remove this host from future notifications in this frame.
+    pub(crate) fn retire(&self, due: &mut [u64]) {
+        self.graph().0.levels.retire(due, self.node);
     }
 
     /// `clock`

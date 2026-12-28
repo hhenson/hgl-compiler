@@ -13,6 +13,9 @@ use super::requests::{
     OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
 pub(super) use crate::program_tables::ReflectedCall;
+use crate::values::call_terms::{CallKeys, GivenTerms};
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use std::collections::HashSet;
 
 use super::SourceUse;
@@ -29,6 +32,7 @@ use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
+use super::slice_constants::Part;
 use super::slots::{Takes, null_is_omission};
 use super::{Candidate, Typer};
 use crate::declared::{agree, names_parameter, substitute_within};
@@ -108,6 +112,13 @@ struct OperatorCall<'c, 'a> {
     replay: Option<ReplayedCall<'c>>,
 }
 
+/// Expansion settings and the constant step found while binding arguments.
+struct OperatorSpread<'a> {
+    before_spread: bool,
+    supposed: Option<&'a [(SourceUse, Expr)]>,
+    zero_step: &'a mut Option<Location>,
+}
+
 /// What a named call asks of an operator before its arguments are read.
 struct PublicRequest<'c, 'a> {
     /// The call, its place as the public signature takes it.
@@ -126,6 +137,8 @@ struct PublicRequest<'c, 'a> {
     pack: Option<hir::TypePackArgument>,
     /// The arguments as written, each with the reading it already has.
     operands: Vec<(Key, SourceUse, Option<Expr>)>,
+    /// A computed spread supplies a constant zero to the public step slot.
+    zero_step: Option<Location>,
     /// True where a named argument gives a generic parameter (GEN-8).
     named_generics: bool,
     /// The generic arguments the call writes.
@@ -329,6 +342,11 @@ impl<'a> Typer<'a> {
         if faulty || unknown {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
+        if list.spreads().next().is_some()
+            && self.reject_expanded_slice_step(operator, public, &given, request.zero_step)
+        {
+            return (self.unselected(given, Form::Named), Type::Unknown);
+        }
         if !self.written_operator_inputs_fit(public, &request.explicit, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
@@ -366,6 +384,35 @@ impl<'a> Typer<'a> {
             return (ExprKind::ParentList(Box::new(value)), ty);
         }
         self.resolve_operator_call(request, given, dictionary_fallback)
+    }
+
+    /// EXPR-35 and FN-19: once a spread is expanded, check the operand
+    /// bound to step. The written-slice reader handles calls without spreads.
+    fn reject_expanded_slice_step(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        given: &[Given],
+        zero_step: Option<Location>,
+    ) -> bool {
+        if !self.slices_a_row(operator, public, given) {
+            return false;
+        }
+        if let Some(at) = zero_step {
+            return matches!(self.stepped(0, at), Part::Rejected);
+        }
+        let Some(step) = public
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == "step")
+        else {
+            return false;
+        };
+        given
+            .iter()
+            .find(|argument| argument.key.public_parameter(public) == Some(step))
+            .and_then(|argument| argument.node.as_ref())
+            .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
     /// The public request of a named call: the generic arguments it
@@ -432,6 +479,7 @@ impl<'a> Typer<'a> {
                         .is_empty()
                 });
         let lambda_kinds = lambda_kinds(public, &candidates);
+        let mut zero_step = None;
         let mut written = self.operator_arguments(
             name,
             list,
@@ -441,7 +489,11 @@ impl<'a> Typer<'a> {
             ),
             &options,
             pack.as_ref(),
-            (call.before_spread, call.supposed),
+            OperatorSpread {
+                before_spread: call.before_spread,
+                supposed: call.supposed,
+                zero_step: &mut zero_step,
+            },
         );
         if self.declined_specialization(&written) {
             return None;
@@ -478,6 +530,7 @@ impl<'a> Typer<'a> {
             lambda_kinds,
             pack,
             operands: written,
+            zero_step,
             named_generics,
             explicit,
             said_public,
@@ -851,9 +904,11 @@ impl<'a> Typer<'a> {
         else {
             return (self.unselected(given, Form::Named), Type::Unknown);
         };
-        // A function no matched parameter has read says nothing of the
-        // candidates: the call is not judged (ERR-9).
-        if given.iter().any(|given| self.forwarded_function(given)) {
+        // FN-17e, ERR-9: a candidate that completes a dependent callback
+        // also completes its pack entries. Otherwise an unread entry
+        // supplies no evidence for selection.
+        let pending_entry = given.iter().any(|given| self.forwarded_function(given));
+        if pending_entry && !given.iter().any(|given| given.dependent_callback.is_some()) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // GEN-7: "A generic body is checked under its stated
@@ -864,15 +919,17 @@ impl<'a> Typer<'a> {
         // Named public generics are already in `written_generics` (GEN-8).
         // One written is an option too, and so none of this: each instance
         // selects with it (GEN-7b, condition 5).
-        if let Some(result) = self.required(
-            operator,
-            &given.iter().collect::<Vec<_>>(),
-            (
-                output.requested.as_ref(),
-                replay.map_or(expected, |call| call.source_expected),
-            ),
-            output.written_generics.as_deref(),
-        ) {
+        if !pending_entry
+            && let Some(result) = self.required(
+                operator,
+                &given.iter().collect::<Vec<_>>(),
+                (
+                    output.requested.as_ref(),
+                    replay.map_or(expected, |call| call.source_expected),
+                ),
+                output.written_generics.as_deref(),
+            )
+        {
             // OPS-2: the call holds; its reflected callbacks are part
             // checked.
             self.check_reflected_public_callbacks(public, &given, None);
@@ -1661,34 +1718,20 @@ impl<'a> Typer<'a> {
                 (dependent.is_some() && captured).then_some(index)
             })
             .collect();
-        let mut dependent_values = Vec::new();
-        if context.is_some() && replay.is_none() && dependent.is_some() {
-            let mark = self.mark();
-            dependent_values.extend(dependent_positions.iter().map(|&index| {
-                let (key, node, ready) = &inputs[index];
-                match ready {
-                    Some(value) => Given {
-                        constant: None,
-                        key: key.clone(),
-                        node: Some(node.clone()),
-                        value: value.clone(),
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
-                        explicit: None,
-                        retried: false,
-                        spelled: None,
-                    },
-                    None => self.give(key.clone(), node.clone()),
-                }
-            }));
-            self.take_back(mark, false);
-        }
+        let dependent_values = if context.is_some() && replay.is_none() && dependent.is_some() {
+            self.preview_dependent_operands(&inputs, &dependent_positions)
+        } else {
+            Vec::new()
+        };
         let supplied: Vec<_> = dependent_values
             .iter()
             .map(|given| (given.key.name(), &given.value))
+            .collect();
+        let anonymous_entries: Vec<_> = dependent_values
+            .iter()
+            .filter(|argument| self.forwarded_function(argument))
+            .filter_map(|argument| argument.node.as_ref())
+            .filter(|node| node.ungrouped().lambda())
             .collect();
         let excluded = dependent.map_or_else(Vec::new, |pack| pack_exclusions(pack, &map));
         let result_shapes = dependent
@@ -1877,6 +1920,7 @@ impl<'a> Typer<'a> {
                     let inputs = if dependent_function {
                         CallbackInputs {
                             supplied: Some(&supplied),
+                            anonymous_entries: &anonymous_entries,
                             excluded: &excluded,
                             evidence: evidence.as_ref(),
                             inferred: None,
@@ -1957,7 +2001,7 @@ impl<'a> Typer<'a> {
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node.clone(), Some(schema))
                 } else if dependent_positions.contains(&position)
-                    && self.deferred_function(&node)
+                    && self.deferred_pack_function(&node)
                 {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
@@ -1965,7 +2009,7 @@ impl<'a> Typer<'a> {
                     Given {
                         constant: None,
                         key,
-                        value: self.unknown_operand(&node),
+                        value: Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()),
                         node: Some(node),
                         by_place: false,
                         by_function: false,
@@ -1981,6 +2025,35 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect()
+    }
+
+    /// FN-17e: preview the dependent pack's type evidence. A lambda waits
+    /// for the parameter it reaches to provide its function type.
+    fn preview_dependent_operands(
+        &mut self,
+        inputs: &[(Key, SourceUse, Option<Expr>)],
+        positions: &[usize],
+    ) -> Vec<Given> {
+        let mark = self.mark();
+        let values = positions
+            .iter()
+            .map(|&index| {
+                let (key, node, ready) = &inputs[index];
+                let value = match ready {
+                    Some(value) => value.clone(),
+                    None if node.ungrouped().lambda() => {
+                        Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at())
+                    }
+                    None => return self.give(key.clone(), node.clone()),
+                };
+                Given {
+                    node: Some(node.clone()),
+                    ..Given::witness(key.clone(), value)
+                }
+            })
+            .collect();
+        self.take_back(mark, false);
+        values
     }
 
     /// Reads the function `node` under the operator's own `template`, for
@@ -2516,7 +2589,11 @@ impl<'a> Typer<'a> {
         (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
-        (before_spread, supposed): (bool, Option<&[(SourceUse, Expr)]>),
+        OperatorSpread {
+            before_spread,
+            supposed,
+            zero_step,
+        }: OperatorSpread<'_>,
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let (dependent, function) = dependent.unzip();
         let function = function.flatten();
@@ -2546,6 +2623,7 @@ impl<'a> Typer<'a> {
                         input: None,
                         source: source.clone(),
                         value: value.clone(),
+                        constant_zero: false,
                     },
                 )
                 .collect()
@@ -2561,7 +2639,7 @@ impl<'a> Typer<'a> {
                 false,
                 None,
                 entry.source,
-                Some((entry.key, entry.value, entry.input)),
+                Some((entry.key, entry.value, entry.input, entry.constant_zero)),
             )
         });
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
@@ -2724,7 +2802,10 @@ impl<'a> Typer<'a> {
             // FN-19, TIME-4: an operator's argument reads a forwarded
             // temporal entry's payload under the same checks as a
             // function's (`bind_arguments`).
-            let forwarded = forwarded.map(|(entry_key, entry, input)| {
+            let forwarded = forwarded.map(|(entry_key, entry, input, constant_zero)| {
+                if constant_zero && own.is_some_and(|slot| public.parameters[slot].name == "step") {
+                    *zero_step = Some(at);
+                }
                 if let Some(input) = &input {
                     self.read_forwarded_entry(input, &entry_key, &entry, &value);
                 }
