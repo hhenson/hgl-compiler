@@ -246,12 +246,6 @@ impl<'a> Typer<'a> {
             .zip(&bound)
             .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
             .collect();
-        let map: Vec<_> = public
-            .generics
-            .iter()
-            .zip(&bound)
-            .filter_map(|(g, a)| Some((g.at, a.as_ref()?)))
-            .collect();
         let resolved: Vec<_> = public
             .generics
             .iter()
@@ -262,6 +256,15 @@ impl<'a> Typer<'a> {
         if resolved.is_empty() {
             return false;
         }
+        // Inference keeps the first binding. Mask open positions before
+        // matching so (U, str) against (X, X) lets str decide X.
+        let arguments = crate::values::requirements::trial_arguments(&public.generics, &bound);
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .map(|g| g.at)
+            .zip(&arguments)
+            .collect();
         let parameters = public
             .parameters
             .iter()
@@ -291,6 +294,11 @@ impl<'a> Typer<'a> {
             if slot.is_none()
                 && let Some(value) = value
                 && !crate::values::unification::mentions_any(&value, &unresolved)
+                // Tuple captures can include placeholders for open types or sizes.
+                && !matches!(&value, Argument::Type(ty) if ty.any_part(
+                    &|part| matches!(part, Type::Unknown),
+                    &crate::values::unification::is_unsaid,
+                ))
             {
                 *slot = Some(value);
                 changed = true;

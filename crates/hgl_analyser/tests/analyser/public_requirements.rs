@@ -1077,6 +1077,13 @@ fn public_and_candidate_equalities_share_only_resolved_arguments() {
         "impl const fn o<Q, U>(x: i64) -> list<Q> requires U == Q => []\n",
         "const fn t() -> list<str> {\n    let made = o(1)\n    return made\n}\n",
     ));
+    for order in ["U, T", "T, U"] {
+        admitted(&format!(
+            "operator o<T, U>(x: i64) -> list<tuple<{order}>> requires T == str\n\
+             impl const fn o<X>(x: i64) -> list<tuple<X, X>> => []\n\
+             const fn t() -> list<tuple<str, str>> {{\n    let made = o(1)\n    return made\n}}\n"
+        ));
+    }
     let public = "operator o<T, U>(x: i64) -> list<tuple<T, U>> requires T == str\n";
     let candidate = "impl const fn o<X, Y>(x: i64) -> list<tuple<X, Y>>";
     let call = "const fn t() -> i64 {\n    let made = o(1)\n    return 1\n}\n";
