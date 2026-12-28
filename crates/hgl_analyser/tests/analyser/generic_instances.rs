@@ -569,6 +569,25 @@ fn the_instances_one_call_makes_are_followed_up_to_one_bound() {
     );
 }
 
+/// GEN-13d: the argument doubles until substitution reaches its bound.
+/// An unknown type at that point cannot end the walk as a known instance.
+#[test]
+fn tuple_growth_in_a_generic_call_reports_the_instance_limit() {
+    let checked = module(concat!(
+        "const fn nest<T>(x: i64, v: T) -> i64 {\n",
+        "    if x <= 0 { return 0 }\n",
+        "    return nest<tuple<T, T>>(x - 1, (v, v))\n",
+        "}\n",
+        "const fn a() -> i64 => nest(3, 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:24 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3: "A membership of a type parameter in a set of types, `requires
 /// T in {i64, f64}`, authorizes in the body (GEN-7) an operation that each
 /// listed type has a candidate for, `a < b` there, and each instance

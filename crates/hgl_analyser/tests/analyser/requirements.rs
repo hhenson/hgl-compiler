@@ -16,6 +16,91 @@ use hgl_analyser::hir::{
 /// No lines.
 const NONE: [&str; 0] = [];
 
+/// GEN-7e, GEN-16d: the fallback justifies the more specific candidate.
+/// Keep both selections when recording the evidence for the caller.
+#[test]
+fn a_stated_requirement_keeps_the_candidate_justified_by_a_fallback() {
+    let fallback = "impl const fn p<A, B>(a: A, b: B) -> i64 => 1\n";
+    let specific = "impl const fn p<B>(a: i64, b: B) -> i64 requires p(i64, B) -> i64 => 2\n";
+    for candidates in [[fallback, specific], [specific, fallback]] {
+        let checked = module(&format!(
+            "operator p<A, B>(a: A, b: B) -> i64\n{}\
+             const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
+             fn wired<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
+             const fn value() -> i64 => via(1, \"x\")\n\
+             fn graph(a: i64, b: str) -> i64 => wired(a, b)\n\
+             test direct {{ assert p(1, \"x\") == 2 }}\n\
+             test forwarded {{ assert via(1, \"x\") == 2 }}\n",
+            candidates.concat()
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(answers(&checked, "value"), ["p(i64, B) [p(A, B)]"]);
+        let graph = answers(&checked, "graph");
+        assert!(matches!(&graph[..], [answer] if answer.starts_with("p(i64, B) [")));
+    }
+}
+
+/// GEN-16d: a candidate's guard can itself need recursive evidence.
+#[test]
+fn another_operators_guard_keeps_the_more_specific_answer() {
+    let checked = module(concat!(
+        "operator only<T>(v: T) -> i64\n",
+        "impl const fn only<T>(v: T?) -> i64 => 1\n",
+        "impl const fn only<T>(v: T) -> i64 requires only(T) -> i64 => 2\n",
+        "operator pick<T>(v: T) -> i64\n",
+        "impl const fn pick<T>(v: T) -> i64 requires only(T) -> i64 => only(v)\n",
+        "const fn chosen() -> i64 => pick(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(answers(&checked, "chosen"), ["only(T) [only(T?)]"]);
+}
+
+/// GEN-16d, GEN-7e: the repeat can pass through another operator.
+#[test]
+fn a_mutual_requirement_records_the_remaining_answer() {
+    let checked = module(concat!(
+        "operator same<T>(l: T, r: T) -> str\n",
+        "operator differ<T>(l: T, r: T) -> str\n",
+        "impl const fn same<T>(l: T, r: T) -> str => \"base\"\n",
+        "impl const fn same<T>(l: list<T>, r: list<T>) -> str\n",
+        "    requires differ(list<T>, list<T>) -> str => \"list\"\n",
+        "impl const fn differ<T>(l: T, r: T) -> str requires same(T, T) -> str => \"d\"\n",
+        "const fn shown<T>(v: T) -> str requires same(T, T) -> str => same(v, v)\n",
+        "const fn use_list(v: list<i64>) -> str => shown(v)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        answers(&checked, "use_list"),
+        ["same(list<T>, list<T>) [differ(T, T) [same(T, T)]]"]
+    );
+}
+
+/// GEN-16d, GEN-5: admitting the second candidate exposes the tie.
+#[test]
+fn a_repeat_cannot_hide_an_ambiguous_requirement() {
+    let checked = module(concat!(
+        "operator p<A, B>(a: A, b: B) -> i64\n",
+        "impl const fn p<B>(a: i64, b: B) -> i64 => 1\n",
+        "impl const fn p<A>(a: A, b: i64) -> i64 requires p(i64, i64) -> i64 => 2\n",
+        "const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n",
+        "const fn g() -> i64 => via(1, 2)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+}
+
+/// GEN-13d: a doubled type can exhaust substitution before the depth limit.
+#[test]
+fn tuple_growth_in_a_requirement_reports_the_instance_limit() {
+    let checked = module(concat!(
+        "operator grow<T>(v: T) -> i64\n",
+        "impl const fn grow<T>(v: T) -> i64 requires grow(tuple<T, T>) -> i64 => 1\n",
+        "const fn start() -> i64 => grow(1)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.instance_limit");
+}
+
 /// GEN-16: answers found while probing a public requirement belong to that probe.
 #[test]
 fn solver_rollback_discards_public_requirement_answers() {

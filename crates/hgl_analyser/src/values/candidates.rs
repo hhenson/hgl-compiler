@@ -2726,8 +2726,11 @@ impl<'a> Typer<'a> {
         // GEN-16: a requirement the condition names may come back to
         // the call or the requirement this candidate is tested for: the
         // repeat names this candidate as the one left out there.
-        self.solver
-            .testing_candidate(options.frame, (module, declaration));
+        let id = (module, declaration);
+        if let Some(counted) = self.solver.repeated_candidate(options.frame, id) {
+            return if counted { Admits::Yes } else { Admits::No };
+        }
+        self.solver.testing_candidate(options.frame, id);
         let option_guard = signature.generics.iter().any(|generic| {
             matches!(generic.kind, GenericKind::Value(_))
                 && condition

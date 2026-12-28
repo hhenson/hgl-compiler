@@ -527,7 +527,7 @@ pub(in crate::values) fn instances_hold(
         // How many instances of each declaration this one has made.
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
-        while let Some((made, parent, making)) = waiting.pop_front() {
+        'instances: while let Some((made, parent, making)) = waiting.pop_front() {
             // TIME-12: source locations shared by other instances do not erase
             // the fixed store inputs of this making call. The guard restores
             // the outer context on every exit from this iteration.
@@ -879,18 +879,17 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        let generics: Vec<Argument> = call
-                            .generics
-                            .iter()
-                            .map(|argument| {
-                                if let Argument::Type(ty) = argument
-                                    && let Some(ty) = project_members(ty, &map, &enclosing_packs)
-                                {
-                                    return Argument::Type(placed(ty, &declared));
-                                }
-                                given_in(program, argument, &map, &declared)
-                            })
-                            .collect();
+                        let Some(generics) = call_arguments(
+                            program,
+                            &call.generics,
+                            &map,
+                            &declared,
+                            &enclosing_packs,
+                            &from,
+                            diagnostics,
+                        ) else {
+                            break 'instances;
+                        };
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
                         // One fault is reported once where an instance
@@ -2327,6 +2326,40 @@ pub(super) fn packs_pass_on(packs: &[hir::TypePackArgument], declared: &[Locatio
         .iter()
         .flat_map(hir::TypePackArgument::types_with_prefix)
         .any(|ty| mentions(ty, declared))
+}
+
+/// GEN-13d: a substitution past the type-size bound yields Unknown.
+/// It cannot serve as a stable instance key for a growing argument.
+fn call_arguments(
+    program: &Program,
+    arguments: &[Argument],
+    map: &[(Location, &Argument)],
+    declared: &[Location],
+    packs: &PackTypes<'_>,
+    from: &[Location],
+    diagnostics: &mut Diagnostics,
+) -> Option<Vec<Argument>> {
+    let failures = crate::declared::size_failures();
+    let generics = arguments
+        .iter()
+        .map(|argument| {
+            if let Argument::Type(ty) = argument
+                && let Some(ty) = project_members(ty, map, packs)
+            {
+                return Argument::Type(placed(ty, declared));
+            }
+            given_in(program, argument, map, declared)
+        })
+        .collect();
+    if crate::declared::size_failures() != failures {
+        instance_limit(
+            from,
+            "the generic arguments this call makes exceed the type-size bound".to_string(),
+            diagnostics,
+        );
+        return None;
+    }
+    Some(generics)
 }
 
 /// GEN-17b: resolve `Ps[key]` anywhere in an argument type before

@@ -348,6 +348,7 @@ impl<'a> Typer<'a> {
             {
                 return None;
             }
+            let failures = crate::declared::size_failures();
             let read = {
                 let typer = typer.borrow();
                 let written = |operand: &SourceUse| -> Option<Type> {
@@ -360,8 +361,12 @@ impl<'a> Typer<'a> {
                     whole(&ty).then_some(ty)
                 };
                 read_requirement(&typer, owner, node, &written, (parameters, &map))
-            }?;
-            typer.borrow_mut().test_required_call(read, node, &unvalued)
+            };
+            if crate::declared::size_failures() != failures {
+                typer.borrow_mut().solver.note_requirement_limit();
+                return None;
+            }
+            typer.borrow_mut().test_required_call(read?, node, &unvalued)
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
@@ -756,10 +761,8 @@ impl<'a> Typer<'a> {
         let rooted = self
             .solver
             .root_if_idle(Location::new(file, predicate.span()));
-        // GEN-10: answered with the steps it was tested with. One
-        // that holds by coming back through `field_types`, or
-        // does not hold where the candidate is left out (GEN-16),
-        // has no answer of its own to give.
+        // GEN-10g, GEN-16e: a field repeat or a negated cycle has no
+        // candidate evidence of its own to record.
         let (testing, step) = self.requirement_step(
             (operator, &asking),
             &operands,
@@ -768,17 +771,13 @@ impl<'a> Typer<'a> {
             file,
         );
         let at = self.solver.root();
-        match step {
-            Step::Hold | Step::Fail => {
-                let chain = self.solver.replay_chain(&testing);
-                self.solver
-                    .record_verdict(chain, Some(matches!(step, Step::Hold)));
-                if rooted {
-                    self.solver.leave_root(None);
-                }
-                return hir::Answer::Unread;
+        if let Step::Done(verdict) = step {
+            let chain = self.solver.replay_chain(&testing);
+            self.solver.record_verdict(chain, verdict);
+            if rooted {
+                self.solver.leave_root(None);
             }
-            Step::Test => {}
+            return hir::Answer::Unread;
         }
         let negated = testing.negated;
         self.solver.push_test(testing);
@@ -848,9 +847,11 @@ impl<'a> Typer<'a> {
                 }
                 // The candidate's own requirements are answered
                 // with this one under test, as they were tested
-                // when it was selected: one that comes back to it,
-                // or goes past [`REQUIRING`], is not answered.
-                let pushed = tested.map(|tested| self.solver.push_key(*tested)).is_some();
+                // when it was selected (GEN-7e, GEN-16d).
+                let pushed = tested.is_some();
+                if let Some(key) = tested {
+                    self.solver.push_selected(*key, (module, declaration));
+                }
                 let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
                     self.answers_at(module, declaration, &generics, &[], site)
                 });
@@ -944,22 +945,12 @@ impl<'a> Typer<'a> {
             .root()
             .unwrap_or(Location::new(supplied.0, site.span()));
         let chain = self.solver.replay_chain(&testing);
-        match step {
-            Step::Hold => {
-                self.solver.record_verdict(chain, Some(true));
-                if rooted {
-                    self.solver.leave_root(None);
-                }
-                return Some(true);
+        if let Step::Done(verdict) = step {
+            self.solver.record_verdict(chain, verdict);
+            if rooted {
+                self.solver.leave_root(None);
             }
-            Step::Fail => {
-                self.solver.record_verdict(chain, Some(false));
-                if rooted {
-                    self.solver.leave_root(None);
-                }
-                return Some(false);
-            }
-            Step::Test => {}
+            return verdict;
         }
         let negated = testing.negated;
         let ties =
@@ -1085,9 +1076,9 @@ impl<'a> Typer<'a> {
     /// The step a requirement at `site` adds to those being tested, and
     /// whether it holds there without a test: GEN-10, one that comes back
     /// to a requirement still being tested through `field_types`, with
-    /// no `!` on the way, holds there; GEN-16, any other repeat with no
-    /// `!` on the way does not hold there, the candidate left out, which
-    /// [`Typer::answered`] tells. Answering a call's requirements takes
+    /// no `!` on the way, holds there. For other positive repeats,
+    /// [`Typer::answered`] tests the remaining candidates (GEN-16d).
+    /// Answering a call's requirements takes
     /// the same steps as testing them did, so a candidate tested to hold
     /// is the one answered (#1073).
     ///
@@ -1326,8 +1317,8 @@ impl<'a> Typer<'a> {
                 at,
                 format!(
                     "which candidate this call takes is not told: a candidate's `requires` \
-                     names a call whose candidate requires another in turn, one operator's \
-                     more than {REQUIRING} times over, which this compiler does not follow"
+                     exceeds the type-size bound or requires one operator more than \
+                     {REQUIRING} times over"
                 ),
                 "GEN-13",
             )
@@ -1592,10 +1583,8 @@ impl<'a> Typer<'a> {
         }
         // GEN-16 and GEN-3: the requirement holds where a candidate takes
         // the types, and a candidate takes them where its own `requires`
-        // holds. A test that comes back to a requirement still being
-        // tested, `text(T?)` requiring `text(T)` with `bytes` for `T`
-        // (#1073), finds no candidate there that is shown to take them:
-        // that way does not hold. FMT-5's conversion is a call, as a named
+        // holds. GEN-16d leaves out each candidate already being
+        // tested for this requirement. FMT-5's conversion is a call, as a named
         // one is, and not a requirement under test: the requirements of
         // its candidates are (`testing_requirement`).
         let key = testing_requirement.then(|| {
@@ -1618,7 +1607,7 @@ impl<'a> Typer<'a> {
             self.nullable_ties.kept(key.as_ref());
             return answer;
         }
-        let cycles_before = self.solver.cycles();
+        let before = self.solver.footprint();
         let ties_before = self.nullable_ties.count();
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
         // GEN-7, GEN-16: the types to judge a "no" by, where one names a
@@ -1767,11 +1756,9 @@ impl<'a> Typer<'a> {
             }
             _ => Answered::Unmet,
         };
-        // The answer stands for this call's other candidates that ask
-        // the same requirement; it is not read elsewhere. One that met a
-        // cycle is told for none of them (GEN-16e). A provisional one is
-        // noted by each test that rests on it.
-        if self.solver.cycles() == cycles_before && !provisional {
+        // A cache hit cannot reproduce a new cycle, replay record or
+        // bound charge. Each test also notes its own provisional answers.
+        if self.solver.footprint() == before && !provisional {
             self.solver.cache_answer(key, &answered);
         }
         Some(answered)
