@@ -5,7 +5,7 @@ fn net(instrument: str, quantity: i64) -> dict<str, i64> {
     when {
         var held: i64 = 0
         if valid(out) { held = get(out, instrument, 0) }
-        return delta<dict<str, i64>>(updated: {instrument: held + quantity})
+        return delta<dict<str, i64>>(updated: [instrument: held + quantity])
     }
 }
 
@@ -21,6 +21,6 @@ fn history(price: i64) -> list<i64> {
 
 test a_node_reads_its_collection_result_whole {
     assert eval net(instrument: ["AAPL", "MSFT", "AAPL"], quantity: [100, 50, -40])
-        == [{"AAPL": 100}, {"AAPL": 100, "MSFT": 50}, {"AAPL": 60, "MSFT": 50}]
+        == [["AAPL": 100], ["AAPL": 100, "MSFT": 50], ["AAPL": 60, "MSFT": 50]]
     assert eval history(price: [10, 11, 12]) == [[10], [10, 11], [10, 11, 12]]
 }

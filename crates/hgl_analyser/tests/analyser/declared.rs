@@ -1470,7 +1470,146 @@ fn an_enums_numbers_are_integers_no_two_alike() {
     );
 }
 
+/// TYPE-7, ERR-9: report a failed evaluation once at the written
+/// number. Only a new explicit number can restart numbering.
+#[test]
+fn an_enum_number_whose_evaluation_fails_rejects() {
+    let of = |number: &str| {
+        module(&format!(
+            "const BIG: i64 = 9223372036854775807\n\
+             const Z: i64 = 0\n\
+             enum E {{ a = {number}, b, c }}\n"
+        ))
+    };
+    for number in [
+        "(9223372036854775807 + 1)",
+        "9223372036854775807 + 1",
+        "BIG + 1",
+        "1 // 0",
+        "1 // Z",
+        // NUM-1, NUM-12: the explicit default still fails at zero.
+        "6 //{zero: .fail} 0",
+        "6 //{zero: ZeroPolicy.fail} 0",
+        "6 %{zero: .fail} Z",
+        // ERR-9: the outer policy cannot recover a failed operand.
+        "(1 // 0) //{zero: .error} 2",
+        "6 //{zero: ZeroPolicy.error} (1 // Z)",
+        "-9223372036854775807 - 2",
+    ] {
+        let checked = of(number);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:14 type/constant.failure TYPE-7"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?", "c=?"]);
+    }
+    for (number, numbers) in [
+        ("(2 + 1)", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: .fail} 2", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: ZeroPolicy.fail} 2", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: (.fail)} 2", ["a=3", "b=4", "c=5"]),
+        ("(7 %{zero: .fail} 3) + 1", ["a=2", "b=3", "c=4"]),
+        ("Z", ["a=0", "b=1", "c=2"]),
+        (
+            "-9223372036854775808",
+            [
+                "a=-9223372036854775808",
+                "b=-9223372036854775807",
+                "c=-9223372036854775806",
+            ],
+        ),
+    ] {
+        let checked = of(number);
+        assert_eq!(checked.summary(), NONE, "{number}: {}", checked.report);
+        assert_eq!(numbering(&checked, "E"), numbers, "{number}");
+    }
+    assert_eq!(
+        of("BIG").summary(),
+        ["m.hgl:4:19 type/enum.overflow TYPE-7"]
+    );
+    // UNIT-13: a failed constant is reported only where declared.
+    let checked = module("const DIV: i64 = 1 // 0\nenum E { a = DIV, b, c }\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:18 type/constant.failure UNIT-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// NUM-12, OPS-1: these policies require a floating result. Report
+/// the symbol once, with no follow-on error for implicit numbering.
+#[test]
+fn an_enum_integer_division_rejects_floating_zero_policies() {
+    for number in [
+        "6 //{zero: .nan} 2",
+        "6 //{zero: .ieee} 0",
+        "6 %{zero: ZeroPolicy.nan} 2",
+        "6 //{zero: ZeroPolicy.ieee} 2",
+    ] {
+        let checked = module(&format!("enum E {{ a = {number}, b }}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:16 operator/operator.no_candidate OPS-1"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?"]);
+    }
+}
+
+/// TYPE-7, ERR-9: a bare member, null and an ill-typed operation
+/// cannot give an integer to an enum member. EXPR-6 requires a bool
+/// operand for `!`, even where an integer is expected.
+#[test]
+fn an_invalid_enum_number_rejects_at_the_expression() {
+    for number in [
+        "null",
+        "null + 1",
+        ".x",
+        "{1, 2}",
+        "1 + \"x\"",
+        "!1",
+        "(!1) + 2",
+        // NUM-12: a tagged result is not an integer, even at zero.
+        "6 //{zero: .error} 0",
+    ] {
+        let checked = module(&format!("enum E {{ a = {number}, b, c = 3, d }}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:14 type/enum.value TYPE-7"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?", "c=3", "d=4"]);
+    }
+}
+
 // ---- Integer literals ----
+
+/// LEX-7: neither endpoint of a cardinality can use the magnitude of
+/// the signed minimum.
+#[test]
+fn pack_cardinalities_use_the_i64_literal_range() {
+    let checked = module(concat!(
+        "fn exact(xs: ...i64{9223372036854775808}) -> i64 => 1\n",
+        "fn bounded(xs: ...i64{0:9223372036854775808}) -> i64 => 1\n",
+        "fn generic<...Ts{9223372036854775808:*}>() -> i64 => 1\n",
+        "fn within(xs: ...i64{9223372036854775807}) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:21 parse/number.integer_range LEX-7",
+            "m.hgl:3:25 parse/number.integer_range LEX-7",
+            "m.hgl:4:18 parse/number.integer_range LEX-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
 
 /// LEX-7: each of many least integers in one list is under its own minus,
 /// and those that are not reject in source order.

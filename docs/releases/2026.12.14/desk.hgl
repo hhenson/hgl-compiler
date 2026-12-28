@@ -31,8 +31,8 @@ const fn twice(size: i64) -> i64 => size * 2
 fn doubled(desk: Desk) -> dict<str, i64> => map(twice, desk.sizes)
 
 test a_dictionary_in_a_struct {
-    assert eval doubled(desk: [Desk(sizes: {"a": 1}, open: true), delta<Desk>(open: false)])
-        == [{"a": 2}, _]
+    assert eval doubled(desk: [Desk(sizes: ["a": 1], open: true), delta<Desk>(open: false)])
+        == [["a": 2], _]
 }
 
 abstract struct Shape { area: i64 }

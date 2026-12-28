@@ -569,7 +569,7 @@ fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
     // to (GEN-15), and not where only the quantifier would tell it.
     let types = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
     let other = "each k in arg_keys(As) { As[k] in {dict<str, f64>} }";
-    let call = "fn call() -> i64 => pick(id, [\"x\": 1])\n";
+    let call = "fn call() -> i64 => pick(id, {\"x\": 1})\n";
     let some = "any k in arg_keys(As) { As[k] == list<f64> }";
     for condition in ["R != i64", &format!("!(R == i64 || {some})")] {
         let source = picking("pick", &[&format!("{types} && {condition}"), other], call);
@@ -688,7 +688,7 @@ fn an_empty_literal_is_read_as_its_callback_takes_it_before_the_group() {
         && any k in arg_keys(As) { As[k] == list<f64> } => 1\n\
         impl fn pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
         requires each k in arg_keys(As) { As[k] in {list<i64>, dict<str, f64>} } => 2\n\
-        fn call() -> i64 => pick(id, [], [\"x\": 1])\n";
+        fn call() -> i64 => pick(id, [], {\"x\": 1})\n";
     assert_eq!(codes(source), Vec::<String>::new(), "{source}");
 }
 
@@ -913,14 +913,14 @@ fn a_member_named_by_a_sibling_is_read_first() {
     assert_eq!(codes(source), Vec::<String>::new(), "{source}");
 }
 
-/// `count` literals `["x": 3]`, one for each `i64` parameter of the
+/// `count` times `literal`, once for each `i64` parameter of the
 /// callback, given to the sole candidate of `many` under `condition`.
-fn many_literals(count: usize, condition: &str) -> String {
+fn many_literals(count: usize, condition: &str, literal: &str) -> String {
     let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
     let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
     let arguments: Vec<_> = names
         .iter()
-        .map(|name| format!("{name}: [\"x\": 3]"))
+        .map(|name| format!("{name}: {literal}"))
         .collect();
     format!(
         "module m\nfn wide({}) -> i64 => p0\n\
@@ -939,7 +939,7 @@ fn many_literals_keep_an_ambiguous_verdict() {
     // nothing ranks them, however many there are.
     let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
     for count in [8, 9, 12] {
-        let source = many_literals(count, condition);
+        let source = many_literals(count, condition, r#"["x": 3]"#);
         assert_eq!(codes(&source), ["operator/operator.ambiguous"], "{source}");
     }
 }
@@ -951,7 +951,7 @@ fn many_literals_keep_a_unique_reading() {
     let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, dict<str, i64?>} } \
                      && each k in arg_keys(As) { As[k] == dict<str, i64> }";
     for count in [8, 9, 12] {
-        let source = many_literals(count, condition);
+        let source = many_literals(count, condition, r#"{"x": 3}"#);
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
     }
 }

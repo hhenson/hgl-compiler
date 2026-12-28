@@ -486,9 +486,9 @@ fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
         "const fn deep<K, T>(values: dict<K, set<T>>) -> i64 => 5\n",
         "const fn deep_list<T>(values: list<dict<str, set<T>>>) -> i64 => 6\n",
         "const fn first(c: bool) -> i64 => deep(if c { [] } else { {\"a\": {1, 2}} })\n",
-        "const fn last(c: bool) -> i64 => deep(if c { {\"a\": {1, 2}} } else { {:} })\n",
+        "const fn last(c: bool) -> i64 => deep(if c { {\"a\": {1, 2}} } else { [] })\n",
         "const fn entry_first() -> i64 => deep_list([[], {\"a\": {1, 2}}])\n",
-        "const fn entry_last() -> i64 => deep_list([{\"a\": {1, 2}}, {:}])\n",
+        "const fn entry_last() -> i64 => deep_list([{\"a\": {1, 2}}, []])\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }

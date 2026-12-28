@@ -207,7 +207,6 @@ test a_packed_dictionary_reports_a_partial_entry {
         delta<dict<str, tuple<i64, str>>>(updated: {"x": completed}),
     ]) == [false, true]
 }
-# eval-run: compiler, 16 tests: baseline 2026-12-06, and the bare entry of #1617
 
 # FN-19, TIME-1 and ERR-14: an entry read whole takes the form of its place.
 # Written bare it is the argument it is in parentheses, at each position.
@@ -242,3 +241,40 @@ test a_bare_entry_takes_the_form_of_its_place {
         delta<list<i64>>(updated: {0: 9}),
     ]) == ["value.unset_read", "ok"]
 }
+
+# FN-19 and ERR-14: an aliased entry retains its checked whole-read form.
+const fn whole_ok(xs: result<list<i64>, error>) -> bool => is_ok(xs)
+
+fn read_alias(parts: ...list<i64>) -> bool {
+    when {
+        let copy = parts
+        let outcome: result<list<i64>, error> = copy[0]
+        return whole_ok(outcome)
+    }
+}
+
+fn watch_alias(xs: list<i64>) -> bool => read_alias(xs)
+
+# FN-19 and TIME-4: a guard through an alias names the original child.
+fn child_alias(parts: ...list<i64, 2>) -> i64 {
+    when valid([]) {
+        let copy = parts
+        if valid(copy[0][1]) { return copy[0][1] }
+    }
+}
+
+fn watch_child_alias(xs: list<i64, 2>) -> i64 => child_alias(xs)
+
+test pack_aliases_keep_the_read_and_its_guard {
+    assert eval watch_alias(xs: [
+        [1],
+        delta<list<i64>>(updated: {2: 4}),
+        delta<list<i64>>(updated: {1: 3}),
+    ]) == [true, false, true]
+    assert eval watch_child_alias(xs: [
+        delta<list<i64, 2>>(updated: {0: 2}),
+        delta<list<i64, 2>>(updated: {1: 4}),
+    ]) == [_, 4]
+}
+
+# eval-run: compiler, 17 tests: baseline 2026-12-06, and the bare entry of #1617

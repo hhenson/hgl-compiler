@@ -669,13 +669,14 @@ fn late_graph_key_and_null_checks() {
          let kept = {x, 1}\n\
          let unplaced = {1: (1, null)}\n\
          let late_null = {1: (chosen, null)}\n\
-         return takes({x, 1}) && takes(Unique(s: {1, x})) && takes(Unique(s: [1, chosen, null]))",
+         return takes({x, 1}) && takes(Unique(s: {1, x})) && takes(Unique(s: {1, chosen, null}))",
     );
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:11:24 type/null.context_type TYPE-14",
             "m.hgl:12:30 type/null.context_type TYPE-14",
+            "m.hgl:13:69 type/nullable.key TYPE-14",
             "m.hgl:15:24 type/key.unstable TYPE-1",
             "m.hgl:15:24 type/key.unstable TYPE-1",
             "m.hgl:15:24 type/key.unstable TYPE-1",

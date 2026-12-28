@@ -2,7 +2,7 @@ module notes.windows
 
 /** The last two prices of a symbol, under its name. */
 fn recent(symbol: str, price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {symbol: price}) }
+    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: [symbol: price]) }
 }
 
 /** Hands the windows on: what changed, not the whole of them. */

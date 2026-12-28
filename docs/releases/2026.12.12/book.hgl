@@ -6,7 +6,7 @@ enum Side { buy, sell }
 fn bought(book: dict<Side, i64>) -> i64 => book[Side.buy]
 
 test a_side_is_a_key {
-    assert eval bought(book: [{Side.buy: 30, Side.sell: 20}, {Side.buy: 50}]) == [30, 50]
+    assert eval bought(book: [[Side.buy: 30, Side.sell: 20], [Side.buy: 50]]) == [30, 50]
 }
 
 struct Listing {
