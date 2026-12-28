@@ -54,7 +54,8 @@ fn a_rejected_program_is_not_lowered() {
 }
 
 /// GEN-7: a program the analyser accepts and lowering rejects, for an
-/// instance only the target's pass finds faulty, prints nothing.
+/// instance only the target's pass finds faulty, prints nothing. Here core's
+/// structural `==` of a `Pair` calls the program's `==` of its field (OPS-2).
 #[test]
 fn a_program_lowering_rejects_prints_nothing() {
     let root = scratch("lowered-instance-rejected");
@@ -63,20 +64,20 @@ fn a_program_lowering_rejects_prints_nothing() {
         "m.hgl",
         concat!(
             "module m\n",
-            "errors { \"order.floor\" }\n",
             "struct Money { cents: i64 }\n",
             "struct Total { cents: i64 }\n",
             "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
-            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "struct Held<T> { value: T }\n",
+            "impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool\n",
             "    requires add_(T, T)\n",
-            "    expect value + zero == value raises \"order.floor\"\n",
-            "=> value\n",
-            "const fn relayed<T>(value: T, zero: T) -> T => summed(value, zero)\n",
-            "const fn guard(x: Money) -> Money\n",
-            "    expect relayed(x, x).cents >= 0 raises \"order.floor\"\n",
-            "=> x\n",
-            "test guards_it {\n",
-            "    assert guard(Money(cents: 1)).cents == 1\n",
+            "=> {\n",
+            "    let s = lhs.value + rhs.value == lhs.value\n",
+            "    true\n",
+            "}\n",
+            "struct Pair { held: Held<Money> }\n",
+            "test compares_it {\n",
+            "    let pair = Pair(held: Held<Money>(value: Money(cents: 1)))\n",
+            "    assert pair == pair\n",
             "}\n",
         ),
     );
@@ -84,7 +85,7 @@ fn a_program_lowering_rejects_prints_nothing() {
     let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
     assert_eq!(text(&typed.stderr), "");
     assert_eq!(typed.status.code(), Some(0));
-    // Lowering makes `summed<Money>`, whose body rejects (GEN-7, OPS-2).
+    // Lowering makes `eq_<Money>`, whose body rejects (GEN-7, OPS-2).
     let dumped = hgl(&["dump-lowered", &argument(&root)]);
     let errors = text(&dumped.stderr);
     assert!(
