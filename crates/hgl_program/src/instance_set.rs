@@ -207,6 +207,9 @@ pub struct CheckedInstance {
     pub signature: Signature,
     /// The body with its concrete types and callees.
     pub body: Body,
+    /// FN-17, FN-19, GEN-39g.2: calls and references through a function
+    /// parameter, whether resolved during spread binding or placement.
+    pub parameter_sites: Vec<Location>,
     /// The declaration's `expect` lines, placed as the body is (FN-20):
     /// `None` for a declaration with none, and where they do not read in
     /// the instance: read again with its types (GEN-7), they report an
@@ -325,7 +328,7 @@ pub fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bool {
 /// parameter whose category waits for the function it is given (FN-6).
 pub fn captures_function_parameter(body: &Body) -> bool {
     let mut found = false;
-    walk_statements(&body.statements, &mut |value| {
+    walk_nested_calls(&body.statements, &mut |value| {
         found |= matches!(
             &value.kind,
             ExprKind::Capture { call, .. } if call.category == crate::hir::ValueCategory::Unsettled
