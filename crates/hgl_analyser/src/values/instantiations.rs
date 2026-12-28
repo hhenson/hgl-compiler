@@ -617,7 +617,7 @@ fn report_no_candidate(
 
 /// The fixed and packed arguments of an operator request (GEN-8b).
 struct OperatorArguments<'a> {
-    fixed: &'a [Argument],
+    fixed: Vec<(Location, &'a Argument)>,
     supplied: Vec<hir::TypePackArgument>,
     complete: bool,
 }
@@ -628,30 +628,22 @@ fn operator_arguments<'a>(
     arguments: &'a [Argument],
 ) -> Option<OperatorArguments<'a>> {
     let slots = public.written_generics();
-    let pack = slots
+    let (fixed, supplied) =
+        crate::key_types::split_generic_arguments(&public.generics, &slots, arguments);
+    if supplied
         .iter()
-        .enumerate()
-        .find(|&(_, &slot)| matches!(public.generics[slot].kind, GenericKind::Pack { .. }));
-    let mut supplied = Vec::new();
-    let fixed = if let Some((first, &slot)) = pack {
-        if first + 1 != slots.len() || arguments.len() <= first {
-            return None;
-        }
-        let types = arguments[first..]
-            .iter()
-            .map(|argument| match argument {
-                Argument::Type(ty) if is_concrete_type(ty) => Some(ty.clone()),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?;
-        supplied.push(hir::TypePackArgument::positional(slot, types));
-        &arguments[..first]
-    } else {
-        arguments
-    };
+        .any(|pack| pack.types.is_empty() || !pack.types.iter().all(is_concrete_type))
+        || supplied.is_empty() && arguments.len() > fixed.len()
+    {
+        return None;
+    }
+    // The reader gives the entire written suffix to the first pack.
+    // Any later writable slot, like an omitted slot, is still open.
     let complete = !slots.is_empty()
         && fixed.len() + supplied.len() == slots.len()
-        && fixed.iter().all(is_concrete_argument);
+        && fixed
+            .iter()
+            .all(|(_, argument)| is_concrete_argument(argument));
     Some(OperatorArguments {
         fixed,
         supplied,
@@ -698,19 +690,28 @@ impl<'r> Requested<'r> {
     /// at `at`: a call that writes the same ones rejects for a default the
     /// output needs that fails (GEN-2d), and for one that is not of its
     /// parameter's type (GEN-13).
-    fn new(
+    fn new<'arg>(
         typer: &Typer<'_>,
         (operator, public): (&Declaration, &'r Signature),
-        arguments: &[Argument],
+        arguments: impl IntoIterator<Item = (Location, &'arg Argument)>,
         at: Location,
     ) -> Result<Self, Box<Diagnostic>> {
-        let mut found: Vec<_> = (arguments.iter())
-            .map(|argument| is_concrete_argument(argument).then(|| argument.clone()))
-            .collect();
-        found.resize(public.generics.len(), None);
-        let retained: Vec<_> = (public.generics.iter().zip(&found).take(arguments.len()))
-            .filter_map(|(generic, found)| found.is_none().then_some(generic))
-            .collect();
+        let mut found = vec![None; public.generics.len()];
+        let mut retained = Vec::new();
+        for (at, argument) in arguments {
+            if let Some((index, generic)) = public
+                .generics
+                .iter()
+                .enumerate()
+                .find(|(_, generic)| generic.at == at)
+            {
+                if is_concrete_argument(argument) {
+                    found[index] = Some(argument.clone());
+                } else {
+                    retained.push(generic);
+                }
+            }
+        }
         let retained_at: Vec<_> = retained.iter().map(|open| open.at).collect();
         typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut found);
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
@@ -911,8 +912,12 @@ pub(super) fn dispatch_arguments(
     applied: &Type,
 ) -> Option<crate::DispatchTarget> {
     let ((candidate, signature), (dispatch, public)) = implementation;
-    let mut request =
-        Requested::new(typer, (dispatch, public), &call.generics, dispatch.at).ok()?;
+    let arguments = public
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(&call.generics);
+    let mut request = Requested::new(typer, (dispatch, public), arguments, dispatch.at).ok()?;
     if !call.type_packs.is_empty()
         && !project_requested(&mut request, public, &call.type_packs, &call.generics)
     {
@@ -1054,25 +1059,7 @@ fn candidate_pairs<'a>(
     for (index, parameter) in public.parameters.iter().enumerate() {
         let requested = &request.parameters[index];
         let slot = if kind == DeclarationKind::Dispatch {
-            let slot = dispatch_slots.next()??;
-            let given = &candidate.parameters[slot];
-            if parameter.pack == Some(crate::types::Pack::Positional)
-                && parameter.type_pack(&public.generics).is_some()
-                && given.type_pack(&candidate.generics).is_none()
-            {
-                let repeated = super::candidates::homogeneous_candidate_pack(
-                    public, candidate, parameter, given,
-                )?;
-                let Type::Tuple(entries) = requested else {
-                    return None;
-                };
-                if entries.len() != repeated.count {
-                    return None;
-                }
-                pairs.extend(entries.iter().map(|entry| (entry, slot)));
-                continue;
-            }
-            slot
+            dispatch_slots.next()??
         } else {
             candidate
                 .parameters
@@ -1080,6 +1067,49 @@ fn candidate_pairs<'a>(
                 .position(|given| given.name == parameter.name)
                 .or_else(|| (index < candidate.parameters.len()).then_some(index))?
         };
+        let given = &candidate.parameters[slot];
+        // GEN-8b: named pack entries come from operands, so a request
+        // cannot compare their types before the keys are known.
+        if kind != DeclarationKind::Dispatch
+            && parameter.pack == Some(crate::types::Pack::Named)
+            && given.pack == parameter.pack
+            && parameter
+                .type_pack(&public.generics)
+                .is_some_and(|index| request.open.contains(&public.generics[index].at))
+        {
+            continue;
+        }
+        if parameter.pack == Some(crate::types::Pack::Positional)
+            && parameter.type_pack(&public.generics).is_some()
+            && given.type_pack(&candidate.generics).is_none()
+        {
+            let Type::Tuple(entries) = requested else {
+                if kind == DeclarationKind::Dispatch {
+                    return None;
+                }
+                pairs.push((requested, slot));
+                continue;
+            };
+            if kind == DeclarationKind::Dispatch {
+                let repeated = super::candidates::homogeneous_candidate_pack(
+                    public, candidate, parameter, given,
+                )?;
+                if entries.len() != repeated.count {
+                    return None;
+                }
+            } else {
+                let (minimum, maximum) = given.pack_bounds;
+                let count = entries.len() as u64;
+                if given.pack != Some(crate::types::Pack::Positional)
+                    || count < minimum
+                    || maximum.is_some_and(|max| count > max)
+                {
+                    return None;
+                }
+            }
+            pairs.extend(entries.iter().map(|entry| (entry, slot)));
+            continue;
+        }
         pairs.push((requested, slot));
     }
     Some(pairs)

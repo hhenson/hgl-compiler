@@ -336,6 +336,44 @@ fn concrete_operator_requests_check_admission_for_packs_and_callbacks() {
     assert!(checked.modules()[0].instantiation_requests.is_empty());
 }
 
+/// GEN-6, GEN-8: compare a written pack with the homogeneous candidate
+/// one entry at a time, using that candidate's cardinality bounds.
+#[test]
+fn a_written_pack_checks_homogeneous_candidate_entries_and_bounds() {
+    let checked = module(concat!(
+        "operator place<...As>(parts: ...As) -> i64\n",
+        "impl const fn place(parts: ...str{2}) -> i64 => 1\n",
+        "instantiate place<str, str>, place<str>, place<str, i64>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 2, "{}", checked.report);
+    assert!(
+        summary
+            .iter()
+            .all(|line| line.contains("operator.no_candidate")),
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
+/// GEN-8b: a named pack stays open and leaves the written type for T.
+#[test]
+fn a_named_pack_does_not_consume_the_following_written_type() {
+    let checked = module(concat!(
+        "operator named<...Fields, T>(named: ...{Fields}) -> T requires T == str\n",
+        "impl const fn named<...Fields>(named: ...{Fields}) -> str => \"s\"\n",
+        "instantiate named<str>, named<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:25 operator/operator.no_candidate GEN-8"],
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
 /// GEN-3, GEN-8: compare a computed operand with the concrete values that
 /// the request writes before deciding whether to materialize an instance.
 #[test]
