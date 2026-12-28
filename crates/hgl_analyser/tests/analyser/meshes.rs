@@ -9,7 +9,10 @@ fn declarations_and_instantiated_keys() {
     let checked = marked(&[(
         "m.hgl",
         r#"module m
-struct Pair { a: i64, b: i64 }
+struct Pair {
+    a: i64
+    b: i64
+}
 mesh whole(k: atomic<Pair>) -> result<i64, error>
 mesh empty() -> result<i64, error> #! local:type/interface.form MESH-1
 mesh two(a: str, b: str) -> result<i64, error> #! local:type/interface.form MESH-1
@@ -48,7 +51,7 @@ const fn private_price() -> i64 => 1 #! name/name.duplicate UNIT-5
             "m.hgl",
             r#"module m
 use prices::{price}
-impl fn price(id: str) -> result<f64, error> => ok(1.0)
+impl fn price{const rate: f64}(id: str) -> result<f64, error> => ok(rate)
 fn mesh(id: str) -> result<f64, error> => price{path: "b", rate: 0.02}(id)
 fn direct(id: str) -> result<f64, error> => mesh(id)
 fn quotes(ids: list<str>) -> list<result<f64, error>> => map(price, ids)

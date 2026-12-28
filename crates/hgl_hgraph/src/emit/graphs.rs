@@ -556,7 +556,9 @@ impl Emitter<'_> {
             // SVC-3a: a service given to a parameter that takes a
             // function is called there.
             DeclarationKind::Interface(_) => return self.service_call(at, call),
-            DeclarationKind::Mesh => return Some(self.missing(call.site, "a mesh ask")),
+            DeclarationKind::Mesh => {
+                return Some(self.missing_reason(call.site, &reasons::MESH_ASK));
+            }
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {

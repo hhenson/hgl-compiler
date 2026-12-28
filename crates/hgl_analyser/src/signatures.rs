@@ -973,7 +973,9 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                 .iter()
                 .zip(public.candidate_parameters(signature))
             {
-                if !parameter.configuration {
+                // MESH-9: the implicit path identifies the instance. Only
+                // written configuration parameters belong to the candidate.
+                if !parameter.configuration || parameter.unwritten() {
                     continue;
                 }
                 let (at, message) = match place {
