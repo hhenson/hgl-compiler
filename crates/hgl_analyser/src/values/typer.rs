@@ -340,7 +340,7 @@ impl<'a> Typer<'a> {
     pub(super) fn bind_generics(
         &mut self,
         bound: Vec<(Location, Argument)>,
-        equated: Vec<(Location, Argument)>,
+        equated: crate::substitution::EqualConstants,
     ) {
         self.flow.bind_generics(bound, equated);
     }

@@ -3,11 +3,15 @@
 //! GEN-17, GEN-30), and how much the result weighs, which is bounded before it
 //! is made (GEN-10, GEN-13d).
 //!
+//! [`EqualConstants`] puts one constant in the place of another that a
+//! `requires` says is the same (GEN-7).
+//!
 //! A `type(e)` captured in what is specialized is read again with the
 //! instance's arguments (TYPE-18): `Program::instance_query_type`, a door of
 //! the layers, answers it.
 
-use crate::constant::ConstantSubstitution;
+use crate::constant::{ConstantParts, ConstantSubstitution, combined, negated_or_not};
+use crate::hir::BinaryOperator;
 use crate::values::InstanceQueries;
 use easy_ext::ext;
 use hgl_diagnostics::Location;
@@ -902,5 +906,307 @@ fn substituted_weight(
         | Type::Error
         | Type::ErrorContext
         | Type::Unknown => 1,
+    }
+}
+
+/// The most bytes a `str` worked out from equalities may hold. Each of
+/// `a == "x" && b == a + a && c == b + b && ...` doubles the next, so a
+/// longer one stays the expression it is.
+const WORKED_OUT_TEXT: usize = 1024;
+
+/// The constants that the `requires` of a declaration says are the same, for
+/// the reading of its body (GEN-7, D1): `n` and `m + 1` under
+/// `requires n == m + 1`.
+///
+/// Each rule puts the simpler of two equal constants in the place of the
+/// other, `n` for `m + 1` and `3` for `n`, wherever it stands in a larger one.
+/// No rule applies to another's sides, so two constants that follow from the
+/// equalities to be one come to the same, in whatever order those are
+/// written, and none comes to a larger one.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EqualConstants {
+    /// Each constant with the simpler one that takes its place.
+    rules: Vec<(ConstantValue, ConstantValue)>,
+    /// The rules of a lone parameter, as a type's arguments.
+    parameters: Vec<(Location, Argument)>,
+}
+
+/// Whether two constants are known to be one.
+fn known_same(one: &ConstantValue, other: &ConstantValue) -> bool {
+    one.same(other) == Some(true)
+}
+
+impl PartialEq for EqualConstants {
+    fn eq(&self, other: &Self) -> bool {
+        self.rules.len() == other.rules.len()
+            && self
+                .rules
+                .iter()
+                .zip(&other.rules)
+                .all(|(one, other)| known_same(&one.0, &other.0) && known_same(&one.1, &other.1))
+    }
+}
+
+impl EqualConstants {
+    /// What follows from `equalities`, each of two constants that are one.
+    /// An equality of two known constants that differ says nothing: no call
+    /// meets such a `requires`.
+    pub(crate) fn new(equalities: Vec<(ConstantValue, ConstantValue)>) -> Self {
+        let mut rules: Vec<(ConstantValue, ConstantValue)> = Vec::new();
+        let mut pending = equalities;
+        while let Some((one, other)) = pending.pop() {
+            let (one, other) = (simplest(&one, &rules), simplest(&other, &rules));
+            if known_same(&one, &other) {
+                continue;
+            }
+            let (from, to) = if simplicity(&one) > simplicity(&other) {
+                (one, other)
+            } else {
+                (other, one)
+            };
+            if from.key().is_some() || !known_same(&from, &from) {
+                continue;
+            }
+            // An earlier rule that this one applies to is read again. Each
+            // reading makes a side simpler, so this ends.
+            let rule = [(from, to)];
+            let settled = |value: &ConstantValue| known_same(&simplest(value, &rule), value);
+            let (kept, changed): (Vec<_>, Vec<_>) = rules
+                .into_iter()
+                .partition(|(from, to)| settled(from) && settled(to));
+            rules = kept;
+            pending.extend(changed);
+            rules.extend(rule);
+        }
+        let parameters = rules
+            .iter()
+            .filter_map(|(from, to)| {
+                let ConstantValue::Parameter { at, .. } = from else {
+                    return None;
+                };
+                let text = match to {
+                    ConstantValue::Parameter { name, .. } => name.clone(),
+                    known => known.key().unwrap_or_default(),
+                };
+                let value = to.clone();
+                Some((*at, Argument::Constant(Constant { text, value })))
+            })
+            .collect();
+        Self { rules, parameters }
+    }
+
+    /// `ty` with the simplest equal constant in the place of each in it, or
+    /// `None` where each is that already.
+    pub(crate) fn placed_in(&self, ty: &Type) -> Option<Type> {
+        let own: Vec<Location> = self.parameters.iter().map(|(at, _)| *at).collect();
+        let named = ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
+        // The rules of parameters are all there is to apply.
+        if !named && self.rules.len() == self.parameters.len() {
+            return None;
+        }
+        // This reaches the types that a constant holds too.
+        let mut placed = if named {
+            let map: Vec<_> = self.parameters.iter().map(|(at, to)| (*at, to)).collect();
+            substitute_within(ty, &map)
+        } else {
+            ty.clone()
+        };
+        let mut changed = named;
+        for_each_constant(&mut placed, &mut |constant| {
+            let value = simplest(&constant.value, &self.rules);
+            // One not known is not the same as itself, and stays.
+            if known_same(&constant.value, &constant.value) && !known_same(&value, &constant.value)
+            {
+                constant.value = value;
+                changed = true;
+            }
+        });
+        changed.then_some(placed)
+    }
+}
+
+/// Orders constants by which stands for an equal one: a known one, then a
+/// lone parameter, then the shorter expression. The text settles the rest, so
+/// two that differ are never equal in this order.
+fn simplicity(value: &ConstantValue) -> (usize, bool, String) {
+    fn length(value: &ConstantValue) -> usize {
+        if value.key().is_some() {
+            return 1;
+        }
+        match value {
+            ConstantValue::Unary(_, part)
+            | ConstantValue::Field(part, _)
+            | ConstantValue::Constructed { from: part, .. } => 1 + length(part),
+            ConstantValue::Binary(_, first, second)
+            | ConstantValue::Entry(first, second)
+            | ConstantValue::RangeLength(first, second) => 1 + length(first) + length(second),
+            ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+                1 + parts.iter().map(length).sum::<usize>()
+            }
+            _ => 1,
+        }
+    }
+    (length(value), value.key().is_none(), format!("{value:?}"))
+}
+
+/// `value` with each constant in it, the innermost first, replaced as `rules`
+/// say, and what an operation then comes to worked out. One whose evaluation
+/// fails stays as it is written.
+fn simplest(value: &ConstantValue, rules: &[(ConstantValue, ConstantValue)]) -> ConstantValue {
+    let part = |part: &ConstantValue| simplest(part, rules);
+    let (written, worked_out) = match value {
+        ConstantValue::Unary(operator, operand) => {
+            let operand = part(operand);
+            let worked_out = negated_or_not(*operator, &operand);
+            (
+                ConstantValue::Unary(*operator, Box::new(operand)),
+                worked_out,
+            )
+        }
+        ConstantValue::Binary(operator, left, right) => {
+            let (left, right) = (part(left), part(right));
+            let bytes = |value: &ConstantValue| match value {
+                ConstantValue::Str(text) => text.len(),
+                _ => 0,
+            };
+            let worked_out = if *operator == BinaryOperator::Add
+                && bytes(&left) + bytes(&right) > WORKED_OUT_TEXT
+            {
+                ConstantValue::Unevaluated
+            } else {
+                combined(*operator, &left, &right)
+            };
+            (
+                ConstantValue::Binary(*operator, Box::new(left), Box::new(right)),
+                worked_out,
+            )
+        }
+        ConstantValue::Entry(of, key) => {
+            let (of, key) = (part(of), part(key));
+            let worked_out = ConstantValue::entry_of(&of, &key);
+            (
+                ConstantValue::Entry(Box::new(of), Box::new(key)),
+                worked_out,
+            )
+        }
+        ConstantValue::RangeLength(lower, upper) => {
+            let (lower, upper) = (part(lower), part(upper));
+            let worked_out = ConstantValue::range_length(lower.clone(), upper.clone());
+            (
+                ConstantValue::RangeLength(Box::new(lower), Box::new(upper)),
+                worked_out,
+            )
+        }
+        ConstantValue::Field(of, name) => (
+            ConstantValue::Field(Box::new(part(of)), name.clone()),
+            ConstantValue::Unevaluated,
+        ),
+        ConstantValue::Constructed { of, members, from } => (
+            ConstantValue::Constructed {
+                of: of.clone(),
+                members: members.clone(),
+                from: Box::new(part(from)),
+            },
+            ConstantValue::Unevaluated,
+        ),
+        ConstantValue::List(values) => (
+            ConstantValue::List(values.iter().map(part).collect()),
+            ConstantValue::Unevaluated,
+        ),
+        ConstantValue::Tuple(values) => (
+            ConstantValue::Tuple(values.iter().map(part).collect()),
+            ConstantValue::Unevaluated,
+        ),
+        _ => (value.clone(), ConstantValue::Unevaluated),
+    };
+    let value = match worked_out {
+        ConstantValue::Unevaluated | ConstantValue::Unknown => written,
+        worked_out => worked_out,
+    };
+    rules
+        .iter()
+        .find(|(from, _)| known_same(from, &value))
+        .map_or(value, |(_, to)| to.clone())
+}
+
+/// Calls `visit` with each constant that stands in `ty` itself: a list's
+/// size, a window's bounds, a generic argument and a pack member's key.
+fn for_each_constant(ty: &mut Type, visit: &mut dyn FnMut(&mut Constant)) {
+    match ty {
+        Type::Named { arguments, .. } => {
+            for argument in arguments {
+                match argument {
+                    Argument::Type(ty) => for_each_constant(ty, visit),
+                    Argument::Constant(constant) => visit(constant),
+                    Argument::NoResult => {}
+                }
+            }
+        }
+        Type::PackMember { key, sequence, .. } => {
+            visit(key);
+            for element in sequence.iter_mut().flatten() {
+                for_each_constant(element, visit);
+            }
+        }
+        Type::Tuple(elements) => {
+            for element in elements {
+                for_each_constant(element, visit);
+            }
+        }
+        Type::List { element, size } => {
+            for_each_constant(element, visit);
+            if let Some(size) = size {
+                visit(size);
+            }
+        }
+        Type::RollingWindow {
+            value,
+            maximum,
+            minimum,
+        } => {
+            for_each_constant(value, visit);
+            visit(maximum);
+            if let Some(least) = minimum {
+                visit(least);
+                // TYPE-11: "Omitted minimum equals maximum."
+                if least == maximum {
+                    *minimum = None;
+                }
+            }
+        }
+        Type::Set(inner)
+        | Type::Endpoint(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. }
+        | Type::Trace { cell: inner, .. } => for_each_constant(inner, visit),
+        Type::Dict {
+            key: first,
+            value: second,
+        }
+        | Type::Result {
+            value: first,
+            error: second,
+        } => {
+            for_each_constant(first, visit);
+            for_each_constant(second, visit);
+        }
+        Type::Function(function) => {
+            for parameter in &mut function.parameters {
+                for_each_constant(parameter.ty_mut(), visit);
+            }
+            if let Some(result) = &mut function.result {
+                for_each_constant(result, visit);
+            }
+        }
+        Type::TypeValue
+        | Type::Scalar(_)
+        | Type::Parameter { .. }
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => {}
     }
 }

@@ -158,6 +158,8 @@ test mean_of_fixed_size_lists {
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
     assert sample_width(single, trio) == 3 && sample_width(pair, single) == 2
+    let counts: list<i64, 2> = [4, 6]
+    assert bin_edges(trio, counts)[2] == 6.0
 }
 
 test batch_totals_accept_missing_readings {
@@ -398,6 +400,11 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 test reverse_active_fills {
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
+
+/** The edges of the bins that readings are counted in: one more than there are counts. */
+const fn bin_edges<const Edges: i64, const Bins: i64>(
+    edges: list<f64, Edges>, counts: list<i64, Bins>
+) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
 
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64

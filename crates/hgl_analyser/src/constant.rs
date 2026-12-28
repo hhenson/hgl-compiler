@@ -56,7 +56,6 @@
 //! nothing and unequal to nothing. What is no compile-time constant at
 //! all, a local or a call, is [`Fault::NotConstant`].
 
-use crate::constant::parts::ConstantParts;
 use crate::substitution::Specialization;
 use easy_ext::ext;
 use std::cell::{Cell, RefCell};
@@ -91,7 +90,7 @@ use crate::types::{
 mod left_out;
 mod parts;
 pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
-pub(crate) use parts::position;
+pub(crate) use parts::{ConstantParts, position};
 
 // ---- What a reading is given ----
 

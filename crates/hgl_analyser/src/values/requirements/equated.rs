@@ -19,11 +19,9 @@ use super::{
 use crate::body::terms::Predicate;
 use crate::hir::TypePackArgument;
 use crate::program::{Binding, Declaration};
-use crate::substitution::{argument_weight, placed};
+use crate::substitution::EqualConstants;
 use crate::type_facts::mentions_any;
-use crate::types::{
-    Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type,
-};
+use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Scalar, Type};
 use crate::values::{SourceUse, Typer};
 
 /// The arguments available to a positive quantifier during one
@@ -452,13 +450,11 @@ impl Typer<'_> {
         self.flow.state_structs(structs);
     }
 
-    /// What the `requires` says each generic value parameter is the same
-    /// constant as: what it binds one to ([`Typer::bindings`]), the one
-    /// choice a membership leaves, for two it equates, the one for the
-    /// other, and for one it equates with an expression of others, that
-    /// expression (`n == m + 1`). No chain of them comes back to where it
-    /// starts.
-    fn equated(&self, bound: &[(Location, Argument)]) -> Vec<(Location, Argument)> {
+    /// The constants that the `requires` says are the same: a generic value
+    /// parameter and what it binds that to ([`Typer::bindings`]) or the one
+    /// choice a membership leaves it, two parameters, and an expression of
+    /// some and what it is equated with (`n == m + 1`).
+    fn equated(&self, bound: &[(Location, Argument)]) -> EqualConstants {
         // GEN-3, condition 4: an equality is the `==` a program evaluates.
         // It holds of the two zeros of an `f64`, which are two constants.
         fn zero(value: &ConstantValue) -> bool {
@@ -470,173 +466,88 @@ impl Typer<'_> {
                 _ => false,
             }
         }
-        let one = |argument: &Argument| matches!(argument, Argument::Constant(constant) if !zero(&constant.value));
-        let mut stated: Vec<(Location, Argument)> = bound
-            .iter()
-            .filter(|(_, argument)| one(argument))
-            .cloned()
-            .collect();
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return stated;
+        let mut equalities = Vec::new();
+        let mut state = |at: Location, argument: &Argument| {
+            let mut generics = self.env.signature.generics.iter();
+            if let Argument::Constant(constant) = argument
+                && !zero(&constant.value)
+                && let Some(generic) = generics.find(|generic| generic.at == at)
+            {
+                equalities.push((itself(generic), constant.value.clone()));
+            }
         };
-        let own = self.env.generic_locations();
-        let mut chosen = Vec::new();
+        for (at, argument) in bound {
+            state(*at, argument);
+        }
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return EqualConstants::new(equalities);
+        };
         // A membership binds nothing (GEN-3), and one that leaves a single
         // choice still says what the parameter is: `n in {3}`.
         for (at, choices) in self.finite_domains().memberships() {
-            if let [choice] = choices.as_slice()
-                && one(choice)
-                && stated.iter().all(|(own, _)| *own != at)
-            {
-                match choice {
-                    Argument::Constant(value) if value.value.names_one_of(&own) => {
-                        chosen.push((at, value.clone()));
-                    }
-                    _ => stated.push((at, choice.clone())),
-                }
-            }
-        }
-        for (at, value) in chosen {
-            let mut generics = self.env.signature.generics.iter();
-            if let Some(generic) = generics.find(|generic| generic.at == at) {
-                equate(&mut stated, itself(generic), value);
+            if let [choice] = choices.as_slice() {
+                state(at, choice);
             }
         }
         let mut relations = Vec::new();
         conjoined_relations(&condition, &mut relations);
-        // GEN-3c: the order the conjuncts are written in decides nothing.
-        // Two parameters are made one before an expression is taken for
-        // either, so `n == m + 1 && n == k && k == 3` still gives n its 3.
-        let mut computed = Vec::new();
         for relation in relations {
-            if relation.predicate() != Some(Predicate::Equal) {
-                continue;
-            }
-            let Some((left, right)) = relation.predicate_pair() else {
-                continue;
-            };
-            match (
-                self.own_value_parameter(&left),
-                self.own_value_parameter(&right),
-            ) {
-                (Some(left), Some(right)) => {
-                    if left.kind == right.kind && one_constant_equal(&left.kind) {
-                        equate(&mut stated, itself(left), itself(right));
-                    }
-                }
-                (Some(generic), None) => computed.push((generic, right)),
-                (None, Some(generic)) => computed.push((generic, left)),
-                (None, None) => {}
+            if relation.predicate() == Some(Predicate::Equal)
+                && let Some((left, right)) = relation.predicate_pair()
+            {
+                equalities.extend(self.equal_constants(&left, &right));
             }
         }
-        for (generic, operand) in computed {
-            if let Some(value) = self.computed_operand(generic, &operand) {
-                equate(&mut stated, itself(generic), value);
-            }
-        }
-        stated
+        EqualConstants::new(equalities)
     }
 
-    /// GEN-3, GEN-7: what `operand`, which a `requires` equates with
-    /// `generic`, comes to as a constant of the same type, still naming the
-    /// parameters it is computed from: the `m + 1` of `n == m + 1`.
-    fn computed_operand(
+    /// GEN-3, GEN-7: the constants that the operands of an equality come to,
+    /// still naming the parameters they are computed from, where both are of
+    /// one type whose `==` holds of one constant alone (GEN-3c, condition 4).
+    fn equal_constants(
         &self,
-        generic: &GenericParameter,
-        operand: &SourceUse,
-    ) -> Option<Constant> {
-        let GenericKind::Value(ty) = &generic.kind else {
-            return None;
+        left: &SourceUse,
+        right: &SourceUse,
+    ) -> Option<(ConstantValue, ConstantValue)> {
+        let own = [left, right].map(|operand| self.own_value_parameter(operand));
+        let ty = match own.into_iter().flatten().next() {
+            Some(GenericParameter {
+                kind: GenericKind::Value(ty),
+                ..
+            }) => ty.clone(),
+            Some(_) => return None,
+            None => self.typed_value(left.view(), None).ok()?.ty()?.clone(),
         };
-        if !one_constant_equal(&generic.kind) {
+        if !matches!(
+            ty,
+            Type::Scalar(Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration)
+        ) {
             return None;
         }
-        let read = self.typed_value(operand.view(), Some(ty)).ok()?;
-        // `==` compares an `i64` with an `f64` too, which is no size.
-        if read.ty() != Some(ty) {
-            return None;
-        }
-        let value = crate::constant::fit(read, Some(ty), self.env.program).ok()?;
-        valued(&value).then(|| Constant {
-            text: operand.text().trim().to_string(),
-            value,
-        })
+        let read = |operand: &SourceUse, own: Option<&GenericParameter>| {
+            if let Some(generic) = own {
+                return matches!(&generic.kind, GenericKind::Value(own) if *own == ty)
+                    .then(|| itself(generic));
+            }
+            let read = self.typed_value(operand.view(), Some(&ty)).ok()?;
+            // `==` compares an `i64` with an `f64` too, which is no size.
+            if read.ty() != Some(&ty) {
+                return None;
+            }
+            let value = crate::constant::fit(read, Some(&ty), self.env.program).ok()?;
+            (crate::constant::worked_out(&value) && !crate::constant::contains_unknown(&value))
+                .then_some(value)
+        };
+        Some((read(left, own[0])?, read(right, own[1])?))
     }
-}
-
-/// The most an expression that stands for a parameter may weigh. Each of
-/// `a == b + b && b == c + c && ...` doubles what `a` comes to.
-const EQUATED_WEIGHT: usize = 100;
-
-/// Whether `==` of two values of a parameter of this kind holds of one
-/// constant alone (GEN-3c, condition 4).
-fn one_constant_equal(kind: &GenericKind) -> bool {
-    matches!(
-        kind,
-        GenericKind::Value(Type::Scalar(
-            Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration
-        ))
-    )
-}
-
-/// Whether a constant has a value once its parameters are given.
-fn valued(value: &ConstantValue) -> bool {
-    crate::constant::worked_out(value) && !crate::constant::contains_unknown(value)
 }
 
 /// A generic value parameter as the constant that names it.
-fn itself(generic: &GenericParameter) -> Constant {
-    Constant {
-        text: generic.name.clone(),
-        value: ConstantValue::Parameter {
-            name: generic.name.clone(),
-            at: generic.at,
-        },
+fn itself(generic: &GenericParameter) -> ConstantValue {
+    ConstantValue::Parameter {
+        name: generic.name.clone(),
+        at: generic.at,
     }
-}
-
-/// Adds to what is `stated` that `left` and `right` are one constant
-/// (GEN-7), where one of them comes to a lone parameter that the other
-/// does not name. The new entry is put in place in the entries before it,
-/// so none names a parameter that has an entry.
-fn equate(stated: &mut Vec<(Location, Argument)>, left: Constant, right: Constant) {
-    let map: Vec<_> = stated.iter().map(|(at, value)| (*at, value)).collect();
-    let left = placed(&Argument::Constant(left), &map);
-    let right = placed(&Argument::Constant(right), &map);
-    let (Argument::Constant(one), Argument::Constant(other)) = (&left, &right) else {
-        return;
-    };
-    // What the other entries say can make an evaluation fail.
-    if !valued(&one.value) || !valued(&other.value) {
-        return;
-    }
-    let (at, value) = match (&one.value, &other.value) {
-        (ConstantValue::Parameter { at, .. }, _) if !other.value.names_one_of(&[*at]) => {
-            (*at, right)
-        }
-        (_, ConstantValue::Parameter { at, .. }) if !one.value.names_one_of(&[*at]) => (*at, left),
-        _ => return,
-    };
-    let names = |argument: &Argument| match argument {
-        Argument::Constant(constant) => constant.value.names_one_of(&[at]),
-        _ => false,
-    };
-    // The weights are multiplied before anything is built, as
-    // `substitute_within` does.
-    let heaviest = stated
-        .iter()
-        .filter(|(_, entry)| names(entry))
-        .map(|(_, entry)| argument_weight(entry))
-        .fold(1, usize::max);
-    if argument_weight(&value).saturating_mul(heaviest) > EQUATED_WEIGHT {
-        return;
-    }
-    for (_, entry) in stated.iter_mut() {
-        if names(entry) {
-            *entry = placed(entry, &[(at, &value)]);
-        }
-    }
-    stated.push((at, value));
 }
 
 /// GEN-3c: substitute inner shapes before their enclosing patterns.

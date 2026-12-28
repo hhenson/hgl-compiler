@@ -594,37 +594,22 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
-    /// `expected` and `ty` with each generic value parameter the
-    /// declaration's `requires` equates put in place as what it is equal
-    /// to. `None` where neither names one. GEN-7, D1: the body is judged
-    /// with "each generic parameter standing for what the `requires` says
-    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
-    /// are one type there, under `requires n == m` so are a
-    /// `list<i64, n>` and a `list<i64, m>`, and under
-    /// `requires n == m + 1` a `list<i64, n>` and a `list<i64, m + 1>`.
+    /// `expected` and `ty` with one constant in the place of each that the
+    /// declaration's `requires` says is the same. `None` where that changes
+    /// neither. GEN-7, D1: the body is judged with "each generic parameter
+    /// standing for what the `requires` says of it": under `requires n == 3`
+    /// a `list<i64, n>` and a `list<i64, 3>` are one type there, under
+    /// `requires n == m` so are a `list<i64, n>` and a `list<i64, m>`, and
+    /// under `requires n == m + 1` a `list<i64, n>` and a `list<i64, m + 1>`.
     fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
         let equated = self.flow.equated();
-        if equated.is_empty() {
-            return None;
-        }
-        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
-        let names =
-            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
-        if !names(expected) && !names(ty) {
-            return None;
-        }
-        let map: Vec<(Location, &Argument)> = equated
-            .iter()
-            .map(|(at, argument)| (*at, argument))
-            .collect();
-        let refused = crate::substitution::size_failures();
-        let mut expected = substitute_within(expected, &map);
-        let mut ty = substitute_within(ty, &map);
-        // GEN-13d: a type past the size bound comes back unknown, which
-        // would fit anything.
-        if crate::substitution::size_failures() != refused {
-            return None;
-        }
+        let (mut expected, mut ty) = match (equated.placed_in(expected), equated.placed_in(ty)) {
+            (None, None) => return None,
+            (placed, other) => (
+                placed.unwrap_or_else(|| expected.clone()),
+                other.unwrap_or_else(|| ty.clone()),
+            ),
+        };
         super::pack_lengths::normalize_pack_members(self.env.program, &mut expected);
         super::pack_lengths::normalize_pack_members(self.env.program, &mut ty);
         Some((expected, ty))
@@ -664,8 +649,8 @@ impl<'a> Typer<'a> {
             return true;
         }
         // GEN-7: a constant the `requires` equates with another is that
-        // one. A type so rewritten names none of them, or one further
-        // along, so the second reading ends.
+        // one. A type so rewritten holds none that is rewritten again, so
+        // the second reading ends.
         if let Some((expected, ty)) = self.as_required(expected, ty) {
             return self.admits(&expected, &ty);
         }

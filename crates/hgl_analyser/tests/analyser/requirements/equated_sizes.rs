@@ -53,6 +53,10 @@ fn a_size_the_requires_computes_is_that_size_in_the_body() {
         "const fn known<const n: i64, const m: i64>(v: list<i64, 3>) -> list<i64, n> requires n == m + 1 && m == 2 => v\n",
         "const fn fixed<const n: i64, const m: i64, const k: i64>(v: list<i64, 3>) -> list<i64, n> requires n == m + 1 && n == k && k == 3 => v\n",
         "const fn round<const n: i64, const m: i64>(v: list<i64, m + 1>) -> list<i64, n> requires n == m + 1 && m == n - 1 => v\n",
+        "const fn round_turned<const n: i64, const m: i64>(v: list<i64, m + 1>) -> list<i64, n> requires m == n - 1 && n == m + 1 => v\n",
+        "const fn either<const n: i64, const m: i64, const k: i64>(v: list<i64, m + 1>, w: list<i64, k + 1>) -> tuple<list<i64, n>, list<i64, n>> requires n == k + 1 && n == m + 1 => (v, w)\n",
+        "const fn both_known<const n: i64, const m: i64>(v: list<i64, m + 1>) -> list<i64, 3> requires n == m + 1 && n == 3 => v\n",
+        "const fn both_computed<const m: i64, const k: i64>(v: list<i64, m + 1>) -> list<i64, k * 2> requires m + 1 == k * 2 => v\n",
         "const fn flag<const k: bool, const n: i64>(v: Flag<(n > 2)>) -> Flag<k> requires k == (n > 2) => v\n",
         "test calls { assert after<3, 2>([1, 2, 3])[2] == 3 }\n",
     ));
@@ -84,20 +88,27 @@ fn a_size_the_requires_computes_is_no_other_size() {
     }
 }
 
-/// GEN-7: equalities that each double the next are not written out, in
-/// either order.
+/// GEN-7: equalities that each double the next are not written out, and
+/// each still holds by itself, in either order.
 #[test]
 fn sizes_the_requires_doubles_stay_bounded() {
     let count = 40;
     let parameters: Vec<_> = (0..=count).map(|i| format!("const p{i}: i64")).collect();
+    let parameters = parameters.join(", ");
     let mut equalities: Vec<_> = (0..count)
         .map(|i| format!("p{i} == p{} + p{}", i + 1, i + 1))
         .collect();
     for _ in 0..2 {
+        let condition = equalities.join(" && ");
+        for i in [0, 5, count - 1] {
+            let next = i + 1;
+            let checked = module(&format!(
+                "const fn f<{parameters}>(v: list<i64, p{next} + p{next}>) -> list<i64, p{i}> requires {condition} => v\n"
+            ));
+            assert_eq!(checked.summary(), NONE, "p{i}: {}", checked.report);
+        }
         let checked = module(&format!(
-            "const fn f<{}>(v: list<i64, p{count}>) -> list<i64, p0> requires {} => v\n",
-            parameters.join(", "),
-            equalities.join(" && ")
+            "const fn f<{parameters}>(v: list<i64, p{count}>) -> list<i64, p0> requires {condition} => v\n"
         ));
         let summary = checked.summary();
         assert_eq!(summary.len(), 1, "{}", checked.report);
@@ -106,6 +117,27 @@ fn sizes_the_requires_doubles_stay_bounded() {
             "{}",
             checked.report
         );
+        equalities.reverse();
+    }
+}
+
+/// GEN-7: a text that each equality doubles is worked out while it is short,
+/// and stays an expression after that, in either order.
+#[test]
+fn texts_the_requires_doubles_stay_bounded() {
+    let count = 60;
+    let parameters: Vec<_> = (0..=count).map(|i| format!("const s{i}: str")).collect();
+    let parameters = parameters.join(", ");
+    let mut equalities = vec!["s0 == \"x\"".to_string()];
+    equalities.extend((0..count).map(|i| format!("s{} == s{i} + s{i}", i + 1)));
+    for _ in 0..2 {
+        let condition = equalities.join(" && ");
+        let checked = module(&format!(
+            "struct Tag<const s: str> {{ v: i64 }}\n\
+             const fn short<{parameters}>(v: Tag<\"xxxx\">) -> Tag<s2> requires {condition} => v\n\
+             const fn long<{parameters}>(v: Tag<s59 + s59>) -> Tag<s60> requires {condition} => v\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
         equalities.reverse();
     }
 }

@@ -11,6 +11,7 @@ use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
     program::LocalKind,
+    substitution::EqualConstants,
     types::{Argument, Type},
 };
 
@@ -108,10 +109,9 @@ pub(super) struct Flow {
     /// one unresolved generic from known data"): `M` of `requires M ==
     /// .slow` is `.slow` where the body gives it to an option.
     bound: Vec<(Location, Argument)>,
-    /// The generic value parameters its `requires` says are the same
-    /// constant as another or as one written, each with that one, which
-    /// is what it stands for in a type (GEN-7, D1). No chain comes back.
-    equated: Vec<(Location, Argument)>,
+    /// The constants its `requires` says are the same: a generic value
+    /// parameter and what it stands for in a type (GEN-7, D1).
+    equated: EqualConstants,
     /// The structs its `requires` says a type is, or inherits from (GEN-3e,
     /// GEN-7d).
     stated_structs: Vec<(StatedOf, Type)>,
@@ -285,8 +285,8 @@ impl Flow {
         &self.bound
     }
 
-    /// The generic value parameters that stand for another (GEN-7, D1).
-    pub(super) fn equated(&self) -> &[(Location, Argument)] {
+    /// The constants that the `requires` says are the same (GEN-7, D1).
+    pub(super) fn equated(&self) -> &EqualConstants {
         &self.equated
     }
 
@@ -601,7 +601,7 @@ impl Flow {
     pub(super) fn bind_generics(
         &mut self,
         bound: Vec<(Location, Argument)>,
-        equated: Vec<(Location, Argument)>,
+        equated: EqualConstants,
     ) {
         self.bound = bound;
         self.equated = equated;
