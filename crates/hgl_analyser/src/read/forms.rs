@@ -618,7 +618,7 @@ impl Reader<'_> {
         let mut parts: Vec<String> = inputs
             .iter()
             .filter_map(|input| match body.term(input.value.term) {
-                Term::Atom(Literal::KeyPart(path)) => Some(path.to_string()),
+                Term::Atom(Literal::KeyPart(path, _)) => Some(path.to_string()),
                 _ => None,
             })
             .collect();

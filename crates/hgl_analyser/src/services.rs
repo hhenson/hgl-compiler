@@ -713,8 +713,8 @@ pub(crate) fn parameter_fault(
         &|part| !matches!(part, Type::Delta(_)),
     );
     // A type with no children is its own atomic (TYPE-9).
-    let composite =
-        !matches!(ty, Type::Atomic(_)) && matches!(Type::atomic(ty.clone()), Type::Atomic(_));
+    let composite = !matches!(ty, Type::Atomic(_))
+        && matches!(Type::atomic(ty.without_key_parts()), Type::Atomic(_));
     match ty {
         // A function is the declaration's to report (SVC-2 item 5).
         Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::Function(_) => {

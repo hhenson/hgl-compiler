@@ -61,44 +61,18 @@ fn stored_parts(ty: &Type, usage: FloatUse, mut visit: impl FnMut(&Type, FloatUs
 /// A nullable intermediate still has the same fields. Only the terminal
 /// type participates in the stability check.
 fn selected_part(program: &Program, base: &Type, path: &str) -> Result<Option<Type>, KeyProblem> {
-    let mut current = base.clone();
-    let mut names = path.split('.').skip(1).peekable();
-    loop {
-        if let Type::Nullable(inner) = current {
-            current = *inner;
-        }
-        let Type::Named {
-            module,
-            declaration,
-            kind: NamedKind::Struct,
-            ref arguments,
-            ..
-        } = current
-        else {
-            return match current {
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => Ok(None),
-                _ => Err(KeyProblem::Form),
-            };
-        };
-        let Some(name) = names.next() else {
-            return Ok(None);
-        };
-        let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
-            return Ok(None);
-        };
-        let index = read
-            .members
-            .iter()
-            .position(|field| field.name == name)
-            .ok_or_else(|| KeyProblem::Missing(name.to_string()))?;
-        let Some(field) = program.specialized_member(read, arguments, index) else {
-            return Ok(None);
-        };
-        if names.peek().is_none() {
-            return Ok(Some(field));
-        }
-        current = field;
-    }
+    use crate::canonical::{KeyPathError, key_path};
+    key_path(
+        program,
+        base,
+        path,
+        &mut Vec::new(),
+        |read, arguments, index| program.specialized_member(read, arguments, index),
+    )
+    .map_err(|error| match error {
+        KeyPathError::Form => KeyProblem::Form,
+        KeyPathError::Missing(name) => KeyProblem::Missing(name),
+    })
 }
 
 /// TYPE-25: check parts only after inheritance has supplied all fields.
@@ -491,6 +465,92 @@ fn reject_key(
     true
 }
 
+/// Keep diagnostics in written order even when identity has sorted the
+/// paths. A missing name points at the failed step, a duplicate at its
+/// later occurrence, and an unstable selection at the complete path.
+fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProblem) -> Location {
+    use crate::body::terms::{Literal, Term};
+    let body = program.body_tree.owner(input.key.owner());
+    let root = input.key.term();
+    let mut location = input.at;
+    let mut nodes = crate::body::walk::reached(
+        body,
+        [crate::body::Use {
+            term: root,
+            at: body.term_site(root),
+        }],
+    )
+    .into_iter()
+    .filter_map(|item| {
+        let Term::Apply { inputs, .. } = body.term(item.term) else {
+            return None;
+        };
+        inputs
+            .iter()
+            .any(|input| {
+                matches!(
+                    body.term(input.value.term),
+                    Term::Atom(Literal::KeyPart(..))
+                )
+            })
+            .then_some(inputs)
+    });
+    let mut visit = |ty: &Type| {
+        let Type::Keyed(base, _) = ty else {
+            return None;
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        for part in nodes.next()? {
+            let Term::Atom(Literal::KeyPart(path, spans)) = body.term(part.value.term) else {
+                continue;
+            };
+            let mut span = hgl_source::Span::new(spans.first()?.start, spans.last()?.end);
+            let overlap = seen.iter().any(|old| {
+                let prefix = |a: &str, b: &str| {
+                    b.strip_prefix(a)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                };
+                prefix(old, path) || prefix(path, old)
+            });
+            seen.push(path);
+            if overlap && *problem == KeyProblem::Form {
+                return Some(span);
+            }
+            let mut order = Vec::new();
+            let selected =
+                crate::canonical::key_path(program, base, path, &mut order, |read, args, index| {
+                    program.specialized_member(read, args, index)
+                });
+            match (problem, selected) {
+                (
+                    KeyProblem::Missing(name),
+                    Err(crate::canonical::KeyPathError::Missing(missing)),
+                ) if missing == *name => {
+                    span = *spans.get(2 * order.len() + 1)?;
+                    return Some(span);
+                }
+                (KeyProblem::Form, Err(crate::canonical::KeyPathError::Form)) => return Some(span),
+                (KeyProblem::Unstable, Ok(Some(leaf)))
+                    if matches!(program.holds_unstable_float(&leaf), Ok(true)) =>
+                {
+                    return Some(span);
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut parts = vec![&input.ty];
+    while let Some(ty) = parts.pop() {
+        if let Some(span) = visit(ty) {
+            location.span = span;
+            break;
+        }
+        parts.extend(self::parts(ty).into_iter().rev());
+    }
+    location
+}
+
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
 /// and `instantiate` request in the program once struct fields are finalized.
 pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
@@ -537,14 +597,18 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 pending.push(error(
                     problem.category(),
                     code,
-                    input.at,
+                    selector_location(program, input, &problem),
                     problem.message(&input.ty, input.dict),
                     rule,
                 ));
             } else if holds_or_report(program, &input.ty, input.at, diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
-                pending.push(key_diagnostic(input.at, &input.ty, input.dict));
+                pending.push(key_diagnostic(
+                    selector_location(program, input, &KeyProblem::Unstable),
+                    &input.ty,
+                    input.dict,
+                ));
             }
         }
         let mut applications: Vec<&WrittenType> = module

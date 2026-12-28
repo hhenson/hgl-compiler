@@ -69,7 +69,7 @@ fn key_parts_keep_their_paths_and_the_actual_type_separate() {
         .terms
         .iter()
         .filter_map(|term| match term {
-            Term::Atom(super::terms::Literal::KeyPart(path)) => Some(path.as_ref()),
+            Term::Atom(super::terms::Literal::KeyPart(path, _)) => Some(path.as_ref()),
             _ => None,
         })
         .collect();

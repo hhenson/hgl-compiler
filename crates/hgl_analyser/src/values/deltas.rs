@@ -232,6 +232,7 @@ impl<'a> Typer<'a> {
         &self,
         written: &[(usize, Written<'w>, Type)],
         position: usize,
+        arguments: &[Argument],
     ) -> Vec<(Written<'w>, ConstantValue)> {
         let mut entries = Vec::new();
         for (_, value, ty) in written.iter().filter(|(at, _, _)| *at == position) {
@@ -247,7 +248,8 @@ impl<'a> Typer<'a> {
             ) {
                 continue;
             }
-            for entry in value.entries() {
+            let property = arguments.iter().find(|arg| arg.parameter == Some(position));
+            for (index, entry) in value.entries().enumerate() {
                 // `key: value`: the key is the first child.
                 let entry = if entry.pair() {
                     let Some(key) = entry.entries().next() else {
@@ -257,7 +259,12 @@ impl<'a> Typer<'a> {
                 } else {
                     entry
                 };
-                if let Ok(constant) = self.read_value(entry, Some(element)) {
+                let expr = property.and_then(|arg| match &arg.value.kind {
+                    ExprKind::Sequence(items) => items.get(index),
+                    ExprKind::Pairs(items) => items.get(index).map(|(key, _)| key),
+                    _ => None,
+                });
+                if let Some(constant) = self.constant_key(entry, element, expr) {
                     entries.push((entry, constant));
                 }
             }
@@ -327,7 +334,7 @@ impl<'a> Typer<'a> {
         // holds positions.
         let mut outside = Vec::new();
         for position in [0, 1] {
-            for (entry, value) in self.delta_entries(written, position) {
+            for (entry, value) in self.delta_entries(written, position, &[]) {
                 let at = entry.at();
                 note_symbolic(&value, at);
                 constants.push((entry, value.clone()));
@@ -428,7 +435,12 @@ impl<'a> Typer<'a> {
     /// second. What is compared is each entry written as a literal; one
     /// that is not is known only as the graph runs, which "makes no
     /// check". The later of the two entries is reported.
-    pub(super) fn delta_overlap(&mut self, ty: &Type, written: &[(usize, Written<'_>, Type)]) {
+    pub(super) fn delta_overlap(
+        &mut self,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+        arguments: &[Argument],
+    ) {
         let Type::Delta(of) = ty else {
             return;
         };
@@ -440,8 +452,8 @@ impl<'a> Typer<'a> {
         // collection does when the graph runs: `-1`, an enum's member
         // however it is written, a module's constant, `60s` and `1m`
         // alike.
-        let removed = self.delta_entries(written, 1);
-        let changed = self.delta_entries(written, 0);
+        let removed = self.delta_entries(written, 1, arguments);
+        let changed = self.delta_entries(written, 0, arguments);
         for (changed, value) in changed {
             let clash = removed
                 .iter()
@@ -492,7 +504,7 @@ impl Typer<'_> {
         };
         let own = self.value_parameters();
         let mut symbolic = None;
-        for (entry, name) in self.delta_entries(written, removed) {
+        for (entry, name) in self.delta_entries(written, removed, &[]) {
             let gone = entry.at();
             let ConstantValue::Str(name) = name else {
                 if name.names_one_of(&own) {
@@ -546,7 +558,7 @@ impl Typer<'_> {
         let Type::Tuple(positions) = &**of else {
             return;
         };
-        let removed = self.delta_entries(written, 1);
+        let removed = self.delta_entries(written, 1, &[]);
         let packed = positions.iter().any(|position| {
             matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
         });

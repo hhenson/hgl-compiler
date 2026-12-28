@@ -123,6 +123,8 @@ pub mod codes {
     /// An earlier property clause of the operator names the same domain
     /// (GEN-9).
     pub const PROPERTY_DUPLICATE: &str = "property.duplicate";
+    /// GEN-39d: a called dispatch leaves a concrete struct uncovered.
+    pub const IMPL_MISSING: &str = "impl.missing";
     /// A candidate declares a fixed parameter in its operator's pack slot (GEN-6).
     pub const IMPL_PACK: &str = "impl.pack";
     /// A candidate disagrees with a parameter in its operator's declaration (GEN-6).

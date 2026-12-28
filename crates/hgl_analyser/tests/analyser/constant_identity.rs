@@ -410,3 +410,38 @@ fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
         &["2 key.unstable", "2 key.unstable"],
     );
 }
+
+#[test]
+fn projected_constants_use_nested_fields_defaults_and_null_paths() {
+    expect(
+        concat!(
+            "struct Bond { id: str = \"A\"\n rate: f64 }\n",
+            "struct Leg { what: Bond? = null\n side: i64 }\n",
+            "const fn nested() -> set<Leg with key {.what.id}> => {Leg(what: Bond(rate: 1.0), side: 1), Leg(what: Bond(id: \"A\", rate: 2.0), side: 2)}\n",
+            "const fn missing() -> dict<Leg with key {.what.id}, i64> => {Leg(side: 1): 1, Leg(what: null, side: 2): 2}\n",
+            "const fn pair() -> set<tuple<str, Bond with key {.id}>> => {(\"x\", Bond(rate: 1.0)), (\"x\", Bond(rate: 2.0))}\n",
+            "const fn items() -> set<list<Bond with key {.id}>> => {[Bond(rate: 1.0)], [Bond(rate: 2.0)]}\n",
+        ),
+        &[
+            "6 set.duplicate_member",
+            "7 dict.duplicate_key",
+            "8 set.duplicate_member",
+            "9 set.duplicate_member",
+        ],
+    );
+}
+
+#[test]
+fn projected_deltas_and_generic_discriminators_use_collection_identity() {
+    expect(
+        concat!(
+            "abstract struct Base { id: str }\n",
+            "struct Child<T> : Base { value: T }\n",
+            "const fn distinct() -> set<Base with key {type}> => {Child(id: \"A\", value: 1), Child(id: \"A\", value: \"x\")}\n",
+            "struct Bond { id: str\n rate: f64 }\n",
+            "const fn change() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: \"A\", rate: 1.0)], removed: [Bond(id: \"A\", rate: 2.0)])\n",
+            "const fn update() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: [Bond(id: \"A\", rate: 1.0): 1], removed: [Bond(id: \"A\", rate: 2.0)])\n",
+        ),
+        &["7 delta.overlap", "8 delta.overlap"],
+    );
+}

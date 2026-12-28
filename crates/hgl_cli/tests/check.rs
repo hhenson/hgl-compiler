@@ -1186,7 +1186,7 @@ fn entry(first: list<f64>, second: list<f64>) -> f64 {
             format!(
                 "module m\npublish audit(event: f64)\nfeed seen() -> f64\n\
                  adaptor journal serves audit, seen {{ seen = 0.0 }}\n\
-                 {functions}test t {{\n{binding}    let result = eval {call}\n}}\n"
+                 {functions}test t {{\n{binding}    let total = eval {call}\n}}\n"
             )
         };
         let file = write(&root, "m.hgl", &source(""));

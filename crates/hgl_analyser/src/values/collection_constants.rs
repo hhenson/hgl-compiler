@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use super::Written;
+use crate::hir::{Expr, ExprKind};
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
@@ -12,53 +13,206 @@ use crate::types::{ConstantValue, Detail, Type};
 use crate::values::operands::SourceOperands;
 use crate::{codes, error};
 
-impl Typer<'_> {
-    /// EXPR-9, EXPR-22, TYPE-25: for a literal constructor whose fields
-    /// are all constants, compare just the declared parts. In particular
-    /// a runtime argument outside the projection still makes the entry
-    /// nonconstant. Leave defaults and unresolved paths to evaluation.
-    fn constant_key(&self, node: Written<'_>, ty: &Type) -> Option<ConstantValue> {
-        let Type::Keyed(_, paths) = ty else {
-            return self.read_value(node, Some(ty)).ok();
-        };
-        let call = node.ungrouped().retain();
-        let (module, &[declaration]) = self.named_declarations(&call.callee()?)? else {
-            return None;
-        };
-        let Detail::Struct(read) = self.env.program.modules[module].details.get(declaration)?
-        else {
-            return None;
-        };
-        let mut fields = HashMap::new();
-        for (label, value) in super::operands::arguments_of(&call) {
-            let name = label?.text;
-            let field = read
-                .members
-                .iter()
-                .find(|field| field.name == name.as_ref())?;
-            let constant = self.read_value(value.view(), Some(&field.ty)).ok()?;
-            if !crate::constant::worked_out(&constant) {
+/// A constant constructor retains its actual specialization and member
+/// names until every selector has been applied. Unselected inputs must
+/// also be constant for the literal duplicate rules to apply.
+enum KeyValue {
+    Leaf(ConstantValue),
+    Record(String, Vec<(String, KeyValue)>),
+    Tuple(Vec<KeyValue>),
+    List(Vec<KeyValue>),
+}
+
+impl KeyValue {
+    fn select(&self, path: &str) -> Option<ConstantValue> {
+        if path == "type" {
+            let Self::Record(name, _) = self else {
                 return None;
+            };
+            return Some(ConstantValue::Str(name.clone()));
+        }
+        let mut value = self;
+        for name in path.split('.').skip(1) {
+            match value {
+                Self::Leaf(ConstantValue::Null) => return Some(ConstantValue::Null),
+                Self::Record(_, fields) => {
+                    value = &fields.iter().find(|(field, _)| field == name)?.1
+                }
+                _ => return None,
             }
-            fields.insert(name, constant);
         }
-        if fields.len() != read.members.len() {
-            return None;
-        }
-        let mut parts = Vec::new();
-        for path in paths {
-            parts.push(if path == "type" {
-                ConstantValue::Str(format!("{module}.{declaration}"))
-            } else {
-                fields.get(path.strip_prefix('.')?)?.clone()
-            });
-        }
-        Some(ConstantValue::Tuple(parts))
+        value.project(None)
     }
 
-    pub(super) fn check_collection_constants<'a>(
+    fn project(&self, ty: Option<&Type>) -> Option<ConstantValue> {
+        if let Some(Type::Nullable(inner)) = ty {
+            return self.project(Some(inner));
+        }
+        if let Self::Leaf(value) = self {
+            return Some(value.clone());
+        }
+        if let Some(Type::Keyed(_, parts)) = ty {
+            return Some(ConstantValue::Tuple(
+                parts
+                    .iter()
+                    .map(|path| self.select(path))
+                    .collect::<Option<_>>()?,
+            ));
+        }
+        match self {
+            Self::Record(name, fields) => {
+                let mut all = vec![ConstantValue::Str(name.clone())];
+                for (_, field) in fields {
+                    all.push(field.project(None)?);
+                }
+                Some(ConstantValue::Tuple(all))
+            }
+            Self::Tuple(items) => {
+                let parts = match ty {
+                    Some(Type::Tuple(types)) => types.as_slice(),
+                    _ => &[],
+                };
+                Some(ConstantValue::Tuple(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| item.project(parts.get(i)))
+                        .collect::<Option<_>>()?,
+                ))
+            }
+            Self::List(items) => {
+                let element = match ty {
+                    Some(Type::List { element, .. }) => Some(element.as_ref()),
+                    _ => None,
+                };
+                Some(ConstantValue::List(
+                    items
+                        .iter()
+                        .map(|item| item.project(element))
+                        .collect::<Option<_>>()?,
+                ))
+            }
+            Self::Leaf(_) => unreachable!(),
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// Read the checked fields in declaration order, including inherited
+    /// defaults. The source reader folds scalar constant expressions.
+    fn key_value(
+        &self,
+        expr: &Expr,
+        source: Option<Written<'_>>,
+        depth: usize,
+    ) -> Option<KeyValue> {
+        let next = depth.checked_sub(1)?;
+        let program = self.env.program;
+        match &expr.kind {
+            ExprKind::Construct {
+                module,
+                declaration,
+                arguments,
+                ..
+            } => {
+                let Detail::Struct(read) = program.modules[*module].details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let name = crate::canonical::canonical(program, &expr.ty)?;
+                let written = source
+                    .map(|node| super::operands::arguments_of(&node.ungrouped().retain()))
+                    .unwrap_or_default();
+                let mut fields = Vec::new();
+                for (index, field) in read.members.iter().enumerate() {
+                    let value = if let Some((i, arg)) = arguments
+                        .iter()
+                        .enumerate()
+                        .find(|(_, arg)| arg.parameter == Some(index))
+                    {
+                        self.key_value(
+                            &arg.value,
+                            written.get(i).map(|(_, node)| node.view()),
+                            next,
+                        )?
+                    } else {
+                        let default = field.default?;
+                        let module = &program.modules[default.module];
+                        let Detail::Struct(origin) = module.details.get(default.declaration)?
+                        else {
+                            return None;
+                        };
+                        let node = super::constants::field_initializer(
+                            program,
+                            &module.declarations[default.declaration],
+                            origin.fields.get(default.field)?,
+                        )?;
+                        if let Some(Some(value)) = module
+                            .defaults
+                            .get(default.declaration)
+                            .and_then(|fields| fields.get(default.field))
+                        {
+                            self.key_value(&value.value, Some(node), next)?
+                        } else {
+                            let value = self.read_value(node, Some(&field.ty)).ok()?;
+                            crate::constant::worked_out(&value).then_some(KeyValue::Leaf(value))?
+                        }
+                    };
+                    fields.push((field.name.clone(), value));
+                }
+                Some(KeyValue::Record(name, fields))
+            }
+            ExprKind::Tuple(items) | ExprKind::Sequence(items) => {
+                let mut entries = source
+                    .into_iter()
+                    .flat_map(|node| node.ungrouped().entries());
+                let values = items
+                    .iter()
+                    .map(|item| self.key_value(item, entries.next(), next))
+                    .collect::<Option<_>>()?;
+                Some(if matches!(expr.kind, ExprKind::Tuple(_)) {
+                    KeyValue::Tuple(values)
+                } else {
+                    KeyValue::List(values)
+                })
+            }
+            ExprKind::NullableValue(inner) | ExprKind::ParentList(inner) => {
+                self.key_value(inner, source, next)
+            }
+            ExprKind::Constant {
+                module,
+                declaration,
+            } => {
+                if let Some(Some(value)) = program.modules[*module].constants.get(*declaration) {
+                    return self.key_value(&value.value, None, next);
+                }
+                let value = self.read_value(source?, Some(&expr.ty)).ok()?;
+                crate::constant::worked_out(&value).then_some(KeyValue::Leaf(value))
+            }
+            ExprKind::Literal(value) => Some(KeyValue::Leaf(value.clone().into())),
+            _ => {
+                let value = self.read_value(source?, Some(&expr.ty)).ok()?;
+                crate::constant::worked_out(&value).then_some(KeyValue::Leaf(value))
+            }
+        }
+    }
+
+    pub(super) fn constant_key(
+        &self,
+        node: Written<'_>,
+        ty: &Type,
+        expr: Option<&Expr>,
+    ) -> Option<ConstantValue> {
+        if !ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
+            return self.read_value(node, Some(ty)).ok();
+        }
+        self.key_value(expr?, Some(node), 128)?.project(Some(ty))
+    }
+
+    pub(super) fn check_collection_constants<'a, 'e>(
         &mut self,
         nodes: impl Iterator<Item = Written<'a>>,
+        expressions: impl Iterator<Item = &'e Expr>,
         collection: &Type,
     ) {
         let (ty, code, message) = match collection {
@@ -76,8 +230,8 @@ impl Typer<'_> {
         };
         let mut known = HashMap::new();
         let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
-        for node in nodes {
-            let Some(value) = self.constant_key(node, ty) else {
+        for (node, expr) in nodes.zip(expressions) {
+            let Some(value) = self.constant_key(node, ty, Some(expr)) else {
                 continue;
             };
             // EXPR-9, GEN-7l: a key or a member that a generic argument

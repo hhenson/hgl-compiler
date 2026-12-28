@@ -177,7 +177,7 @@ impl Held {
                 Term::Atom(Literal::Member(word)) => {
                     held.words.insert((at, word.clone()));
                 }
-                Term::Atom(Literal::KeyPart(path)) => {
+                Term::Atom(Literal::KeyPart(path, _)) => {
                     for word in path.split('.').filter(|word| !word.is_empty()) {
                         held.words.insert((at, word.into()));
                     }

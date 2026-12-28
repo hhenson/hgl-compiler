@@ -1993,3 +1993,114 @@ fn rejected_collection_keys_are_reported_at_their_origin() {
         );
     }
 }
+
+/// TYPE-25.3,8: an argument must be well formed even when no key
+/// position survives substitution.
+#[test]
+fn selectors_are_checked_before_a_plain_generic_use() {
+    for (ty, code, token) in [
+        ("str with key {type}", "type/key.form", "type"),
+        ("Bond with key {.id, .id}", "type/key.form", ".id"),
+        ("Bond with key {.absent}", "name/member.unknown", "absent"),
+        ("Bond with key {.rate}", "type/key.unstable", ".rate"),
+    ] {
+        let line = format!(
+            "const fn bad() -> {base} => identity<{ty}>({value})",
+            base = ty.split_whitespace().next().unwrap(),
+            value = if ty.starts_with("str") {
+                "\"a\""
+            } else {
+                "Bond(id: \"a\", rate: 1.0)"
+            }
+        );
+        let checked = module(&format!(
+            "struct Bond {{ id: str\n rate: f64 }}\nconst fn identity<T>(x: T) -> T => x\n{line}\n"
+        ));
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        let column = line.rfind(token).unwrap() + 1;
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == code && finding.at == format!("m.hgl:5:{column}")),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2b.8: a key occurrence can follow a plain occurrence in the same
+/// operand. A named result can forward that key to another declaration.
+#[test]
+fn key_positions_follow_the_receiving_binder() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Pair<U> { item: U }\n",
+        "struct Box<T> { value: T\n other: Pair<i64> }\n",
+        "struct Bucket<T> { items: set<T> }\n",
+        "struct Wrapped<T> { bucket: Bucket<T> }\n",
+        "struct Fixed<T> { items: set<T with key {.id}> }\n",
+        "const fn plain(x: Box<Bond with key {.id}>) -> Box<Bond> => x\n",
+        "const fn fixed(x: Fixed<Bond with key {type}>) -> Fixed<Bond> => x\n",
+        "const fn collect<T>(x: tuple<T, set<T>>) -> Bucket<T> => Bucket(items: x[1])\n",
+        "const fn sample(x: tuple<Bond, set<Bond with key {.id}>>) -> Bucket<Bond with key {.id}> {\n",
+        "    let result_box = collect(x)\n",
+        "    return result_box\n",
+        "}\n",
+        "const fn keep(x: Wrapped<Bond with key {.id}>) -> Bucket<Bond with key {.id}> => x.bucket\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(signature(&checked, "keep").contains("Wrapped<Bond with key {.id}>"));
+}
+
+#[test]
+fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
+    let checked = module(concat!(
+        "struct Item { z: str\n a: str }\n",
+        "struct Box<T> { item: T }\n",
+        "fn held(x: set<Box<Item> with key {.item.a, .item.z}>) {}\n",
+        "subscribe prices(x: atomic<Item> with key {.z}) -> i64\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, suffix) in [
+        ("held", " with key {.item.z, .item.a}>"),
+        ("prices", "> with key {.z}"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        let ty = &signature.parameters[0].ty;
+        let text = hgl_analyser::canonical::canonical(&checked.program, ty).unwrap();
+        assert!(text.ends_with(suffix), "{text}");
+    }
+    let Detail::Callable(prices) = detail(&checked, "prices") else {
+        panic!()
+    };
+    let Type::Atomic(payload) = &prices.parameters[0].ty else {
+        panic!()
+    };
+    let ty = Type::Nullable(payload.clone());
+    assert_eq!(ty.to_string(), "Item? with key {.z}");
+    assert!(
+        hgl_analyser::canonical::canonical(&checked.program, &ty)
+            .unwrap()
+            .ends_with("Item? with key {.z}")
+    );
+}
+
+#[test]
+fn subscription_parts_belong_to_the_service_and_not_its_clients() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "subscribe prices(x: atomic<Bond> with key {.id}) -> i64\n",
+        "subscribe actual<T>(x: atomic<T> with key {.id}) -> i64\n",
+        "fn callback(f: fn(x: atomic<Bond>) -> i64, b: atomic<Bond>) -> i64 => f(x: b)\n",
+        "fn passed(b: atomic<Bond>) -> i64 => callback(prices, b)\n",
+        "fn inferred(b: atomic<Bond>) -> i64 => actual(b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = module("subscribe bad(x: str with key {type}) -> i64\n");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/key.form");
+}

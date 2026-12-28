@@ -17,7 +17,7 @@ use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
 use crate::program::LocalKind;
-use crate::types::{Argument, CallArguments, ConstantValue, Scalar, Signature, Type};
+use crate::types::{Argument, CallArguments, Constant, ConstantValue, Scalar, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
@@ -121,8 +121,9 @@ impl<'a> Typer<'a> {
         if !self.owner_as_written(&base, owner.as_ref(), &read, at) {
             return (ExprKind::Unread, Type::Unknown);
         }
-        let MemberName::Field(field) = read else {
-            return self.awaited_member(base, name, at);
+        let field = match read {
+            MemberName::Field(field) => field,
+            MemberName::Instance(selector) => return self.awaited_member(base, name, selector),
         };
         let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
         // GEN-8: V is the type of the field. The read stays as the dot
@@ -533,14 +534,30 @@ impl<'a> Typer<'a> {
     /// GEN-8c: the member of `base` whose name each instance gives. Of a
     /// struct a hook reads the children of, the read keeps its base, so what
     /// holds of every child is judged where it is declared (TIME-5, FN-16).
-    fn awaited_member(&self, base: Expr, name: Written<'_>, at: Location) -> (ExprKind, Type) {
-        let kind = if self.modes.hook().is_some() && self.input_of(&base).is_some() {
+    fn awaited_member(
+        &self,
+        base: Expr,
+        name: Written<'_>,
+        selector: ConstantValue,
+    ) -> (ExprKind, Type) {
+        let at = name.at();
+        let name = name.text().to_string();
+        let member = Expr::unsettled(
             ExprKind::DeferredMember {
                 base: Box::new(base),
-                name: name.text().to_string(),
+                name: name.clone(),
+                instance_name: Some(Constant {
+                    text: name,
+                    value: selector,
+                }),
                 at,
                 variant_proven: false,
-            }
+            },
+            Type::Unknown,
+            at,
+        );
+        let kind = if self.modes.hook().is_some() && self.input_of(&member).is_some() {
+            member.kind
         } else {
             ExprKind::Unread
         };

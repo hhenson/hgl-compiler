@@ -225,6 +225,24 @@ impl Graphs {
         graphs
     }
 
+    /// ERR-10: report graph call statements with no effect.
+    pub(crate) fn warn_dropped_calls(
+        &mut self,
+        program: &Program,
+        instances: &Instances,
+        runs: &mut crate::runs::Runs,
+        diagnostics: &mut hgl_diagnostics::Diagnostics,
+    ) {
+        crate::sinks::warn(
+            program,
+            instances,
+            &mut self.bodies,
+            &self.sinks,
+            runs,
+            diagnostics,
+        );
+    }
+
     /// FN-3: true where the graph instance `body` holds a sink — calls a node
     /// with no result, makes a call that sends to a service or an adaptor, or
     /// holds a child or calls a graph for which this holds.

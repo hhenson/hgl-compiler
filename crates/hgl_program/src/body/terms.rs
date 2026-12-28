@@ -220,7 +220,7 @@ pub enum Literal {
     /// implied member (`.buy`).
     Member(Box<str>),
     /// One TYPE-25 selector, either `type` or a dotted field path.
-    KeyPart(Box<str>),
+    KeyPart(Box<str>, Vec<hgl_source::Span>),
     /// `_`: an entry or argument left out (TST-6, GEN-8). Distinct from
     /// zero, from `null` and from an omitted argument.
     Absent,

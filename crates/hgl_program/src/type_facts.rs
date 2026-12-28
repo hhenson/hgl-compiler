@@ -815,6 +815,11 @@ impl Type {
                     _ => format!("rolling_window<{}, {maximum_text}>", one(value)),
                 }
             }
+            Type::Atomic(payload) | Type::Nullable(payload)
+                if matches!(**payload, Type::Keyed(..)) =>
+            {
+                self.to_string()
+            }
             Type::Atomic(payload) => {
                 let normalized = Type::atomic((**payload).clone());
                 if &normalized != self {

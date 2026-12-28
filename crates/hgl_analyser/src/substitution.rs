@@ -94,7 +94,7 @@ fn substitute_in(
                     && single != Some(*at)
                     && let Some(types) = pack(*at)
                 {
-                    return spread(types);
+                    return spread(types, in_key);
                 }
                 // GEN-30: a pattern is written once for each type.
                 if let Type::Expansion { pack: at, pattern } = element
@@ -102,7 +102,9 @@ fn substitute_in(
                 {
                     return types
                         .iter()
-                        .map(|ty| expanded_each(pattern, *at, ty, map, member, pack, resolve))
+                        .map(|ty| {
+                            expanded_each(pattern, (*at, in_key), ty, map, member, pack, resolve)
+                        })
                         .collect();
                 }
                 vec![inside(element)]
@@ -133,7 +135,15 @@ fn substitute_in(
         // its pack; what else its pattern names takes its argument.
         Type::Expansion { pack: at, pattern } => Type::Expansion {
             pack: *at,
-            pattern: Box::new(expanded(pattern, *at, None, map, member, pack, resolve)),
+            pattern: Box::new(expanded(
+                pattern,
+                (*at, in_key),
+                None,
+                map,
+                member,
+                pack,
+                resolve,
+            )),
         },
         // GEN-17: a key can be supplied before the pack is known.
         Type::PackMember {
@@ -145,15 +155,22 @@ fn substitute_in(
         } => {
             let key = constant(key);
             if let Some(sequence) = sequence {
-                return project_pack_member(*pack, name, &key, &sequence_of(sequence));
+                let projected = project_pack_member(*pack, name, &key, &sequence_of(sequence));
+                return if in_key {
+                    projected
+                } else {
+                    projected.without_key_parts()
+                };
             }
-            member(*pack, name, &key, *by_position).unwrap_or_else(|| Type::PackMember {
-                pack: *pack,
-                name: name.clone(),
-                key,
-                by_position: *by_position,
-                sequence: None,
-            })
+            member(*pack, name, &key, *by_position)
+                .map(|ty| if in_key { ty } else { ty.without_key_parts() })
+                .unwrap_or_else(|| Type::PackMember {
+                    pack: *pack,
+                    name: name.clone(),
+                    key,
+                    by_position: *by_position,
+                    sequence: None,
+                })
         }
         Type::Named {
             name,
@@ -171,7 +188,7 @@ fn substitute_in(
                 .flat_map(|argument| {
                     let expanded = match argument {
                         Argument::Type(Type::Parameter { at, .. }) if single != Some(*at) => {
-                            pack(*at).map(spread)
+                            pack(*at).map(|types| spread(types, true))
                         }
                         // GEN-30: a pattern is written once for each type.
                         Argument::Type(Type::Expansion { pack: at, pattern }) => {
@@ -179,7 +196,15 @@ fn substitute_in(
                                 types
                                     .iter()
                                     .map(|ty| {
-                                        expanded_each(pattern, *at, ty, map, member, pack, resolve)
+                                        expanded_each(
+                                            pattern,
+                                            (*at, true),
+                                            ty,
+                                            map,
+                                            member,
+                                            pack,
+                                            resolve,
+                                        )
                                     })
                                     .collect()
                             })
@@ -187,9 +212,7 @@ fn substitute_in(
                         _ => None,
                     };
                     let single = expanded.is_none().then(|| match argument {
-                        Argument::Type(argument) => {
-                            Argument::Type(substitute(argument, map, member, pack, single, resolve))
-                        }
+                        Argument::Type(argument) => Argument::Type(*key_part(argument)),
                         Argument::Constant(argument) => Argument::Constant(constant(argument)),
                         Argument::NoResult => Argument::NoResult,
                     });
@@ -344,7 +367,7 @@ pub(crate) fn missing_pack_position(key: &ConstantValue, sequence: &[Type]) -> b
 /// what `map` gives the pack is its sequence, and is no one type.
 fn expanded(
     pattern: &Type,
-    at: Location,
+    (at, in_key): (Location, bool),
     each: Option<&Type>,
     map: &[(Location, &Argument)],
     member: &PackMemberPositioned<'_>,
@@ -359,7 +382,7 @@ fn expanded(
         .collect();
     // The pack's lone name is one type inside the pattern; an expansion
     // written inside it, `...Ts`, is every type (GEN-30, condition 2).
-    substitute(pattern, &map, member, pack, Some(at), resolve)
+    substitute_in(pattern, &map, member, pack, Some(at), resolve, in_key)
 }
 
 /// GEN-30: `pattern`, the pattern of an expansion of the pack at `at`,
@@ -368,7 +391,7 @@ fn expanded(
 pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type {
     expanded(
         pattern,
-        at,
+        (at, false),
         Some(each),
         &[],
         &|_, _, _, _| None,
@@ -410,7 +433,7 @@ pub(crate) fn spreads(part: &Type, pack: Location) -> bool {
 /// `...list<Ts>` for `Ts` given `...Us` is `...list<Us>`.
 fn expanded_each(
     pattern: &Type,
-    at: Location,
+    at: (Location, bool),
     each: &Type,
     map: &[(Location, &Argument)],
     member: &PackMemberPositioned<'_>,
@@ -432,7 +455,7 @@ fn expanded_each(
 /// GEN-10: the types a pack holds as they stand among a tuple's elements
 /// or a struct's arguments. The expansion of a passed-on pack's lone name
 /// is held as that pack's parameter (see [`Type::Expansion`]).
-fn spread(types: Vec<Type>) -> Vec<Type> {
+fn spread(types: Vec<Type>, in_key: bool) -> Vec<Type> {
     types
         .into_iter()
         .map(|ty| match ty {
@@ -443,6 +466,7 @@ fn spread(types: Vec<Type>) -> Vec<Type> {
             }
             other => other,
         })
+        .map(|ty| if in_key {ty} else {ty.without_key_parts()})
         .collect()
 }
 
@@ -608,6 +632,47 @@ fn specialize_query_bindings(
         .unwrap_or(ConstantValue::InstanceTypeQuery { at, bindings })
 }
 
+/// A context-free substitution forwards each named argument intact.
+/// Once its declaration is available, retain only the parts it uses.
+fn normalize_named_keys(program: &Program, ty: &mut Type) {
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } => {
+            program.normalize_key_arguments(*module, *declaration, arguments);
+            for argument in arguments {
+                if let Argument::Type(ty) = argument {
+                    normalize_named_keys(program, ty);
+                }
+            }
+        }
+        Type::Tuple(items) => items
+            .iter_mut()
+            .for_each(|ty| normalize_named_keys(program, ty)),
+        Type::Dict { key, value }
+        | Type::Result {
+            value: key,
+            error: value,
+        } => {
+            normalize_named_keys(program, key);
+            normalize_named_keys(program, value);
+        }
+        Type::List { element, .. }
+        | Type::Set(element)
+        | Type::Nullable(element)
+        | Type::Atomic(element)
+        | Type::Delta(element)
+        | Type::Keyed(element, _)
+        | Type::Expansion {
+            pattern: element, ..
+        } => normalize_named_keys(program, element),
+        _ => {}
+    }
+}
+
 /// A type or constant with arguments in the place of parameters.
 #[ext(Specialization)]
 impl Program {
@@ -618,7 +683,11 @@ impl Program {
     }
 
     pub(crate) fn resolve_instance_type(&self, ty: Type) -> Type {
-        self.resolve_query_types(ty, &|at, args| self.instance_query_type(at, args))
+        let mut ty = self.resolve_query_types(ty, &|at, args| self.instance_query_type(at, args));
+        if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
+            normalize_named_keys(self, &mut ty);
+        }
+        ty
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {
@@ -927,5 +996,71 @@ fn substituted_weight(
         | Type::Error
         | Type::ErrorContext
         | Type::Unknown => 1,
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use hgl_source::{SourceMap, Span};
+
+    #[test]
+    fn a_pack_keeps_parts_only_in_key_positions() {
+        let file = SourceMap::new().add("pack.hgl", "Ts").unwrap();
+        let at = Location::new(file, Span::new(0, 2));
+        let plain = Type::Named {
+            name: "Bond".into(),
+            module: 0,
+            declaration: 0,
+            kind: crate::NamedKind::Struct,
+            arguments: Vec::new(),
+        };
+        let keyed = Type::Keyed(Box::new(plain.clone()), vec![".id".into()]);
+        let pack = Type::Parameter {
+            name: "Ts".into(),
+            at,
+        };
+        let indexed = |sequence| Type::PackMember {
+            pack: at,
+            name: "Ts".into(),
+            by_position: true,
+            sequence,
+            key: Constant {
+                text: "0".into(),
+                value: ConstantValue::Int(0),
+            },
+        };
+        let pattern = Type::Tuple(vec![
+            pack.clone(),
+            Type::Expansion {
+                pack: at,
+                pattern: Box::new(Type::list(pack, None)),
+            },
+            indexed(None),
+            indexed(Some(vec![keyed.clone()])),
+        ]);
+        let project = |ty: &Type| {
+            substitute(
+                ty,
+                &[],
+                &|_, _, _, _| Some(keyed.clone()),
+                &|_| Some(vec![keyed.clone()]),
+                None,
+                None,
+            )
+        };
+        let tuple = |ty: &Type| {
+            Type::Tuple(vec![
+                ty.clone(),
+                Type::list(ty.clone(), None),
+                ty.clone(),
+                ty.clone(),
+            ])
+        };
+        assert_eq!(project(&pattern), tuple(&plain));
+        assert_eq!(
+            project(&Type::Set(Box::new(pattern))),
+            Type::Set(Box::new(tuple(&keyed)))
+        );
     }
 }

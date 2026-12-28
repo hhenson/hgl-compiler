@@ -47,7 +47,7 @@ pub(super) fn infer_key_parts(
     found: &mut [Option<Argument>],
 ) {
     let mut keys = vec![None; generics.len()];
-    infer(pattern, actual, generics, &mut keys);
+    collect_key_bindings(pattern, actual, generics, &mut keys);
     for (index, key) in keys.into_iter().enumerate() {
         if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
             && !fixed.contains(&generics[index].at)
@@ -57,6 +57,53 @@ pub(super) fn infer_key_parts(
         {
             found[index] = Some(Argument::Type(key));
         }
+    }
+}
+
+/// Visit matching positions without letting an ordinary occurrence
+/// bind the parameter before its collection key (GEN-2b.8).
+fn collect_key_bindings(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    match (pattern, actual) {
+        (Type::Set(key), Type::Set(given)) => {
+            infer_with_parts(key, given, generics, found, &mut |_, _| {})
+        }
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: given,
+                value: other,
+            },
+        ) => {
+            infer_with_parts(key, given, generics, found, &mut |_, _| {});
+            collect_key_bindings(value, other, generics, found);
+        }
+        (Type::Tuple(items), Type::Tuple(values)) if items.len() == values.len() => {
+            for (item, value) in items.iter().zip(values) {
+                collect_key_bindings(item, value, generics, found);
+            }
+        }
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: other,
+                error: fault,
+            },
+        ) => {
+            collect_key_bindings(value, other, generics, found);
+            collect_key_bindings(error, fault, generics, found);
+        }
+        (Type::List { element: item, .. }, Type::List { element: value, .. })
+        | (Type::Nullable(item), Type::Nullable(value))
+        | (Type::Atomic(item), Type::Atomic(value))
+        | (Type::Delta(item), Type::Delta(value)) => {
+            collect_key_bindings(item, value, generics, found)
+        }
+        _ => {}
     }
 }
 
@@ -72,6 +119,9 @@ pub(super) fn infer(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    if actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+        collect_key_bindings(pattern, actual, generics, found);
+    }
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
 }
 
@@ -270,9 +320,15 @@ pub(super) fn infer_with_parts(
         (Type::Keyed(pattern, wanted), Type::Keyed(actual, parts)) if wanted == parts => {
             infer_with_parts(pattern, actual, generics, found, partial)
         }
+        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_with_parts(
+            &pattern.without_key_parts(),
+            &actual.without_key_parts(),
+            generics,
+            found,
+            partial,
+        ),
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
-        | (Type::Atomic(pattern), Type::Atomic(actual))
         | (Type::Delta(pattern), Type::Delta(actual)) => {
             infer_with_parts(pattern, actual, generics, found, partial)
         }

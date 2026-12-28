@@ -87,6 +87,12 @@ impl Program {
         parts(self, ty)
     }
 
+    /// OPS-2, TYPE-9: structural equality reads a field as an ordinary
+    /// value. An atomic field contributes its payload to the comparison.
+    pub fn equality_field_type(&self, field: &Type) -> Type {
+        super::held::held_type(self, field)
+    }
+
     /// Core's native `eq_<T>(lhs: T, rhs: T) requires !compare_(T, T)`,
     /// OPS-2's structural `==`, as its module and declaration.
     pub fn structural_equality(&self) -> Option<(usize, usize)> {
@@ -834,9 +840,12 @@ pub(crate) fn parts(program: &Program, ty: &Type) -> Vec<Type> {
             module,
             declaration,
             ..
-        } if !abstract_struct(program, (*module, *declaration)) => {
-            program.field_types(ty).unwrap_or_default()
-        }
+        } if !abstract_struct(program, (*module, *declaration)) => program
+            .field_types(ty)
+            .unwrap_or_default()
+            .iter()
+            .map(|field| program.equality_field_type(field))
+            .collect(),
         _ => Vec::new(),
     }
 }

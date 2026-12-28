@@ -343,7 +343,9 @@ impl Slots {
 /// value parameter inside a size or generic argument (GEN-8, GEN-13).
 fn type_mentions_location(ty: &Type, target: Location) -> bool {
     ty.any_part(
-        &|part| matches!(part, Type::Parameter { at, .. } if *at == target),
+        &|part| {
+            matches!(part, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } if *at == target)
+        },
         &|constant| constant.value.names_one_of(&[target]),
     )
 }
@@ -587,15 +589,8 @@ impl Reader<'_> {
                 let mut arguments = arguments;
                 // TYPE-25.8: a struct's parameter matters to key identity
                 // only if the struct uses it in a collection key.
-                for (slot, argument) in arguments.iter_mut().enumerate() {
-                    if let Argument::Type(ty) = argument
-                        && ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
-                        && let Some((_, body)) = self.body_of((*module, index))
-                        && !parameter_in_key(body, slot)
-                    {
-                        *ty = ty.without_key_parts();
-                    }
-                }
+                self.program
+                    .normalize_key_arguments(*module, index, &mut arguments);
                 let ty = Type::Named {
                     name: declaration.name.clone(),
                     module: *module,
@@ -1131,9 +1126,10 @@ impl Reader<'_> {
         let mut deferred: Vec<DeferredConstant> = Vec::new();
         // The types an application gives its pack, unless an expansion of
         // another pack or an argument that is no type is among them.
-        let mut held = target
-            .and(given.pack)
-            .and_then(|pack| Some((*places.get(slots[pack])?, Some(Vec::new()))));
+        // A callable may infer its pack from the call's operands (GEN-10).
+        let mut held = given
+            .pack
+            .and_then(|pack| Some((*places.get(slots[pack])?, target.map(|_| Vec::new()))));
         let mut before: Beside = (0, Some(0));
         for entry in self.entries(list) {
             let Entry {
@@ -1392,6 +1388,18 @@ impl Reader<'_> {
                 let unsettled = parameter.is_some() && want == Kind::Unknown;
                 let before = std::mem::replace(&mut self.unsettled_target, unsettled);
                 let ty = self.type_argument(argument, position);
+                // Validate written selectors before an unused argument
+                // loses its key parts (TYPE-25.8).
+                if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+                    && ty != ty.without_key_parts()
+                {
+                    self.key_type_inputs.push(crate::types::KeyTypeInput {
+                        key: crate::body::TermKey::new(self.owner, argument.term),
+                        at: self.location(argument),
+                        ty: ty.clone(),
+                        dict: false,
+                    });
+                }
                 self.unsettled_target = before;
                 // A name that is not known may yet be a constant; one
                 // known to be a type is not: a declared type, or a
@@ -2070,38 +2078,4 @@ impl Reader<'_> {
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect()
     }
-}
-
-/// TYPE-25.8: signatures are read before the field table is built. Follow
-/// the type operands of each written key. Keep forwarded arguments until
-/// the receiving declaration can decide their positions.
-fn parameter_in_key(body: &crate::body::OwnerBody, slot: usize) -> bool {
-    use crate::body::terms::{NameKey, TypeConstructor};
-    let Some(name) = body
-        .declaration
-        .generics
-        .get(slot)
-        .and_then(|binder| binder.name.as_ref())
-    else {
-        return true;
-    };
-    let roots = body.terms.iter().filter_map(|term| match term {
-        Term::Apply {
-            head: Head::Primitive(Primitive::Type(TypeConstructor::Set | TypeConstructor::Dict)),
-            inputs,
-        } => inputs.first().map(|input| input.value),
-        _ => None,
-    });
-    walk::reached(body, roots).iter().any(|item| {
-        matches!(body.term(item.term), Term::Ref(NameKey::Lexical(path))
-            if matches!(path.as_slice(), [word] if word.text == name.text))
-    }) || body.terms.iter().any(|term| {
-        matches!(
-            term,
-            Term::Apply {
-                head: Head::Primitive(Primitive::Specialize),
-                ..
-            }
-        )
-    })
 }

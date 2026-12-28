@@ -362,7 +362,13 @@ impl<'a> Typer<'a> {
                 let ty = match ty {
                     Type::List { element, .. } => {
                         let set = Type::Set(element);
-                        self.check_collection_constants(node.view().entries(), &set);
+                        if let ExprKind::Sequence(entries) = &kind {
+                            self.check_collection_constants(
+                                node.view().entries(),
+                                entries.iter(),
+                                &set,
+                            );
+                        }
                         self.check_inferred_key(&set, node);
                         set
                     }
@@ -1668,6 +1674,7 @@ impl<'a> Typer<'a> {
                     .filter_map(SourceUse::pair_key)
                     .collect::<Vec<_>>()
                     .into_iter(),
+                entries.iter().map(|(key, _)| key),
                 ty,
             );
         }
@@ -1848,7 +1855,7 @@ impl<'a> Typer<'a> {
                 .collect();
             if matches!(expected, Type::Set(_)) {
                 let entries: Vec<_> = items.iter().map(|item| item.view()).collect();
-                self.check_collection_constants(entries.into_iter(), expected);
+                self.check_collection_constants(entries.into_iter(), elements.iter(), expected);
             }
             // TYPE-10: "Size participates in identity." A list of a
             // size that is known has that many entries.
@@ -2402,7 +2409,7 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(&ty, &written);
+        self.delta_overlap(&ty, &written, &arguments);
         self.delta_lost_fields(node, &ty, &written, &arguments);
         self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);

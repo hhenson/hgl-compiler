@@ -129,6 +129,114 @@ impl Program {
         self.module_of(owner)?.bindings.get(&key)
     }
 
+    /// TYPE-25.8: use the same argument identity for written types,
+    /// inferred constructors and forwarded specializations.
+    pub fn normalize_key_arguments(
+        &self,
+        module: usize,
+        declaration: usize,
+        arguments: &mut [Argument],
+    ) {
+        let count = arguments.len();
+        for (index, argument) in arguments.iter_mut().enumerate() {
+            if let Argument::Type(ty) = argument
+                && ty.any_part(&|part| matches!(part, crate::Type::Keyed(..)), &|_| false)
+                && !self.parameter_in_key(module, declaration, index, count)
+            {
+                *ty = ty.without_key_parts();
+            }
+        }
+    }
+
+    /// TYPE-25.8: follow a binder through field and base types until it
+    /// reaches a key position. An explicit selector overrides the binder.
+    /// Use the resolved body because field tables may still be incomplete.
+    fn parameter_in_key(
+        &self,
+        module: usize,
+        declaration: usize,
+        slot: usize,
+        count: usize,
+    ) -> bool {
+        use crate::body::Slot;
+        use crate::body::terms::{Head, Primitive, Term, TypeConstructor};
+        let mut pending = vec![(module, declaration, slot, count)];
+        let mut seen = HashSet::new();
+        while let Some((module, declaration, slot, count)) = pending.pop() {
+            if !seen.insert((module, declaration, slot, count)) {
+                continue;
+            }
+            let Some(owner) = self.modules[module].declarations[declaration].owner else {
+                continue;
+            };
+            let body = self.body_tree.owner(owner);
+            let generics = &body.declaration.generics;
+            let mut slot = slot;
+            if let Some(pack) = generics
+                .iter()
+                .position(|binder| binder.policy == crate::body::Policy::GenericPack)
+                && slot >= pack
+            {
+                let behind = count - slot;
+                slot = generics.len().saturating_sub(behind).max(pack);
+            }
+            let Some(name) = generics
+                .get(slot)
+                .and_then(|binder| binder.parameter_name())
+            else {
+                continue;
+            };
+            for (root, used) in &body.roots {
+                if !matches!(
+                    root,
+                    Slot::MemberType(_) | Slot::Base(_) | Slot::ParamType(_) | Slot::Result
+                ) {
+                    continue;
+                }
+                for reference in walk::references(body, *used) {
+                    if !matches!(self.binding_of(owner, reference), Some(Binding::Local {at, ..}) if at.span == name.span)
+                    {
+                        continue;
+                    }
+                    let mut child = reference.term;
+                    while let Some((parent, edge)) = body.parents.parent(child) {
+                        let Term::Apply {
+                            head: Head::Primitive(head),
+                            inputs,
+                        } = body.term(parent.term)
+                        else {
+                            break;
+                        };
+                        match head {
+                            Primitive::Type(TypeConstructor::Keyed) => break,
+                            Primitive::Type(TypeConstructor::Set | TypeConstructor::Dict)
+                                if edge == walk::Edge::Input(0) =>
+                            {
+                                return true;
+                            }
+                            Primitive::Specialize => {
+                                if let walk::Edge::Input(index) = edge
+                                    && let Some(argument) = index.checked_sub(1)
+                                    && let Some(Binding::Declarations {
+                                        module,
+                                        declarations,
+                                    }) = self.binding_of(owner, parent)
+                                {
+                                    for &target in declarations {
+                                        pending.push((*module, target, argument, inputs.len() - 1));
+                                    }
+                                }
+                                break;
+                            }
+                            _ => child = parent.term,
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// GEN-14, TYPE-5: saved ordinary-name lookup reports for a contextual
     /// `Type` argument or bare braced field key.
     pub fn contextual_type_reports_of(&self, owner: OwnerId, used: Use) -> Option<&[Diagnostic]> {

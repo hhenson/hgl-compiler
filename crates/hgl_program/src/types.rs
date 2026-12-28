@@ -1094,7 +1094,12 @@ impl fmt::Display for Type {
             },
             Type::Endpoint(target) => write!(f, "endpoint<{target}>"),
             Type::Signal => f.write_str("signal"),
-            Type::Atomic(payload) => write!(f, "atomic<{payload}>"),
+            Type::Atomic(payload) => match payload.as_ref() {
+                Type::Keyed(base, parts) => {
+                    write!(f, "atomic<{base}> with key {{{}}}", parts.join(", "))
+                }
+                _ => write!(f, "atomic<{payload}>"),
+            },
             Type::Result { value, error } => write!(f, "result<{value}, {error}>"),
             Type::Error => f.write_str("error"),
             // No type that source writes: named in words.
@@ -1138,7 +1143,10 @@ impl fmt::Display for Type {
                 }
                 Ok(())
             }
-            Type::Nullable(inner) => write!(f, "{inner}?"),
+            Type::Nullable(inner) => match inner.as_ref() {
+                Type::Keyed(base, parts) => write!(f, "{base}? with key {{{}}}", parts.join(", ")),
+                _ => write!(f, "{inner}?"),
+            },
             Type::Keyed(inner, parts) => write!(f, "{inner} with key {{{}}}", parts.join(", ")),
             Type::StripNull(inner) => write!(f, "strip_null({inner})"),
             Type::Expansion { pattern, .. } => write!(f, "...{pattern}"),

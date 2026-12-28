@@ -522,7 +522,7 @@ impl SourceUse {
 
     /// EXPR-5: literals exclude the absent entry and generated member names.
     pub(crate) fn literal(&self) -> bool {
-        matches!(self.term(),Term::Atom(l) if !matches!(l, Literal::Absent|Literal::KeyPart(_)|Literal::Member(_)|Literal::Unbounded|Literal::Category(_)))
+        matches!(self.term(),Term::Atom(l) if !matches!(l, Literal::Absent|Literal::KeyPart(..)|Literal::Member(_)|Literal::Unbounded|Literal::Category(_)))
     }
 
     /// TYPE-7: a member without a receiver.

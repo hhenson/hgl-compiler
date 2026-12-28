@@ -165,17 +165,24 @@ impl Lower<'_> {
                 self.retag(site, word.span(), TokenRole::Keyword);
             }
             let mut part = String::new();
+            let mut spans = Vec::new();
             for token in words {
                 match token.kind() {
                     SyntaxKind::LBrace => {}
                     SyntaxKind::Comma | SyntaxKind::RBrace => {
                         if !part.is_empty() {
                             let path = std::mem::take(&mut part);
-                            let key = self.atom(Literal::KeyPart(path.into()), site);
+                            let key = self.atom(
+                                Literal::KeyPart(path.into(), std::mem::take(&mut spans)),
+                                site,
+                            );
                             inputs.push(operand(Operand::Key, ReadMode::Value, key));
                         }
                     }
-                    _ => part.push_str(token.text()),
+                    _ => {
+                        spans.push(token.span());
+                        part.push_str(token.text());
+                    }
                 }
             }
         }

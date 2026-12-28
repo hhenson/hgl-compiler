@@ -168,6 +168,7 @@ results_writers = 1
 "values/capabilities" = 8
 "values/type_queries" = 8
 "values/constants" = 8
+"values/collection_constants" = 8
 "values/places" = 8
 "values/invalidated" = 8
 "values/references" = 8
@@ -225,7 +226,6 @@ results_writers = 1
 "values/anonymous" = 11
 "values/member_captures" = 11
 "values/endpoints" = 11
-"values/collection_constants" = 11
 "values/receiving" = 11
 # 12 Typing: statements and flow
 "values/statements" = 12
@@ -248,6 +248,7 @@ results_writers = 1
 "obligations" = 14
 # 15 Whole-program checks
 "cycles" = 15
+"values/dispatch" = 15
 "channel_sites" = 15
 "pools" = 15
 "service_instances" = 15

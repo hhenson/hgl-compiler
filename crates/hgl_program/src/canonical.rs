@@ -51,6 +51,21 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
                 suffixes.push(Suffix::Static(">"));
                 ty = target;
             }
+            Type::Atomic(payload) | Type::Nullable(payload)
+                if matches!(**payload, Type::Keyed(..)) =>
+            {
+                let Type::Keyed(base, parts) = payload.as_ref() else {
+                    unreachable!()
+                };
+                suffixes.push(Suffix::Owned(key_suffix(program, base, parts)));
+                if matches!(ty, Type::Atomic(_)) {
+                    out.push_str("atomic<");
+                    suffixes.push(Suffix::Static(">"));
+                } else {
+                    suffixes.push(Suffix::Static("?"));
+                }
+                ty = base;
+            }
             Type::Atomic(payload) => {
                 out.push_str("atomic<");
                 suffixes.push(Suffix::Static(">"));
@@ -141,13 +156,7 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
         }
         Type::Keyed(inner, parts) => {
             write_canonical(program, inner, out)?;
-            out.push_str(" with key {");
-            // TYPE-18, TYPE-25.6: the actual type precedes fields in
-            // declaration order, including at each step down a path.
-            let mut ordered = parts.clone();
-            ordered.sort_by_cached_key(|path| key_order(program, inner, path));
-            out.push_str(&ordered.join(", "));
-            out.push('}');
+            out.push_str(&key_suffix(program, inner, parts));
         }
         Type::Error => out.push_str("error"),
         Type::ErrorContext => out.push_str("error context"),
@@ -213,33 +222,95 @@ fn canonical_constant(constant: &Constant) -> Option<String> {
     constant.value.key()
 }
 
-/// TYPE-25.6: a prefix of member indices orders a field path. The
-/// discriminator has an empty path and therefore comes first.
-fn key_order<'a>(program: &'a Program, mut ty: &'a Type, path: &str) -> Vec<usize> {
-    let mut order = Vec::new();
-    for name in path.split('.').skip(1) {
-        if let Type::Nullable(inner) = ty {
-            ty = inner;
+pub(crate) type KeyOrders = std::collections::HashMap<(String, String), Vec<usize>>;
+
+/// What prevents a selector from reaching a field.
+pub enum KeyPathError {
+    /// A selector traversed a non-struct.
+    Form,
+    /// The struct has no field of this name.
+    Missing(String),
+}
+
+/// TYPE-25.6,10. Use the same nullable traversal and member indices for
+/// validation and text. The caller supplies the field specialization.
+pub fn key_path(
+    program: &Program,
+    base: &Type,
+    path: &str,
+    order: &mut Vec<usize>,
+    mut member: impl FnMut(&crate::StructType, &[GenericArgument], usize) -> Option<Type>,
+) -> Result<Option<Type>, KeyPathError> {
+    let mut current = base.clone();
+    let mut names = path.split('.').skip(1).peekable();
+    loop {
+        if let Type::Nullable(inner) = current {
+            current = *inner;
         }
         let Type::Named {
             module,
             declaration,
+            kind: crate::NamedKind::Struct,
+            ref arguments,
             ..
-        } = ty
+        } = current
         else {
-            break;
+            return match current {
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => Ok(None),
+                _ => Err(KeyPathError::Form),
+            };
         };
-        let Some(crate::Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+        let Some(name) = names.next() else {
+            return Ok(None);
+        };
+        let Some(crate::Detail::Struct(read)) = program.modules[module].details.get(declaration)
         else {
-            break;
+            return Ok(None);
         };
-        let Some(index) = read.members.iter().position(|member| member.name == name) else {
-            break;
-        };
+        let index = read
+            .members
+            .iter()
+            .position(|field| field.name == name)
+            .ok_or_else(|| KeyPathError::Missing(name.to_string()))?;
         order.push(index);
-        ty = &read.members[index].ty;
+        let Some(field) = member(read, arguments, index) else {
+            return Ok(None);
+        };
+        if names.peek().is_none() {
+            if let Some(identity) = base.identity() {
+                program
+                    .key_orders
+                    .borrow_mut()
+                    .insert((identity, path.to_owned()), order.clone());
+            }
+            return Ok(Some(field));
+        }
+        current = field;
     }
-    order
+}
+
+/// A type discriminator has no member indices, so it sorts first.
+/// The analyser supplies the indices after specializing every member.
+/// A type printed before validation can still use its declared fields.
+fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
+    let mut ordered = parts.to_vec();
+    let identity = base.identity();
+    ordered.sort_by_cached_key(|path| {
+        if let Some(identity) = &identity
+            && let Some(order) = program
+                .key_orders
+                .borrow()
+                .get(&(identity.clone(), path.clone()))
+        {
+            return order.clone();
+        }
+        let mut order = Vec::new();
+        let _ = key_path(program, base, path, &mut order, |read, _, index| {
+            Some(read.members[index].ty.clone())
+        });
+        order
+    });
+    format!(" with key {{{}}}", ordered.join(", "))
 }
 
 #[cfg(test)]
