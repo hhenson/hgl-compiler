@@ -780,7 +780,7 @@ passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_pu
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 rejection cases: 1 passed, 0 failed
-executable cases: 20 passed, 0 failed, 0 not run
+executable cases: 21 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
