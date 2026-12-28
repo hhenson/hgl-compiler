@@ -881,7 +881,7 @@ fn a_chain_of_names_is_of_any_length() {
         found(
             "const A: i64 = B\nconst B: i64 = A\nconst fn a(t: tuple<i64, str>) -> str => t[A]\n"
         ),
-        ["24 name/constant.cycle"]
+        ["24 name/constant.cycle", "25 name/constant.cycle"]
     );
 }
 
@@ -989,5 +989,12 @@ fn a_part_of_a_time_stands_in_a_constant_expression() {
              when modified(tick) {{ return pick(1 // (opens.hour - 9)) }}\n}}\n"
         )),
         [""; 0]
+    );
+    // A part of what one evaluation gives is no constant.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a(at: zoned_datetime) -> i64 => pick(at.hour + 1)\n"
+        )),
+        ["36 type/argument.constant"]
     );
 }

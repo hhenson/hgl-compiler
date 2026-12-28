@@ -1308,7 +1308,7 @@ pub(super) fn check_instances(
             let selecting = [&unit.selecting, &unit.expect_selecting];
             for selected in selecting
                 .into_iter()
-                .filter_map(|calls| calls.get(declaration))
+                .filter_map(|sites| sites.get(declaration))
                 .flatten()
             {
                 let operator = (selected.operator.module, selected.operator.declaration);

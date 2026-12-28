@@ -386,7 +386,15 @@ fn statements(
         }
     }
     match tail {
-        Some(tail) => last(at.to(tail), expected, result, scope),
+        // A block's last expression is written as a statement: read the
+        // expression itself.
+        Some(tail) => {
+            let expression = Use {
+                at: at.body.term_site(tail.term),
+                ..tail
+            };
+            last(at.to(expression), expected, result, scope)
+        }
         None => Ok(End::Tail(None)),
     }
 }

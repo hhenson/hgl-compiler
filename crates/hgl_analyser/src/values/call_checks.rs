@@ -17,7 +17,7 @@ use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
 use crate::declared::substitute_within;
 use crate::hir::{Callee, Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
-use crate::program::{DeclarationKind, LocalKind, Program, Role};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Argument, ConstantValue, Detail, NamedKind, Parameter, Scalar, Type};
 use crate::{codes, error};
 
@@ -83,18 +83,29 @@ impl<'a> Typer<'a> {
         let sites = match checked {
             CheckedArguments::Skip => return,
             CheckedArguments::Settled => {
-                let CheckedArguments::Bound(mut sites) =
-                    CheckedArguments::new(self.env.program, selected.module, selected.declaration)
-                else {
+                if !CheckedArguments::settles(
+                    self.env.program,
+                    selected.module,
+                    selected.declaration,
+                ) {
                     return;
-                };
-                sites.extend(selected.arguments.iter().map(|argument| {
+                }
+                let retained = selected.arguments.iter().map(|argument| {
                     self.retained_operand(Read::Checked, argument.value.at)
                         .map(Written::site)
-                }));
-                sites
+                });
+                retained.collect()
             }
             CheckedArguments::Bound(mut sites) => {
+                let settles = CheckedArguments::settles(
+                    self.env.program,
+                    selected.module,
+                    selected.declaration,
+                );
+                // A graph gives a `const` parameter any ordinary value (FN-1).
+                if self.modes.graph() && !settles {
+                    return;
+                }
                 let deferred = self.modes.graph()
                     && matches!(
                         kind,
@@ -901,8 +912,32 @@ impl<'a> Typer<'a> {
                 ) && constant(base)
             }
             ExprKind::Index { base, index } => constant(base) && constant(index),
+            // A part of a time, `closes.hour`, is left to a later part
+            // (#2499): what it reads says whether it is fixed.
+            ExprKind::Unread => self.names_what_is_fixed(value.at),
             _ => false,
         }
+    }
+
+    /// Whether each local the expression written at `at` names is a generic
+    /// parameter, or a `const` parameter of the enclosing function.
+    fn names_what_is_fixed(&self, at: Location) -> bool {
+        let program = self.env.program;
+        let owner = program.body_tree.owner(self.env.read_root().owner);
+        let Some(node) = (owner.sites.at(at)).and_then(|site| program.at_site(site)) else {
+            return false;
+        };
+        crate::body::walk::references(node.body(), node.used).all(|used| {
+            match program.binding_of(node.owner, used) {
+                Some(Binding::Local { at, kind }) => {
+                    *kind == LocalKind::GenericParameter
+                        || (self.env.signature.parameters.iter())
+                            .any(|parameter| parameter.constant && parameter.at == *at)
+                }
+                Some(Binding::Declarations { .. }) => true,
+                None => false,
+            }
+        })
     }
 
     /// Whether `callee` is a value function or a value candidate.

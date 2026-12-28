@@ -494,7 +494,7 @@ impl<'a> Typer<'a> {
                 _ => None,
             };
             self.remember_type_queries_in(&value);
-            let read = self.given_constant(&value, expected);
+            let read = self.computed_constant(&value, expected);
             if let Some(why) = self.not_constant(&read, value.view(), expected) {
                 let report = why.report(value.at(), &format!("`{}`", name.text));
                 self.results.diagnostics.emit(report);
@@ -674,7 +674,7 @@ impl<'a> Typer<'a> {
             // 1` is the `f64` one where `T` is an `f64`.
             if whole(&expected) {
                 let value = self
-                    .given_constant(node, Some(&expected))
+                    .computed_constant(node, Some(&expected))
                     .unwrap_or(ConstantValue::Unknown);
                 found[*index] = Some(Argument::Constant(Constant {
                     text: constant_text(node),

@@ -1385,8 +1385,8 @@ pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
 }
 
 /// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
-/// Only these Core calls and a service's (SVC-3, SVC-7) keep their sites
-/// through the call checks.
+/// These Core calls, a service's (SVC-3, SVC-7) and one of a function with a
+/// `const` parameter (FN-1) keep their sites through the call checks.
 #[derive(Default)]
 pub(super) enum CheckedArguments {
     /// No source check on this call.
@@ -1407,21 +1407,31 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
 }
 
 impl CheckedArguments {
-    /// Only native renderers, schedule and a service have a source-based
-    /// call check.
+    /// The call checks that read the source: those of [`Self::settles`], and
+    /// what a `const` parameter is given.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
-        let declared = &program.modules[module].declarations[declaration];
-        let checked = declared.kind.interface().is_some()
-            || Some(module) == program.core()
-                && matches!(
-                    declared.name.as_str(),
-                    "schedule" | "format" | "_format" | "_format_value"
-                );
-        if checked {
+        let constant = matches!(
+            &program.modules[module].details[declaration],
+            Detail::Callable(signature)
+                if signature.parameters.iter().any(|parameter| parameter.constant)
+        );
+        if constant || Self::settles(program, module, declaration) {
             Self::Bound(Vec::new())
         } else {
             Self::Skip
         }
+    }
+
+    /// Only native renderers, schedule and a service have a source-based
+    /// check that a graph makes again once the call settles.
+    pub(super) fn settles(program: &Program, module: usize, declaration: usize) -> bool {
+        let declared = &program.modules[module].declarations[declaration];
+        declared.kind.interface().is_some()
+            || Some(module) == program.core()
+                && matches!(
+                    declared.name.as_str(),
+                    "schedule" | "format" | "_format" | "_format_value"
+                )
     }
 
     /// Keep the position of an unwritten witness too (GEN-6).

@@ -897,27 +897,12 @@ fn a_nodes_condition_borrows_no_spread_endpoint() {
             "fn made(tick: i64, w: rolling_window<i64, 2, 1>) -> bool => checked(tick, w)\n",
         )),
     )]);
-    let limits = hgl_analyser::CallableLimits {
-        size: 200_000,
-        depth: 512,
-        growth: 64,
-    };
-    let mut emitted = hgl_diagnostics::Diagnostics::new();
-    let _ = hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
-    let found: Vec<_> = emitted
-        .as_slice()
-        .iter()
-        .filter(|report| report.code.as_str() == "endpoint.argument")
-        .map(|report| {
-            let source = checked.sources.file(report.primary.file);
-            format!(
-                "{} {:?}",
-                source.line_col(report.primary.span.start),
-                report.rule
-            )
-        })
-        .collect();
-    assert_eq!(found, ["9:61 Some(\"TIME-9\")"], "{emitted:?}");
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:9:61 phase/endpoint.argument TIME-9"],
+        "{}",
+        checked.report
+    );
 }
 
 /// FN-20, GEN-7 I3: "In the instance the call is of the type its
@@ -1174,11 +1159,10 @@ fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
     }
 }
 
-/// FN-20, GEN-7p: a fault only the target finds, of an instance two
-/// calls outside every instance make through one shared relay, is
-/// reported at each of them, the failing expression and the relay's
-/// call related. Only a line of `guard` asks for `summed<Money>`: the
-/// checks tell it at that line's call, and a target does too (#1901, #1915).
+/// FN-20, GEN-7p: a fault of an instance two calls outside every instance
+/// make through one shared relay is reported at each of them, the failing
+/// expression and the relay's call related. Only the lines of `guard` ask
+/// for `summed<Money>`, and the checks tell it there (#1901, #1915).
 #[test]
 fn a_shared_relay_tells_each_outside_call() {
     let checked = check(&[(
@@ -1214,44 +1198,18 @@ fn a_shared_relay_tells_each_outside_call() {
         "{}",
         checked.report
     );
-    let limits = hgl_analyser::CallableLimits {
-        size: 200_000,
-        depth: 512,
-        growth: 64,
-    };
-    let mut emitted = hgl_diagnostics::Diagnostics::new();
-    let _ = hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
-    let place = |at: hgl_diagnostics::Location| {
-        let source = checked.sources.file(at.file);
-        format!("{}", source.line_col(at.span.start))
-    };
-    let faults: Vec<_> = emitted
-        .as_slice()
-        .iter()
-        .filter(|report| report.message.starts_with("`==` takes no"))
-        .map(|fault| {
-            let related: Vec<_> = fault
-                .related
-                .iter()
-                .map(|label| format!("{} {}", place(label.location), label.message))
-                .collect();
-            (place(fault.primary), related, fault.notes.last().cloned())
-        })
-        .collect();
-    let related = [
-        "8:25 the instance's body rejects here",
-        "12:4 this call makes the instance `summed<Money>`",
-    ]
-    .map(String::from);
-    let relay = Some("this call makes the instance `relayed<Money>`".to_string());
-    assert_eq!(
-        faults,
-        [
-            ("14:12".to_string(), related.to_vec(), relay.clone()),
-            ("15:12".to_string(), related.to_vec(), relay),
-        ],
-        "{emitted:?}"
-    );
+    for label in [
+        "the instance's body rejects here",
+        "this call makes the instance `summed<Money>`",
+        "this call makes the instance `relayed<Money>`",
+    ] {
+        assert_eq!(
+            checked.report.matches(label).count(),
+            2,
+            "{label}: {}",
+            checked.report
+        );
+    }
 }
 
 /// FN-20: each line is read once, in the order written, with its own

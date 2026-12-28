@@ -34,7 +34,7 @@ use super::{
     At, ConstantValue, Constants, DeclarationKind, Fault, Scope, Typed, bound, fit, fits,
     module_constant, name, names_constant_of, operand, value, written_inputs, written_type,
 };
-use crate::body::terms::{Binder, CoreName, Head, NameKey, Operand, Policy, Role};
+use crate::body::terms::{Binder, CoreName, Head, Match, NameKey, Operand, Policy, Role};
 use crate::body::walk::{self, own};
 use crate::body::{Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
@@ -81,7 +81,7 @@ struct Supplied<'b> {
     /// Where the parameter is declared.
     at: Location,
     /// What is written for it.
-    written: Place<'b>,
+    source: Place<'b>,
     /// The type a generic value parameter is declared with.
     annotation: Option<Place<'b>>,
     /// The type and the value of a generic value parameter, worked out the
@@ -100,9 +100,9 @@ impl<'b> Supplied<'b> {
                 if names_parameter(&ty) {
                     return None;
                 }
-                let plain = plain_scope(scope.program, self.written.file, scope.constants);
-                let read = with_supplied(&self.written.given, &plain, |values| {
-                    value(self.written.at, Some(&ty), values)
+                let plain = plain_scope(scope.program, self.source.file, scope.constants);
+                let read = with_supplied(&self.source.given, &plain, |values| {
+                    value(self.source.at, Some(&ty), values)
                         .and_then(|read| fit(read, Some(&ty), scope.program))
                 })
                 .ok()?;
@@ -200,7 +200,7 @@ impl<'b> Place<'b> {
             scope.program.binding_of(self.at.owner, self.at.used)
             && let Some(given) = self.given.iter().find(|given| given.at == *declared)
         {
-            self = given.written.clone();
+            self = given.source.clone();
             self.at = self.at.own();
         }
         self
@@ -242,7 +242,7 @@ impl<'b> Place<'b> {
             .zip(written)
             .map(|((binder, name, _), written)| Supplied {
                 at: Location::new(file, name.span),
-                written: self.to(written),
+                source: self.to(written),
                 annotation: crate::constant_terms::written_type(body.body, binder.annotation)
                     .map(|annotation| Place::new(body.to(annotation), file)),
                 value: OnceCell::new(),
@@ -318,7 +318,7 @@ pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
 
 /// True where the expression `at` names a parameter or another local.
 fn names_a_local(at: At, program: &Program) -> bool {
-    walk::written(at.body, [at.used]).any(|written| {
+    walk::written(at.body, [at.used]).iter().any(|written| {
         let used = Use {
             term: written.term,
             at: written.site,
@@ -1061,6 +1061,18 @@ fn argument<'s>(
     scope: &Scope<'s>,
 ) -> Selected<Source<'s>> {
     let program = scope.program;
+    // GEN-14: `S<1>()` is written as two comparisons are. Resolution has
+    // left the constructor alone among its readings.
+    let mut at = at;
+    while let Term::Select {
+        subject: None,
+        arms,
+    } = at.term()
+        && let [arm] = arms.as_slice()
+        && matches!(arm.test, Match::Static(_))
+    {
+        at = at.to(arm.body);
+    }
     let Term::Apply { head, inputs } = at.term() else {
         return Selected::Untold;
     };
@@ -1107,12 +1119,12 @@ fn argument<'s>(
     }
     // GEN-2: the constructor writes the struct's generic arguments, or
     // takes those of the type its place has.
-    let written = Place {
+    let constructor = Place {
         at,
         file: scope.file,
         given: within.clone(),
     };
-    let mut supplied = written.supplied(of, program);
+    let mut supplied = constructor.supplied(of, program);
     if supplied.is_empty()
         && let Some((expected, given)) = place.and_then(|place| place.structure(program))
         && expected == of
