@@ -3,6 +3,7 @@
 //! already have changed or left by the time the resolver runs.
 
 use crate::memory::{In, Out, Stamped, Stored};
+use crate::mesh::SnapshotField;
 use crate::stored::registered;
 use crate::views::{Stamp, Write};
 use crate::{Cx, NEVER, Time};
@@ -27,7 +28,7 @@ impl<T: Stored + Copy + Default> Selected for T {
 
 /// A small record of like-typed fields in a dictionary entry. For example,
 /// a quote with independently valid bid and ask is a `Fields<i64, 2>`.
-/// Moving mesh readers require cloneable fields so that a partial edit
+/// Moving mesh readers require cloneable leaves so that a partial edit
 /// can preserve the entire previous record.
 pub struct Fields<T, const N: usize> {
     parts: [Stamped<T>; N],
@@ -63,13 +64,15 @@ registered! {
 
 // CTRL-13. Both resolver delivery and set_field edit a record in place.
 // Preserve the reader's stamps, including the baseline of each child.
-impl<T: Clone, const N: usize> Clone for Fields<T, N> {
-    fn clone(&self) -> Self {
+// Keep this copy private. Clone would opt records into whole-value
+// capture, which would republish even the fields that did not change.
+impl<T: SnapshotField, const N: usize> SnapshotField for Fields<T, N> {
+    fn snapshot_field(&self) -> Self {
         Self {
             parts: self
                 .parts
                 .each_ref()
-                .map(|part| Stamped::with(*part.history(), part.inside().clone())),
+                .map(|part| Stamped::with(*part.history(), part.inside().snapshot_field())),
             entry: self.entry,
             written: self.written,
             revision: self.revision,
@@ -77,8 +80,8 @@ impl<T: Clone, const N: usize> Clone for Fields<T, N> {
     }
 }
 
-impl<T: Stored + Clone, const N: usize> crate::mesh::Moving for Fields<T, N> {
-    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|record, _| record.clone());
+impl<T: Stored + SnapshotField, const N: usize> crate::mesh::Moving for Fields<T, N> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|record, _| record.snapshot_field());
 }
 
 /// TIME-7, END-5. Whole and partial writes use the same evaluation
@@ -262,6 +265,7 @@ impl<T: Stored + Default, const N: usize> Out<'_, Fields<T, N>> {
 mod tests {
     use super::*;
     use crate::Dict;
+    use crate::mesh::{InstanceKey, moving_reader};
     use crate::views::Evaluation;
 
     type Quote = Fields<i64, 2>;
@@ -275,49 +279,89 @@ mod tests {
         q
     }
 
+    // TIME-7, CTRL-13. A nested quote keeps the quiet ask's stamp
+    // when only the bid changes.
+    #[test]
+    fn nested_snapshot_preserves_a_quiet_field() {
+        type Nested = Fields<Quote, 1>;
+        let mut record = Nested::default();
+        let part = &mut record.parts[0];
+        Out::new(part, 1).write(quote(true));
+        Out::new(part, 2).set_field(0, 7);
+        let snapshot = <Nested as crate::mesh::Moving>::SNAPSHOT.unwrap()(&record, 2);
+        let child = In::new(&snapshot.parts[0], 2);
+        assert_eq!(child.field(0).value(), Some(&7));
+        assert_eq!(child.field(1).value(), Some(&9));
+        assert_eq!(child.updated_fields().count(), 1);
+        assert_eq!(snapshot.parts[0].inside().parts[1].stamp(), 1);
+    }
+
+    struct PublishQuote;
+
+    impl crate::Piece for Box<PublishQuote> {
+        const DESC: &'static crate::NodeDesc = crate::common::members::MAP;
+        type Consts = ();
+        type In = (bool,);
+        type Out = Quote;
+
+        fn init(_: &()) -> Result<Self, crate::Fault> {
+            Ok(Box::new(PublishQuote))
+        }
+
+        fn run(
+            &mut self,
+            _: &(),
+            (ask,): (In<'_, bool>,),
+            out: &mut Out<'_, Quote>,
+            _: &mut Cx<'_>,
+        ) -> Result<(), crate::Fault> {
+            out.write(quote(*ask.value().unwrap()));
+            Ok(())
+        }
+    }
+
+    fn quotes(w: &mut crate::Wiring, updates: Vec<(Time, bool)>) -> crate::Wire<Quote> {
+        let ask = w.replay(updates);
+        w.node::<Box<PublishQuote>>((), (ask,))
+    }
+
+    type Book = Dict<i64, Quote>;
+
+    fn book(w: &mut crate::Wiring, updates: Vec<(Time, bool)>) -> crate::Wire<Book> {
+        let input = crate::common::keys::play(w, vec![(0, vec![(1_i64, Some(1))])]);
+        w.map(
+            crate::common::members::MAP,
+            crate::Join::Inner,
+            (input,),
+            |inner, _| quotes(inner, updates),
+        )
+    }
+
+    fn previous_ask(q: &Quote) -> i64 {
+        assert_eq!(q.parts[1].stamp(), 1);
+        *q.parts[1].inside()
+    }
+
     // CTRL-13. The former member loses its ask before the moving
     // reader runs. Exercise both whole writes and in-place delivery.
     #[test]
     fn moving_between_quotes_preserves_the_previous_fields() {
-        use crate::Join;
-        use crate::common::members::MAP;
-        use crate::mesh::{Graphs, InstanceKey};
-
         let id = InstanceKey::default();
         for selected in [false, true] {
-            let mut host = Graphs::new(|_, key: &i64| *key as usize);
-            host.wire(
-                |w, _| {
-                    let target = w.replay(vec![(0, 1_i64), (1, 2)]);
-                    w.ask_moving(id, target, |_: &Quote, old| {
-                        old.map_or(0, |q| {
-                            assert_eq!(q.parts[1].stamp(), 1);
-                            *q.parts[1].inside()
-                        })
-                    })
-                },
-                |_| -1_i64,
-            );
+            let mut host = moving_reader(|_: &Quote, old| old.map_or(0, previous_ask));
             host.wire(
                 |w, key| {
-                    let updates = vec![(0, quote(true)), (1, quote(false))];
+                    let updates = vec![(0, true), (1, false)];
                     if selected {
-                        let input = crate::common::keys::play(w, vec![(0, vec![(1_i64, Some(1))])]);
-                        let book =
-                            w.map(MAP, Join::Inner, (input,), |inner, _| inner.replay(updates));
+                        let book = book(w, updates);
                         w.select(book, key)
                     } else {
-                        w.replay(updates)
+                        quotes(w, updates)
                     }
                 },
                 |_| Quote::default(),
             );
-            host.wire(
-                |w, _| w.replay(vec![(0, quote(false))]),
-                |_| Quote::default(),
-            );
-            host.request(id, 0);
-            host.request(id, 1);
+            host.wire(|w, _| quotes(w, vec![(0, false)]), |_| Quote::default());
             host.cycle(1).unwrap();
             assert_eq!(host.read::<i64>(id, &0), Some((1, Some(&0))));
             assert_eq!(host.cycle(2).unwrap().retained, 1);
@@ -326,6 +370,30 @@ mod tests {
             assert_eq!(current.unwrap().parts[1].stamp(), -2);
             host.end().unwrap();
         }
+    }
+
+    // TIME-7, CTRL-13. Move from the whole map while its entry loses
+    // the ask. The snapshot must still expose the old quote and stamp.
+    #[test]
+    fn moving_between_books_preserves_the_previous_quote() {
+        fn entry(book: &Book) -> &Quote {
+            book.value(book.slots().member(&1).unwrap()).unwrap()
+        }
+
+        let id = InstanceKey::default();
+        let mut host = moving_reader(|_: &Book, old| old.map_or(0, |b| previous_ask(entry(b))));
+        host.wire(
+            |w, _| book(w, vec![(0, true), (1, false)]),
+            |_| Book::default(),
+        );
+        host.wire(|w, _| book(w, vec![(0, false)]), |_| Book::default());
+        host.cycle(1).unwrap();
+        assert_eq!(host.read::<i64>(id, &0), Some((1, Some(&0))));
+        assert_eq!(host.cycle(2).unwrap().retained, 1);
+        assert_eq!(host.read::<i64>(id, &0), Some((2, Some(&9))));
+        let (_, current) = host.read::<Book>(id, &1).unwrap();
+        assert_eq!(entry(current.unwrap()).parts[1].stamp(), -2);
+        host.end().unwrap();
     }
 
     /// TIME-9, MAP-10. A record of zero fields is a value. A record

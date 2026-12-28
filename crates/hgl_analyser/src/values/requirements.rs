@@ -600,6 +600,12 @@ impl<'a> Typer<'a> {
         match held {
             Some(false) => {
                 let mut report = unmet(program, callee, at, &condition);
+                // GEN-7p: a reread that rejects the application carries
+                // its concrete struct into the enclosing instance report.
+                if !function && !self.env.instance().is_empty() {
+                    let instance = instance_name(program, callee, generics, &[]);
+                    report = report.with_note(format!("this call makes the instance `{instance}`"));
+                }
                 // GEN-16: the test that began at this call's requirement
                 // left a candidate out as a repeat: the report names the
                 // candidate and the requirement that came back to it.
