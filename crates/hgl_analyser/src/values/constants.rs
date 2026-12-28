@@ -7,9 +7,7 @@
 //! comes to is worked out by [`crate::constant`].
 
 use super::Written;
-use super::inference::{generic_value_place, mentions};
-use super::unification::infer;
-use crate::body::TokenSite;
+use super::inference::mentions;
 use crate::body::terms::Predicate;
 use crate::body::{Slot, walk};
 use crate::constant::ConstantSubstitution;
@@ -24,16 +22,15 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
-use super::operands::{Read, SourceUse, constant_text, written_generic_default};
+use super::operands::{Read, SourceUse, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use crate::constant::{Constants, Fault, Refused, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
-use crate::services::{callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
-    Parameter, Scalar, Signature, Type,
+    Parameter, Scalar, Type,
 };
 use crate::{codes, error};
 
@@ -480,159 +477,6 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
-    }
-
-    /// GEN-7/8: when a written constant's place still names one of the
-    /// caller's type parameters, its type must fit throughout the caller's
-    /// declared domain. The declaration constant reader leaves those places
-    /// open until the ordinary call knows which caller bound is in scope.
-    fn field_constant_in_place(
-        &mut self,
-        node: &SourceUse,
-        expected: &Type,
-        place: &str,
-    ) -> ConstantValue {
-        let at = node.at();
-        let value =
-            self.resolve_deferred_constant(at, Some(node.view()), Some(expected), Some(place));
-        if !names_parameter(expected) || matches!(value, ConstantValue::Unknown) {
-            return value;
-        }
-        let Some(actual) = self
-            .typed_value(node.view(), None)
-            .ok()
-            .and_then(|read| read.ty().cloned())
-        else {
-            return value;
-        };
-        if self.admits(expected, &actual) {
-            return value;
-        }
-        let domains = self.finite_domains();
-        let choices: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(parameter, _)| mentions(expected, &[*parameter]))
-            .collect();
-        let trials = domains.ordinary_trials(&choices);
-        if !trials.is_empty()
-            && trials.len() <= crate::INSTANCES
-            && trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, argument)| (*at, argument)).collect();
-                let ty = substitute_within(expected, &map);
-                if names_parameter(&ty) {
-                    return self.admits(&ty, &actual);
-                }
-                self.source_constant(node, Some(&ty))
-                    .is_ok_and(|read| crate::constant::worked_out(&read))
-            })
-        {
-            return value;
-        }
-        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
-            && !self.results.diagnostics.as_slice().contains(&report)
-        {
-            self.results.diagnostics.emit(report);
-        }
-        ConstantValue::Unknown
-    }
-
-    /// What the generic value parameters of a function are at a call,
-    /// once its arguments are read: supplied constants that need a body
-    /// context are held to their parameters' types.
-    ///
-    /// GEN-13: a generic value parameter has an ordinary type, which
-    /// may name a type parameter, the `T` of `<T, const fallback: T>`:
-    /// what the call gives `fallback` says what `T` is where the
-    /// parameters have not.
-    pub(super) fn generic_values(
-        &mut self,
-        callee: &TokenSite,
-        signature: &Signature,
-        named: &[(usize, SourceUse)],
-        found: &mut [Option<Argument>],
-    ) {
-        let generics = &signature.generics;
-        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        // GEN-12: in the order they are declared, whatever order the
-        // call writes them in.
-        let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
-        ordered.sort_by_key(|(index, _)| *index);
-        for (index, node) in ordered {
-            let patterns = callable_value_patterns(self.env.program, signature, *index);
-            let Some((pattern, additional)) = patterns.split_first() else {
-                continue;
-            };
-            // ERR-9: a parameter passed on that does not fit has been reported.
-            if self.results.diagnostics.as_slice().iter().any(|report| {
-                report.primary == node.at() && report.code.as_str() == codes::TYPE_MISMATCH
-            }) {
-                continue;
-            }
-            let place = format!("the generic value parameter `{}`", generics[*index].name);
-            let expected = generic_value_place(pattern, &own, found);
-            if self
-                .env
-                .program
-                .is_field_name_argument(node.owner, node.used)
-            {
-                // CTRL-12, GEN-8: a written field-dependent constant now has
-                // its final place, even if its type parameter came later.
-                if whole(&expected)
-                    && let Some(Argument::Constant(constant)) = &mut found[*index]
-                    && !matches!(constant.value, ConstantValue::Unknown)
-                {
-                    let place =
-                        format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
-                    constant.value = self.field_constant_in_place(node, &expected, &place);
-                }
-                continue;
-            }
-            let reported = self.results.diagnostics.len();
-            let (value, expected) = if whole(&expected) {
-                (self.read_source(node, Some(&expected)), expected)
-            } else {
-                // Its type names a parameter nothing has said anything
-                // of: what it is given says.
-                let value = self.read_source(node, Some(&Type::Unknown));
-                infer(pattern, &value.ty, generics, found);
-                (value, generic_value_place(pattern, &own, found))
-            };
-            let value = self.fit(value, &expected, &place);
-            for pattern in additional {
-                if self.results.diagnostics.len() != reported {
-                    break;
-                }
-                let expected = generic_value_place(pattern, &own, found);
-                if whole(&expected)
-                    && let Some(report) =
-                        self.conformance_fault(&value.ty, &expected, value.at, &place)
-                {
-                    self.results.diagnostics.emit(report);
-                }
-            }
-            // The constant as a value of that type (EXPR-5): `fallback:
-            // 1` is the `f64` one where `T` is an `f64`.
-            if whole(&expected) {
-                let value = if inferred_value_place(signature, *index, pattern)
-                    && self.results.diagnostics.len() == reported
-                {
-                    self.resolve_deferred_constant(
-                        node.at(),
-                        Some(node.view()),
-                        Some(&expected),
-                        Some(&place),
-                    )
-                } else {
-                    self.source_constant(node, Some(&expected))
-                        .unwrap_or(ConstantValue::Unknown)
-                };
-                found[*index] = Some(Argument::Constant(Constant {
-                    text: constant_text(node),
-                    value,
-                }));
-            }
-        }
     }
 
     /// The constant the default of `generic`, a generic value parameter

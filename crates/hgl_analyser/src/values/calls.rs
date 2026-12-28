@@ -43,7 +43,7 @@ use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::services::{callable_value_pattern, callable_value_patterns};
+use crate::services::{callable_value_pattern, callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -743,7 +743,7 @@ impl<'a> Typer<'a> {
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
-        self.finish_function_call(call, read, packs, judgement)
+        self.finish_function_call(call, read, packs, (judgement, waits))
     }
 
     /// GEN-10: whether the pack at `index` is that of a whole tuple that
@@ -1230,7 +1230,7 @@ impl<'a> Typer<'a> {
         call: FunctionCall<'_, 'a>,
         read: ReadCall<'_>,
         packs: CallPacks,
-        judgement: Judgement,
+        (judgement, waits): (Judgement, Waits),
     ) -> (ExprKind, Type) {
         let FunctionCall {
             name,
@@ -1260,7 +1260,18 @@ impl<'a> Typer<'a> {
         );
         self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
-        let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
+        // GEN-2b, GEN-13a: a written constant that still awaits its
+        // place can change the result's type during graph replay.
+        let result = signature.result.as_ref().filter(|result| {
+            !(waits.pack || waits.values)
+                || !read.values.iter().any(|(index, _)| {
+                    callable_value_patterns(self.env.program, signature, *index)
+                        .iter()
+                        .any(|ty| inferred_value_place(signature, *index, ty))
+                        && mentions(result, &[generics[*index].at])
+                })
+        });
+        let ty = bind_result(result, &map).map_or(Type::Unknown, |result| {
             placed(
                 self.env.program.resolve_instance_type(
                     pack_types.project(result, &map).unwrap_or(Type::Unknown),

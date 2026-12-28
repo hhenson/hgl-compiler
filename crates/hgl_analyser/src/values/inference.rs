@@ -45,7 +45,7 @@ pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
-use crate::services::{callable_value_pattern, inferred_value_place};
+use crate::services::{callable_value_pattern, callable_value_patterns, inferred_value_place};
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
@@ -515,11 +515,7 @@ impl<'a> Typer<'a> {
         named
     }
 
-    /// GEN-8/13: keep the source of a dependent written constant until
-    /// the call supplies its parameter type. A field name is read in the
-    /// current pass; an operator reference checks its public options
-    /// here, and an ordinary written constant is held to its parameter's
-    /// type once the call resolves it (EXPR-5).
+    /// GEN-8, GEN-13a: retain sources whose expected types need call checking.
     pub(super) fn dependent_written_values(
         &self,
         written: Option<&CallArguments>,
@@ -550,6 +546,147 @@ impl<'a> Typer<'a> {
                 sources[index].map(|node| (slot, node.retain()))
             })
             .collect()
+    }
+
+    /// GEN-7, GEN-8: a field constant must fit throughout the caller's domain.
+    fn field_constant_in_place(
+        &mut self,
+        node: &SourceUse,
+        expected: &Type,
+        place: &str,
+    ) -> ConstantValue {
+        let at = node.at();
+        let value =
+            self.resolve_deferred_constant(at, Some(node.view()), Some(expected), Some(place));
+        if !names_parameter(expected) || matches!(value, ConstantValue::Unknown) {
+            return value;
+        }
+        let Some(actual) = self
+            .typed_value(node.view(), None)
+            .ok()
+            .and_then(|read| read.ty().cloned())
+        else {
+            return value;
+        };
+        if self.admits(expected, &actual) {
+            return value;
+        }
+        let domains = self.finite_domains();
+        let choices: Vec<_> = domains
+            .memberships()
+            .into_iter()
+            .filter(|(parameter, _)| mentions(expected, &[*parameter]))
+            .collect();
+        let trials = domains.ordinary_trials(&choices);
+        if !trials.is_empty()
+            && trials.len() <= crate::INSTANCES
+            && trials.iter().all(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, argument)| (*at, argument)).collect();
+                let ty = substitute_within(expected, &map);
+                if names_parameter(&ty) {
+                    return self.admits(&ty, &actual);
+                }
+                self.source_constant(node, Some(&ty))
+                    .is_ok_and(|read| crate::constant::worked_out(&read))
+            })
+        {
+            return value;
+        }
+        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
+            && !self.results.diagnostics.as_slice().contains(&report)
+        {
+            self.results.diagnostics.emit(report);
+        }
+        ConstantValue::Unknown
+    }
+
+    /// GEN-13a, EXPR-5: fit written generic values after their places settle.
+    pub(super) fn generic_values(
+        &mut self,
+        callee: &TokenSite,
+        signature: &Signature,
+        named: &[(usize, SourceUse)],
+        found: &mut [Option<Argument>],
+    ) {
+        let generics = &signature.generics;
+        let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+        // GEN-12: in the order they are declared, whatever order the
+        // call writes them in.
+        let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
+        ordered.sort_by_key(|(index, _)| *index);
+        for (index, node) in ordered {
+            let patterns = callable_value_patterns(self.env.program, signature, *index);
+            let Some((pattern, additional)) = patterns.split_first() else {
+                continue;
+            };
+            // ERR-9: a parameter passed on that does not fit has been reported.
+            if self.results.diagnostics.as_slice().iter().any(|report| {
+                report.primary == node.at() && report.code.as_str() == codes::TYPE_MISMATCH
+            }) {
+                continue;
+            }
+            let place = format!("the generic value parameter `{}`", generics[*index].name);
+            let expected = generic_value_place(pattern, &own, found);
+            if self
+                .env
+                .program
+                .is_field_name_argument(node.owner, node.used)
+            {
+                // CTRL-12, GEN-8: a written field-dependent constant now has
+                // its final place, even if its type parameter came later.
+                if whole(&expected)
+                    && let Some(Argument::Constant(constant)) = &mut found[*index]
+                    && !matches!(constant.value, ConstantValue::Unknown)
+                {
+                    let place =
+                        format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
+                    constant.value = self.field_constant_in_place(node, &expected, &place);
+                }
+                continue;
+            }
+            let reported = self.results.diagnostics.len();
+            let (value, expected) = if whole(&expected) {
+                (self.read_source(node, Some(&expected)), expected)
+            } else {
+                // The supplied value can bind an unresolved type parameter.
+                let value = self.read_source(node, Some(&Type::Unknown));
+                infer(pattern, &value.ty, generics, found);
+                (value, generic_value_place(pattern, &own, found))
+            };
+            let value = self.fit(value, &expected, &place);
+            for pattern in additional {
+                if self.results.diagnostics.len() != reported {
+                    break;
+                }
+                let expected = generic_value_place(pattern, &own, found);
+                if whole(&expected)
+                    && let Some(report) =
+                        self.conformance_fault(&value.ty, &expected, value.at, &place)
+                {
+                    self.results.diagnostics.emit(report);
+                }
+            }
+            // Store the constant in its fitted type (EXPR-5).
+            if whole(&expected) {
+                let value = if inferred_value_place(signature, *index, pattern)
+                    && self.results.diagnostics.len() == reported
+                {
+                    self.resolve_deferred_constant(
+                        node.at(),
+                        Some(node.view()),
+                        Some(&expected),
+                        Some(&place),
+                    )
+                } else {
+                    self.source_constant(node, Some(&expected))
+                        .unwrap_or(ConstantValue::Unknown)
+                };
+                found[*index] = Some(Argument::Constant(Constant {
+                    text: constant_text(node),
+                    value,
+                }));
+            }
+        }
     }
 
     /// The type of `value`, a constant an argument's type gives: of one
@@ -1483,10 +1620,7 @@ impl<'a> Typer<'a> {
         argument
     }
 
-    /// GEN-12, GEN-13: a written value can supply a type the other
-    /// inputs left open. In `pick(null, fallback: 1)`, the fallback
-    /// gives the null its place. Read in declaration order, before
-    /// fitting ordinary arguments to their places.
+    /// GEN-12, GEN-13: let written values bind types before fitting ordinary inputs.
     fn infer_written_values(
         &mut self,
         places: &Places,
@@ -1494,13 +1628,13 @@ impl<'a> Typer<'a> {
         late: &HashSet<Location>,
         found: &mut [Option<Argument>],
     ) {
+        let Some((module, declaration, signature)) = places.callable else {
+            return;
+        };
         let generics = places.generics;
         let mut ordered: Vec<&(usize, SourceUse)> = places.values.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
-            let Some((_, _, signature)) = places.callable else {
-                continue;
-            };
             let Some(pattern) = callable_value_pattern(self.env.program, signature, *index) else {
                 continue;
             };
@@ -1520,7 +1654,6 @@ impl<'a> Typer<'a> {
                 && generics
                     .iter()
                     .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-                && let Some((module, declaration, _)) = places.callable
             {
                 let evidence: Vec<_> = generics
                     .iter()
