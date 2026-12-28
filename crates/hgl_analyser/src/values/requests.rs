@@ -19,7 +19,9 @@ use super::reports::ResultOrigins;
 use super::requirements::result_sets;
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
-use super::unification::{bare_parameter, infer, type_pack};
+use super::unification::{
+    bare_parameter, has_tuple_equation, infer, settle_tuple_inputs, type_pack,
+};
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
 use crate::declared::{agree, substitute_within};
@@ -246,6 +248,16 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
+        // GEN-3, GEN-10: a later input can settle a pack that an earlier
+        // tuple could not split.
+        let tuples: Vec<(&Type, &Type)> = public
+            .parameters
+            .iter()
+            .zip(supplied)
+            .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
+            .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
+            .collect();
+        settle_tuple_inputs(&tuples, &public.generics, found);
     }
 
     /// GEN-2d, GEN-8d: a public guard and an output request read the

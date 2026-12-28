@@ -52,6 +52,7 @@ use crate::types::{
     WrittenType,
 };
 
+use self::applications::OpenList;
 use self::declarations::{Evidence, Kinds, declaration_kinds};
 
 mod applications;
@@ -430,6 +431,9 @@ struct Reader<'a> {
     generics: Vec<GenericParameter>,
     /// What the signature has said so far of each of `generics`.
     evidence: Vec<Evidence>,
+    /// The applications of the signature to judge once the kind of each of
+    /// `generics` is settled (GEN-14).
+    open_lists: Vec<OpenList>,
     /// True while the signature of the declaration is read: its generic
     /// parameters, parameters, result, parents and fields. Only there
     /// does a use say what a generic parameter is (GEN-13).
@@ -493,6 +497,7 @@ impl<'a> Reader<'a> {
             kinds,
             generics: Vec::new(),
             evidence: Vec::new(),
+            open_lists: Vec::new(),
             in_signature: false,
             expanding: Vec::new(),
             reading_struct: false,

@@ -784,11 +784,14 @@ impl<'a> Typer<'a> {
         if let Some(explicit) = explicit {
             let declared =
                 &self.env.program.modules[operator.module].declarations[operator.declaration];
+            // GEN-10: a value's type can spread a pack the reference settles.
+            let (arguments, packs) = self.public_packs(public, explicit.generics.clone());
+            let packs = PackTypes::new(&public.generics, &packs);
             let map: Vec<_> = public
                 .generics
                 .iter()
                 .map(|parameter| parameter.at)
-                .zip(&explicit.generics)
+                .zip(&arguments)
                 .collect();
             let slots = public.written_generics();
             for (index, (parameter, argument)) in
@@ -817,7 +820,7 @@ impl<'a> Typer<'a> {
                 requested_values.push(CallbackOption {
                     name: &parameter.name,
                     value,
-                    ty: substitute_within(ty, &map),
+                    ty: packs.project(ty, &map).unwrap_or(Type::Unknown),
                     source,
                 });
             }
@@ -944,15 +947,15 @@ impl<'a> Typer<'a> {
             bindings,
             (template, Some(given), &[]),
         )?;
-        // GEN-8b: nothing else in the signature shows the types of a pack
-        // that only the reference writes, so its slot keeps them.
-        for pack in type_packs {
-            let own = [public.generics[pack.parameter].at];
-            let mut types = public.parameters.iter().map(|taken| &taken.ty);
-            if !types.any(|ty| mentions(ty, &own))
-                && !public.result.as_ref().is_some_and(|ty| mentions(ty, &own))
+        // GEN-8b: the slot of a pack that no value pack takes keeps its
+        // types as a tuple, as a call's does (`said_generics`).
+        for pack in &type_packs {
+            if !public
+                .parameters
+                .iter()
+                .any(|parameter| type_pack(parameter, &public.generics) == Some(pack.parameter))
             {
-                generics[pack.parameter] = Argument::Type(Type::Tuple(pack.types));
+                generics[pack.parameter] = Argument::Type(Type::Tuple(pack.types.clone()));
             }
         }
         if generics
@@ -967,8 +970,28 @@ impl<'a> Typer<'a> {
             return None;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        let map: Vec<_> = own.iter().copied().zip(&generics).collect();
-        let signature = function_type(&in_instance(public, &map), template.value);
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&generics)
+            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .map(|(generic, argument)| (generic.at, argument))
+            .collect();
+        let mut taken = in_instance(public, &map);
+        // GEN-10, FN-17: an input `tuple<...Ts>` has the pack's types in
+        // place, as a function's has (`declared_target`).
+        let packs = PackTypes::new(&public.generics, &type_packs);
+        let inputs = taken
+            .parameters
+            .iter_mut()
+            .map(|parameter| &mut parameter.ty);
+        for ty in inputs.chain(&mut taken.result) {
+            *ty = packs
+                .project(ty, &map)
+                .inspect_err(|fault| self.pack_member_fault(node.at(), fault))
+                .ok()?;
+        }
+        let signature = function_type(&taken, template.value);
         // FN-17a: the candidate says whether it is lifted, and is checked
         // against the template once it is selected.
         let candidate = FunctionType {

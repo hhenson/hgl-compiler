@@ -326,6 +326,7 @@ impl Reader<'_> {
         self.owner = owner;
         self.generics.clear();
         self.evidence.clear();
+        self.open_lists.clear();
         self.in_signature = false;
         self.reading_struct = false;
         self.value_function = false;
@@ -383,6 +384,7 @@ impl Reader<'_> {
         // generic parameter is.
         self.constrained();
         self.settle_kinds(declaration);
+        self.judge_open_lists();
         // TYPE-18 applies to the GEN-13 kind, not merely its unmarked
         // spelling: an inferred value parameter named Type remains legal.
         for generic in &self.generics {

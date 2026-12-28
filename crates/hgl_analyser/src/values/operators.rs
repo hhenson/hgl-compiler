@@ -1927,11 +1927,14 @@ impl<'a> Typer<'a> {
                     }),
                 )
             });
+        // GEN-8, FN-19: the place in the operator's pack of each entry that a
+        // spread gives it, after the arguments written out for it.
+        let forwarded_places = forwarded_places(inputs.iter().map(|(key, _, _)| key), fixed);
         inputs
             .into_iter()
             .enumerate()
             .map(|(position, (key, node, ready))| {
-                let public_type = public_function(public, &key);
+                let public_type =public_function(public, &key);
                 let public_slot = key.public_parameter(public);
                 let dependent_function = dependent.is_some_and(|pack| {
                     public_slot.is_some_and(|index| public.parameters[index].at == pack.function)
@@ -2025,6 +2028,8 @@ impl<'a> Typer<'a> {
                     Key::Position(position) => position
                         .checked_sub(fixed)
                         .and_then(|index| self.written_entry(pack?, index)),
+                    Key::ForwardedPosition(None) => forwarded_places[position]
+                        .and_then(|index| self.written_entry(pack?, index)),
                     _ => None,
                 };
                 let explicit = explicit.as_ref();
@@ -2045,6 +2050,7 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else if let Some(value) = ready {
+                    let (value, explicit) = self.fit_spread_entry(value, explicit);
                     Given {
                         constant: None,
                         key,
@@ -2055,7 +2061,7 @@ impl<'a> Typer<'a> {
                         type_evidence: true,
                         gives_on: None,
                         dependent_callback: None,
-                        explicit: None,
+                        explicit,
                         retried: false,
                         spelled: None,
                     }
@@ -2746,6 +2752,21 @@ impl<'a> Typer<'a> {
         values
     }
 
+    /// GEN-8, FN-19: an entry of a spread, held to the type `written` that
+    /// the call writes for it as one written out is, and that type.
+    fn fit_spread_entry(&mut self, value: Expr, written: Option<&Type>) -> (Expr, Option<Type>) {
+        let Some(written) = written.filter(|ty| whole(ty) && !names_parameter(ty)) else {
+            return (value, None);
+        };
+        let ty = match &value.kind {
+            // FN-12: a hook gives on an input's payload.
+            ExprKind::PackEntry { pack, .. } => self.spread_type(*pack, written),
+            _ => written.clone(),
+        };
+        let value = self.fit_input(value, &ty, "the explicitly typed pack argument");
+        (value, Some(ty))
+    }
+
     /// The type the call writes at `index` of an operator's type pack
     /// (GEN-8), where it writes one there.
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
@@ -2767,11 +2788,9 @@ impl<'a> Typer<'a> {
         given: &mut [Given],
     ) {
         let fixed = public.positional_parameters().count();
-        let entries = given.iter_mut().filter(|argument| match argument.key {
-            Key::Position(position) => position >= fixed,
-            Key::ForwardedPosition(slot) => slot.is_none(),
-            _ => false,
-        });
+        let entries = given
+            .iter_mut()
+            .filter(|argument| takes_pack_place(&argument.key, fixed));
         for (index, argument) in entries.enumerate() {
             argument.spelled = self.written_entry(pack, index);
         }
@@ -3235,6 +3254,28 @@ fn lambda_kinds(public: &Signature, candidates: &[Candidate<'_>]) -> Vec<LambdaK
 fn public_function<'s>(public: &'s Signature, key: &Key) -> Option<&'s Type> {
     let parameter = &public.parameters[key.public_parameter(public)?];
     matches!(parameter.ty, Type::Function(_)).then_some(&parameter.ty)
+}
+
+/// FN-8, FN-19: whether an unnamed argument is an entry of the positional
+/// pack of an operator with `fixed` parameters before it.
+fn takes_pack_place(key: &Key, fixed: usize) -> bool {
+    match key {
+        Key::Position(position) => *position >= fixed,
+        Key::ForwardedPosition(slot) => slot.is_none(),
+        _ => false,
+    }
+}
+
+/// For each argument of an operator that is an unnamed entry of a spread and
+/// of its positional pack, its place in that pack.
+fn forwarded_places<'k>(keys: impl Iterator<Item = &'k Key>, fixed: usize) -> Vec<Option<usize>> {
+    let mut taken = 0;
+    keys.map(|key| {
+        let place = taken;
+        taken += usize::from(takes_pack_place(key, fixed));
+        matches!(key, Key::ForwardedPosition(None)).then_some(place)
+    })
+    .collect()
 }
 
 /// GEN-6/17: public defaults keep the operator's resolved pack metadata,

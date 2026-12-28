@@ -1626,3 +1626,145 @@ fn the_help_for_a_result_counts_no_named_pack() {
         checked.report
     );
 }
+
+/// GEN-10d, GEN-29: a call that writes the pack of its caller and spreads the
+/// arguments has as many types as that pack holds, none included (#2283).
+#[test]
+fn a_written_expansion_counts_the_types_of_its_pack() {
+    let function = "const fn f<...Ts>(items: ...Ts) -> i64 => 1
+const fn g<A, ...Ts>(a: A, items: ...Ts) -> i64 => 1
+";
+    let operator = "operator f<...Ts>(items: ...Ts) -> i64
+impl const fn f<...Ts>(items: ...Ts) -> i64 => 1
+operator g<A, ...Ts>(a: A, items: ...Ts) -> i64
+impl const fn g<A, ...Ts>(a: A, items: ...Ts) -> i64 => 1
+";
+    for declared in [function, operator] {
+        let relayed = |pack: &str, body: &str, call: &str| {
+            format!(
+                "{declared}const fn relay<{pack}>(xs: ...Us) -> i64 => {body}
+const fn t() -> i64 => relay({call})
+"
+            )
+        };
+        for (body, call) in [
+            ("f<...Us>(...xs)", ""),
+            ("f<...Us>(...xs)", "1"),
+            ("f<...Us>(...xs)", "1, \"a\""),
+            ("f<bool, ...Us>(true, ...xs)", ""),
+            ("f<bool, ...Us>(true, ...xs)", "1, \"a\""),
+            ("f<...Us, ...Us>(...xs, ...xs)", "1, \"a\""),
+            ("g<bool, ...Us>(true, ...xs)", "1, \"a\""),
+            ("f<i64, str>(...xs)", "1, \"a\""),
+        ] {
+            accepts(&relayed("...Us", body, call));
+        }
+        accepts(&relayed("...Us{2}", "f<...Us>(...xs)", "1, \"a\""));
+        rejects_with(
+            &relayed("...Us", "f<...Us>(1, ...xs)", ""),
+            "type/pack.cardinality",
+        );
+        // The pack of another parameter: the types are held to it.
+        let beside = |call: &str| {
+            format!(
+                "{declared}const fn relay<...Us, ...Ws>(xs: ...Us, ys: ...{{Ws}}) -> i64 => f<...Ws>(...xs)
+const fn t() -> i64 => relay({call})
+"
+            )
+        };
+        accepts(&beside("1, a: 2"));
+        rejects_with(&beside("1, a: \"x\""), "type/type.mismatch");
+    }
+    accepts(&format!(
+        "{function}fn relay<...Us>(xs: ...Us) -> i64 => f<...Us>(...xs)
+fn t(a: i64, b: str) -> i64 => relay(a, b)
+"
+    ));
+}
+
+/// GEN-8, GEN-10, FN-19: an operator call holds each entry of a spread to the
+/// type it writes for it, as a function call does (#2397).
+#[test]
+fn an_operator_holds_a_spread_to_the_types_the_call_writes() {
+    let relayed = |parameter: &str, body: &str, call: &str| {
+        format!(
+            "operator o<...Ts>(v: {parameter}) -> i64
+impl const fn o<...Ts>(v: {parameter}) -> i64 => 1
+const fn relay<...Us>(xs: ...Us) -> i64 => {body}
+const fn t() -> i64 => relay({call})
+"
+        )
+    };
+    for (parameter, body, fits, differs) in [
+        ("...Ts", "o<str>(...xs)", "\"a\"", "1"),
+        ("...Ts", "o<bool, str>(true, ...xs)", "\"a\"", "1"),
+        ("...Ts", "o<str, i64>(...xs)", "\"a\", 1", "1, \"a\""),
+        ("tuple<...Ts>", "o<str>(...xs)", "(\"a\",)", "(1,)"),
+    ] {
+        accepts(&relayed(parameter, body, fits));
+        rejects_with(&relayed(parameter, body, differs), "type/type.mismatch");
+    }
+}
+
+/// GEN-10d, GEN-14: a parameter that the signature uses as a type, before the
+/// application or after it, is no value of the struct (#2478).
+#[test]
+fn a_type_parameter_before_an_expansion_is_no_value() {
+    let declared = "struct Tagged<...Ts, const n: i64> { x: i64 }\n";
+    each(
+        declared,
+        &[
+            "const fn f<T, ...Us{0:1}>(x: T, t: Tagged<T, ...Us, 3>) -> i64 => 1\n",
+            "const fn f<T, ...Us{0:1}>(t: Tagged<T, ...Us, 3>, x: T) -> i64 => 1\n",
+        ],
+        &[
+            (
+                "const fn f<T, ...Us{0:1}>(x: T, t: Tagged<T, ...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<T, ...Us{0:1}>(t: Tagged<T, ...Us>, x: T) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+        ],
+    );
+    // In the body the kind is settled already.
+    rejects_with(
+        &format!(
+            "{declared}const fn f<T, ...Us{{0:1}}>(x: T) -> i64 {{
+    let t: Tagged<T, ...Us>? = null
+    return 1
+}}
+"
+        ),
+        "type/generic.argument_kind",
+    );
+}
+
+/// GEN-8b, FN-17: an operator given with the types of its pack takes them in
+/// an input that spreads the pack, a tuple or a struct (#2478).
+#[test]
+fn an_operator_reference_spreads_its_written_pack_in_an_input() {
+    let given = |requires: &str, reference: &str| {
+        format!(
+            "operator k<...Ts>(xs: tuple<...Ts>) -> bool{requires}
+impl const fn k<...Ts>(xs: tuple<...Ts>) -> bool => true
+const fn call(f: const fn(tuple<i64, i64>) -> bool) -> bool => f((1, 2))
+const fn good() -> bool => call({reference})
+"
+        )
+    };
+    accepts(&given("", "k<i64, i64>"));
+    rejects_with(&given("", "k<i64, str>"), "type/type.mismatch");
+    accepts(&given(
+        " requires each T in types(Ts) { T == i64 }",
+        "k<i64, i64>",
+    ));
+    accepts(
+        "operator w<...Ts>(row: Row<...Ts>) -> bool
+impl const fn w<...Ts>(row: Row<...Ts>) -> bool => true
+const fn call(f: const fn(Row<i64, str>) -> bool, row: Row<i64, str>) -> bool => f(row)
+const fn good(row: Row<i64, str>) -> bool => call(w<i64, str>, row)
+",
+    );
+}
