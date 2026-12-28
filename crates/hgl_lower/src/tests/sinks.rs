@@ -542,3 +542,61 @@ fn expect_argument(x: i64, const n: i64) -> i64 {
 "#;
     with_lowered(source, |_| {});
 }
+
+/// EXPR-6, ERR-10: an unreachable right operand contributes no wiring effect.
+#[test]
+fn short_circuited_wiring_calls_warn() {
+    let source = r#"module probe.sinks
+
+const fn checked(n: i64) -> bool => n > 0
+fn charge(x: i64, const enabled: bool) -> i64 {
+    when { return if enabled { x + 1 } else { x } }
+}
+fn invoice(x: i64, const n: i64, const enabled: bool) -> i64 {
+    charge(x, false && checked(n))
+    charge(x, true || checked(n))
+    charge(x, enabled && checked(n))
+    charge(x, false || checked(n))
+    return x
+}
+"#;
+    discarded_calls(
+        source,
+        &[
+            "charge(x, false && checked(n))",
+            "charge(x, true || checked(n))",
+        ],
+    );
+}
+
+/// ERR-10: only calls whose effects depend on a specialization are exempt.
+#[test]
+fn independent_callback_and_generic_results_warn() {
+    let source = r#"module probe.sinks
+
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+fn ignores_callback(step: fn(i64) -> i64, x: i64) -> i64 => charge(x)
+fn calls_callback(step: fn(i64) -> i64, x: i64) -> i64 => step(x)
+fn identity<T>(x: T) -> T => x
+fn invoice(x: i64) -> i64 {
+    ignores_callback(charge, x)
+    calls_callback(charge, x)
+    identity(x)
+    return x
+}
+"#;
+    discarded_calls(source, &["ignores_callback(charge, x)", "identity(x)"]);
+}
+
+fn discarded_calls(source: &str, expected: &[&str]) {
+    let program = program(&[("probe_sinks.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    crate::check_program(&program, LIMITS, PASSES, &mut diagnostics);
+    let reports = diagnostics.as_slice();
+    assert_eq!(reports.len(), expected.len(), "{reports:?}");
+    for (report, call) in reports.iter().zip(expected) {
+        assert_eq!(report.code.as_str(), "statement.no_effect");
+        let at = report.primary.span;
+        assert_eq!(&source[at.start as usize..at.end as usize], *call);
+    }
+}

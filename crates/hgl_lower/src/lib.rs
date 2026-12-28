@@ -168,14 +168,14 @@ pub fn lower<'a>(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
-    let (made, mut services) = Services::of(program, limits, diagnostics);
-    let instances = Instances::of(program, made);
-    services.time(program, &instances, diagnostics);
-    let readers = Collector::default();
-    let operations = operations::Operations::of(program);
-    let mut runs = Runs::of(program, &instances, &operations, &readers, passes);
-    let mut graphs = Graphs::of(program, &instances, &readers, &services, passes);
-    graphs.warn_dropped_calls(program, &instances, &mut runs, diagnostics);
+    let GraphPlans {
+        instances,
+        services,
+        mut runs,
+        graphs,
+        readers,
+        operations,
+    } = graph_plans(program, limits, passes, false, diagnostics);
     let readers = readers.finish();
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     let functions = code::Functions::of(program, &instances, &operations);
@@ -201,14 +201,45 @@ pub fn check_program(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) {
+    graph_plans(program, limits, passes, true, diagnostics);
+}
+
+struct GraphPlans {
+    instances: Instances,
+    services: Services,
+    runs: Runs,
+    graphs: Graphs,
+    readers: Collector,
+    operations: operations::Operations,
+}
+
+fn graph_plans(
+    program: &Program,
+    limits: CallableLimits,
+    passes: usize,
+    checking: bool,
+    diagnostics: &mut Diagnostics,
+) -> GraphPlans {
     let (made, mut services) = Services::of(program, limits, diagnostics);
     let instances = Instances::of(program, made);
-    admit_runs(program, &instances, &mut services, diagnostics);
+    if checking {
+        admit_runs(program, &instances, &mut services, diagnostics);
+    } else {
+        services.time(program, &instances, diagnostics);
+    }
     let readers = Collector::default();
     let operations = operations::Operations::of(program);
     let mut runs = Runs::of(program, &instances, &operations, &readers, passes);
     let mut graphs = Graphs::of(program, &instances, &readers, &services, passes);
     graphs.warn_dropped_calls(program, &instances, &mut runs, diagnostics);
+    GraphPlans {
+        instances,
+        services,
+        runs,
+        graphs,
+        readers,
+        operations,
+    }
 }
 
 /// Admits each run of `program` whose checks found no error (RUN-2, SVC-11).

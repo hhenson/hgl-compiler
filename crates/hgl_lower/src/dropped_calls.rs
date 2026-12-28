@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::hir::{
-    BinaryOperator, Callee, Expr, ExprKind, Form, Node, Stmt, walk_block_nodes_if,
+    BinaryOperator, Callee, Expr, ExprKind, Form, Node, Stmt, Value, walk_block_nodes_if,
 };
-use hgl_analyser::{Detail, Phase, Program, Role, Type, codes};
+use hgl_analyser::{Phase, Program, Role, codes};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use crate::instances::Instances;
@@ -73,7 +73,7 @@ fn depends_on_argument(value: &Expr) -> bool {
 /// read during wiring. A temporal call or lifted candidate in this tree is
 /// accounted for by its wire, including any separately evaluated operands.
 pub(crate) fn evaluates(program: &Program, statements: &[Stmt], value: Option<&Expr>) -> bool {
-    any_node(statements, value, |node| {
+    any_evaluated_node(statements, value, &mut |node| {
         let Node::Expression(value) = node else {
             return false;
         };
@@ -117,6 +117,34 @@ fn any_node<'a>(
     found
 }
 
+// EXPR-6: the left operand still evaluates when it decides a scalar link.
+fn any_evaluated_node<'a>(
+    statements: &'a [Stmt],
+    value: Option<&'a Expr>,
+    matches: &mut dyn FnMut(Node<'a>) -> bool,
+) -> bool {
+    let mut found = false;
+    walk_block_nodes_if(statements, value, &mut |node| {
+        if found || matches(node) {
+            found = true;
+            return false;
+        }
+        if let Node::Expression(value) = node
+            && let ExprKind::Binary { operator, left, .. } = &value.kind
+            && matches!(
+                (operator, &left.kind),
+                (BinaryOperator::And, ExprKind::Literal(Value::Bool(false)))
+                    | (BinaryOperator::Or, ExprKind::Literal(Value::Bool(true)))
+            )
+        {
+            found = any_evaluated_node(&[], Some(left), matches);
+            return false;
+        }
+        true
+    });
+    found
+}
+
 /// Direct effects and calls whose answer depends on a specialization.
 /// The wiring walk supplies the transitive graph facts.
 pub(crate) fn call_is_effectful(
@@ -134,27 +162,20 @@ pub(crate) fn call_is_effectful(
         return true;
     }
     let graph = unit.phases.get(declaration).copied().flatten() == Some(Phase::Graph);
-    if let Some(Detail::Callable(signature)) = unit.details.get(declaration)
-        && (signature
-            .parameters
-            .iter()
-            .any(|param| matches!(param.ty, Type::Function(_)))
-            || signature
-                .result
-                .as_ref()
-                .is_some_and(|ty| matches!(ty, Type::Parameter { .. }))
-            || graph
-                && !signature.generics.is_empty()
-                && unit.bodies.get(declaration).and_then(Option::as_ref).is_none_or(|body| {
-                    any_node(&body.statements, None, |node| {
-                        matches!(node, Node::Expression(value) if depends_on_argument(value))
-                    })
-                }))
-    {
-        return true;
-    }
     if !graph {
         return false;
+    }
+    // The declared body still shows calls through parameters and operations
+    // resolved away by instantiation. A signature alone says nothing about
+    // whether the body uses them.
+    if let Some(body) = unit.bodies.get(declaration).and_then(Option::as_ref)
+        && any_evaluated_node(
+            &body.statements,
+            None,
+            &mut |node| matches!(node, Node::Expression(value) if depends_on_argument(value)),
+        )
+    {
+        return true;
     }
     let checks = match instance {
         Some(instance) => instance.expectations.as_ref(),
@@ -215,7 +236,10 @@ pub(crate) fn report(
                 "this call has no effect, and its result is dropped",
             )
             .with_rule("ERR-10")
-            .with_note("remove the call or keep the node by passing its result to `null_sink`"),
+            .with_note("remove the call or keep the node by passing its result to `null_sink`")
+            .with_note(
+                "if `null_sink` is unavailable, define a sink for the result type, for example `fn null_sink(value: i64) { when modified(value) { } }`",
+            ),
         );
     }
 }
