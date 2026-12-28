@@ -107,9 +107,9 @@ enum Mode {
         /// Not the checks of the lists that follow the spec pins.
         #[arg(long)]
         no_pins: bool,
-        /// Without either: the analyser's layer table is compared with this,
-        /// and the pins' checks run where `spec/` or a list that follows it
-        /// differs from where the change left this.
+        /// Without either: compare the analyser's layer table and release
+        /// notes with the merge base, and run the pins' checks when `spec/`
+        /// or a list that follows it differs from that base.
         #[arg(long, default_value = "origin/main")]
         base: String,
         /// Run the test programs built into this directory, without Cargo.

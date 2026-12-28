@@ -3,8 +3,8 @@
 //!
 //! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
 //! these early, including ignored tests. The tester runs the same tests from
-//! packed programs in a step that each long step needs (#3954). Only the analyser's layer table needs
-//! the base revision for comparison (#1957).
+//! packed programs in a step that each long step needs (#3954). The analyser's
+//! layer table and release notes are compared with the merge base (#1957, #3963).
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -349,6 +349,9 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         Selection::Pins => run_group(PINS),
         Selection::Auto => {
             let (commit, table) = checkout::base_file(&root, base, LAYER_TABLE)?;
+            if !hgl_release_notes::check(&root, base)? {
+                return Ok(false);
+            }
             let pins = checkout::pins_differ(&root, &commit)?;
             let mut passed = run_group(STATIC)?;
             if pins {

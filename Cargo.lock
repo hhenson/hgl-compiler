@@ -404,6 +404,7 @@ dependencies = [
  "ctrlc",
  "hgl_driver",
  "hgl_engine",
+ "hgl_release_notes",
  "hgl_runner",
  "hgl_test_host",
  "regex",
@@ -639,6 +640,14 @@ dependencies = [
  "petgraph",
  "rowan",
  "stacker",
+]
+
+[[package]]
+name = "hgl_release_notes"
+version = "2026.12.18"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]
