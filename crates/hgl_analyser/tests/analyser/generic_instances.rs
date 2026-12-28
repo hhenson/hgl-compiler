@@ -9,6 +9,7 @@ mod admitted_uses;
 mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
+mod pass_selection;
 mod result_projections;
 mod struct_widening;
 mod unstated_laws;
@@ -1933,44 +1934,6 @@ fn rejected() -> f64 => mismatched("s")"#,
         assert_eq!(entry.ty.to_string(), "f64");
         assert!(matches!(entry.kind, ExprKind::Widen(_)));
     }
-}
-
-/// GEN-7, CTRL-12 and CTRL-15: the selected input determines what a
-/// deferred switch accepts as its selector and label types.
-#[test]
-fn graph_instances_check_settled_switch_selectors_and_labels() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-        "fn wrong_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case \"s\": return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn right_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case 1: return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn wrong_selector<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1.5 }\n",
-        "    switch key { default: return 1 }\n",
-        "}\n",
-        "fn wrong() -> i64 => wrong_label(1)\n",
-        "fn nullable() -> i64 => right_label(\"s\")\n",
-        "fn temporal() -> i64 => right_label(1)\n",
-        "fn fraction() -> i64 => wrong_selector(\"s\")\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:19:22 type/type.mismatch EXPR-5",
-            "m.hgl:22:25 type/type.mismatch CTRL-15",
-        ],
-        "{}",
-        checked.report
-    );
 }
 
 /// TYPE-7, CTRL-6 and GEN-7: an implied label uses the settled selector
@@ -5224,6 +5187,23 @@ fn late_written_call(signature: &str, chosen: &str, call: &str) -> Checked {
 fn settled_pack_gives_a_late_ordinary_input_priority_over_a_written_value() {
     let checked = late_written_call(
         "const fn f<U, const x: U, ...Ps>(tag: tuple<...Ps>, a: U) -> U => x",
+        "2.5",
+        "f((1,), chosen, x: 1)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(1.0))),
+        "{arguments:?}"
+    );
+}
+
+/// GEN-2b, GEN-13a: replay fits a generic value placed in a result struct.
+#[test]
+fn settled_pack_refits_a_value_placed_in_a_struct() {
+    let checked = late_written_call(
+        "struct Held<T, const n: T> { v: T }\nconst fn f<U, x, ...Ps>(tag: tuple<...Ps>, a: U) -> Held<U, x> => Held<U, x>(v: a)",
         "2.5",
         "f((1,), chosen, x: 1)",
     );

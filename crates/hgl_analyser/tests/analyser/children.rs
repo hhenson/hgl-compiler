@@ -2107,15 +2107,20 @@ fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
 /// null using the same read as the hook that calls it.
 #[test]
 fn guarded_child_can_be_compared_with_null_inside_a_direct_call() {
-    for field in ["list<i64>?", "list<i64>"] {
+    for (field, comparison, reversed) in [
+        ("list<i64>?", "h.parts == null", false),
+        ("list<i64>", "h.parts == null", false),
+        ("list<i64>?", "null == h.parts", true),
+        ("list<i64>", "null == h.parts", true),
+    ] {
         let checked = common::module(&format!(
             r#"
 struct Bundle {{ parts: {field} }}
 fn direct(h: Bundle) -> bool {{
-    when valid(h.parts) {{ return h.parts == null }}
+    when valid(h.parts) {{ return {comparison} }}
 }}
 fn captured(h: Bundle) -> bool {{
-    when valid(h.parts) {{ return (fn() -> bool {{ return h.parts == null }})() }}
+    when valid(h.parts) {{ return (fn() -> bool {{ return {comparison} }})() }}
 }}
 "#,
         ));
@@ -2140,12 +2145,14 @@ fn captured(h: Bundle) -> bool {{
             let ExprKind::Binary {
                 operator: BinaryOperator::Equal,
                 left,
+                right,
                 ..
             } = &comparison.kind
             else {
                 panic!("expected a null comparison for {field}: {comparison:?}");
             };
-            assert!(matches!(left.ty, hgl_analyser::Type::Nullable(_)));
+            let child = if reversed { right } else { left };
+            assert!(matches!(child.ty, hgl_analyser::Type::Nullable(_)));
         }
     }
 }

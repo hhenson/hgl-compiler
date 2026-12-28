@@ -68,13 +68,25 @@ pub(crate) struct GraphDestinations {
     replay_source: bool,
 }
 
+/// ERR-7: captures whose calls still need roles from the instance.
+fn pending_captures(body: &Body) -> HashSet<Location> {
+    let mut captures = HashSet::new();
+    crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
+        if let ExprKind::Capture { call, .. } = &value.kind
+            && call.category == ValueCategory::Unsettled
+        {
+            captures.insert(call.at);
+        }
+    });
+    captures
+}
+
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
     pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
         let mut projections = HashSet::new();
-        let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut inferring = HashSet::new();
         let mut index_bases = HashSet::new();
@@ -155,11 +167,6 @@ impl GraphDestinations {
             {
                 unsettled_indices.insert(value.at);
             }
-            if let ExprKind::Capture { call, .. } = &value.kind
-                && call.category == ValueCategory::Unsettled
-            {
-                captures.insert(call.at);
-            }
             if let ExprKind::Call { arguments, .. } = &value.kind {
                 if super::lifting::pending_function_inference(&value.kind) {
                     inferring.insert(value.at);
@@ -208,7 +215,7 @@ impl GraphDestinations {
             sources,
             expressions,
             projections,
-            captures,
+            captures: pending_captures(body),
             unsettled_arguments,
             inferring,
             index_bases,
@@ -350,12 +357,20 @@ impl GraphDestinations {
         hir::walk_statements(&body.statements, &mut |value| {
             typer.report_unsettled_call(value, reported);
         });
-        if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
-            hir::walk_statements(&body.statements, &mut |value| match &value.kind {
-                ExprKind::Capture { call, .. } if self.captures.contains(&call.at) => {
+        if !self.captures.is_empty() {
+            // ERR-7, FN-17: placement settles the calls in anonymous
+            // bodies using their own parameters and captures.
+            crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
+                if let ExprKind::Capture { call, .. } = &value.kind
+                    && self.captures.contains(&call.at)
+                {
                     typer.check_capture_phase(call, call.category, None);
                 }
-                kind @ ExprKind::Call { .. } if !self.unsettled_arguments.is_empty() => {
+            });
+        }
+        if !self.unsettled_arguments.is_empty() {
+            hir::walk_statements(&body.statements, &mut |value| {
+                if let kind @ ExprKind::Call { .. } = &value.kind {
                     // FN-9: use the graph's injected locals and typed
                     // aliases to recognize the same store as source typing.
                     let connected = |_: &Typer<'_>, value: &Expr| {
@@ -367,7 +382,6 @@ impl GraphDestinations {
                         typer.configuration_connections(&selected, connected);
                     }
                 }
-                _ => {}
             });
         }
         check_control(
@@ -1520,8 +1534,8 @@ fn check_control(
                             rule,
                         ));
                     }
-                }
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind
+                } else if let ExprKind::Local(local) | ExprKind::Narrowed(local) =
+                    Typer::root_through_parts(place).kind
                 {
                     let given = place_assignment_category(place, value, |part| part.category);
                     runtime.check_write(typer, local, *at, given, true);
