@@ -2248,3 +2248,35 @@ fn a_pack_loop_guard_does_not_read_options_as_operands() {
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
     }
 }
+
+/// FN-19: a pack's keys are fixed, but its ordinary entries are runtime
+/// values and cannot decide which keys a comprehension forwards.
+#[test]
+fn a_pack_loop_rejects_runtime_entry_conditions() {
+    let checked = module(
+        r#"const fn one(a: i64 = 7) -> i64 => a
+const fn pos(n: i64) -> bool => n > 0
+const fn keep<...Ts>(xs: ...{Ts}) -> i64 =>
+    one(...{for k in arg_keys(Ts): if xs[k] > 0 { xs[k] }})
+const fn called<...Ts>(xs: ...{Ts}) -> i64 =>
+    one(...{for k in arg_keys(Ts): if pos(xs[k]) { xs[k] }})
+const fn fixed<...Ts>(xs: ...{Ts}) -> i64 =>
+    one(...{for k in arg_keys(Ts): if k == "a" { xs[k] }})
+const fn used(n: i64) -> i64 => fixed(a: n)
+"#,
+    );
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("type/type.mismatch", "xs[k] > 0"),
+            ("type/type.mismatch", "pos(xs[k])")
+        ],
+        "{}",
+        checked.report
+    );
+}

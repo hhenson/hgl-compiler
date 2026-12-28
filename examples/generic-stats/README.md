@@ -63,6 +63,9 @@ function compares two values of any struct field by field.
   trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- `primary_update` publishes the primary reading's change from a pack of
+  live readings. It uses `modified(readings[0])` to admit that entry's
+  delta ([FN-19][functions], [TIME-4][temporal]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
@@ -779,6 +782,7 @@ passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_d
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
+passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::reads_a_fill_side_member

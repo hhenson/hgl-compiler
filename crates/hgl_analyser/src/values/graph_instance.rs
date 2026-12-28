@@ -1502,16 +1502,15 @@ fn check_control(
                             rule,
                         ));
                     }
-                }
-                if let Some(report) = typer.candidate_member_place(place) {
+                } else if let Some(report) = typer.candidate_member_place(place) {
                     let reported = typer.results.diagnostics.as_slice().iter().any(|earlier| {
                         earlier.code == report.code && earlier.primary == report.primary
                     });
                     if !reported {
                         typer.results.diagnostics.emit(report);
                     }
-                }
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind
+                } else if let ExprKind::Local(local) | ExprKind::Narrowed(local) =
+                    Typer::root_through_parts(place).kind
                 {
                     let given = place_assignment_category(place, value, |part| part.category);
                     runtime.check_write(typer, local, *at, given, true);
