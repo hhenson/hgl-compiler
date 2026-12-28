@@ -229,11 +229,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.instantiate_requests",
-        "GEN-8a: reject an `instantiate` request that nothing admits (#2385)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.pack_any_binds",
         "GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
     ),
@@ -256,11 +251,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_written_value",
         "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
-    ),
-    (
-        "hgl_spec/spec/language/temporal-model.md",
-        "examples.guard_paths",
-        "TIME-4: a guard passed on every path holds where the paths meet (#2291)",
     ),
     (
         "hgl_spec/spec/language/tests-and-eval.md",
@@ -286,11 +276,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/errors-and-diagnostics.md",
         "examples.held_endpoints",
         "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.proof_paths",
-        "ERR-3, ERR-7: a test of a result proved on each path (hgl_spec#573)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -652,10 +637,11 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
             .find(|(_, (file, name, _))| *file == path && *name == module)
         {
             met[index] += 1;
-            assert!(
-                !accepted,
-                "{path}: {module} now passes: remove its pending entry ({reason})"
-            );
+            if accepted {
+                failures.push(format!(
+                    "{path}: {module} now passes: remove its pending entry ({reason})"
+                ));
+            }
             continue;
         }
         rejections += expected.len();

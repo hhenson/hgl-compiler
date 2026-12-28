@@ -188,6 +188,75 @@ test a_position_lost_at_entry {
     assert eval after_loss(open: [false, true, _], a: [1, -1, 3], b: [7]) == [_, 7, 3]
 }
 
+# END-3, TYPE-16i: `removed` names a field that a continuing reader held and
+# lost. A reader that starts as the field is cleared never held it.
+fn left_removed(p: Pair) -> tuple<bool, bool> {
+    when modified(p) && valid(p.right) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(p)
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn removals(open: bool, source: Pair, a: i64) -> tuple<bool, bool> {
+    var p = source
+    p.left = lossy(a)
+    if open { left_removed(p) }
+}
+
+test a_field_lost_at_entry_and_while_selected {
+    assert eval removals(
+        open: [false, true, _, _],
+        source: [Pair(left: 0, right: 7)],
+        a: [1, -1, 3, -1]
+    ) == [_, (true, false), (true, false), (false, true)]
+    assert eval removals(open: [true, _], source: [Pair(left: 0, right: 7)], a: [1, -1]) ==
+        [(true, false), (false, true)]
+}
+
+# The same of a position, of a tuple and of a list, and of a struct that one
+# output holds.
+fn first_removed(t: tuple<i64, i64>) -> bool {
+    when modified(t) && valid(t[1]) {
+        let gone: set<i64> = {0,}
+        return delta_value(t).removed == gone
+    }
+}
+
+fn first_dropped(v: list<i64, 2>) -> bool {
+    when modified(v) && valid(v[1]) {
+        let gone: set<i64> = {0,}
+        return delta_value(v).removed == gone
+    }
+}
+
+fn tuple_removal(open: bool, source: tuple<i64, i64>, a: i64) -> bool {
+    var t = source
+    t[0] = lossy(a)
+    if open { first_removed(t) }
+}
+
+fn list_removal(open: bool, a: i64, b: i64) -> bool {
+    let v: list<i64, 2> = [lossy(a), b]
+    if open { first_dropped(v) }
+}
+
+fn whole_removal(open: bool, p: Pair) -> tuple<bool, bool> {
+    if open { left_removed(p) }
+}
+
+test a_position_lost_at_entry_and_while_selected {
+    assert eval tuple_removal(open: [false, true, _, _], source: [(0, 7)], a: [1, -1, 3, -1]) ==
+        [_, false, false, true]
+    assert eval list_removal(open: [false, true, _, _], a: [1, -1, 3, -1], b: [7]) ==
+        [_, false, false, true]
+    assert eval whole_removal(open: [false, true, _, _], p: [
+        Pair(left: 1, right: 7), delta<Pair>(removed: ["left"]),
+        delta<Pair>(left: 3), delta<Pair>(removed: ["left"])
+    ]) == [_, (true, false), (true, false), (false, true)]
+}
+
 # FN-9, ERR-5: a branch composed as it is selected.
 fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
     when modified(v) && valid(v[1]) { return v[1] * by }
@@ -305,4 +374,4 @@ test a_part_read_in_a_map_in_the_branch {
     assert eval mapped_in_branch([true], [Pair(left: 7, right: 99)], [_, 5, _, 6],
         [[1], [2], [3], [4]]) == [[1], [5], [5], [6]]
 }
-# eval-run: compiler, 19 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049
+# eval-run: compiler, 21 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049

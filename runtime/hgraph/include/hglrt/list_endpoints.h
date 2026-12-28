@@ -456,7 +456,10 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         for (const std::size_t index : view.removed_positions()) {
-            change.removed.insert(static_cast<i64>(index));
+            // A list made of separate connections is given position by position.
+            if (index >= view.size() || !detail::newly_given_child(view, index)) {
+                change.removed.insert(static_cast<i64>(index));
+            }
         }
         // TIME-7, END-5: a nested delta can lose the last value without
         // clearing the child. Conversely a clear can undo a transient write.

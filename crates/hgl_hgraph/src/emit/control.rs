@@ -879,7 +879,7 @@ impl Emitter<'_> {
         ));
         // One input list for a selection with a result and for one without.
         wiring.push_str(&format!(
-            "{deeper}const auto shaped_ = ::{}::branch_inputs({WIRING}, inputs_);\n\
+            "{deeper}const auto shaped_ = ::{}::branch_inputs(inputs_);\n\
              {deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n",
             runtime::NAMESPACE
         ));

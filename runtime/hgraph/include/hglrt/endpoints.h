@@ -633,13 +633,35 @@ bool has_update(const E& child) {
     return has_delta(child) && !only_departures(child);
 }
 
-/// Whether its parent's delta names the child `child` in `removed` (TYPE-16i):
-/// it lost its value in the cycle. hgraph tells it of a scalar alone, and of one
-/// that had no value before a write that the same evaluation cleared (#2026).
+/// Whether the reader of the input `parent` holds nothing to lose in this cycle
+/// of its child `index` (END-3): the child was given what it is bound to now,
+/// as a branch is entered or its source moves (CTRL-2, TIME-10), or it has shown
+/// the reader no value yet, as where a branch is entered in the cycle in which
+/// the source is cleared.
+[[nodiscard]] bool newly_given(const hgraph::TSInputView& parent, std::size_t index);
+
+/// [`newly_given`] of the child `index` of the endpoint `parent`. An output is
+/// given nothing.
 template <class E>
-bool lost(const E& child) {
+bool newly_given_child(const E& parent, std::size_t index) {
+    if constexpr (requires { newly_given(parent, index); }) {
+        return newly_given(parent, index);
+    } else if constexpr (requires { newly_given(parent.base(), index); }) {
+        return newly_given(parent.base(), index);
+    } else {
+        return false;
+    }
+}
+
+/// Whether the delta of `parent` names its child `child`, at `index`, in
+/// `removed` (TYPE-16i): it lost its value in the cycle, and the reader held it
+/// before (END-3). hgraph tells of a scalar alone, and of one that had no value
+/// before a write that the same evaluation cleared (#2026). It tells what the
+/// producer did, also to an input bound to it in that cycle.
+template <class P, class E>
+bool lost(const P& parent, const E& child, std::size_t index) {
     if constexpr (requires { child.invalidated(); }) {
-        return child.invalidated() && !fn_valid(child);
+        return child.invalidated() && !fn_valid(child) && !newly_given_child(parent, index);
     } else {
         return false;
     }

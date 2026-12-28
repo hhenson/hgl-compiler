@@ -391,7 +391,7 @@ hglrt::testing::Entry split(Dense<i64> keys, Dense<i64> bids, std::optional<Dens
                                                              {replayed(bids).erased(), ask})};
         const std::array<hgraph::WiringPortRef, 2> given{Port<First>{wiring, prices.erased()}.erased(),
                                                          Port<Second>{wiring, replayed(ones).erased()}.erased()};
-        const auto shaped = hglrt::branch_inputs(wiring, given);
+        const auto shaped = hglrt::branch_inputs(given);
         CHECK(shaped.shapes.size() == 2);
         std::vector<hgraph::SwitchBranchGraph> branches;
         if (deferred) {
@@ -448,7 +448,7 @@ TEST_CASE("a split list given to a `signal` keeps its positions beside another s
 TEST_CASE("connections with one output each keep the ordinary inputs of a branch (CTRL-7)") {
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
         const std::array<hgraph::WiringPortRef, 1> given{hglrt_test::replayed(wiring, {1}).erased()};
-        const auto shaped = hglrt::branch_inputs(wiring, given);
+        const auto shaped = hglrt::branch_inputs(given);
         CHECK(shaped.shapes.empty());
         CHECK(shaped.sources.size() == 1);
     });

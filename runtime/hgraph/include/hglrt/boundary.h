@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -159,10 +161,95 @@ ShapedChild compile_shaped_child(hgraph::Wiring& wiring, const Args&... args) {
 // ---- The branches of a selection (CTRL-2, EXPR-9, EXPR-15) ----------------
 
 namespace detail {
-/// Whether `source` is made of separate connections. A list of no elements
-/// has none, and hgraph binds it as it binds a single output.
-inline bool is_split(const hgraph::WiringPortRef& source) {
-    return source.is_structural_source() && !source.structural_children().empty();
+/// Whether `source`, of the schema `schema`, is made of separate connections.
+/// A list of no elements has none, and hgraph binds it as a single output.
+inline bool is_split(const hgraph::WiringPortRef& source, const hgraph::TSValueTypeMetaData* schema) {
+    return source.is_structural_source() && !source.structural_children().empty() &&
+           (schema->kind == hgraph::TSTypeKind::TSB || schema->kind == hgraph::TSTypeKind::TSL);
+}
+
+/// The input `ordinal` of a branch at `path`, given `source`, of the schema
+/// `schema`: the same structure where it is split, with an input of the
+/// branch at each leaf. A position with no source has none there.
+inline hgraph::WiringPortRef branch_shape(const hgraph::WiringPortRef& source,
+                                          const hgraph::TSValueTypeMetaData* schema, std::size_t ordinal,
+                                          std::vector<std::size_t> path) {
+    if (!is_split(source, schema)) {
+        return !path.empty() && source.is_null_source()
+                   ? hgraph::WiringPortRef::null_source(schema)
+                   : hgraph::WiringPortRef::boundary_source(ordinal, std::move(path), schema);
+    }
+    const auto& given = source.structural_children();
+    std::vector<hgraph::WiringPortRef> children;
+    children.reserve(given.size());
+    for (std::size_t index = 0; index < given.size(); ++index) {
+        const auto* part =
+            schema->kind == hgraph::TSTypeKind::TSB ? schema->fields()[index].type : schema->element_ts();
+        auto inner = path;
+        inner.push_back(index);
+        children.push_back(branch_shape(given[index], part, ordinal, std::move(inner)));
+    }
+    return hgraph::WiringPortRef::structural_source(schema, std::move(children));
+}
+
+/// How many of the first `I` of a child's parameters `P` are connections.
+template <class P, std::size_t I>
+consteval std::size_t ports_before() {
+    return []<std::size_t... K>(std::index_sequence<K...>) {
+        return (std::size_t{0} + ... +
+                std::size_t{is_port<std::remove_cvref_t<std::tuple_element_t<K, P>>> ? 1U : 0U});
+    }(std::make_index_sequence<I>{});
+}
+
+/// Compiles the branch `G`, whose inputs have `shapes`, as hgraph's
+/// `compile_subgraph` compiles one with an input for each connection. A
+/// position with no source has nothing to bind where the branch returns it:
+/// the result is then a connection that never ticks, as the position is.
+template <class G, class... Scalars>
+hgraph::CompiledSubGraph compile_split_branch(hgraph::Wiring& wiring,
+                                              std::span<const hgraph::WiringPortRef> shapes,
+                                              const Scalars&... scalars) {
+    using signature = hgraph::StaticGraphSignature<G>;
+    using parameters = typename signature::param_types;
+    [[maybe_unused]] const auto values = std::tie(scalars...);
+    hgraph::Wiring child = wiring.child_wiring();
+    std::vector<const hgraph::TSValueTypeMetaData*> schemas;
+    const auto parameter = [&]<std::size_t I>() {
+        using P = std::remove_cvref_t<std::tuple_element_t<I, parameters>>;
+        constexpr std::size_t ports = ports_before<parameters, I>();
+        if constexpr (is_port<P>) {
+            return P{child, shapes[ports]};
+        } else {
+            return P{static_cast<typename P::value_type>(std::get<I - ports>(values))};
+        }
+    };
+    std::string label = "branch";
+    if constexpr (requires { G::name; }) {
+        label = G::name;
+    }
+    auto compiled = [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (
+            [&] {
+                using P = std::remove_cvref_t<std::tuple_element_t<I, parameters>>;
+                if constexpr (is_port<P>) {
+                    schemas.push_back(hgraph::schema_descriptor<typename P::schema>::ts_meta());
+                }
+            }(),
+            ...);
+        // WIR-4: a failure while the child is composed names it.
+        const hgraph::WiringPathScope within{child, label};
+        std::optional<hgraph::WiringPortRef> result;
+        if constexpr (std::is_void_v<typename signature::output_type>) {
+            G::compose(child, parameter.template operator()<I>()...);
+        } else {
+            const auto given = G::compose(child, parameter.template operator()<I>()...);
+            using S = typename std::remove_cvref_t<decltype(given)>::schema;
+            result = given.erased().is_null_source() ? never<S>(child).erased() : given.erased();
+        }
+        return std::move(child).finish_subgraph(std::move(result), std::move(schemas));
+    }(std::make_index_sequence<std::tuple_size_v<parameters>>{});
+    compiled.graph_builder.label(std::move(label));
+    return compiled;
 }
 } // namespace detail
 
@@ -185,10 +272,12 @@ struct BranchInputs {
 /// TYPE-12: a connection given to a `signal` has the schema `SIGNAL`, which has
 /// no positions. Beside a split connection each is given to the `switch_`
 /// under its producer's schema. The branch's own port is still a `SIGNAL`.
-inline BranchInputs branch_inputs(hgraph::Wiring& wiring, std::span<const hgraph::WiringPortRef> given) {
+inline BranchInputs branch_inputs(std::span<const hgraph::WiringPortRef> given) {
     BranchInputs inputs;
     inputs.sources.assign(given.begin(), given.end());
-    if (std::ranges::none_of(inputs.sources, detail::is_split)) {
+    if (std::ranges::none_of(inputs.sources, [](const auto& source) {
+            return detail::is_split(source, source.declared_source_view());
+        })) {
         return inputs;
     }
     inputs.shapes.reserve(inputs.sources.size());
@@ -197,12 +286,7 @@ inline BranchInputs branch_inputs(hgraph::Wiring& wiring, std::span<const hgraph
             source.schema = hgraph::TypeRegistry::instance().dereference(source.declared_source_view());
             source.observation_schema = nullptr;
         }
-        // As `switch_` adapts it: the shape is that of what the branch is bound to.
-        source = hgraph::graph_wiring_detail::adapt_source_for_input(wiring, source.schema, source);
-        const std::size_t ordinal = inputs.shapes.size();
-        inputs.shapes.push_back(detail::is_split(source)
-                                    ? hgraph::subgraph_wiring_detail::boundary_shape(source, ordinal, {})
-                                    : hgraph::WiringPortRef::boundary_source(ordinal, {}, source.schema));
+        inputs.shapes.push_back(detail::branch_shape(source, source.schema, inputs.shapes.size(), {}));
     }
     return inputs;
 }
@@ -212,9 +296,11 @@ inline BranchInputs branch_inputs(hgraph::Wiring& wiring, std::span<const hgraph
 template <class G, class... Scalars>
 [[nodiscard]] hgraph::CompiledSubGraph compile_branch(hgraph::Wiring& wiring,
                                                       std::span<const hgraph::WiringPortRef> shapes,
-                                                      Scalars&&... scalars) {
-    return hgraph::subgraph_wiring_detail::compile_subgraph_impl<typename detail::sourced<G>::type>(
-        &wiring, shapes, std::forward_as_tuple(std::forward<Scalars>(scalars)...));
+                                                      const Scalars&... scalars) {
+    if (shapes.empty()) {
+        return hgraph::compile_subgraph<G>(wiring, scalars...);
+    }
+    return detail::compile_split_branch<G>(wiring, shapes, scalars...);
 }
 
 /// [`compile_branch`] of a branch identified by `graph` that is composed as it
@@ -223,9 +309,9 @@ template <class G, class... Scalars>
 template <class G, class... Scalars>
 [[nodiscard]] hgraph::CompiledSubGraph compile_deferred_branch(std::string_view graph, hgraph::Wiring& wiring,
                                                                std::span<const hgraph::WiringPortRef> shapes,
-                                                               Scalars&&... scalars) {
+                                                               const Scalars&... scalars) {
     try {
-        return compile_branch<G>(wiring, shapes, std::forward<Scalars>(scalars)...);
+        return compile_branch<G>(wiring, shapes, scalars...);
     } catch (...) {
         detail::rethrow_construction_failure(std::current_exception(), graph);
     }

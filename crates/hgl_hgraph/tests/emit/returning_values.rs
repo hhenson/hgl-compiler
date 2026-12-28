@@ -412,20 +412,6 @@ fn a_value_with_a_path_that_gives_none_is_null_there() {
 }",
         ),
         (
-            "conditions with statements",
-            "const fn f(first: bool, second: bool) -> tuple<i64?, i64> {
-    var seen = 0
-    let x: i64? = if ({
-        seen = seen * 10 + 1
-        first
-    }) { 10 } else if ({
-        seen = seen * 10 + 2
-        second
-    }) { 20 }
-    return (x, seen)
-}",
-        ),
-        (
             "a node",
             "fn f(tier: i64) -> bool {
     when {
@@ -440,4 +426,35 @@ fn a_value_with_a_path_that_gives_none_is_null_there() {
         let text = super::module(&source);
         assert!(text.contains("return ::std::nullopt;"), "{name}: {text}");
     }
+}
+
+/// EXPR-2, CTRL-10 (#2290): the chain of the fixture whose conditions run
+/// statements is written in one lambda, null after the last condition.
+#[test]
+fn a_chain_whose_conditions_run_statements_is_null_after_the_last() {
+    let emitted = super::emit_with(
+        &[(
+            "demo.returning_values.hgl",
+            include_str!("../../../hgl_cli/tests/hgraph/fixtures/values/demo.returning_values.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, [""; 0]);
+    let text: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/") && file.path.ends_with(".cpp"))
+        .map(|file| file.text.as_str())
+        .collect();
+    let (_, body) = text
+        .split_once("[[maybe_unused]] ::hgraph::Bool first_hgl, [[maybe_unused]] ::hgraph::Bool second_hgl)\n{")
+        .unwrap_or_else(|| panic!("no `conditions`: {text}"));
+    let (body, _) = body.split_once("\n}\n").expect("its end");
+    let at = |part: &str| {
+        assert_eq!(body.matches(part).count(), 1, "{part}: {body}");
+        body.find(part).unwrap()
+    };
+    assert!(at("return first_hgl;") < at("return second_hgl;"));
+    assert!(at("return second_hgl;") < at("return ::std::nullopt;"));
 }

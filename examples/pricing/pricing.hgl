@@ -160,6 +160,18 @@ test the_latest_mark_is_the_last_in_the_pair {
     assert eval latest_mark(marks: [[99.0, 100.0], [100.0, 101.0]]) == [100.0, 101.0]
 }
 
+# CTRL-2, EXPR-9: the branch starts with the marks that are held.
+/** The latest of two marks fed one by one, while `shown`. */
+export fn shown_mark(shown: bool, previous: f64, latest: f64) -> f64 {
+    let marks: list<f64, 2> = [previous, latest]
+    if shown { latest_mark(marks) }
+}
+
+test marks_fed_one_by_one_are_shown_from_the_one_held {
+    assert eval shown_mark(shown: [false, true, _], previous: [99.0], latest: [100.0, _, 101.0])
+        == [_, 100.0, 101.0]
+}
+
 # TYPE-16: the feed can update a mark and set the displayed depth in one tick.
 fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
     when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }

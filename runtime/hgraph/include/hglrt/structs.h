@@ -533,7 +533,7 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
                     if (detail::has_update(part)) {
                         change.*std::get<I>(detail::members_of<delta_type>) =
                             endpoint_read<schema_of<decltype(part)>>::delta(part);
-                    } else if (detail::lost(part)) {
+                    } else if (detail::lost(view, part, I)) {
                         change.removed_.emplace(detail::field_name<I, delta_type>);
                     }
                 }(),
@@ -614,7 +614,7 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
                         // TYPE-11: a window can tick with no arrival.
                         if (detail::has_update(part)) {
                             std::get<I>(change.updated) = endpoint_read<schema_of<decltype(part)>>::delta(part);
-                        } else if (detail::lost(part)) {
+                        } else if (detail::lost(view, part, I)) {
                             change.removed.insert(static_cast<i64>(I));
                         }
                     }(),

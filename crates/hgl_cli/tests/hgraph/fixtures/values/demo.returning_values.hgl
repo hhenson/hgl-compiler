@@ -1,5 +1,5 @@
 module demo.returning_values
-# eval-run: compiler, 10 tests: a block or an `if` read as a value with an arm that returns or with a path that gives none, on the hgraph runtime
+# eval-run: compiler, 11 tests: a block or an `if` read as a value with an arm that returns or with a path that gives none, on the hgraph runtime
 
 # CTRL-10, CTRL-5: `return` in an arm leaves the function, and another arm gives the value.
 const fn returned_branch(open: bool) -> i64 {
@@ -269,4 +269,15 @@ test a_chain_with_no_else_in_a_node_and_a_graph {
     assert eval fee_in_hook([1, 2, 3]) == [10, 20, -1]
     assert eval fee_in_graph(tier: 2, price: [5]) == [25]
     assert eval fee_in_graph(tier: 3, price: [5]) == [4]
+}
+
+# CTRL-3, CTRL-13 (#2290): over a connection the chain gives a connection that
+# never ticks where no condition holds, and no null.
+fn fee_of_connections(tier: i64, low: i64, high: i64) -> i64 {
+    if tier == 1 { low } else if tier == 2 { high }
+}
+
+test a_chain_with_no_else_over_connections {
+    assert eval fee_of_connections(tier: [1, 2, 3, _, 1], low: [10], high: [20, _, _, 21]) ==
+        [10, 20, _, _, 10]
 }

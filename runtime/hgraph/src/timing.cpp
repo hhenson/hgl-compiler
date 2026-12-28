@@ -1,12 +1,15 @@
 // What an input lost in the present cycle (TIME-3, END-4): timing.h's
-// `lost_in_cycle`, by hgraph's record of the cycle's changes.
+// `lost_in_cycle` and endpoints.h's `newly_given`, by hgraph's record of the
+// cycle's changes.
 
 #include "list_growth.h"
 
+#include <hglrt/endpoints.h>
 #include <hglrt/timing.h>
 
 #include <hgraph/types/time_series/ts_data/dict_view.h>
 #include <hgraph/types/time_series/ts_data/indexed_view.h>
+#include <hgraph/types/time_series/ts_input/detail.h>
 #include <hgraph/types/time_series/ts_input/target_link.h>
 
 #include <algorithm>
@@ -140,6 +143,21 @@ std::optional<bool> detail::ListGrowth::was_valid(const hgraph::TSDataView& list
     }
     const auto found = list_growth->lists_.find(list.data());
     return found == list_growth->lists_.end() ? std::nullopt : std::optional{found->second};
+}
+
+bool detail::newly_given(const hgraph::TSInputView& parent, std::size_t index) {
+    // One source for the whole: a child is sampled with it.
+    if (parent.is_bindable()) {
+        return parent.delta_is_sampled_rebind();
+    }
+    // A child with a binding of its own. hgraph records a sample only of a
+    // source that has a value, and the child's `delta_is_sampled_rebind` takes
+    // a clear for one. The binding was never modified until its source first
+    // had a value.
+    const auto projection = hgraph::detail::input_child_projection(parent.data_view(), index);
+    const auto* link = hgraph::detail::target_link_storage(projection.target_link);
+    return link != nullptr && (link->tracking.last_modified_time == hgraph::MIN_DT ||
+                               link->last_sample_time == parent.evaluation_time());
 }
 
 std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
