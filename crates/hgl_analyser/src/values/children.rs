@@ -1513,10 +1513,7 @@ impl<'a> Typer<'a> {
             .operand_use(node.owner, node.used)
             .ungrouped();
         let root = self.named_root(named)?;
-        let local = match self.sliced_pack(root) {
-            Some(slice) => slice.origin,
-            None => self.local_use(root)?,
-        };
+        let local = self.pack_entries_of(root)?;
         let projection = self.read_base(named).is_some();
         if !self.flow.bound_children().contains_key(&local)
             && !(projection && self.is_temporal_input(local))
@@ -1625,27 +1622,9 @@ impl<'a> Typer<'a> {
             }
         }
         let ty = match operation {
-            // END-3: "`delta_value(x)` returns what `x` published this
-            // cycle, a `delta<T>` for an endpoint of T". TYPE-16:
-            // "`signal`: None".
-            EndpointOperation::DeltaValue if child.ty == Type::Unknown => Type::Unknown,
-            EndpointOperation::DeltaValue => {
-                if matches!(not_null(Some(&child.ty)), Some(Type::Signal)) {
-                    self.results.diagnostics.emit(
-                        error(
-                            Category::Shape,
-                            codes::DELTA_UNSUPPORTED_SHAPE,
-                            at,
-                            format!("`{}` has no delta", child.ty),
-                            "TYPE-16",
-                        )
-                        .with_note("a `signal` has no payload, and publishes no value of its own"),
-                    );
-                    Type::Unknown
-                } else {
-                    Type::delta(child.ty.clone())
-                }
-            }
+            EndpointOperation::DeltaValue if child.ty != Type::Unknown => self
+                .endpoint_delta_type(&child.ty, at)
+                .unwrap_or(Type::Unknown),
             _ => ty,
         };
         (
@@ -2494,10 +2473,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
-        let pack = match self.sliced_pack(base.view()) {
-            Some(slice) => slice.origin,
-            None => self.source_local(&base)?,
-        };
+        let pack = self.pack_entries_of(base.view())?;
         (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
             .then_some((pack, base))
     }

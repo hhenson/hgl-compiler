@@ -403,7 +403,11 @@ impl<'a> Typer<'a> {
                 }
             }
         } else if input && !entries.is_empty() {
-            self.input_read(pack, at, super::children::read_whole_all_valid(&element));
+            self.input_read(
+                pack,
+                at,
+                super::children::read_whole_all_valid(&parameter.ty),
+            );
             self.signal_read(pack, at, Some((&element, node.text())));
         }
         // CTRL-15: a graph composes a pass for each fitted entry. The
@@ -538,11 +542,15 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Recognize a known runtime name through grouping or operators.
-    /// Calls and per-key reads still need the selected pass to type them.
+    /// Follow value operands, including fields, indices and call arguments.
+    /// Type inputs and the symbolic key of a pack pass can stay unresolved.
     fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
         let expression = expression.ungrouped();
+        if expression.type_input() || self.is_pack_member_type_argument(&expression) {
+            return false;
+        }
         match expression.term() {
+            Term::Ref(_) => self.is_runtime_guard_name(&expression),
             Term::Apply {
                 head: Head::Identity(CoreName::Binary(_)),
                 ..
@@ -557,7 +565,20 @@ impl<'a> Typer<'a> {
             } => expression
                 .operand(Operand::Sole)
                 .is_some_and(|operand| self.reads_runtime_binding(&operand)),
-            Term::Ref(_) => self.is_runtime_guard_name(&expression),
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+                ..
+            } => expression
+                .parts()
+                .any(|part| self.reads_runtime_binding(&part)),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => expression
+                .view()
+                .arguments()
+                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain())),
+            // In particular, a cold type query reads no value (TYPE-18).
             _ => false,
         }
     }

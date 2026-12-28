@@ -85,7 +85,7 @@ use type_pass::type_pass;
 
 use super::SourceUse;
 pub(super) use super::requirement_solver::Unvalued;
-use super::requirement_solver::{Asking, Tested};
+use super::requirement_solver::{Asking, Tested, Unjudged};
 use crate::body::{
     Term, TokenSite,
     terms::{
@@ -1093,6 +1093,7 @@ impl<'a> Typer<'a> {
                 type_packs: packs,
                 caller_pack: &caller_pack,
                 member_fault: None,
+                nested_member: None,
             },
         )
     }
@@ -4136,6 +4137,8 @@ struct Told<'t> {
     caller_pack: &'t CallerPack<'t>,
     /// A failed pack member lookup while judging this condition.
     member_fault: Option<&'t std::cell::RefCell<Option<super::dependent_packs::MemberFault>>>,
+    /// A nested admission fault whose answer the current subtree still needs.
+    nested_member: Option<&'t Cell<Option<Unjudged>>>,
 }
 
 /// GEN-6: what the operator's condition says of the types and values
@@ -4172,6 +4175,7 @@ pub(super) fn declared_requirement(
             type_packs: &[],
             caller_pack: &|_| StatedPack::default(),
             member_fault: None,
+            nested_member: None,
         },
     )
 }
@@ -4411,6 +4415,7 @@ fn requires_holds(
             takes_names: &takes_names,
             named: &named,
             value_type: &value_type,
+            nested_member: place.nested_member,
         }),
         &[],
     )
@@ -4795,6 +4800,8 @@ struct PackScope<'a> {
     named: &'a dyn Fn(&SourceUse) -> Option<Type>,
     /// GEN-7c: read a forwarded value's type using the caller's trial.
     value_type: &'a dyn Fn(&SourceUse) -> Option<Type>,
+    /// See [`Told::nested_member`].
+    nested_member: Option<&'a Cell<Option<Unjudged>>>,
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
@@ -4883,6 +4890,24 @@ fn category_membership(
 
 /// The verdict for a condition with any resolved type packs in scope.
 fn holds_with_packs(
+    node: &SourceUse,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let Some(member) = scope.and_then(|scope| scope.nested_member) else {
+        return holds_subtree(node, of, scope, keys);
+    };
+    // Preserve a sibling's fault, but keep this subtree's fault only
+    // while its own answer is still needed (GEN-15, GEN-17b.5).
+    let earlier = member.take();
+    let held = holds_subtree(node, of, scope, keys);
+    let nested = member.take();
+    member.set(earlier.or(nested.filter(|_| held.is_none())));
+    held
+}
+
+fn holds_subtree(
     node: &SourceUse,
     of: &Condition,
     scope: Option<&PackScope<'_>>,
