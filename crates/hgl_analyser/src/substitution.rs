@@ -10,7 +10,9 @@
 //! instance's arguments (TYPE-18): `Program::instance_query_type`, a door of
 //! the layers, answers it.
 
-use crate::constant::{ConstantParts, ConstantSubstitution, combined, negated_or_not};
+use crate::constant::{
+    ConstantParts, ConstantSubstitution, combined, negated_or_not, skipping, worked_out,
+};
 use crate::hir::BinaryOperator;
 use crate::values::InstanceQueries;
 use easy_ext::ext;
@@ -927,8 +929,6 @@ const WORKED_OUT_TEXT: usize = 1024;
 pub(crate) struct EqualConstants {
     /// Each constant with the simpler one that takes its place.
     rules: Vec<(ConstantValue, ConstantValue)>,
-    /// The rules of a lone parameter, as a type's arguments.
-    parameters: Vec<(Location, Argument)>,
 }
 
 /// Whether two constants are known to be one.
@@ -955,7 +955,8 @@ impl EqualConstants {
         let mut rules: Vec<(ConstantValue, ConstantValue)> = Vec::new();
         let mut pending = equalities;
         while let Some((one, other)) = pending.pop() {
-            let (one, other) = (simplest(&one, &rules), simplest(&other, &rules));
+            let one = simplest(&one, &rules).unwrap_or(one);
+            let other = simplest(&other, &rules).unwrap_or(other);
             if known_same(&one, &other) {
                 continue;
             }
@@ -970,7 +971,7 @@ impl EqualConstants {
             // An earlier rule that this one applies to is read again. Each
             // reading makes a side simpler, so this ends.
             let rule = [(from, to)];
-            let settled = |value: &ConstantValue| known_same(&simplest(value, &rule), value);
+            let settled = |value: &ConstantValue| simplest(value, &rule).is_none();
             let (kept, changed): (Vec<_>, Vec<_>) = rules
                 .into_iter()
                 .partition(|(from, to)| settled(from) && settled(to));
@@ -978,57 +979,24 @@ impl EqualConstants {
             pending.extend(changed);
             rules.extend(rule);
         }
-        let parameters = rules
-            .iter()
-            .filter_map(|(from, to)| {
-                let ConstantValue::Parameter { at, .. } = from else {
-                    return None;
-                };
-                let text = match to {
-                    ConstantValue::Parameter { name, .. } => name.clone(),
-                    known => known.key().unwrap_or_default(),
-                };
-                let value = to.clone();
-                Some((*at, Argument::Constant(Constant { text, value })))
-            })
-            .collect();
-        Self { rules, parameters }
+        Self { rules }
     }
 
     /// `ty` with the simplest equal constant in the place of each in it, or
     /// `None` where each is that already.
     pub(crate) fn placed_in(&self, ty: &Type) -> Option<Type> {
-        let own: Vec<Location> = self.parameters.iter().map(|(at, _)| *at).collect();
-        let named = ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
-        // The rules of parameters are all there is to apply.
-        if !named && self.rules.len() == self.parameters.len() {
+        if self.rules.is_empty() {
             return None;
         }
-        // This reaches the types that a constant holds too.
-        let mut placed = if named {
-            let map: Vec<_> = self.parameters.iter().map(|(at, to)| (*at, to)).collect();
-            substitute_within(ty, &map)
-        } else {
-            ty.clone()
-        };
-        let mut changed = named;
-        for_each_constant(&mut placed, &mut |constant| {
-            let value = simplest(&constant.value, &self.rules);
-            // One not known is not the same as itself, and stays.
-            if known_same(&constant.value, &constant.value) && !known_same(&value, &constant.value)
-            {
-                constant.value = value;
-                changed = true;
-            }
-        });
-        changed.then_some(placed)
+        placed_type(ty, &self.rules)
     }
 }
 
 /// Orders constants by which stands for an equal one: a known one, then a
 /// lone parameter, then the shorter expression. The text settles the rest, so
-/// two that differ are never equal in this order.
-fn simplicity(value: &ConstantValue) -> (usize, bool, String) {
+/// two that differ are never equal in this order. A constant is simpler with
+/// a simpler one in the place of a part of it, so placing always ends.
+fn simplicity(value: &ConstantValue) -> (usize, String) {
     fn length(value: &ConstantValue) -> usize {
         if value.key().is_some() {
             return 1;
@@ -1036,127 +1004,284 @@ fn simplicity(value: &ConstantValue) -> (usize, bool, String) {
         match value {
             ConstantValue::Unary(_, part)
             | ConstantValue::Field(part, _)
-            | ConstantValue::Constructed { from: part, .. } => 1 + length(part),
+            | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
             ConstantValue::Binary(_, first, second)
             | ConstantValue::Entry(first, second)
-            | ConstantValue::RangeLength(first, second) => 1 + length(first) + length(second),
+            | ConstantValue::RangeLength(first, second) => 2 + length(first) + length(second),
             ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
                 1 + parts.iter().map(length).sum::<usize>()
             }
-            _ => 1,
+            ConstantValue::Type(ty) => 2 + length_within(ty),
+            ConstantValue::InstanceTypeQuery { bindings, .. } => {
+                let of = |(_, argument): &(Location, Argument)| match argument {
+                    Argument::Type(ty) => length_within(ty),
+                    Argument::Constant(constant) => length(&constant.value),
+                    Argument::NoResult => 0,
+                };
+                2 + bindings.iter().map(of).sum::<usize>()
+            }
+            _ => 2,
         }
     }
-    (length(value), value.key().is_none(), format!("{value:?}"))
+    /// The lengths of the constants in `ty`.
+    fn length_within(ty: &Type) -> usize {
+        let sum = std::cell::Cell::new(0);
+        // `any_part` asks of every constant while the answer is `false`.
+        ty.any_part(&|_| false, &|constant| {
+            sum.set(sum.get() + length(&constant.value));
+            false
+        });
+        sum.get()
+    }
+    (length(value), format!("{value:?}"))
 }
 
 /// `value` with each constant in it, the innermost first, replaced as `rules`
-/// say, and what an operation then comes to worked out. One whose evaluation
-/// fails stays as it is written.
-fn simplest(value: &ConstantValue, rules: &[(ConstantValue, ConstantValue)]) -> ConstantValue {
+/// say, and what an operation then comes to worked out. `None` where no rule
+/// applies.
+fn simplest(
+    value: &ConstantValue,
+    rules: &[(ConstantValue, ConstantValue)],
+) -> Option<ConstantValue> {
+    // GEN-10: each of `b == [a, a] && c == [b, b] && ...` doubles the next,
+    // so one that would weigh too much keeps its parts as they are written.
+    let placed = with_simplest_parts(value, rules)
+        .filter(|placed| constant_weight(placed) <= WEIGHT.max(constant_weight(value)));
+    let current = placed.as_ref().unwrap_or(value);
+    let rule = rules.iter().find(|(from, _)| known_same(from, current));
+    match rule {
+        Some((_, to)) => Some(to.clone()),
+        None => placed,
+    }
+}
+
+/// `value` with each of its parts the [`simplest`], and worked out where it
+/// can be. An operation whose evaluation fails stays as it is written. `None`
+/// where no rule applies to a part.
+fn with_simplest_parts(
+    value: &ConstantValue,
+    rules: &[(ConstantValue, ConstantValue)],
+) -> Option<ConstantValue> {
     let part = |part: &ConstantValue| simplest(part, rules);
-    let (written, worked_out) = match value {
+    let both = |first: &ConstantValue, second: &ConstantValue| match (part(first), part(second)) {
+        (None, None) => None,
+        (one, other) => Some((
+            one.unwrap_or_else(|| first.clone()),
+            other.unwrap_or_else(|| second.clone()),
+        )),
+    };
+    let each = |values: &[ConstantValue]| {
+        let placed: Vec<_> = values.iter().map(part).collect();
+        placed.iter().any(Option::is_some).then(|| {
+            let pairs = placed.into_iter().zip(values);
+            pairs
+                .map(|(placed, value)| placed.unwrap_or_else(|| value.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let (written, folded) = match value {
         ConstantValue::Unary(operator, operand) => {
-            let operand = part(operand);
-            let worked_out = negated_or_not(*operator, &operand);
-            (
-                ConstantValue::Unary(*operator, Box::new(operand)),
-                worked_out,
-            )
+            let operand = part(operand)?;
+            let folded = negated_or_not(*operator, &operand);
+            (ConstantValue::Unary(*operator, Box::new(operand)), folded)
         }
         ConstantValue::Binary(operator, left, right) => {
-            let (left, right) = (part(left), part(right));
-            let bytes = |value: &ConstantValue| match value {
-                ConstantValue::Str(text) => text.len(),
-                _ => 0,
-            };
-            let worked_out = if *operator == BinaryOperator::Add
-                && bytes(&left) + bytes(&right) > WORKED_OUT_TEXT
-            {
-                ConstantValue::Unevaluated
-            } else {
-                combined(*operator, &left, &right)
-            };
+            let (left, right) = both(left, right)?;
+            let folded = folded_within_bound(*operator, &left, &right);
             (
                 ConstantValue::Binary(*operator, Box::new(left), Box::new(right)),
-                worked_out,
+                folded,
             )
         }
         ConstantValue::Entry(of, key) => {
-            let (of, key) = (part(of), part(key));
-            let worked_out = ConstantValue::entry_of(&of, &key);
-            (
-                ConstantValue::Entry(Box::new(of), Box::new(key)),
-                worked_out,
-            )
+            let (of, key) = both(of, key)?;
+            let folded = ConstantValue::entry_of(&of, &key);
+            (ConstantValue::Entry(Box::new(of), Box::new(key)), folded)
         }
         ConstantValue::RangeLength(lower, upper) => {
-            let (lower, upper) = (part(lower), part(upper));
-            let worked_out = ConstantValue::range_length(lower.clone(), upper.clone());
+            let (lower, upper) = both(lower, upper)?;
+            let folded = ConstantValue::range_length(lower.clone(), upper.clone());
             (
                 ConstantValue::RangeLength(Box::new(lower), Box::new(upper)),
-                worked_out,
+                folded,
             )
         }
-        ConstantValue::Field(of, name) => (
-            ConstantValue::Field(Box::new(part(of)), name.clone()),
-            ConstantValue::Unevaluated,
-        ),
-        ConstantValue::Constructed { of, members, from } => (
-            ConstantValue::Constructed {
+        ConstantValue::Field(of, name) => {
+            return Some(ConstantValue::Field(Box::new(part(of)?), name.clone()));
+        }
+        ConstantValue::Constructed { of, members, from } => {
+            let from = part(from)?;
+            let known = from.key().is_some();
+            let written = ConstantValue::Constructed {
                 of: of.clone(),
                 members: members.clone(),
-                from: Box::new(part(from)),
-            },
-            ConstantValue::Unevaluated,
-        ),
-        ConstantValue::List(values) => (
-            ConstantValue::List(values.iter().map(part).collect()),
-            ConstantValue::Unevaluated,
-        ),
-        ConstantValue::Tuple(values) => (
-            ConstantValue::Tuple(values.iter().map(part).collect()),
-            ConstantValue::Unevaluated,
-        ),
-        _ => (value.clone(), ConstantValue::Unevaluated),
+                from: Box::new(from),
+            };
+            if !known {
+                return Some(written);
+            }
+            // TYPE-7: the member that a known number or name says.
+            let folded = written.substituted(&|_| None);
+            (written, folded)
+        }
+        ConstantValue::List(values) => return each(values).map(ConstantValue::List),
+        ConstantValue::Tuple(values) => return each(values).map(ConstantValue::Tuple),
+        // TYPE-18: a type held as a value names constants too.
+        ConstantValue::Type(ty) => {
+            return placed_type(ty, rules).map(|ty| ConstantValue::Type(Box::new(ty)));
+        }
+        ConstantValue::InstanceTypeQuery { at, bindings } => {
+            let mut bindings = bindings.clone();
+            let mut changed = false;
+            for (_, argument) in &mut bindings {
+                match argument {
+                    Argument::Type(ty) => {
+                        if let Some(placed) = placed_type(ty, rules) {
+                            *ty = placed;
+                            changed = true;
+                        }
+                    }
+                    Argument::Constant(constant) => {
+                        if let Some(placed) = part(&constant.value) {
+                            constant.value = placed;
+                            changed = true;
+                        }
+                    }
+                    Argument::NoResult => {}
+                }
+            }
+            return changed.then_some(ConstantValue::InstanceTypeQuery { at: *at, bindings });
+        }
+        _ => return None,
     };
-    let value = match worked_out {
+    Some(match folded {
         ConstantValue::Unevaluated | ConstantValue::Unknown => written,
-        worked_out => worked_out,
-    };
-    rules
-        .iter()
-        .find(|(from, _)| known_same(from, &value))
-        .map_or(value, |(_, to)| to.clone())
+        folded => folded,
+    })
 }
 
-/// Calls `visit` with each constant that stands in `ty` itself: a list's
-/// size, a window's bounds, a generic argument and a pack member's key.
-fn for_each_constant(ty: &mut Type, visit: &mut dyn FnMut(&mut Constant)) {
+/// `left operator right` worked out, or [`ConstantValue::Unevaluated`] where
+/// that fails or makes a `str` longer than [`WORKED_OUT_TEXT`].
+fn folded_within_bound(
+    operator: BinaryOperator,
+    left: &ConstantValue,
+    right: &ConstantValue,
+) -> ConstantValue {
+    // EXPR-6: `false && x` is `false`, whatever `x` comes to.
+    if let (Some(skips), ConstantValue::Bool(value)) = (skipping(operator), left)
+        && *value == skips
+        && worked_out(right)
+    {
+        return left.clone();
+    }
+    if let (BinaryOperator::Add, ConstantValue::Str(first), ConstantValue::Str(second)) =
+        (operator, left, right)
+        && first.len() + second.len() > WORKED_OUT_TEXT
+    {
+        return ConstantValue::Unevaluated;
+    }
+    combined(operator, left, right)
+}
+
+/// `ty` with each constant in it the [`simplest`]. `None` where no rule
+/// applies, or where what would be placed weighs more than a type may
+/// (GEN-10): `ty` then stays as it is written, and is never an unknown type,
+/// which would fit any other (GEN-13d).
+fn placed_type(ty: &Type, rules: &[(ConstantValue, ConstantValue)]) -> Option<Type> {
+    // A type that holds no constant has none to replace.
+    if !ty.any_part(&|_| false, &|_| true) {
+        return None;
+    }
+    let mut placed = ty.clone();
+    let mut room = Some(WEIGHT);
+    let changed = place_within(&mut placed, rules, &mut room);
+    (changed && room.is_some()).then_some(placed)
+}
+
+/// [`placed_type`] in place: whether a rule applied. `room` is the weight
+/// that may still be placed, and `None` once that is passed.
+fn place_within(
+    ty: &mut Type,
+    rules: &[(ConstantValue, ConstantValue)],
+    room: &mut Option<usize>,
+) -> bool {
+    let mut changed = false;
+    for_each_part(ty, &mut |part| {
+        let Some(left) = *room else {
+            return;
+        };
+        match part {
+            TypePart::Type(inner) => changed |= place_within(inner, rules, room),
+            TypePart::Constant(constant) => {
+                if let Some(value) = simplest(&constant.value, rules) {
+                    *room = left.checked_sub(constant_weight(&value));
+                    constant.value = value;
+                    changed = true;
+                }
+            }
+        }
+    });
+    if !changed || room.is_none() {
+        return changed;
+    }
+    match ty {
+        // GEN-17: a key that is known now selects its type.
+        Type::PackMember {
+            pack,
+            name,
+            key,
+            sequence: Some(sequence),
+            ..
+        } => {
+            let member = project_pack_member(*pack, name, key, sequence);
+            *ty = member;
+        }
+        // TYPE-11: "Omitted minimum equals maximum."
+        Type::RollingWindow {
+            maximum, minimum, ..
+        } if minimum.as_ref() == Some(&*maximum) => *minimum = None,
+        _ => {}
+    }
+    true
+}
+
+/// A type or a constant that stands directly in a type.
+pub(crate) enum TypePart<'t> {
+    /// An element, a key, a value, a cell, a generic argument.
+    Type(&'t mut Type),
+    /// A list's size, a window's bound, a generic argument, a pack
+    /// member's key.
+    Constant(&'t mut Constant),
+}
+
+/// Calls `visit` with each part that stands directly in `ty`. One that is to
+/// reach the parts of those calls this again.
+pub(crate) fn for_each_part(ty: &mut Type, visit: &mut dyn FnMut(TypePart<'_>)) {
     match ty {
         Type::Named { arguments, .. } => {
             for argument in arguments {
                 match argument {
-                    Argument::Type(ty) => for_each_constant(ty, visit),
-                    Argument::Constant(constant) => visit(constant),
+                    Argument::Type(ty) => visit(TypePart::Type(ty)),
+                    Argument::Constant(constant) => visit(TypePart::Constant(constant)),
                     Argument::NoResult => {}
                 }
             }
         }
         Type::PackMember { key, sequence, .. } => {
-            visit(key);
+            visit(TypePart::Constant(key));
             for element in sequence.iter_mut().flatten() {
-                for_each_constant(element, visit);
+                visit(TypePart::Type(element));
             }
         }
         Type::Tuple(elements) => {
             for element in elements {
-                for_each_constant(element, visit);
+                visit(TypePart::Type(element));
             }
         }
         Type::List { element, size } => {
-            for_each_constant(element, visit);
+            visit(TypePart::Type(element));
             if let Some(size) = size {
-                visit(size);
+                visit(TypePart::Constant(size));
             }
         }
         Type::RollingWindow {
@@ -1164,14 +1289,10 @@ fn for_each_constant(ty: &mut Type, visit: &mut dyn FnMut(&mut Constant)) {
             maximum,
             minimum,
         } => {
-            for_each_constant(value, visit);
-            visit(maximum);
-            if let Some(least) = minimum {
-                visit(least);
-                // TYPE-11: "Omitted minimum equals maximum."
-                if least == maximum {
-                    *minimum = None;
-                }
+            visit(TypePart::Type(value));
+            visit(TypePart::Constant(maximum));
+            if let Some(minimum) = minimum {
+                visit(TypePart::Constant(minimum));
             }
         }
         Type::Set(inner)
@@ -1181,7 +1302,7 @@ fn for_each_constant(ty: &mut Type, visit: &mut dyn FnMut(&mut Constant)) {
         | Type::Nullable(inner)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. }
-        | Type::Trace { cell: inner, .. } => for_each_constant(inner, visit),
+        | Type::Trace { cell: inner, .. } => visit(TypePart::Type(inner)),
         Type::Dict {
             key: first,
             value: second,
@@ -1190,15 +1311,15 @@ fn for_each_constant(ty: &mut Type, visit: &mut dyn FnMut(&mut Constant)) {
             value: first,
             error: second,
         } => {
-            for_each_constant(first, visit);
-            for_each_constant(second, visit);
+            visit(TypePart::Type(first));
+            visit(TypePart::Type(second));
         }
         Type::Function(function) => {
             for parameter in &mut function.parameters {
-                for_each_constant(parameter.ty_mut(), visit);
+                visit(TypePart::Type(parameter.ty_mut()));
             }
             if let Some(result) = &mut function.result {
-                for_each_constant(result, visit);
+                visit(TypePart::Type(result));
             }
         }
         Type::TypeValue
@@ -1208,5 +1329,72 @@ fn for_each_constant(ty: &mut Type, visit: &mut dyn FnMut(&mut Constant)) {
         | Type::Error
         | Type::ErrorContext
         | Type::Unknown => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_source::{SourceMap, Span};
+
+    use super::*;
+    use crate::types::Scalar;
+
+    /// A parameter declared at the byte `start` of one short file.
+    fn parameter(name: &str, start: u32) -> ConstantValue {
+        let file = SourceMap::new()
+            .add("m.hgl", "n m")
+            .expect("a short source is taken");
+        ConstantValue::Parameter {
+            name: name.to_string(),
+            at: Location::new(file, Span::new(start, start + 1)),
+        }
+    }
+
+    fn sum(left: ConstantValue, right: ConstantValue) -> ConstantValue {
+        ConstantValue::Binary(BinaryOperator::Add, Box::new(left), Box::new(right))
+    }
+
+    fn constant(value: ConstantValue) -> Constant {
+        let text = String::new();
+        Constant { text, value }
+    }
+
+    fn sized(size: ConstantValue) -> Type {
+        Type::List {
+            element: Box::new(Type::Scalar(Scalar::I64)),
+            size: Some(constant(size)),
+        }
+    }
+
+    /// GEN-7, D1 and TYPE-18: a rule reaches the constants of a type held as
+    /// a value, and leaves one that it says nothing of.
+    #[test]
+    fn an_equal_constant_is_placed_in_a_held_type() {
+        let (n, m) = (parameter("n", 0), parameter("m", 2));
+        let next = |by| sum(m.clone(), ConstantValue::Int(by));
+        let equated = EqualConstants::new(vec![(n.clone(), next(1))]);
+        // A window's bound stands for any place that holds a constant.
+        let holding = |size| Type::RollingWindow {
+            value: Box::new(Type::Scalar(Scalar::I64)),
+            maximum: constant(ConstantValue::Type(Box::new(sized(size)))),
+            minimum: None,
+        };
+        assert_eq!(equated.placed_in(&holding(next(1))), Some(holding(n)));
+        assert_eq!(equated.placed_in(&holding(next(2))), None);
+    }
+
+    /// GEN-10, GEN-13d: what weighs more than a type may is not placed, and
+    /// the type is not an unknown one, which would fit any other.
+    #[test]
+    fn an_equal_constant_past_the_weight_is_not_placed() {
+        let xs = parameter("xs", 0);
+        let known = ConstantValue::List(vec![ConstantValue::Int(1); 100]);
+        let equated = EqualConstants::new(vec![(xs.clone(), known.clone())]);
+        let holding = |count, size: &ConstantValue| Type::Tuple(vec![sized(size.clone()); count]);
+        assert_eq!(
+            equated.placed_in(&holding(2, &xs)),
+            Some(holding(2, &known))
+        );
+        assert_eq!(equated.placed_in(&holding(WEIGHT / 100, &xs)), None);
     }
 }

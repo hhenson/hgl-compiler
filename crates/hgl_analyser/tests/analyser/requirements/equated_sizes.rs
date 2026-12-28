@@ -135,10 +135,52 @@ fn texts_the_requires_doubles_stay_bounded() {
         let checked = module(&format!(
             "struct Tag<const s: str> {{ v: i64 }}\n\
              const fn short<{parameters}>(v: Tag<\"xxxx\">) -> Tag<s2> requires {condition} => v\n\
+             const fn last<{parameters}>(v: Tag<s10 + s10>) -> Tag<s11> requires {condition} => v\n\
              const fn long<{parameters}>(v: Tag<s59 + s59>) -> Tag<s60> requires {condition} => v\n"
         ));
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
         equalities.reverse();
+    }
+}
+
+/// GEN-7, D1 and TYPE-18: a type held as a value is read with the sizes that
+/// the `requires` equates too.
+#[test]
+fn a_size_the_requires_computes_is_that_size_in_a_held_type() {
+    let checked = module(concat!(
+        "struct Kind<const K: Type> { v: i64 }\n",
+        "const fn f<const n: i64, const m: i64>(a: list<i64, n>, b: list<i64, m + 1>) -> i64 requires n == m + 1 {\n",
+        "    let held: Kind<type(a)> = Kind<type(b)>(v: 1)\n",
+        "    return held.v\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-13d: a long value that the `requires` gives a parameter of a large
+/// type leaves that type known: it fits its like and no other type.
+#[test]
+fn a_long_value_the_requires_equates_fits_no_other_type() {
+    let value = vec!["1"; 100].join(", ");
+    let fields = vec!["i64"; 120].join(", ");
+    let wide = format!("tuple<{fields}, Tag<xs>>");
+    for (result, fits) in [
+        (format!("tuple<{fields}, Tag<[{value}]>>"), true),
+        ("i64".to_string(), false),
+    ] {
+        let checked = module(&format!(
+            "struct Tag<const xs: list<i64>> {{ v: i64 }}\n\
+             const fn f<const xs: list<i64>>(v: {wide}) -> {result} requires xs == [{value}] => v\n"
+        ));
+        let summary = checked.summary();
+        assert_eq!(summary.len(), usize::from(!fits), "{}", checked.report);
+        assert!(
+            summary
+                .iter()
+                .all(|line| line.contains("type/type.mismatch")),
+            "{}",
+            checked.report
+        );
     }
 }
 
