@@ -249,6 +249,8 @@ fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
 fn under(name: str, bid: i64) -> dict<str, i64> => {name: bid}
 fn side_of(n: i64) -> Side => Side(n)
 fn side_named(name: str) -> Side => Side(name)
+fn level_at(levels: list<i64>, at: i64) -> i64 => levels[at]
+fn last_level(levels: list<i64>) -> i64 => levels[-1]
 fn replaced(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] = ask
@@ -267,6 +269,8 @@ test of_connections {
     assert eval by_name(bid: [1]) == [["bid": 1]]
     assert eval members(bid: [1, _], ask: [_, 2]) == [_, [1, 2]]
     assert eval under(name: ["a"], bid: [_, 1]) == [_, ["a": 1]]
+    assert eval level_at(levels: [[7, 8], _, [9]], at: [0, -1, _]) == [7, 8, 9]
+    assert eval last_level(levels: [[7], [7, 8]]) == [7, 8]
     assert eval side_of(n: [0, 1]) == [Side.buy, Side.sell]
     assert eval side_named(name: ["sell"]) == [Side.sell]
     assert eval replaced(pair: [[1, 2]], ask: [3]) == [[1, 3]]

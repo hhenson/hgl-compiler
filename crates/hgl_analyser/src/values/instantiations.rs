@@ -137,17 +137,17 @@ fn materialize_module(
                         return Vec::new();
                     }
                     match callee_decl.kind {
-                        DeclarationKind::Function(_) | DeclarationKind::Dispatch => {
-                            materialize_function(
-                                typer,
-                                check.at,
-                                check.callee,
-                                signature,
-                                &arguments,
-                            )
-                            .into_iter()
-                            .collect()
-                        }
+                        DeclarationKind::Function(_)
+                        | DeclarationKind::Mesh
+                        | DeclarationKind::Dispatch => materialize_function(
+                            typer,
+                            check.at,
+                            check.callee,
+                            signature,
+                            &arguments,
+                        )
+                        .into_iter()
+                        .collect(),
                         DeclarationKind::Operator => materialize_operator(
                             typer,
                             check.at,
