@@ -7,7 +7,7 @@
 
 use crate::common;
 
-use common::{Checked, body, check};
+use common::{Checked, body, check, module};
 use hgl_analyser::hir::{
     AnonymousFunction, BinaryOperator, Body, Callee, EndpointOperation, Expr, ExprKind, Stmt,
     walk_statements,
@@ -2090,4 +2090,22 @@ fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
 fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
 "#,
     )]);
+}
+
+/// EXPR-1, TIME-4: grouping and expression blocks preserve the field
+/// selected by a validity guard.
+#[test]
+fn guarded_fields_read_through_groups_and_branch_blocks() {
+    let checked = module(
+        "struct Quote { bid: i64
+    ask: i64 }
+fn grouped(quote: Quote) -> i64 {
+    when valid(quote.bid) { return (quote.bid) * 2 }
+}
+fn branch(quote: Quote) -> i64 {
+    when valid(quote.bid) { return if quote.bid == 2 { 5 } else { quote.bid } }
+}
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }

@@ -610,6 +610,12 @@ impl<'a> Typer<'a> {
                     return (ExprKind::Unread, Type::Unknown);
                 }
                 Type::Delta(of) => {
+                    // GEN-7 I9, TYPE-16a: a generic nullable delta has
+                    // a provisional optional layout. A concrete window
+                    // or atomic input may publish a different shape.
+                    if matches!(of.as_ref(), Type::Nullable(_)) {
+                        self.defer_dependent_member(of, origin, at);
+                    }
                     let of = of.clone();
                     return self.delta_property(base, name, at, &of);
                 }
@@ -650,6 +656,15 @@ impl<'a> Typer<'a> {
                     },
                     Type::Unknown,
                 );
+            }
+            if matches!(whole, Type::Scalar(_)) {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{}` has no field `{name}`", base.ty),
+                    "EXPR-7",
+                ));
             }
             return (ExprKind::Unread, Type::Unknown);
         };

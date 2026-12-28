@@ -811,12 +811,18 @@ pub(in crate::values) fn instances_hold(
                 }
             }
             if recheck_endpoints {
-                lifting::report_instance_checks(
-                    &body_reports,
-                    &from,
-                    diagnostics,
-                    "this endpoint read in the generic hook is checked for this instance",
-                );
+                let paths = chain.paths(program, &root_calls);
+                let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+                for report in body_reports.as_slice() {
+                    if !diagnostics.as_slice().contains(report) {
+                        emit_labeled_instance_report(
+                            report.clone(),
+                            &paths,
+                            diagnostics,
+                            "this endpoint read in the generic hook is checked for this instance",
+                        );
+                    }
+                }
             }
             // TIME-12: an instance not read, or read for its keys alone and
             // not typed, still gives the declared body's uses their types.

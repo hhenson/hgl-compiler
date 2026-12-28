@@ -6,7 +6,9 @@ use super::Typer;
 use super::fit::not_null;
 use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
-use crate::hir::{Expr, ExprKind, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory};
+use crate::hir::{
+    Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
+};
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use crate::values::SourceUse;
@@ -510,6 +512,10 @@ impl<'a> Typer<'a> {
         // TIME-9: only a hook borrows an input's endpoint; a node's
         // `expect` condition is no hook (FN-20), and borrows none.
         if let Some(input) = input.filter(|_| self.modes.hook().is_some()) {
+            if self.modes.hook() == Some(Hook::Start) {
+                let name = self.flow.locals()[input.pack].name.clone();
+                self.input_lifecycle(at, &name);
+            }
             // The endpoint is of the input's own type, not of the payload
             // a hook's ordinary read of the entry gives (FN-12).
             let entry = Expr {

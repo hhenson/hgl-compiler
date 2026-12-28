@@ -26,8 +26,8 @@ use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::{
     Term,
-    terms::{CollectionMode, CoreName, Head, IterationKind, Operand},
-    walk::{self, Edge},
+    terms::{CollectionMode, CoreName, Head, IterationKind, Literal, Operand},
+    walk::Edge,
 };
 use crate::hir;
 use crate::layout_queries::LayoutChecks;
@@ -159,6 +159,21 @@ pub(super) fn read_whole_all_valid(ty: &Type) -> bool {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-7 D1, TIME-1: require whole admission in the declaration
+    /// where every type the requirement permits needs it.
+    pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
+        read_whole_all_valid(ty)
+            || (dependent_child_type(ty)
+                && (super::requirements::category_holds(
+                    self.env.program,
+                    ty,
+                    super::requirements::Categories::ANY_STRUCT,
+                ) == Some(true)
+                    || self.declared_type_bound(ty).is_some_and(|types| {
+                        !types.is_empty() && types.iter().all(read_whole_all_valid)
+                    })))
+    }
+
     /// True in a hook that reads a temporal input's payload where it is
     /// admitted: a `when`, and `stop` (TIME-4, TIME-5). `start` reads no
     /// input at all, and a `state`'s or a `cache`'s initializer none
@@ -792,14 +807,11 @@ impl<'a> Typer<'a> {
             Some(CoreName::GetItem) => {
                 matches!(ty, Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
             }
-            // The member's name is the last token (LEX-9).
             Some(CoreName::GetAttr) => {
                 (dependent_child_type(ty) && self.may_have_dependent_field(ty))
-                    || walk::tokens(parent.body(), parent.used)
-                        .last()
-                        .is_some_and(|name| {
-                            self.struct_member(ty, &MemberName::Field(name.text.to_string()))
-                        })
+                    || parent
+                        .projection_member()
+                        .is_some_and(|name| self.struct_member(ty, &MemberName::Field(name.into())))
             }
             _ => self.member_call(parent).is_some_and(|(_, name)| {
                 (dependent_child_type(ty)
@@ -978,7 +990,7 @@ impl<'a> Typer<'a> {
         // still supplies the actual HIR projection and checks open paths.
         if dependent_projection(&value) {
             if let Some(Child::Named(path)) = self.child_of(&value) {
-                let whole = read_whole_all_valid(&self.declaration_child_type(&value));
+                let whole = self.requires_whole_admission(&self.declaration_child_type(&value));
                 self.admit_child(path, node, value.at, whole);
             }
             return value;
@@ -1006,7 +1018,7 @@ impl<'a> Typer<'a> {
                 self.checked_child(value, admitted)
             }
             Some(Child::Named(path)) => {
-                let whole = read_whole_all_valid(&value.ty);
+                let whole = self.requires_whole_admission(&value.ty);
                 // FN-14: asked before a direct call is given the child,
                 // which reads it whether or not the body does.
                 if !whole && self.may_be_absent(&path, &value) {
@@ -1946,13 +1958,9 @@ impl<'a> Typer<'a> {
             });
             steps.push(match next.projection() {
                 None if let Some(member) = called => member,
-                // The member's name is the last token (LEX-9).
-                Some(CoreName::GetAttr) => WrittenStep::Member(
-                    walk::tokens(next.body(), next.used)
-                        .last()
-                        .map(|name| name.text.to_string())
-                        .unwrap_or_default(),
-                ),
+                Some(CoreName::GetAttr) => {
+                    WrittenStep::Member(next.projection_member().unwrap_or_default().to_string())
+                }
                 _ => next
                     .operand(Operand::Key)
                     .or_else(|| self.index_call(next).map(|(_, key)| key))
@@ -2361,7 +2369,16 @@ impl Typer<'_> {
     }
 }
 
-impl Written<'_> {
+impl<'a> Written<'a> {
+    /// EXPR-1, EXPR-7: the projection's key names the field even when
+    /// the written origin includes a group or a block.
+    fn projection_member(self) -> Option<&'a str> {
+        match self.operand(Operand::Key)?.term() {
+            Term::Atom(Literal::Member(name)) => Some(name.as_ref()),
+            _ => None,
+        }
+    }
+
     /// EXPR-7, GEN-19: a direct projection keeps its own reader.
     fn projection(self) -> Option<CoreName> {
         match self.term() {
