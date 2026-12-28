@@ -8,6 +8,7 @@ use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
+use crate::values::shared_packs::dictionary_entries;
 
 /// True when an integer literal was widened among the entries of a
 /// sequence or a tuple written out, at any depth. A literal widened
@@ -42,6 +43,93 @@ pub(super) fn widens_an_entry(value: &Expr) -> bool {
                     .is_some_and(|(_, left, right)| widens_an_entry(left) || widens_an_entry(right))
         }
     }
+}
+
+/// GEN-5h.4 (R7) in a value written out: keep in `widest` the candidates
+/// that take as an `f64` every integer literal of `value` whose place the
+/// candidates differ in. `types` holds what each candidate expects of
+/// `value`. False where they differ in anything but such literals.
+fn retain_float_entries(value: &Expr, types: &[&Type], widest: &mut Vec<usize>) -> bool {
+    if types.iter().all(|ty| *ty == types[0]) {
+        return true;
+    }
+    if is_integer_literal(value) {
+        widest.retain(|&index| accepts_float(types[index]));
+        return true;
+    }
+    // CTRL-10: each branch has the place of the whole. A null takes any `T?`.
+    if let Some(values) = value.kind.branch_values() {
+        return values.into_iter().all(|value| {
+            matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+                || retain_float_entries(value, types, widest)
+        });
+    }
+    // Core's own arithmetic over literals is read in its entry's place,
+    // as in `widens_an_entry`.
+    if let Some((_, left, right)) = arithmetic(value) {
+        return retain_float_entries(left, types, widest)
+            && retain_float_entries(right, types, widest);
+    }
+    // A dictionary written out: pairs, or a sequence read as them.
+    let keys = parts(types, |ty| match ty {
+        Type::Dict { key, .. } => Some(key),
+        _ => None,
+    });
+    let values = parts(types, |ty| match ty {
+        Type::Dict { value, .. } => Some(value),
+        _ => None,
+    });
+    if let (Some(keys), Some(values)) = (keys, values) {
+        // With no entry, there is no literal for the types to differ in.
+        let mut entries = dictionary_entries(value).peekable();
+        return entries.peek().is_some()
+            && entries.all(|(key, value)| {
+                retain_float_entries(key, &keys, widest)
+                    && retain_float_entries(value, &values, widest)
+            });
+    }
+    match &value.kind {
+        ExprKind::Tuple(entries) => entries.iter().enumerate().all(|(index, entry)| {
+            parts(types, |ty| match ty {
+                Type::Tuple(places) if places.len() == entries.len() => places.get(index),
+                _ => None,
+            })
+            .is_some_and(|types| retain_float_entries(entry, &types, widest))
+        }),
+        // An empty sequence has no literal for its types to differ in.
+        ExprKind::Sequence(entries) if !entries.is_empty() => {
+            let first = match not_null(Some(types[0])) {
+                Some(Type::List { size, .. }) => size.as_ref(),
+                _ => None,
+            };
+            let elements = parts(types, |ty| match ty {
+                Type::List { element, size } if size.as_ref() == first => Some(element),
+                _ => None,
+            })
+            .or_else(|| {
+                parts(types, |ty| match ty {
+                    Type::Set(element) => Some(element),
+                    _ => None,
+                })
+            });
+            elements.is_some_and(|elements| {
+                entries
+                    .iter()
+                    .all(|entry| retain_float_entries(entry, &elements, widest))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The part of each of `types` that `of` gives, a `?` around the type left
+/// out; `None` where one of them has no such part.
+fn parts<'t>(
+    types: &[&'t Type],
+    of: impl Fn(&'t Type) -> Option<&'t Type>,
+) -> Option<Vec<&'t Type>> {
+    // Collecting options stops at the first `None`.
+    types.iter().map(|ty| of(not_null(Some(ty))?)).collect()
 }
 
 /// GEN-5h: a literal can be an argument or part of one read by place.
@@ -147,6 +235,14 @@ impl<'a> Typer<'a> {
                 && is_integer_literal(&argument.value)
             {
                 widest.retain(|&index| types[index].is_some_and(accepts_float));
+            } else if argument.by_place && argument.explicit.is_none() {
+                // GEN-5h.2,4: each entry of a value written out is a place.
+                let types: Option<Vec<&Type>> = types.into_iter().collect();
+                if !types
+                    .is_some_and(|types| retain_float_entries(&argument.value, &types, &mut widest))
+                {
+                    return;
+                }
             } else {
                 return;
             }

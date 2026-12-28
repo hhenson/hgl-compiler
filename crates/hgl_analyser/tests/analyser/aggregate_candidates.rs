@@ -142,3 +142,111 @@ const fn call(n: i64) -> i64 => pick(n, (3,))
         checked.report
     );
 }
+
+/// Check calls of an operator with a candidate for each of `types`, in both
+/// declaration orders: the type each call selects, or `None` for a call
+/// that is ambiguous.
+#[track_caller]
+fn labels(types: &[&str], calls: &[(&str, Option<&str>)]) {
+    let mut candidates: Vec<_> = types
+        .iter()
+        .map(|ty| {
+            let generic = if ty.contains('T') { "<T>" } else { "" };
+            format!("impl const fn label{generic}(v: {ty}) -> i64 => 1\n")
+        })
+        .collect();
+    let functions: String = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (call, _))| format!("const fn call_{index}(n: i64) -> i64 => {call}\n"))
+        .collect();
+    let ties = calls.iter().filter(|(_, ty)| ty.is_none()).count();
+    for _ in 0..2 {
+        let checked = module(&format!(
+            "operator label<T>(v: T) -> i64\n{}{functions}",
+            candidates.concat()
+        ));
+        let errors: Vec<_> = checked
+            .findings
+            .iter()
+            .filter(|finding| !finding.code.starts_with("warning/"))
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            errors,
+            vec!["operator/operator.ambiguous"; ties],
+            "{}",
+            checked.report
+        );
+        for (index, (call, expected)) in calls.iter().enumerate() {
+            if let Some(expected) = expected {
+                // The symbols among its entries, `-1` say, come after it.
+                let found = selected(&checked, &format!("call_{index}"));
+                assert_eq!(found[0], format!("label({expected})"), "{call}");
+            }
+        }
+        candidates.reverse();
+    }
+}
+
+/// GEN-5l.2, GEN-5e (#2438): the entries of a tuple written out are
+/// compared one by one at R5, after R3 has settled its literals.
+#[test]
+fn a_tuples_entries_are_compared_as_arguments_are() {
+    let whole = "tuple<i64, str>";
+    let exact = [
+        ("label((1, \"x\"))", Some(whole)),
+        ("label((n, \"x\"))", Some(whole)),
+    ];
+    labels(&[whole, "tuple<any, str>"], &exact);
+    labels(&[whole, "tuple<i64?, str>"], &exact);
+    // GEN-5h.2 (R3): the `any` candidate keeps the literal an `i64`.
+    labels(
+        &["tuple<f64, str>", "tuple<any, str>"],
+        &[("label((1, \"x\"))", Some("tuple<any, str>"))],
+    );
+    let (first, second) = ("tuple<T, i64, any>", "tuple<any, any, i64>");
+    labels(&[first, second], &[("label((1, 2, 3))", None)]);
+    // GEN-5e.4: a candidate that outranks both ends it.
+    let third = "tuple<i64, i64, i64>";
+    labels(
+        &[first, second, third],
+        &[("label((1, 2, 3))", Some(third))],
+    );
+}
+
+/// GEN-5h.4 (R7, #2438): of candidates that differ only in which literals
+/// of a value written out they take as an `f64`, the one that takes each.
+#[test]
+fn the_candidate_that_widens_every_differing_literal_entry_wins() {
+    let mixed = "tuple<f64, i64>";
+    let real = "tuple<f64, f64>";
+    labels(
+        &[mixed, real],
+        &[
+            ("label((1, 1))", Some(real)),
+            ("label((1.0, 1))", Some(mixed)),
+            ("label((1, 1.0))", Some(real)),
+        ],
+    );
+    let crossed = "tuple<i64, f64>";
+    labels(&[mixed, crossed, real], &[("label((1, -1))", Some(real))]);
+    labels(&[mixed, crossed], &[("label((1, 1))", None)]);
+    let nested = "tuple<list<f64>, f64>";
+    labels(
+        &["tuple<list<i64>, f64>", "tuple<list<f64>, i64>", nested],
+        &[
+            ("label(([1, 2], 1))", Some(nested)),
+            ("label(([1 + 2], if n > 0 { 1 } else { 2 }))", Some(nested)),
+        ],
+    );
+    let dictionary = "tuple<dict<str, f64>, f64>";
+    labels(
+        &[
+            "tuple<dict<str, i64>, f64>",
+            "tuple<dict<str, f64>, i64>",
+            dictionary,
+        ],
+        &[("label(([\"a\": 1], 1))", Some(dictionary))],
+    );
+}

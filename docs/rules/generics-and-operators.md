@@ -153,7 +153,7 @@ analyser: partial
 - A fixed-length tuple pattern outranks a tuple pattern with a pack that admits it. The comparison also applies inside nested and nullable tuple types.
 - After the fewest result reads, a candidate that takes every `T?` operand whole outranks one that reads the T of one, before exact matches are compared. Two that each read one are not compared there, however many each reads (GEN-5k, #2327).
 - Exact parameter matches are compared before structural specificity (GEN-12). A candidate that widens fewer arguments in this comparison beats one that widens those same arguments and another. Opposite widenings leave the call ambiguous. Widenings include `T?`, `delta<V?>` (TYPE-16), an inherited parent struct, the nullable of one for a nullable struct (#1319), and `any`.
-- R5 compares written tuple and collection entries in their own places, including nested dictionary keys and values and contextual enum members (GEN-5l, EXPR-8, EXPR-9, TYPE-7). Opposing widenings leave the candidates incomparable (GEN-5e.3). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
+- R5 compares written tuple and collection entries in their own places, including nested dictionary keys and values and contextual enum members (GEN-5l, EXPR-8, EXPR-9, TYPE-7). Opposing widenings leave the candidates incomparable (GEN-5e.3). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12). Among candidates that still tie and differ only in which literal entries they take as an `f64`, the one that takes each of them so is selected (GEN-5h, #2438).
 - R5 compares an `if` or a block by its settled type (CTRL-10), including
   a nullable common parent, and uses its value tails for contextual readings.
   A `.member` compares as its enum (TYPE-7), and an `atomic<S>` or window
@@ -376,7 +376,8 @@ analyser: partial
 
 analyser: partial
 
-- Among the candidates a named call admits in a value function, each of the operator's parameters is compared with the other candidate's part for part: a concrete type or a structure over a bare variable in the same place, and a sized list pattern (`list<T, N>`) over an unsized one (`list<T>`) (TYPE-10); a candidate as specific everywhere and more in one place outranks
+- Among the candidates a named call admits in a value function, each of the operator's parameters is compared with the other candidate's part for part: a concrete type or a structure over a bare variable in the same place, and a sized list pattern (`list<T, N>`) over an unsized one (`list<T>`) (TYPE-10); a candidate as specific everywhere and more in one place outranks. Two different concrete types in one place prefer neither candidate, so another place can still decide (GEN-5e, #2168)
+- A value written in a type, a list's or window's size or a struct's argument, outranks a generic value parameter in the same place, and a list that writes no size is less specific than either. A constant's name writes its value. Two that write one value tie (GEN-5n, GEN-12a, #2416)
 - A candidate's generics are bound in declared parameter order
 - A named function call preserves declared parameter order when an earlier graph argument settles in an instance (GEN-7).
 - A callback result explicitly absent is more specific than one that can bind to none (GEN-1), except when GEN-5 prefers keeping the value of an anonymous callback's body. The inputs still take part in the comparison.

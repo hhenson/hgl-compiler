@@ -245,12 +245,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_integer_literals",
-        "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_written_value",
-        "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
+        "GEN-5h: a literal given to a constructor (#2277)",
     ),
     (
         "hgl_spec/spec/language/tests-and-eval.md",

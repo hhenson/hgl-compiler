@@ -40,6 +40,16 @@ test inherited_factors {
     assert calibrated(2.5, [2.0]) == 5.0
 }
 
+# GEN-5n, GEN-12a: a size written in a type is more specific than any n.
+operator extent<T>(values: T) -> str
+impl const fn extent(values: list<i64, 2>) -> str => "pair"
+impl const fn extent<const n: i64>(values: list<i64, n>) -> str => "sized"
+
+test written_size {
+    assert extent([1, 2]) == "pair"
+    assert extent([1, 2, 3]) == "sized"
+}
+
 # GEN-10d, UNIT-8: the point supplies the types of the omitted coordinates.
 const fn origin<...Ts>(point: tuple<...Ts>, const offset: tuple<...Ts> = (0, 0)) -> tuple<...Ts> => offset
 fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)

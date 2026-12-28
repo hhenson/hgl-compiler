@@ -30,4 +30,5 @@ mod requirements;
 mod reserved_function_names;
 mod selections;
 mod static_callbacks;
+mod structural_specificity;
 mod written_selection;
