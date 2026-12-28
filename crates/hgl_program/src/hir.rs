@@ -1831,6 +1831,8 @@ pub enum Callee {
 /// (SVC-3a item 3). A call of the function has them as its arguments.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServiceOptions {
+    /// MESH-9: configuration arguments supplied on a mesh reference, in source order.
+    pub mesh: Vec<(String, Expr)>,
     /// The `path`, a compile-time constant (SVC-3 item 2). It says which
     /// instance the function calls, so it is part of what the function is.
     pub path: Option<Expr>,
@@ -1845,12 +1847,18 @@ pub struct ServiceOptions {
 impl ServiceOptions {
     /// The options, in the order an instance takes them.
     fn values(&self) -> impl Iterator<Item = &Expr> {
-        self.path.iter().chain(&self.timeout)
+        self.path
+            .iter()
+            .chain(&self.timeout)
+            .chain(self.mesh.iter().map(|(_, value)| value))
     }
 
     /// [`ServiceOptions::values`], each of which may be changed.
     fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.path.iter_mut().chain(&mut self.timeout)
+        self.path
+            .iter_mut()
+            .chain(&mut self.timeout)
+            .chain(self.mesh.iter_mut().map(|(_, value)| value))
     }
 }
 
@@ -1873,8 +1881,7 @@ impl Callee {
 
     /// Takes the options out of a service that is now called, as the
     /// arguments its call gives (SVC-3a item 2: each call is a client).
-    /// `signature` is the service's own. A `path` comes last, as only a
-    /// `timeout` is evaluated when the graph is built.
+    /// MESH-9: a mesh carries its own options. The constant `path` comes last.
     pub fn take_service_options(&mut self, signature: &crate::types::Signature) -> Vec<Argument> {
         let Self::Function { options, .. } = self else {
             return Vec::new();
@@ -1888,19 +1895,28 @@ impl Callee {
                 .iter()
                 .position(|parameter| parameter.configuration && parameter.name == name)
         };
-        [
-            (crate::program::REQUEST_TIMEOUT, options.timeout),
-            (crate::program::INTERFACE_PATH, options.path),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| {
+        let argument = |name: &str, value: Expr| {
             Some(Argument {
                 parameter: Some(slot(name)?),
                 pack: None,
-                value: value?,
+                value,
             })
-        })
-        .collect()
+        };
+        options
+            .mesh
+            .into_iter()
+            .filter_map(|(name, value)| argument(&name, value))
+            .chain(
+                options
+                    .timeout
+                    .and_then(|value| argument(crate::program::REQUEST_TIMEOUT, value)),
+            )
+            .chain(
+                options
+                    .path
+                    .and_then(|value| argument(crate::program::INTERFACE_PATH, value)),
+            )
+            .collect()
     }
 
     /// The test module whose candidates are visible while instantiating this call (TST-1).

@@ -54,9 +54,10 @@ export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
     }
 }
 
-/** A replayed session: a bid each second, an ask every two, a fixed skew. */
-export fn session(const bids: list<f64>, const asks: list<f64>, const skew_bps: f64 = 0.0) -> f64 {
-    return fair(ticks(bids), ticks(asks, every: 2s), skew_bps)
+/** A replayed session priced by `price`: a bid each second, an ask every two, a fixed skew. */
+export fn session(price: fn(f64, f64, f64) -> f64, const bids: list<f64>, const asks: list<f64>,
+                  const skew_bps: f64 = 0.0) -> f64 {
+    return price(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 
 /** Checks a quote's midpoint against `expected_mid`. */
@@ -173,6 +174,15 @@ test mark_updates_respect_the_published_depth {
     assert raises("value.index_out_of_range") {
         eval first_displayed_mark(slot: [1], mark: [100.0], depth: [1])
     }
+}
+
+/** The mark at the position a user has selected, below zero from the deepest one shown. */
+export fn displayed_mark(marks: list<f64>, position: i64) -> f64 => marks[position]
+
+# EXPR-7, GEN-21a: the mark follows the selected position and the displayed depth.
+test the_displayed_mark_follows_the_selection_and_the_depth {
+    assert eval displayed_mark(marks: [[100.0, 101.0], _, delta<list<f64>>(size_modified: 1)],
+                               position: [0, -1, _]) == [100.0, 101.0, 100.0]
 }
 
 /** Price from a feed that quotes whole ticks of one eighth. */

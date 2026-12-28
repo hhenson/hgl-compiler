@@ -1,6 +1,9 @@
 //! RUN-1, RUN-4. Run entries that take a function, and check the order of
 //! failures in application arguments, on hgraph.
 
+use std::path::Path;
+use std::process::Output;
+
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// The module the applications run.
@@ -35,6 +38,22 @@ const APPLICATIONS: [(&str, &str); 3] = [
     ),
 ];
 
+/// What `hgl run` gives for one application of the project at `root`.
+fn run_application(root: &Path, application: &str) -> Output {
+    hgl_in(
+        &[
+            "run",
+            &argument(root),
+            "--target",
+            "hgraph",
+            "--application",
+            application,
+        ],
+        &[],
+        &[],
+    )
+}
+
 /// RUN-4, CRUN-6: an application's failing entry argument fails its run's
 /// construction, held or written in the call; CRUN-2: its run's
 /// conflicting configuration is refused before that argument fails.
@@ -54,18 +73,7 @@ fn an_applications_failing_arguments_fail_its_construction_on_the_sdk() {
         ("audit.run_order.two", "numeric.division_by_zero", true),
         ("audit.run_order.both", "run.end_and_length", false),
     ] {
-        let output = hgl_in(
-            &[
-                "run",
-                &argument(&root),
-                "--target",
-                "hgraph",
-                "--application",
-                application,
-            ],
-            &[],
-            &[],
-        );
+        let output = run_application(&root, application);
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert_eq!(text(&output.stdout), "", "{stderr}");
@@ -119,18 +127,7 @@ fn an_entry_that_takes_a_function_runs_on_the_sdk() {
     }
     for (name, call, value) in calls {
         let application = format!("audit.chosen.{name}");
-        let output = hgl_in(
-            &[
-                "run",
-                &argument(&root),
-                "--target",
-                "hgraph",
-                "--application",
-                &application,
-            ],
-            &[],
-            &[],
-        );
+        let output = run_application(&root, &application);
         let stdout = text(&output.stdout);
         assert_eq!(
             output.status.code(),

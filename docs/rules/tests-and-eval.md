@@ -7,13 +7,12 @@
 parser: partial
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators, dispatches, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
-- Mesh declarations in a named test remain pending (MESH-1, #3899).
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, dispatches, meshes, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
 
 analyser: partial
 
 - Dispatches bind in their named test. A named test adds its structs to its own dispatch tables. Its candidates count in all tests of the module (GEN-39d).
-- Binding meshes declared in a named test remains pending (MESH-1, #3899).
+- Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
@@ -91,7 +90,7 @@ parser: done
 
 analyser: partial
 
-- An eval calls a module function, a helper of its test, a service or a dispatch in scope. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
+- An eval can target a module function, a helper of its test, a service, a dispatch or a mesh in scope. It selects the temporal definition where both roles exist. An operator or struct gives `eval.target`.
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
@@ -106,7 +105,6 @@ analyser: partial
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
 - Rejects whole expected cells of types containing a plain abstract struct. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
-- Mesh declarations and asks are pending (#3899).
 
 lowering: partial
 
@@ -118,7 +116,7 @@ lowering: partial
 hgraph: partial
 
 - Runs a direct `feed`, `subscribe`, `publish`, or `request` against the bound service instance. A `publish` runs the sink without recording a result (TST-8). A direct `request` records the complete response and uses its declared timeout when omitted (SVC-7, #3919).
-- Running a direct dispatch (#3848) or mesh (#3899) is pending.
+- Running a direct dispatch is pending (#3848). HGraph declines mesh asks with `target.unsupported` (MESH-1, #3898).
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
@@ -322,7 +320,7 @@ parser: done
 analyser: partial
 
 - An integration test is a test, marked as one, with the limit `@timeout(...)` gives it
-- Its `run call` is read as an eval is, in real time; in a test that is none it is `run.position`
+- Its `run call` admits the same targets as an eval, including a mesh. It runs in real time; in a test that is none it is `run.position`
 - It may inject `run_config` before its other statements, and read it in its value code (RUN-6)
 - See TST-5 for the pending target forms.
 

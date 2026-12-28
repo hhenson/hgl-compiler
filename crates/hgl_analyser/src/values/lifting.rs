@@ -670,8 +670,10 @@ fn category_with_functions(
             callee, arguments, ..
         } => {
             let given = all(&mut arguments.iter().map(|argument| &argument.value));
-            if matches!(callee, Callee::Unread | Callee::UnreadWithConnection | Callee::UnreadWithoutResult)
-                && let Some(category) = evaluated
+            if matches!(
+                callee,
+                Callee::Unread | Callee::UnreadWithConnection | Callee::UnreadWithoutResult
+            ) && let Some(category) = evaluated
                     .and_then(|known| known.call_categories)
                     .and_then(|categories| categories.get(&value.at))
             {
@@ -707,7 +709,7 @@ fn category_with_functions(
                     ..
                 } if matches!(
                     program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Dispatch
+                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Mesh | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(Role::Temporal)
                         | DeclarationKind::Interface(_)
                 ) =>

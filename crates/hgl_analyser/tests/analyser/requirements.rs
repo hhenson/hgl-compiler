@@ -7415,7 +7415,7 @@ fn a_struct_applied_in_a_generic_argument_is_held_to_its_requires() {
             "m.hgl:11:36 constraint/requires.unmet GEN-3",
             "m.hgl:12:30 constraint/requires.unmet GEN-3",
             "m.hgl:14:25 constraint/requires.unmet GEN-3",
-            "m.hgl:16:41 constraint/requires.unmet GEN-3",
+            "m.hgl:15:39 constraint/requires.unmet GEN-7",
         ],
         "{}",
         checked.report

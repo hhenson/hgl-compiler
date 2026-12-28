@@ -6859,6 +6859,8 @@ fn a_direct_call_with_no_result_is_no_value_in_a_graph() {
             ("let y = (fn(v: i64) { let z = v })(x)", true),
             ("let y = [(fn() { let z = 1 })()]", true),
             ("(fn() { let z = 1 })()", false),
+            ("let y = (fn() { return })()", true),
+            ("(fn() { return })()", false),
         ] {
             let line = text.lines().count() + 3;
             text.push_str(&format!(

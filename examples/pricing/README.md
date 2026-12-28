@@ -26,8 +26,9 @@ grows.
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
   over dense traces ([TST-5][tests], [TST-6][tests]).
 - An application that runs a simulation ([UNIT-14][units],
-  [RUN-1][execution], [RUN-3][execution]), with an argument replaced from
-  the command line ([RUN-2][execution]).
+  [RUN-1][execution], [RUN-3][execution]), gives its entry a function
+  ([FN-17][functions]), and has an argument replaced from the command line
+  ([RUN-2][execution]).
 
 ## How it works
 
@@ -146,12 +147,15 @@ export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
 ```
 
 `session` replays a market: a bid each second, an ask every two, and a
-fixed skew. Its parameters are all `const`, fixed when the graph is
-built, so it can be the entry of a run ([RUN-1][execution]):
+fixed skew. It takes the pricing function too, so another one can be
+replayed over the same quotes ([FN-17][functions]). A function and a
+`const` are both fixed when the graph is built, so `session` can be the
+entry of a run ([RUN-1][execution]):
 
 ```hgl
-export fn session(const bids: list<f64>, const asks: list<f64>, const skew_bps: f64 = 0.0) -> f64 {
-    return fair(ticks(bids), ticks(asks, every: 2s), skew_bps)
+export fn session(price: fn(f64, f64, f64) -> f64, const bids: list<f64>, const asks: list<f64>,
+                  const skew_bps: f64 = 0.0) -> f64 {
+    return price(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 ```
 
@@ -197,14 +201,15 @@ test the_widest_spread_is_published_when_it_grows {
 
 The application runs `session` as a simulation: `eval` runs the cycles
 one after another in logical time, without waiting, until nothing is
-scheduled ([UNIT-14][units], [RUN-3][execution]):
+scheduled ([UNIT-14][units], [RUN-3][execution]). It gives `fair` as the
+pricing function:
 
 ```hgl
 application examples.pricing.backtest
 
-use examples.pricing::{session}
+use examples.pricing::{fair, session}
 
-eval session(bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
+eval session(price: fair, bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
 ```
 
 The previous close and its venue can supply an opening reference before
@@ -295,6 +300,15 @@ fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
 }
 ```
 
+A user can select which displayed mark to follow. The position is a feed of
+its own, and one below zero counts from the current depth. A position the list
+does not have gives no price until the list reaches it
+([EXPR-7][expressions]).
+
+```hgl
+export fn displayed_mark(marks: list<f64>, position: i64) -> f64 => marks[position]
+```
+
 Feeds that quote whole ticks can convert the count before applying the tick
 size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions]).
 
@@ -357,12 +371,13 @@ passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recogn
 passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_alone
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
+passed   executable  examples.pricing::the_displayed_mark_follows_the_selection_and_the_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks
 passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 15 passed, 0 failed, 0 not run
+executable cases: 16 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

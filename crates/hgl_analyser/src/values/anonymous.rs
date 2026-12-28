@@ -469,7 +469,9 @@ impl Typer<'_> {
         // ordinary values alone has none (#2448).
         let callee = if needs_pack_inputs {
             Callee::DeferredPackCall
-        } else if live_result && definition.is_none() {
+        } else if live_result && result.is_some() && definition.is_none() {
+            // FN-7, FN-17c: a bare return is read as live while the result
+            // is open, and gives no connection once it is known absent.
             Callee::UnreadWithConnection
         } else if let Some(definition) = definition {
             let AnonymousDefinition {

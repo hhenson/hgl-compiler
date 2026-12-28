@@ -25,6 +25,19 @@ test a_function_written_in_place {
     assert (one_more)(3) == 4
 }
 
+# FN-1, FN-17: a callback holds no `state`, `cache` or hook, of either kind.
+const fn counted(lots: i64) -> i64 => transform(fn(n: i64) -> i64 {
+    # expect-error(phase, "node.in_value_function")
+    state seen: i64 = 0
+    return n
+}, lots)
+
+fn composed(g: fn(i64) -> i64, lots: i64) -> i64 => g(lots)
+fn latest(lots: i64) -> i64 => composed(fn(n: i64) -> i64 {
+    # expect-error(phase, "node.in_composition")
+    when { return n }
+}, lots)
+
 # GEN-6g, EXPR-5, FN-6: the omitted factors become a list<f64>.
 operator calibrated<T, C>(reading: T, factors: C = [1]) -> T
 impl const fn calibrated<U>(reading: U, factors: list<U>) -> U requires mul_(U, U) -> U {
