@@ -28,7 +28,8 @@ use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::fit::{
-    display_sized_type, fixed_list_for_parameter, open, placed, unsized_at_sized_pattern, whole,
+    display_sized_type, fixed_list_for_parameter, matches_template, open, placed,
+    unsized_at_sized_pattern, whole,
 };
 use super::held::trace_input_type;
 use super::inference::{
@@ -1860,6 +1861,17 @@ impl<'a> Typer<'a> {
                 } else if !self.report_own_constructor(argument, own, place, given) {
                     self.replay_argument(argument, own, &slot, Takes::Parameters);
                 }
+                continue;
+            }
+            // FN-17, GEN-7: the source held this function to what it knew
+            // of the template. The types settled here can still differ.
+            if let (Type::Function(template), Type::Function(actual)) = (&ty, &argument.value.ty)
+                && mentions(&parameter.ty, undecided.0)
+                && !matches_template(template, actual)
+            {
+                self.template_mismatch(argument.value.at, template, actual);
+                argument.value.kind = ExprKind::Unread;
+                argument.value.ty = ty;
                 continue;
             }
             if !matches!(ty, Type::Function(_))

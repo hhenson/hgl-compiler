@@ -5,7 +5,9 @@ module sheet.link
 
 # In C++ an offer may come with a token: examples/venue-link has one.
 channel venue(symbols: atomic<set<str>>) -> f64
-native adaptor socket{host: str} serves venue
+native
+adaptor
+socket{host: str} serves venue
 
 # Its C++ offers what changed: examples/venue-link has one of these too.
 channel book(symbols: atomic<set<str>>) -> dict<str, f64>

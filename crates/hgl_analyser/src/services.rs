@@ -1463,16 +1463,15 @@ fn stray_outputs(
     for output in assignments(module, (owner, body), program, module.files[file].file) {
         let (of, index) = output.binding;
         let kind = program.modules[of].declarations[index].kind;
+        // EXPR-3 checks assignments to qualified non-interface declarations.
+        if kind.interface().is_none() {
+            continue;
+        }
         diagnostics.emit(output_report(
             output.at,
             format!(
-                "`{}` is {} `{}`, which only an adaptor that serves it assigns",
+                "`{}` is a `{}`, which only an adaptor that serves it assigns",
                 output.name,
-                if kind.interface().is_some() {
-                    "a"
-                } else {
-                    "no interface: it is a"
-                },
                 kind.describe()
             ),
             "SVC-10",

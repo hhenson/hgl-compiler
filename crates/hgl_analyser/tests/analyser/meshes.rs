@@ -35,6 +35,19 @@ fn bad(k: f64) -> result<i64, error> => keyed(k) #! type/key.unstable SVC-42
     assert_eq!(results, ["f64", "result<i64, str>"]);
 }
 
+/// MESH-1, GEN-8a: only a complete request checks the mesh's requirement.
+#[test]
+fn explicit_mesh_requests_check_requirements() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+mesh lookup<T>(id: T) -> result<T, error> requires T == i64 => ok(id)
+instantiate lookup<_>, lookup<i64>
+instantiate lookup<str> #! constraint/requires.unmet GEN-8
+"#,
+    )]);
+}
+
 /// UNIT-3, UNIT-5, GEN-4a, LEX-10, FN-3, MESH-1.3–5 and MESH-9.1.
 #[test]
 fn imported_asks_and_callback_options() {

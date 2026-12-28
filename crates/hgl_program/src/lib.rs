@@ -133,6 +133,8 @@ pub mod codes {
     pub const MESH_RESULT: &str = "mesh.result";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
     pub const DISPATCH_SELECTOR: &str = "dispatch.selector";
+    /// GEN-39g: a call on a round must select a part.
+    pub const DISPATCH_RECURSIVE: &str = "dispatch.recursive";
     /// GEN-39b: only the dispatch itself may declare the default.
     pub const IMPL_DEFAULT: &str = "impl.default";
     /// GEN-39b: a dispatch takes temporal candidates only.

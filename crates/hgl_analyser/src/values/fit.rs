@@ -41,7 +41,7 @@ use crate::{codes, error};
 /// given (`callback_operand`). An operand of a requirement has no
 /// expression either, but is taken as the type it is (GEN-16c); its
 /// category is not settled.
-fn is_callback_operand(value: &Expr) -> bool {
+pub(super) fn is_callback_operand(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
 }
 
@@ -349,6 +349,25 @@ impl<'a> Typer<'a> {
         (field || self.wires_constant(pattern, value)).then(|| field_value_type(pattern))
     }
 
+    /// END-3, TYPE-16: the type published by an endpoint in this cycle.
+    /// Signals, also when omissible, have no delta.
+    pub(super) fn endpoint_delta_type(&mut self, of: &Type, at: Location) -> Option<Type> {
+        if matches!(not_null(Some(of)), Some(Type::Signal)) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Shape,
+                    codes::DELTA_UNSUPPORTED_SHAPE,
+                    at,
+                    format!("`{of}` has no delta"),
+                    "TYPE-16",
+                )
+                .with_note("a `signal` has no payload, and publishes no value of its own"),
+            );
+            return None;
+        }
+        Some(Type::delta(of.clone()))
+    }
+
     /// ERR-14: a checked temporal read takes its form at this use.
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
@@ -508,7 +527,22 @@ impl<'a> Typer<'a> {
         }
         let shown_actual = display_sized_type(ty);
         let shown_expected = display_sized_type(expected);
-        let message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        let mut message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        // GEN-39a.4, GEN-39g.7: an entry keeps its collection's element type.
+        if let Type::Atomic(inner) = expected
+            && matches!(
+                ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            )
+            && self.admits(inner, ty)
+        {
+            message.push_str(&format!(
+                ". Give a connection of `atomic<{shown_actual}>`. For a collection, declare its entries or positions as `atomic<{shown_actual}>`"
+            ));
+        }
         let diagnostic = if unsized_at_sized_pattern(expected, ty) {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "TYPE-10")
                 .with_note("a sized list pattern does not admit an unsized list")
@@ -1401,6 +1435,9 @@ fn reads_delta(value: &Expr) -> bool {
         } | ExprKind::ChildEndpoint {
             operation: EndpointOperation::DeltaValue,
             ..
+        } | ExprKind::PackedEndpoint {
+            operation: EndpointOperation::DeltaValue,
+            ..
         }
     )
 }
@@ -2183,6 +2220,25 @@ fn lifted_input(ty: &Type) -> Option<Type> {
         Type::Atomic(_) | Type::RollingWindow { .. }
     ))
     .then_some(read)
+}
+
+/// GEN-5d, FN-17b: `template` as a function infers its generics from it,
+/// `value` being true for a value function. One given where `fn(...)` is
+/// expected is lifted, so a window there says the list that lifting passes
+/// (TYPE-11, FN-12).
+pub(super) fn lifted_template(template: &FunctionType, value: bool) -> Cow<'_, FunctionType> {
+    let window = |ty: &Type| matches!(ty.omission_removed(), Type::RollingWindow { .. });
+    if !value || template.value || !template.parameters.iter().any(|input| window(input.ty())) {
+        return Cow::Borrowed(template);
+    }
+    let mut lifted = template.clone();
+    for input in &mut lifted.parameters {
+        if window(input.ty()) {
+            let read = hook_payload_type(input.ty());
+            *input.ty_mut() = read;
+        }
+    }
+    Cow::Owned(lifted)
 }
 
 /// FN-17's fixed input types, required names and phase. A `ref` mark on
