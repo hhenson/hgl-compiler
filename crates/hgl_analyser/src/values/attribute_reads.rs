@@ -568,7 +568,7 @@ impl<'a> Typer<'a> {
     /// member: a struct, or a `bytes` (TYPE-24). `getattr_(p, "x")` and `p.x`
     /// of one are read in each instance. A parameter with no such requirement
     /// keeps the operator's candidates its requirement may state.
-    pub(super) fn generic_struct(&self, ty: &Type, name: &MemberName) -> bool {
+    fn generic_struct(&self, ty: &Type, name: &MemberName) -> bool {
         if !matches!(ty, Type::Parameter { .. } | Type::PackMember { .. }) {
             return false;
         }

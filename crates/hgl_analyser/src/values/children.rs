@@ -819,10 +819,19 @@ impl<'a> Typer<'a> {
                         })
             }
             _ => self.member_call(parent).is_some_and(|(_, name)| {
-                (dependent_child_type(ty)
-                    && self.may_have_dependent_field(ty)
-                    && (matches!(name, MemberName::Field(_)) || self.generic_struct(ty, &name)))
-                    || self.struct_member(ty, &name)
+                self.struct_member(ty, &name)
+                    || (dependent_child_type(ty)
+                        && match name {
+                            MemberName::Field(_) => self.may_have_dependent_field(ty),
+                            // GEN-19b: the name can wait if every permitted
+                            // receiver has structural fields.
+                            MemberName::Instance(_) => {
+                                self.declared_type_bound(ty).is_some_and(|types| {
+                                    !types.is_empty()
+                                        && types.iter().all(|ty| self.struct_member(ty, &name))
+                                })
+                            }
+                        })
             }),
         }
     }
