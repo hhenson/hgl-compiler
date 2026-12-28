@@ -3058,16 +3058,29 @@ impl<'a> Typer<'a> {
                     || traced && mentions(pattern, &placing.open_packs)
             }
         };
+        // ERR-2, GEN-2, GEN-8: a tag cannot supply its own missing
+        // result type, even as an entry of an inferred argument pack.
+        // A sibling or graph instance may still settle a partial slot.
+        let depends_on_pack = self.depends_on_pack(placing, position, pattern, traced);
+        let missing_result = unfound_type
+            && node.ungrouped().result_tag().is_some()
+            && !depends_on_pack
+            && !mentions(pattern, &placing.awaited)
+            && !mentions(pattern, &placing.learned.reopened)
+            && (slot.type_pack.is_some()
+                || places.generics.iter().any(|generic| {
+                    generic.kind == GenericKind::Plain
+                        && placing.unfound.contains(&generic.at)
+                        && mentions(pattern, &[generic.at])
+                }));
         let placeless = placing.settled
             && !matches!(slot.ty, Type::Endpoint(_) | Type::Function(_))
             && !(reflected_trace || traced && pack.is_some())
-            && !takes_its_type(node)
+            && (!takes_its_type(node) || missing_result)
             && !depends_on_instance
             && unfound_type;
         let reported = self.results.diagnostics.len();
-        let facts = (depends_on_instance
-            || self.depends_on_pack(placing, position, pattern, traced))
-        .then(|| self.argument_facts());
+        let facts = (depends_on_instance || depends_on_pack).then(|| self.argument_facts());
         let place = ArgumentPlace {
             defer_callback: depends_on_instance && matches!(slot.ty, Type::Function(_)),
             position,

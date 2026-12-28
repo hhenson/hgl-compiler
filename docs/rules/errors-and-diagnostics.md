@@ -17,12 +17,15 @@ hgraph: done
 
 analyser: partial
 
-- `ok(value)` and `err(value)` take one value by position and no generic argument (`generic.argument_count`), and both types from the complete `result<T, E>` the place expects, a nullable one included; with none it is `result.context_type`
+- `ok(value)` and `err(value)` take one value by position and no generic argument (`generic.argument_count`), and both types from the complete `result<T, E>` the place expects, a nullable one included; with none, including a place of type `any`, it is `result.context_type`
 - The payload is read as its side's type. This includes a named function argument whose result parameter type is completed by another argument in the graph instance (GEN-2, GEN-7). An inferred constructor field also keeps its scoped payload
   until an earlier field completes the result type.
 - Another argument or a solvable equality can complete the expected result type
-  while a generic call is being inferred (GEN-2). An unconstrained generic call
-  can report `generic.unresolved` when no type completes the expected result.
+  while a generic call is being inferred (GEN-2). A direct constructor reports
+  `result.context_type` if an ordinary type parameter remains unconstrained
+  or an inferred argument pack supplies no type for that entry (GEN-8).
+- Left: when inference leaves a generic call unresolved, the call can still
+  report `generic.unresolved` for contexts outside these direct arguments.
 
 hgraph: done
 
@@ -49,6 +52,8 @@ analyser: done
 - `is_ok` and `is_err` take one result by position and give a `bool`. A graph instance checks the argument when its type first settles (GEN-7).
 - An instance checks a direct tag test or a test of an inferred `let` against the operator's selected result. A written result place still guides selection (GEN-5, GEN-7).
 - A direct guard on an immutable result binding proves its tag: in the branch it holds for, across `!` and the Boolean connectives, and after a branch that returns
+- A block passes on proofs about outer bindings. After an `if` or `switch`, a tag, non-null fact or validity guard holds if every surviving path proves it (ERR-12, TIME-4). An omitted selector value contributes only its selector facts (CTRL-11).
+- A `while` proves its condition false on exit. A loop body alone proves nothing after the loop.
 - `binding.value` and `binding.error` need the matching fact (`result.required_variant`), and have the T and the E
 - A tag proof for a child held by an inferred `let` applies to that binding. The read still has the child admission and validity checks (ERR-14, TIME-1).
 - In a graph a test of a connection gives no fact. A deferred projection checks its

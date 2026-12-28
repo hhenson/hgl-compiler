@@ -97,6 +97,16 @@ const fn describe(order: Order, outcome: result<i64, error>) -> str {
     return format("{}: refused: {}", order.id, outcome.error.message)
 }
 
+/** ERR-3. A refused amendment leaves the previous order size in force.
+    A refused new order contributes no lots. */
+const fn booked_lots(order: Order, previous: i64?) -> i64 {
+    let outcome = checked(order)
+    if previous == null {
+        if is_err(outcome) { return 0 }
+    } else if is_err(outcome) { return previous }
+    return outcome.value
+}
+
 /** Each order's outcome formatted as a line of text. */
 export fn described(order: atomic<Order>) -> str => describe(order, outcomes(order))
 
@@ -156,6 +166,9 @@ test a_refusal_is_a_value {
     let bad_limit = Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 0.0)
     assert is_ok(checked(good))
     assert is_err(checked(odd))
+    assert booked_lots(good, null) == 3
+    assert booked_lots(odd, null) == 0
+    assert booked_lots(odd, 3) == 3
     let size: i64 = checked(good)
     assert size == 3
     let none: i64? = checked(odd)
