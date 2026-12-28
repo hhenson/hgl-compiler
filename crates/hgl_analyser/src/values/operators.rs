@@ -1366,7 +1366,7 @@ impl<'a> Typer<'a> {
         let base = given
             .iter()
             .find(|arg| arg.key.public_parameter(call.public) == Some(0))?;
-        let report = super::attribute_reads::missing_member(&base.value.ty, &field, name.at())?;
+        let report = super::places::missing_member(&base.value.ty, &field, name.at())?;
         (report.code.as_str() == codes::MEMBER_UNKNOWN).then_some(report)
     }
 

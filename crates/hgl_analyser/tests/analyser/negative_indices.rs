@@ -963,7 +963,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         "const fn read_penult(p: Pick<-2, i64, str>) -> i64 => p.value\n",
         "const fn stable_set() -> i64 {\n",
         "    let s: set<Pick<-1, f64, i64>> = [Pick<-1, f64, i64>(value: 7)]\n",
-        "    return s.size\n",
+        "    return len(s)\n",
         "}\n",
         "fn ok_delta(d: delta<Pick<-1, Type, i64>>) -> i64 => 0\n",
         "test ok {\n",

@@ -21,7 +21,7 @@ namespace w_
 namespace w_
 {
 // member_wakes(step: i64) -> bool (graph), module demo.keyed, line 32
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> member_wakes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> member_wakes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -33,7 +33,7 @@ namespace w_
 namespace w_
 {
 // member_changes(step: i64) -> set<i64> (graph), module demo.keyed, line 38
-::hgraph::Port<::hgraph::TSS<::hgraph::Int>> member_changes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl);
+::hgraph::Port<::hgraph::TSS<::hgraph::Int>> member_changes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 // sum_members(members: set<i64>) -> i64 (`const fn`), module demo.keyed, line 40
@@ -42,7 +42,7 @@ namespace w_
 namespace w_
 {
 // total_of_members(step: i64) -> i64 (graph), module demo.keyed, line 46
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> total_of_members_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> total_of_members_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -72,7 +72,7 @@ namespace w_
 namespace w_
 {
 // book_wakes(step: i64) -> bool (graph), module demo.keyed, line 107
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> book_wakes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> book_wakes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 // price_of_a(book: dict<str, i64>) -> i64 (`const fn`), module demo.keyed, line 109
@@ -81,7 +81,7 @@ namespace w_
 namespace w_
 {
 // priced(step: i64) -> i64 (graph), module demo.keyed, line 115
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> priced_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> priced_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_

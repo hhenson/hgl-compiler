@@ -355,6 +355,26 @@ fn member_base_shape(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// GEN-19b, TIME-1: a struct requirement can identify a projection
+    /// while its receiver type and field name both await fitting.
+    pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
+        self.continues_child_chain(node, ty, || {
+            super::requirements::category_holds(
+                self.env.program,
+                ty,
+                super::requirements::Categories::ANY_STRUCT,
+            ) == Some(true)
+        })
+    }
+
+    /// TIME-1: check the child when the projection ends.
+    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
+        if !self.reads_children() || self.continues_chain(node, &value.ty) {
+            return value;
+        }
+        self.read_child_leaf(node, value)
+    }
+
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
     pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {
@@ -483,6 +503,7 @@ impl<'a> Typer<'a> {
                 ExprKind::DeferredMember {
                     base: Box::new(base),
                     name: name.to_owned(),
+                    instance_name: None,
                     at,
                     variant_proven,
                 },
@@ -608,7 +629,7 @@ impl<'a> Typer<'a> {
                     let read = self.received(base, |_| false);
                     if matches!(read.ty, Type::Result { .. }) {
                         if let Some(report) =
-                            super::attribute_reads::missing_member(&read.ty, name, at)
+                            super::places::missing_member(&read.ty, name, at)
                         {
                             self.results.diagnostics.emit(report);
                         }
@@ -671,6 +692,7 @@ impl<'a> Typer<'a> {
                     ExprKind::DeferredMember {
                         base: Box::new(base),
                         name: name.to_owned(),
+                        instance_name: None,
                         at,
                         variant_proven,
                     },
@@ -710,7 +732,17 @@ impl<'a> Typer<'a> {
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
-        let ty = if atomic {
+        let ty = self.struct_field_read_type(&base, ty, atomic);
+        let kind = ExprKind::Field {
+            base: Box::new(base),
+            member,
+        };
+        (kind, ty)
+    }
+
+    /// TYPE-9 and TYPE-11: the field type published or held by this base.
+    fn struct_field_read_type(&self, base: &Expr, ty: Type, atomic: bool) -> Type {
+        if atomic {
             // TYPE-9: an inferred field may become a scalar. Where
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
@@ -720,19 +752,14 @@ impl<'a> Typer<'a> {
                 }
                 _ => Type::atomic(ty),
             }
-        } else if self.ordinary_field_read(&base) {
+        } else if self.ordinary_field_read(base) {
             // TYPE-4, TYPE-9: on an ordinary struct value, an `atomic<V>`
             // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`),
             // and a window field the list of the values held (TYPE-11).
             held_type(self.env.program, &ty)
         } else {
             ty
-        };
-        let kind = ExprKind::Field {
-            base: Box::new(base),
-            member,
-        };
-        (kind, ty)
+        }
     }
 
     /// NATIVE-6: a property of a native type, read as an ordinary value.
@@ -795,7 +822,7 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
         let unread = (ExprKind::Unread, Type::Unknown);
-        let Some(report) = super::attribute_reads::missing_member(&base.ty, name, at) else {
+        let Some(report) = super::places::missing_member(&base.ty, name, at) else {
             return unread;
         };
         let Some(operator) = self

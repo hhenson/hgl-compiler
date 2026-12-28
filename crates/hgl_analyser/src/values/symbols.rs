@@ -2508,7 +2508,7 @@ impl<'a> Typer<'a> {
             && let [base, name] = given.as_slice()
             && let ExprKind::Literal(crate::hir::Value::Str(name)) = &name.value.kind
         {
-            super::attribute_reads::missing_member(&base.value.ty, name, symbol.at)
+            super::places::missing_member(&base.value.ty, name, symbol.at)
         } else {
             None
         };

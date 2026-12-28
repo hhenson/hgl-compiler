@@ -251,7 +251,7 @@ fn the_chapters_journal_is_accepted() {
 export feed seen() -> i64
 struct Batch { events: list<Event> }
 channel journal_wire(send: atomic<Batch>)
-fn count_of(events: dict<requestor_id, Event>) -> i64 { when valid(events) { return events.length } }
+fn count_of(events: dict<requestor_id, Event>) -> i64 { when valid(events) { return len(events) } }
 fn batch_of(events: dict<requestor_id, Event>) -> atomic<Batch> { when valid(events) { return Batch(events: []) } }
 export adaptor counter serves audit, seen {
     seen = count_of(audit.event)
@@ -292,7 +292,7 @@ adaptor every serves held, keyed, asked, failed, marks, recent {
     e(marks.by_symbol)
     f(recent.prices)
     let statuses = held.status
-    if held.status.length > 1 { let more = map(one, held.status) }
+    if len(held.status) > 1 { let more = map(one, held.status) }
     let each = map(fn(x: i64) => x + 1, held.status)
 }
 adaptor other serves held {
