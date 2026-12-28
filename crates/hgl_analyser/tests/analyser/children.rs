@@ -2071,6 +2071,7 @@ fn indexed<T>(book: T) -> i64 requires T == Book {
         return book.quotes[0].bid
     }
 }
+
 fn indexed_ref<T>(ref book: T) -> ref Quote requires T == Book {
     when { return book.quotes[0] }
 }
@@ -2090,4 +2091,82 @@ fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
 fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
 "#,
     )]);
+}
+
+/// ERR-14, GEN-7, TIME-1, TIME-9: the alias guard admits known ancestors
+/// even when the instance still has to supply the field's position.
+#[test]
+fn a_dependent_child_alias_admits_its_known_ancestors() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct OtherQuote {
+    ask: i64
+    bid: i64
+}
+struct Wrap<T> { item: T }
+
+fn held<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) {
+            let change = delta_value(w.item)
+            return 1
+        }
+    }
+}
+fn open_path<T>(w: Wrap<T>) -> i64 requires T in {Quote, OtherQuote} {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) {
+            let change = delta_value(w.item)
+            return 1
+        }
+    }
+}
+fn sibling<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) { return w.item.ask } #! phase/payload.unguarded TIME-1
+    }
+}
+fn read_held(w: Wrap<Quote>) -> i64 => held<Quote>(w)
+fn read_open_path(w: Wrap<OtherQuote>) -> i64 => open_path<OtherQuote>(w)
+"#,
+    )]);
+}
+
+/// GEN-7, GEN-8c, GEN-19b, TIME-9: both the receiver and the name can
+/// await fitting. A fitted name still has to identify an existing field.
+#[test]
+fn a_generic_field_name_on_a_generic_input_names_a_child() {
+    let declaration = r#"
+struct Quote {
+    bid: i64
+    f: i64
+}
+fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
+    when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
+}
+"#;
+    let accepted = common::module(&format!(
+        "{declaration}fn use_name(q: Quote) -> i64 => by_name<Quote, \"bid\">(q)\n"
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = common::module(&format!(
+        "{declaration}fn use_name(q: Quote) -> i64 => by_name<Quote, \"missing\">(q)\n"
+    ));
+    assert!(
+        rejected
+            .summary()
+            .iter()
+            .any(|report| report.contains("name/member.unknown EXPR-7")),
+        "{}",
+        rejected.report
+    );
 }

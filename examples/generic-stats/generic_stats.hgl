@@ -410,3 +410,14 @@ test a_ratio_check_runs_alongside_raw_fills {
         eval checked_fills([2, 0])
     }
 }
+
+/** Publish a named field as soon as it becomes valid. */
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+
+test publishes_the_named_field {
+    assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
+}
