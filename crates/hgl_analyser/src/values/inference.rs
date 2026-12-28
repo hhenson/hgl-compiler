@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use super::candidates::{is_integer_written, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{
-    display_sized_type, fixed_list_for_unsized, not_null, nullable, open, placed, whole,
+    collected, display_sized_type, fixed_list_for_unsized, not_null, open, placed, whole,
 };
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
@@ -1021,10 +1021,29 @@ impl<'a> Typer<'a> {
                             changed = true;
                             continue;
                         }
-                        if let Some(argument) =
+                        if let Some(Argument::Constant(mut constant)) =
                             defaulted_argument(self.env.program, constant, index, &own, found)
                         {
-                            found[index] = Some(argument);
+                            // GEN-2d.7: a settled default must give a compile-time
+                            // constant before the call's requirement is tested.
+                            if !crate::constant::worked_out(&constant.value)
+                                && !crate::constant::has_deferred_type_query(&constant.value)
+                                && self.default_inputs_settled(&default, declared, &own, found)
+                            {
+                                self.results.diagnostics.emit(error(
+                                    Category::Type,
+                                    codes::GENERIC_ARGUMENT_CONSTANT,
+                                    at,
+                                    format!(
+                                        "this leaves `{}` to its default, `{}`, which gives no \
+                                         compile-time constant for this call",
+                                        generic.name, constant.text
+                                    ),
+                                    "GEN-8",
+                                ));
+                                constant.value = ConstantValue::Unknown;
+                            }
+                            found[index] = Some(Argument::Constant(constant));
                             changed = true;
                         }
                     }
@@ -1052,6 +1071,52 @@ impl<'a> Typer<'a> {
         for (index, argument) in provisional {
             found[index].get_or_insert(argument);
         }
+    }
+
+    /// GEN-2d.7: check the dependencies of the default and its place,
+    /// even if folding lost an operand. A default independent of generics
+    /// is checked where it is declared (GEN-2d.8).
+    fn default_inputs_settled(
+        &self,
+        default: &SourceUse,
+        declared: &Type,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> bool {
+        let type_reads = own.iter().copied().filter(|at| mentions(declared, &[*at]));
+        if type_reads.clone().next().is_none()
+            && default.generic_reads(self.env.program).next().is_none()
+        {
+            return false;
+        }
+        let given: Vec<_> = own
+            .iter()
+            .zip(found)
+            .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
+            .collect();
+        let reads = self.read_by_value(default, &given);
+        let mut symbolic = own.to_vec();
+        symbolic.extend(self.env.signature.generics.iter().map(|generic| generic.at));
+        type_reads
+            .chain(reads.into_iter().map(|(at, _)| at))
+            .all(|at| {
+                let Some(index) = own.iter().position(|own| *own == at) else {
+                    return false;
+                };
+                match &found[index] {
+                    Some(Argument::Constant(constant)) => {
+                        !matches!(constant.value, ConstantValue::Unknown)
+                            && !constant.value.names_one_of(&symbolic)
+                            && !crate::constant::has_deferred_type_query(&constant.value)
+                    }
+                    Some(Argument::Type(ty)) => {
+                        whole(ty)
+                            && !mentions(ty, &symbolic)
+                            && !crate::constant::type_has_deferred_query(ty)
+                    }
+                    _ => false,
+                }
+            })
     }
 
     /// The default `default` of a generic value parameter of
@@ -5264,117 +5329,6 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
                     .zip(entries)
                     .zip(actuals)
                     .map(|((pattern, entry), actual)| counted(pattern, entry, actual))
-                    .collect(),
-            )
-        }
-        (_, _, actual) => actual,
-    }
-}
-
-/// `actual`, the type `value` was read with where nothing was expected of
-/// it, as the collection that `pattern` makes of what is written out, at any
-/// depth: `[1, 2]` for a `set<T>` is a `set<i64>`, and `["a": 1]` for a
-/// `dict<K, V>` a `dict<str, i64>`. EXPR-9: the type of a parameter or a
-/// field selects the collection "whether or not its element types are bound
-/// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
-/// What this says is held to the place when the value is read again there.
-pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
-    // Entries or branches share one type. An empty sequence can select
-    // a collection without supplying the shape of its nested entries.
-    fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
-        let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
-        if !pattern.any_part(&selects, &|_| false) {
-            return ty;
-        }
-        entries.fold(ty, |ty, entry| collected(pattern, entry, ty))
-    }
-    let dictionary = |key: Type, value: Type| Type::Dict {
-        key: Box::new(key),
-        value: Box::new(value),
-    };
-    match (pattern, &value.kind, actual) {
-        // TYPE-14: a `null` among the entries or the branches makes their
-        // type nullable, and says nothing of the collection.
-        (pattern, _, Type::Nullable(actual)) => nullable(collected(pattern, value, *actual)),
-        (Type::Nullable(pattern), _, actual) => collected(pattern, value, actual),
-        (
-            Type::Set(pattern),
-            hir::ExprKind::Sequence(entries),
-            Type::List { element, .. } | Type::Set(element),
-        ) => Type::Set(Box::new(each(pattern, entries.iter(), *element))),
-        (
-            Type::List {
-                element: pattern, ..
-            },
-            hir::ExprKind::Sequence(entries),
-            Type::List { element, size },
-        ) => Type::list(each(pattern, entries.iter(), *element), size),
-        // Pairs are read as a list's abbreviated tuples.
-        (Type::Dict { .. }, hir::ExprKind::Sequence(_), Type::List { element, size }) => {
-            match *element {
-                Type::Tuple(sides) if sides.len() == 2 => {
-                    let [first, second] =
-                        <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
-                    collected(pattern, value, dictionary(first, second))
-                }
-                element => Type::list(element, size),
-            }
-        }
-        (
-            Type::Dict { key, value },
-            hir::ExprKind::Sequence(entries),
-            Type::Dict {
-                key: first,
-                value: second,
-            },
-        ) => {
-            let pair = |side: usize| {
-                entries.iter().filter_map(move |entry| match &entry.kind {
-                    hir::ExprKind::Tuple(sides) => sides.get(side),
-                    _ => None,
-                })
-            };
-            dictionary(each(key, pair(0), *first), each(value, pair(1), *second))
-        }
-        (
-            Type::Dict { key, value },
-            hir::ExprKind::Pairs(entries),
-            Type::Dict {
-                key: first,
-                value: second,
-            },
-        ) => dictionary(
-            each(key, entries.iter().map(|(key, _)| key), *first),
-            each(value, entries.iter().map(|(_, value)| value), *second),
-        ),
-        // CTRL-10: a block is its value, and an `if` its branches.
-        (
-            _,
-            hir::ExprKind::Block {
-                value: Some(value), ..
-            },
-            actual,
-        ) => collected(pattern, value, actual),
-        (
-            _,
-            hir::ExprKind::If {
-                then, otherwise, ..
-            },
-            actual,
-        ) => each(
-            pattern,
-            std::iter::once(&**then).chain(otherwise.as_deref()),
-            actual,
-        ),
-        (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
-            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
-        {
-            Type::Tuple(
-                patterns
-                    .iter()
-                    .zip(entries)
-                    .zip(actuals)
-                    .map(|((pattern, entry), actual)| collected(pattern, entry, actual))
                     .collect(),
             )
         }

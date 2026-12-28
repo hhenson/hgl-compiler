@@ -5116,8 +5116,7 @@ fn candidate_bindings(
             let input = if given.by_place {
                 // EXPR-9, GEN-2: a candidate supplies the collection
                 // reading before its element parameters are known.
-                let collection =
-                    super::inference::collected(&parameter.ty, &given.value, actual.clone());
+                let collection = super::fit::collected(&parameter.ty, &given.value, actual.clone());
                 fixed = super::inference::counted(&parameter.ty, &given.value, collection);
                 &fixed
             } else if value_candidate
