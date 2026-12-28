@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, typed_by_place};
-use super::dependent_packs::{PackTypes, pack_and_callback};
+use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{
     collected, display_sized_type, fixed_list_for_unsized, not_null, open, placed, whole,
 };
@@ -1967,7 +1967,7 @@ impl<'a> Typer<'a> {
         });
         let assigning = self.results.diagnostics.len();
         let (assigned, computed) =
-            self.assign_dependent(name, list, places.slots, takes, places.aside, dependent);
+            self.assign_inferred((name, list), places, found, takes, dependent);
         // FN-8: an argument the assignment rejected, given twice for
         // one, is not in the pack declared for the callback either.
         let rejected_dependent = dependent.is_some() && self.results.diagnostics.len() != assigning;
@@ -2845,6 +2845,7 @@ impl<'a> Typer<'a> {
             .forwarded_from
             .is_some()
             .then(|| tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program));
+        let callback_names = names_pack(places.patterns.iter().copied(), generic.at).is_some();
         for (slot, input) in places.slots.iter().enumerate() {
             if input.type_pack == Some(pack.parameter) {
                 let entries = || {
@@ -2882,19 +2883,24 @@ impl<'a> Typer<'a> {
                 // A pack a function argument reflects keeps the names
                 // that function gave it (GEN-2, GEN-17).
                 if input.pack == Some(Pack::Named)
+                    && !callback_names
+                    && !given.computed
                     && pack.reflected.is_none()
                     && Some(sites.len() as u64) == length
                 {
-                    pack.keys = entries()
-                        .enumerate()
-                        .map(|(position, entry)| {
-                            entry
-                                .name_text()
-                                .map_or(hir::PackKey::Position(position), |name| {
-                                    hir::PackKey::Name(name.to_string())
-                                })
-                        })
-                        .collect();
+                    super::arguments::capture_named_pack_keys(&mut pack, entries());
+                }
+                if input.pack == Some(Pack::Named)
+                    && !callback_names
+                    && (given.computed || self.env.inputs.pack_inputs.is_none())
+                {
+                    pack.keys_forwarded |= self.forwards_named_spread(
+                        list,
+                        places.slots,
+                        &given.assigned,
+                        slot,
+                        &pack,
+                    );
                 }
             }
         }

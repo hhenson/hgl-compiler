@@ -46,11 +46,10 @@ test an_office {
     assert eval at_b(symbol: ["VOD.L"]) == [_, 71]
 }
 
-fn charged() -> i64 => fee()
-
 test a_desk {
     bind desk{rate: 7}
-    assert eval charged() == [7]
+    # TST-5, SVC-3: evaluate the bound feed directly.
+    assert eval fee() == [7]
 }
 
 struct Event {
