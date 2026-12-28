@@ -146,12 +146,14 @@ pub(super) enum Unvalued {
 
 /// A candidate whose `requires` this compiler cannot tell at a call that
 /// leaves nothing in it open (GEN-3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::values) struct Unjudged {
     /// Its module, and its position in that module's `declarations`.
     pub(in crate::values) candidate: (usize, usize),
     /// The value that prevented judgment, including an evaluated failure.
     pub(in crate::values) unvalued: Option<Unvalued>,
+    /// The lookup reached in a public requirement (GEN-17b.5).
+    pub(in crate::values) member_fault: Option<Rc<crate::pack_types::MemberFault>>,
 }
 
 /// Observations a speculative read can leave behind. Replay roots and repeat
@@ -581,7 +583,7 @@ impl Solver {
             misdeclared: progress.misdeclared,
             cycles: progress.cycles,
             flips: progress.flips,
-            unjudged: progress.unjudged,
+            unjudged: progress.unjudged.clone(),
             spec_root: progress
                 .spec_root
                 .as_ref()
@@ -1836,6 +1838,7 @@ mod tests {
         solver.note_misdeclared();
         solver.count_cycle();
         solver.note_unjudged(Unjudged {
+            member_fault: None,
             candidate: (0, 2),
             unvalued: None,
         });

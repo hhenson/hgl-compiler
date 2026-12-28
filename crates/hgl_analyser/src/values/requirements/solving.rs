@@ -259,6 +259,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
+        member_fault: Option<&RefCell<Option<crate::pack_types::MemberFault>>>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         // GEN-3d, TYPE-9: an argument is read as the types written in the
         // condition are, so that a relation compares its two sides alike:
@@ -267,7 +268,7 @@ impl<'a> Typer<'a> {
         self.requires_for_trial(
             (module, declaration),
             (&generics, type_packs),
-            None,
+            member_fault,
             TrialFacts {
                 laws,
                 options,
@@ -1361,7 +1362,9 @@ impl<'a> Typer<'a> {
         };
         if !unmet_reported(self.results.diagnostics, at) {
             let report = unjudged_candidate(self.env.program, unjudged, at);
-            self.results.diagnostics.emit(report);
+            if !self.results.diagnostics.as_slice().contains(&report) {
+                self.results.diagnostics.emit(report);
+            }
         }
         true
     }
@@ -1820,9 +1823,13 @@ pub(in crate::values) fn unjudged_candidate(
     Unjudged {
         candidate: (module, declaration),
         unvalued,
+        member_fault,
     }: Unjudged,
     at: Location,
 ) -> Diagnostic {
+    if let Some(fault) = member_fault {
+        return Typer::pack_member_report(at, &fault);
+    }
     let condition = program.modules[module].declarations[declaration].requirement(program);
     // ERR-9: an option can fail before the candidate's guard is tested,
     // including when it has no guard to supply a related location.

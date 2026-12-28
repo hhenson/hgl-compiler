@@ -257,6 +257,7 @@ impl<'a> AdmissionReading<'_, 'a> {
             declared: tried.signature,
             taken: &taken.signature,
             generics: &taken.generics,
+            defaulted: &taken.defaulted,
             type_packs: &taken.type_packs,
             given: &tried.given,
             bound: &tried.bound,
@@ -505,8 +506,8 @@ impl<'a> ReadingTrials<'a> {
     /// Keeps `chosen`, which takes the results of the arguments `reads`,
     /// where no reading kept takes fewer. GEN-5k: of as few, one that reads
     /// no `T?` is taken, and two alike in that are compared.
-    fn keep_reading(&mut self, admits: Admits, reads: Vec<usize>, chosen: Chosen<'a>) {
-        if matches!(admits, Admits::Unknown(_)) {
+    fn keep_reading(&mut self, possible: bool, reads: Vec<usize>, chosen: Chosen<'a>) {
+        if possible {
             if self
                 .possible
                 .as_ref()
@@ -1124,8 +1125,9 @@ impl<'a> Typer<'a> {
                 ) else {
                     continue;
                 };
+                let possible = matches!(admits, Admits::Unknown(_));
                 let (reads, chosen) = self.chosen_reading(&reading, &tried, taken, admits);
-                trials.keep_reading(admits, reads, chosen);
+                trials.keep_reading(possible, reads, chosen);
             }
             if let Some((fewest, possible)) = trials.possible
                 && trials
@@ -1526,7 +1528,11 @@ impl<'a> Typer<'a> {
         if !self.fits_request(reading, tried, taken) {
             return None;
         }
-        match self.unfit_default_taken(reading, tried, taken) {
+        match self.unfit_default_taken(
+            tried.implementation(reading),
+            &taken.signature,
+            &taken.defaulted,
+        ) {
             Some(true) => {
                 // What the operator refuses is not left untold.
                 admitted.untold |= public_holds != Some(false);
@@ -1564,13 +1570,10 @@ impl<'a> Typer<'a> {
             }
             return None;
         }
-        // GEN-8c, ERR-9: keep the public failure with this reading
+        // GEN-8c, GEN-17b.5, ERR-9: keep the public failure with this reading
         // until admission determines whether the call needs it.
-        if failure == Some(Unvalued::FailedOption) {
-            return Some(Admits::Unknown(Some(Unjudged {
-                candidate: (operator.module, operator.declaration),
-                unvalued: failure,
-            })));
+        if let Some(failure) = failure {
+            return Some(Admits::Unknown(Some(failure)));
         }
         // GEN-18b: a law of the operator's condition that the body does not
         // state is not known there, as one of the candidate's is not.
@@ -1631,21 +1634,20 @@ impl<'a> Typer<'a> {
     /// that is not of the type as it is declared is reported
     /// there, and a call that takes it is not judged
     /// (ERR-9): `true` for one. `None` where each default taken fits.
-    fn unfit_default_taken(
+    pub(super) fn unfit_default_taken(
         &self,
-        reading: &AdmissionReading<'_, 'a>,
-        tried: &BoundCandidate<'_, 'a>,
-        taken: &TakenCandidate<'a>,
+        implementation: Implementation<'_>,
+        taken: &Signature,
+        defaulted: &[usize],
     ) -> Option<bool> {
-        let signature = tried.signature;
-        taken.defaulted.iter().find_map(|&index| {
-            let default =
-                self.candidate_default(tried.implementation(reading), &signature.generics[index])?;
+        let ((_, signature), _) = implementation;
+        defaulted.iter().find_map(|&index| {
+            let default = self.candidate_default(implementation, &signature.generics[index])?;
             if crate::laws::default_parameter(signature, default.body(), default.used).is_some() {
                 return None;
             }
             let (GenericKind::Value(resolved), GenericKind::Value(declared)) = (
-                &taken.signature.generics[index].kind,
+                &taken.generics[index].kind,
                 &signature.generics[index].kind,
             ) else {
                 return None;
@@ -1669,7 +1671,7 @@ impl<'a> Typer<'a> {
         reading: &AdmissionReading<'_, 'a>,
         tried: &BoundCandidate<'_, 'a>,
         taken: &TakenCandidate<'a>,
-        admits: Admits,
+        admitted: bool,
     ) -> defaults::TakenDefault {
         let signature = tried.signature;
         let wanted = reading.wanted;
@@ -1687,8 +1689,7 @@ impl<'a> Typer<'a> {
             (&reading.operator_declaration.name, tried.candidate.at),
             &|name| {
                 let declared = signature.generics.iter().chain(&reading.public.generics);
-                if admits == Admits::Yes
-                    && defaults::fitted_type_reads(signature, &tried.bound, wanted.place, name)
+                if admitted && defaults::fitted_type_reads(signature, &tried.bound, wanted.place, name)
                 {
                     return defaults::Read::Yes;
                 }
@@ -1734,7 +1735,7 @@ impl<'a> Typer<'a> {
         taken: TakenCandidate<'a>,
         admits: Admits,
     ) -> (Vec<usize>, Chosen<'a>) {
-        let default = self.taken_default(reading, tried, &taken, admits);
+        let default = self.taken_default(reading, tried, &taken, admits == Admits::Yes);
         let (given, bound) = (&*tried.given, &tried.bound);
         let reads = self.result_reads(tried, &taken);
         // GEN-5k (R4): whether it reads the T of a `T?` operand.
@@ -1804,9 +1805,8 @@ impl<'a> Typer<'a> {
     /// types. False when the requirement demonstrably fails with this
     /// candidate's resolved inputs; an omitted generic value parameter
     /// supplies the default the operator declares for it (GEN-2, GEN-6).
-    /// True when the operator states no requirement, or when what the
-    /// inputs resolve cannot settle it: admission only excludes what the
-    /// requirement tells it to.
+    /// True when it holds or the operator states none. If the inputs
+    /// cannot settle it, keep any evaluated failure for ranking.
     fn public_requirement_holds(
         &mut self,
         (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
@@ -1814,7 +1814,7 @@ impl<'a> Typer<'a> {
         taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
         given: &[Given],
-    ) -> (Option<bool>, Option<Unvalued>) {
+    ) -> (Option<bool>, Option<Unjudged>) {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
         if declaration.requirement(self.env.program).is_none() {
@@ -1823,18 +1823,28 @@ impl<'a> Typer<'a> {
         let asked = (wanted.place, wanted.said);
         let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
         let mark = self.mark();
-        // A trial's own reports are not the call's (GEN-6 witnesses try
-        // the same way): only a requirement told false excludes.
-        let told = self
+        // GEN-17b.5: retain a reached lookup fault with this trial. Ranking
+        // decides whether the reading matters to the call.
+        let member_fault = RefCell::new(None);
+        let (held, unvalued) = self
             .requires_told_with_options(
                 (operator.module, operator.declaration),
                 (&arguments, &packs),
                 (laws, &[]),
                 &[],
+                Some(&member_fault),
             )
             .map_or((None, None), |(_, holds, why)| (holds, why));
         self.take_back(mark, false);
-        told
+        let member_fault = member_fault.into_inner().map(std::rc::Rc::new);
+        let held = held.filter(|_| member_fault.is_none());
+        let failure = (member_fault.is_some() || unvalued == Some(Unvalued::FailedOption))
+            .then_some(Unjudged {
+                candidate: (operator.module, operator.declaration),
+                unvalued,
+                member_fault,
+            });
+        (held, failure)
     }
 
     /// GEN-5j: true when the public requirement, which does not hold,
@@ -2465,7 +2475,7 @@ impl<'a> Typer<'a> {
             structurally_outranks,
         );
         let untold = admitted.untold || !pending.is_empty();
-        let unjudged = pending.iter().find_map(|chosen| chosen.unjudged);
+        let unjudged = pending.into_iter().find_map(|chosen| chosen.unjudged);
         if widening && selected.len() > 1 {
             self.prefer_widened(&mut selected, given);
         }
@@ -2703,6 +2713,7 @@ impl<'a> Typer<'a> {
             return Admits::Unknown(Some(Unjudged {
                 candidate: (module, declaration),
                 unvalued: Some(Unvalued::FailedOption),
+                member_fault: None,
             }));
         }
         let mut declared = vec![None; signature.parameters.len()];
@@ -2830,6 +2841,7 @@ impl<'a> Typer<'a> {
                 (generics, type_packs),
                 (&laws, &stated),
                 &options,
+                None,
             )
             .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
         // ERR-9: the operator the condition names is reported where
@@ -2885,6 +2897,7 @@ impl<'a> Typer<'a> {
                     .then_some(Unjudged {
                         candidate: (module, declaration),
                         unvalued: constant,
+                        member_fault: None,
                     });
                 Admits::Unknown(own.or(below))
             }
@@ -4075,7 +4088,7 @@ impl Given {
 }
 
 /// Whether a candidate admits a call.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Admits {
     Yes,
     /// A type or named-operator condition does not hold. It does not

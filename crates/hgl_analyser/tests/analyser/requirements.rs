@@ -3440,7 +3440,8 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
         "const fn states<T>(a: T) -> i64 requires eq_(T, T) -> bool && !(add_(T, T) -> T) => unadded(a)\n",
         "const fn stating() -> i64 => states(true)\n",
         // Line 21: the instance rejects (GEN-7r).
-        "const fn no_sum() -> bool => bare(true)\n",
+        "const fn no_sum() -> bool => forward(true)\n",
+        "const fn forward<T>(a: T) -> T => bare(a)\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -3454,6 +3455,14 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
         "{}",
         checked.report
     );
+    // GEN-7p: name the concrete struct and each call that made it.
+    for instance in ["Sum<bool>", "bare<bool>", "forward<bool>"] {
+        assert!(
+            checked.report.contains(&format!("this call makes the instance `{instance}`")),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-7b, GEN-16: a candidate that requires a type to lack an operator
@@ -6333,6 +6342,42 @@ fn a_pack_view_rejects_an_operand_that_is_no_pack() {
         ));
         assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
     }
+}
+
+/// GEN-17b.5: each resolves a key from the first pack against the second.
+#[test]
+fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
+    let source = |condition: &str, second: &str| {
+        format!(
+            "operator marked<T>(t: T) -> bool\n\
+             impl const fn marked(t: i64) -> bool => true\n\
+             operator via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n    \
+                 requires {condition}\n\
+             impl const fn via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n\
+             const fn use_it(u: tuple<i64, bool>, t: {second}) -> bool => via(u, t)\n"
+        )
+    };
+    let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(each, "tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.findings[0].code,
+        "type/pack.name",
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:7:")
+            && checked.report.contains("pack `Ts` has no member"),
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&source(each, "tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not

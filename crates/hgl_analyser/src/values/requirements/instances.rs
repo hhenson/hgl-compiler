@@ -1152,7 +1152,15 @@ pub(in crate::values) fn instances_hold(
                                 &laws,
                             );
                         } else {
-                            typer.instance_met((call.outermost(), at), callee, &generics);
+                            typer.instance_met(call.outermost(), callee, &generics, || {
+                                let applied =
+                                    MakingCall::new(program, callee, &generics, &type_packs, at);
+                                let defaults = via.iter().flat_map(|path| path.calls().skip(1));
+                                std::iter::once(applied)
+                                    .chain(defaults.cloned())
+                                    .chain(chain.paths(program, [call]).into_iter().flatten())
+                                    .collect()
+                            });
                         }
                     }
                     if forwarded && typer.results.diagnostics.len() != before {

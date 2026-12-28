@@ -325,7 +325,7 @@ impl<'p> PackTypes<'p> {
 }
 
 /// A compile-time pack member lookup failed (GEN-17).
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MemberFault {
     /// The known pack has no member under this key.
     Missing {

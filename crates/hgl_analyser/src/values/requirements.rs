@@ -2024,13 +2024,14 @@ impl<'a> Typer<'a> {
 
     /// Reports a `requires` that does not hold, or is not told for a
     /// constant this compiler does not work out, for an instance a call
-    /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`instances_hold`]).
+    /// at `at` makes: `callee` with `generics`. GEN-7p keeps each
+    /// concrete call on the way to the rejected application.
     fn instance_met(
         &mut self,
-        (at, made): (Location, Location),
+        at: Location,
         callee: (usize, usize),
         generics: &[Argument],
+        path: impl FnOnce() -> Vec<MakingCall>,
     ) {
         let past_requiring = self.solver.past_requiring();
         let misdeclared = self.solver.misdeclared();
@@ -2065,14 +2066,9 @@ impl<'a> Typer<'a> {
             },
             Some(true) => return,
         };
-        let name = &program.modules[callee.0].declarations[callee.1].name;
-        self.results.diagnostics.emit(report.with_related(
-            made,
-            format!(
-                "`{name}` is called here, with the generic arguments this call gives the \
-                 function it calls"
-            ),
-        ));
+        self.results
+            .diagnostics
+            .emit(line_reports::with_making_calls(report, &[path()]));
     }
 
     /// Whether the `requires` of `callee` holds with `generics` for its
