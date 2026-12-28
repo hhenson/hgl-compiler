@@ -95,9 +95,13 @@ fn wired(program: &Program) -> Wired {
 
 fn is_graph(program: &Program, (module, declaration): Declared) -> bool {
     // GEN-39g.5: dispatch edges have their own termination check.
+    // FN-3, MESH-1: an ask depends on a key, even in an always-wired branch.
     let unit = &program.modules[module];
     unit.phases.get(declaration) == Some(&Some(Phase::Graph))
-        && unit.declarations[declaration].kind != crate::DeclarationKind::Dispatch
+        && !matches!(
+            unit.declarations[declaration].kind,
+            crate::DeclarationKind::Dispatch | crate::DeclarationKind::Mesh
+        )
 }
 
 /// The always-wired calls in a graph's body, in source order.

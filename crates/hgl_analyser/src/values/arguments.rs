@@ -1450,11 +1450,12 @@ impl CheckedArguments {
         }
     }
 
-    /// Only native renderers, schedule and a service have a source-based
+    /// Native renderers, schedule, services and meshes have a source-based
     /// check that a graph makes again once the call settles.
     pub(super) fn settles(program: &Program, module: usize, declaration: usize) -> bool {
         let declared = &program.modules[module].declarations[declaration];
         declared.kind.interface().is_some()
+            || declared.kind == crate::program::DeclarationKind::Mesh
             || Some(module) == program.core()
                 && matches!(
                     declared.name.as_str(),

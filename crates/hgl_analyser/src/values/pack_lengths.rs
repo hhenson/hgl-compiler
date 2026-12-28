@@ -69,7 +69,7 @@ pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
     };
     matches!(
         declaration.kind,
-        DeclarationKind::Function(_) | DeclarationKind::Dispatch
+        DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch
     ) && !signature.parameters.iter().any(|one| applied(&one.ty))
         && !signature.result.as_ref().is_some_and(applied)
         && !declaration

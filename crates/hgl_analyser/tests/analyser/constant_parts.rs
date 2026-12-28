@@ -1053,15 +1053,57 @@ fn following_a_call_ends() {
         ),
         ["24 name/default.cycle"]
     );
-    let nested = |depth: usize| {
-        let (open, close) = ("twice(".repeat(depth), ")".repeat(depth));
+    // Each `wide` doubles its value six times over.
+    let nested = |open: &str, close: &str| {
         found(&format!(
             "const fn twice(x: i64) -> i64 => x + x\n\
+             const fn eight(x: i64) -> i64 => twice(twice(twice(x)))\n\
+             const fn wide(x: i64) -> i64 => eight(eight(x))\n\
              const fn a<const m: i64>() -> i64 => sized<f64, {open}m{close}>(1.0)\n"
         ))
     };
-    assert_eq!(nested(3), [""; 0]);
-    assert_eq!(nested(40), ["25 type/generic.argument_constant"]);
+    assert_eq!(nested("wide(", ")"), [""; 0]);
+    assert_eq!(
+        nested("wide(wide(wide(wide(", "))))"),
+        ["27 type/generic.argument_constant"]
+    );
+}
+
+/// ERR-9, GEN-7l: what a `const` parameter is given is judged once, where it
+/// is written, or for each instance where it names a generic value parameter,
+/// through a function that is followed and for an operator too (#1915).
+#[test]
+fn a_const_argument_is_judged_once_or_in_its_instance() {
+    let shared = format!(
+        "{COMPUTED}operator op(value: i64, const n: i64) -> i64\n\
+         impl const fn op(value: i64, const n: i64) -> i64 => value\n\
+         const fn plain<const M: i64>() -> i64 => pick(4 // M)\n\
+         const fn called<const M: i64>() -> i64 => pick(over(M))\n\
+         const fn chosen<const M: i64>() -> i64 => op(1, 4 // M)\n"
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => plain<2>() + called<2>() + chosen<2>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => plain<0>()\n\
+             const fn b() -> i64 => called<0>()\n\
+             const fn c() -> i64 => chosen<0>()\n\
+             const fn d() -> i64 => op(1, 4 // 0)\n\
+             const fn e<const M: i64>() -> i64 => pick(4 // 0) + pick(4 // M)\n\
+             const fn f() -> i64 => e<1>() + e<2>()\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+        ]
+    );
 }
 
 /// GEN-7a, GEN-8c, CTRL-10: an `if` whose guard names a generic value

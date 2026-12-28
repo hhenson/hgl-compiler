@@ -809,10 +809,11 @@ impl<'a> Typer<'a> {
     /// ERR-9: "Required constant failures reject where specified": what a
     /// call gives a `const` parameter outside composition is one, and is
     /// reported where evaluating it fails whatever the call is made with. One
-    /// that reads the enclosing function's `const` parameter, or a value only
-    /// a run finds (LEX-12), fails as it runs.
+    /// that names a generic value parameter is judged in each instance
+    /// (GEN-7l). One that reads the enclosing function's `const` parameter,
+    /// or a value only a run finds (LEX-12), fails as it runs.
     fn failing_constants(&mut self, selected: &Selected, sites: &[Option<Site>]) {
-        if self.modes.graph() || self.modes.value_code() || !self.env.instance().is_empty() {
+        if self.modes.graph() || self.modes.value_code() {
             return;
         }
         let &Selected {
@@ -855,6 +856,13 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let expected = substitute_within(&parameter.ty, &map);
+            let known = Some(&expected).filter(|expected| whole(expected));
+            if self
+                .computed_value(source, known)
+                .is_ok_and(|read| self.defer_value_check(&read.value, source))
+            {
+                continue;
+            }
             let what = format!("what the `const` parameter `{}` is given", parameter.name);
             self.report_failed_computation(source, &expected, argument.value.at, &what);
         }
