@@ -614,7 +614,7 @@ struct Row { bid: str }
 struct Held<T, const n: T> { v: T }
 feed both<T, U, N>() -> tuple<Held<T, N>, Held<U, N>>
 fn scan(row: Row) {
-    for field in row {
+    for field, value in row {
         let good = both<str, str, field>()
         let bad = both<str, i64, field>() #! type/type.mismatch EXPR-5
     }
