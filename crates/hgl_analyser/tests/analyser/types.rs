@@ -2163,24 +2163,32 @@ fn subscription_selector_reports_the_failed_step() {
     );
 }
 
+/// TYPE-25.8, MESH-1: a mesh and a service share this binder rule.
 #[test]
-fn service_calls_erase_parts_unused_by_the_interface() {
+fn service_and_mesh_calls_erase_parts_unused_by_the_key() {
     use hgl_analyser::Argument;
     use hgl_analyser::hir::{ExprKind, walk_statements};
-    let checked = module(concat!(
-        "struct Bond { id: str }\n",
-        "subscribe seen<K>(x: atomic<K>) -> i64\n",
-        "fn client(b: atomic<Bond>) -> i64 => seen<Bond with key {.id}>(b)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let mut seen = false;
-    walk_statements(&common::body(&checked, "client").statements, &mut |expr| {
-        if let ExprKind::Call { callee, .. } = &expr.kind
-            && let [Argument::Type(ty)] = callee.generics()
-        {
-            assert_eq!(ty.to_string(), "Bond");
-            seen = true;
-        }
-    });
-    assert!(seen);
+    for (declared, result) in [
+        ("subscribe seen<K>(x: atomic<K>) -> i64", "i64"),
+        (
+            "mesh seen<K>(x: atomic<K>) -> result<i64, error>",
+            "result<i64, error>",
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str }}\n{declared}\n\
+             fn client(b: atomic<Bond>) -> {result} => seen<Bond with key {{.id}}>(b)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let mut seen = false;
+        walk_statements(&common::body(&checked, "client").statements, &mut |expr| {
+            if let ExprKind::Call { callee, .. } = &expr.kind
+                && let [Argument::Type(ty)] = callee.generics()
+            {
+                assert_eq!(ty.to_string(), "Bond");
+                seen = true;
+            }
+        });
+        assert!(seen, "{declared}");
+    }
 }

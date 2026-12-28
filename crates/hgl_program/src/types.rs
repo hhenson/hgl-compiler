@@ -606,6 +606,16 @@ impl Type {
         }
     }
 
+    /// The type that a parameter has in its body and for its callers. The
+    /// parts of a `subscribe`'s or a mesh's key belong to the declaration
+    /// alone (TYPE-25.7, SVC-42, GEN-40).
+    pub fn without_declared_key(&self) -> Type {
+        match self {
+            Self::Atomic(payload) => Self::atomic(payload.without_key_parts()),
+            _ => self.clone(),
+        }
+    }
+
     /// What `atomic<payload>` is. TYPE-9: "`atomic<V>` stops expansion
     /// at a complete ordinary V. For non-composite S, `atomic<S>`
     /// normalizes to S before matching, recursively. A nullable is

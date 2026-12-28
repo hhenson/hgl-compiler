@@ -1274,7 +1274,7 @@ impl<'a> Typer<'a> {
             .collect();
         let arguments = read.read.arguments;
         let mut type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
-        if crate::services::kind_of(self.env.program, (module, declaration)).is_some() {
+        if crate::services::parameter_kind(self.env.program, (module, declaration)).is_some() {
             self.env.program.normalize_service_arguments(
                 (module, declaration),
                 &mut resolved,
@@ -3720,6 +3720,7 @@ pub(super) fn function_pair(
                 value.get_or_insert(index);
             }
             DeclarationKind::Function(Role::Temporal)
+            | DeclarationKind::Mesh
             | DeclarationKind::Dispatch
             | DeclarationKind::NativeFunction(Role::Temporal)
             | DeclarationKind::Interface(_) => {

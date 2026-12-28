@@ -25,39 +25,10 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
-const MESHES: &str = "hgl_spec/spec/language/meshes.md";
-
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
-
-const TESTS: &str = "hgl_spec/spec/language/tests-and-eval.md";
 
 /// Each fragment that the parser and analyser expect to fail parsing.
 pub const PENDING: &[Pending] = &[
-    Pending {
-        file: GENERICS,
-        opening: "mesh price(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> {",
-        reason: "MESH-1, GEN-40: mesh declaration and candidates (#3899, #3900)",
-    },
-    Pending {
-        file: MESHES,
-        opening: "fn needed(price: result<f64, error>) -> f64 {",
-        reason: "MESH-1, MESH-6: a mesh declaration in the circle example (#3899)",
-    },
-    Pending {
-        file: MESHES,
-        opening: "module examples.meshes",
-        reason: "MESH-1: mesh declaration and asks (#3899)",
-    },
-    Pending {
-        file: TESTS,
-        opening: "module examples.eval_targets",
-        reason: "MESH-1, TST-5: the `sum_to` declaration and `a_mesh` (#3899)",
-    },
-    Pending {
-        file: SOURCE_DOCS,
-        opening: "module examples.documented_choice",
-        reason: "MESH-1, SDOC-1: the documented `sum_to` declaration (#3899)",
-    },
     Pending {
         file: DIAGNOSTICS,
         opening: "export operator debug_print<...As, ...Ks>(",

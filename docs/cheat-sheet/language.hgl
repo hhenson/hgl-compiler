@@ -22,6 +22,13 @@ test uncovered {
     assert eval label(what: [Share(id: "a")]) == ["a"]
 }
 
+# MESH-1, MESH-9. An ask in composition, checked only.
+mesh price(id: str) -> result<f64, error>
+fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
+# GEN-40, TYPE-25. Two values of one struct and one `id` ask for one member.
+mesh worth(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> => price(what.id)
+fn worth_of(share: atomic<Share>) -> result<f64, error> => worth(share)
+
 const fn same<T>(value: T) -> T requires T == i64 => value
 instantiate same<i64>
 instantiate same<_>

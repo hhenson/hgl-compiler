@@ -11,7 +11,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
-use crate::values::operands::DeclarationOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -2344,6 +2344,20 @@ fn template_agrees(
         }
 }
 
+/// MESH-1.5: the reference itself can supply required options.
+pub(super) fn missing_reference_configuration<'a>(
+    signature: &'a Signature,
+    node: &super::SourceUse,
+) -> Option<&'a Parameter> {
+    signature.parameters.iter().find(|parameter| {
+        parameter.configuration
+            && !parameter.has_default
+            && !node
+                .configuration()
+                .any(|(name, _)| name.text.as_ref() == parameter.name.as_str())
+    })
+}
+
 /// A candidate can take its operator's configuration default (GEN-6).
 pub(super) fn missing_callback_configuration<'a>(
     signature: &'a Signature,
@@ -2391,9 +2405,7 @@ pub(super) fn function_type(signature: &Signature, value: bool) -> FunctionType 
             .map(|mut parameter| {
                 // SVC-42: clients supply the payload, the declaration
                 // alone chooses the subscription's sharing key.
-                if let Type::Atomic(payload) = &parameter.ty {
-                    parameter.ty = Type::atomic(payload.without_key_parts());
-                }
+                parameter.ty = parameter.ty.without_declared_key();
                 FunctionParameter::Declared(parameter)
             })
             .collect(),

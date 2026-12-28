@@ -5,6 +5,8 @@
 //! it. It stands in for TYPE-3's structural type equality until the
 //! analyser has one (hgl-compiler#1041).
 
+use std::borrow::Cow;
+
 use crate::{Argument as GenericArgument, Constant, Program, Type};
 
 /// A type as text that no other type is written as: part of the key of
@@ -23,32 +25,27 @@ pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
 /// wrappers iteratively so deeply nested types (such as `list<list<...>>`)
 /// use O(1) stack frames and O(depth) string work (GEN-13, #2406).
 fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option<()> {
-    enum Suffix {
-        Static(&'static str),
-        Owned(String),
-    }
-
-    let mut suffixes = Vec::new();
+    let mut suffixes: Vec<Cow<'static, str>> = Vec::new();
     loop {
         match ty {
             Type::List { element, size } => {
                 out.push_str("list<");
                 match size {
                     Some(size) => {
-                        suffixes.push(Suffix::Owned(format!(", {}>", canonical_constant(size)?)));
+                        suffixes.push(Cow::Owned(format!(", {}>", canonical_constant(size)?)));
                     }
-                    None => suffixes.push(Suffix::Static(">")),
+                    None => suffixes.push(Cow::Borrowed(">")),
                 }
                 ty = element;
             }
             Type::Set(element) => {
                 out.push_str("set<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = element;
             }
             Type::Endpoint(target) => {
                 out.push_str("endpoint<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = target;
             }
             Type::Atomic(payload) | Type::Nullable(payload)
@@ -57,27 +54,27 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
                 let Type::Keyed(base, parts) = payload.as_ref() else {
                     unreachable!()
                 };
-                suffixes.push(Suffix::Owned(key_suffix(program, base, parts)));
+                suffixes.push(Cow::Owned(key_suffix(program, base, parts)));
                 if matches!(ty, Type::Atomic(_)) {
                     out.push_str("atomic<");
-                    suffixes.push(Suffix::Static(">"));
+                    suffixes.push(Cow::Borrowed(">"));
                 } else {
-                    suffixes.push(Suffix::Static("?"));
+                    suffixes.push(Cow::Borrowed("?"));
                 }
                 ty = base;
             }
             Type::Atomic(payload) => {
                 out.push_str("atomic<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = payload;
             }
             Type::Delta(shape) => {
                 out.push_str("delta<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = shape;
             }
             Type::Nullable(inner) => {
-                suffixes.push(Suffix::Static("?"));
+                suffixes.push(Cow::Borrowed("?"));
                 ty = inner;
             }
             Type::RollingWindow {
@@ -87,15 +84,14 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             } => {
                 out.push_str("rolling_window<");
                 match minimum {
-                    Some(minimum) => suffixes.push(Suffix::Owned(format!(
+                    Some(minimum) => suffixes.push(Cow::Owned(format!(
                         ", {}, {}>",
                         canonical_constant(maximum)?,
                         canonical_constant(minimum)?
                     ))),
-                    None => suffixes.push(Suffix::Owned(format!(
-                        ", {}>",
-                        canonical_constant(maximum)?
-                    ))),
+                    None => {
+                        suffixes.push(Cow::Owned(format!(", {}>", canonical_constant(maximum)?)))
+                    }
                 }
                 ty = value;
             }
@@ -120,38 +116,26 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             out.push_str(&unit.qualified_declaration_name(name, owner));
             if !arguments.is_empty() {
                 out.push('<');
-                for (index, argument) in arguments.iter().enumerate() {
-                    if index > 0 {
-                        out.push_str(", ");
-                    }
-                    write_canonical_argument(program, argument, out)?;
-                }
+                write_separated(arguments, out, |argument, out| {
+                    write_canonical_argument(program, argument, out)
+                })?;
                 out.push('>');
             }
         }
         Type::Tuple(elements) => {
             out.push_str("tuple<");
-            for (index, element) in elements.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical(program, element, out)?;
-            }
+            write_separated(elements, out, |ty, out| write_canonical(program, ty, out))?;
             out.push('>');
         }
         Type::Dict { key, value } => {
             out.push_str("dict<");
-            write_canonical(program, key, out)?;
-            out.push_str(", ");
-            write_canonical(program, value, out)?;
+            write_separated([key, value], out, |ty, out| write_canonical(program, ty, out))?;
             out.push('>');
         }
         Type::Signal => out.push_str("signal"),
         Type::Result { value, error } => {
             out.push_str("result<");
-            write_canonical(program, value, out)?;
-            out.push_str(", ");
-            write_canonical(program, error, out)?;
+            write_separated([value, error], out, |ty, out| write_canonical(program, ty, out))?;
             out.push('>');
         }
         Type::Keyed(inner, parts) => {
@@ -180,10 +164,22 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
         | Type::Nullable(_) => unreachable!("peeled in the wrapper loop above"),
     }
     for suffix in suffixes.into_iter().rev() {
-        match suffix {
-            Suffix::Static(text) => out.push_str(text),
-            Suffix::Owned(text) => out.push_str(&text),
+        out.push_str(&suffix);
+    }
+    Some(())
+}
+
+/// Writes each of `items` with `write`, a comma between two.
+fn write_separated<T>(
+    items: impl IntoIterator<Item = T>,
+    out: &mut String,
+    mut write: impl FnMut(T, &mut String) -> Option<()>,
+) -> Option<()> {
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
         }
+        write(item, out)?;
     }
     Some(())
 }

@@ -8,7 +8,7 @@ use super::unification::{
     key_mentions, tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
-    has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
+    has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
@@ -731,33 +731,19 @@ impl<'a> Typer<'a> {
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
     /// of an expression over one, `d * 2`, what its symbol gives (OPS-1).
-    fn inferred_value_type(&self, value: &ConstantValue) -> Option<Type> {
+    pub(super) fn inferred_value_type(
+        &self,
+        value: &ConstantValue,
+        parameter: &dyn Fn(Location) -> Option<Type>,
+    ) -> Option<Type> {
+        let infer = |value: &ConstantValue| self.inferred_value_type(value, parameter);
         match value {
-            ConstantValue::Parameter { at, .. } => {
-                let generics = &self.env.signature.generics;
-                generics.iter().find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == *at => Some(ty.clone()),
-                    _ => None,
-                })
-            }
-            ConstantValue::Octets { .. } => Some(Type::Scalar(Scalar::Bytes)),
-            ConstantValue::Named {
-                module,
-                declaration,
-                ..
-            } => match &self.env.program.modules[*module].details[*declaration] {
-                Detail::Constant(ty) => Some(ty.clone()),
-                _ => None,
-            },
-            ConstantValue::Unary(UnaryOperator::Negate, operand) => {
-                self.inferred_value_type(operand)
-            }
+            ConstantValue::Parameter { at, .. } => parameter(*at),
+            ConstantValue::Unary(UnaryOperator::Negate, operand) => infer(operand),
             ConstantValue::Unary(UnaryOperator::Not, _) => Some(Type::Scalar(Scalar::Bool)),
-            ConstantValue::Binary(operator, left, right) => crate::constant::binary_type(
-                *operator,
-                self.inferred_value_type(left).as_ref(),
-                self.inferred_value_type(right).as_ref(),
-            ),
+            ConstantValue::Binary(operator, left, right) => {
+                crate::constant::binary_type(*operator, infer(left).as_ref(), infer(right).as_ref())
+            }
             ConstantValue::RangeLength(..) => Some(Type::Scalar(Scalar::I64)),
             ConstantValue::Constructed { of, .. } => {
                 Some(crate::constant::enum_type(self.env.program, of.declared))
@@ -766,7 +752,7 @@ impl<'a> Typer<'a> {
                 let mut element = Type::Unknown;
                 let mut null = false;
                 for value in values {
-                    match self.inferred_value_type(value) {
+                    match infer(value) {
                         _ if matches!(value, ConstantValue::Null) => null = true,
                         Some(ty) => element = ty,
                         None => {}
@@ -783,10 +769,10 @@ impl<'a> Typer<'a> {
             ConstantValue::Tuple(values) => Some(Type::Tuple(
                 values
                     .iter()
-                    .map(|value| self.inferred_value_type(value).unwrap_or(Type::Unknown))
+                    .map(|value| infer(value).unwrap_or(Type::Unknown))
                     .collect(),
             )),
-            value => crate::constant::ordinary_type(self.env.program, value),
+            value => crate::constant::given_type(self.env.program, value),
         }
     }
 
@@ -896,9 +882,19 @@ impl<'a> Typer<'a> {
         slot: Option<Type>,
         expected: &Type,
     ) -> Option<String> {
+        let declared = |at| {
+            self.env
+                .signature
+                .generics
+                .iter()
+                .find_map(|generic| match &generic.kind {
+                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
+                    _ => None,
+                })
+        };
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value)),
+            slot.or_else(|| self.inferred_value_type(value, &declared)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
@@ -1590,8 +1586,14 @@ impl<'a> Typer<'a> {
                                 .program
                                 .is_field_name_argument(node.owner, node.used)
                         });
+                    // GEN-8, GEN-17: the declaration reader keeps a pack
+                    // key as its name. Each pass gives its own constant.
+                    let loop_argument = field_argument
+                        || sources[position].is_some()
+                            && matches!(argument, Argument::Constant(constant)
+                                if self.names_pass_key(&constant.value));
                     if let Argument::Constant(constant) = argument
-                        && (field_argument
+                        && (loop_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
                     {
                         let unknown = Argument::Type(Type::Unknown);
@@ -1609,7 +1611,7 @@ impl<'a> Typer<'a> {
                             }
                             _ => None,
                         };
-                        let place = if field_argument {
+                        let place = if loop_argument {
                             format!("`{}` of `{callee}`", generic.name)
                         } else {
                             format!("the generic parameter `{}`", generic.name)
@@ -1617,7 +1619,7 @@ impl<'a> Typer<'a> {
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
-                        let value = if field_argument
+                        let value = if loop_argument
                             || matches!(constant.value, ConstantValue::DeferredTypeQuery(query) if query == *at)
                         {
                             self.resolve_deferred_constant(
@@ -1683,6 +1685,24 @@ impl<'a> Typer<'a> {
             }
         }
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
+    /// read. What a `requires` binds is a parameter of the declaration, and
+    /// is no such key.
+    fn names_pass_key(&self, value: &ConstantValue) -> bool {
+        if self.flow.pack_passes().is_empty() {
+            return false;
+        }
+        let own = self.env.generic_locations();
+        let keys: Vec<Location> = self
+            .flow
+            .bound()
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| !own.contains(at))
+            .collect();
+        value.names_one_of(&keys)
     }
 
     /// An unwritten type pack takes each trace's type from its own
@@ -3526,6 +3546,13 @@ impl<'a> Typer<'a> {
             pack: None,
             value,
         };
+        // GEN-7l: a retained input will bypass argument() below.
+        if let Some(value) = &value
+            && !unfitted
+            && forwarded.is_none()
+        {
+            self.check_constant_input(node, value, slot, takes);
+        }
         match value {
             Some(value) if forwarded.is_some() => {
                 given(self.fit_argument(value, slot, traced, takes))
@@ -3725,7 +3752,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }
@@ -4567,32 +4594,6 @@ fn written_pack(signature: &Signature, first_pack: Option<usize>) -> Option<usiz
                     })
             })
         })
-}
-
-/// A value pack observes its own bounds, those of its type pack, and
-/// the length of any type sequence the call writes (GEN-10, #336).
-pub(super) fn pack_bounds(
-    parameter: &Parameter,
-    generics: &[GenericParameter],
-    written: Option<&hir::TypePackArgument>,
-) -> (u64, Option<u64>) {
-    let (mut minimum, mut maximum) = parameter.pack_bounds;
-    if let Some(index) = type_pack(parameter, generics) {
-        if let GenericKind::Pack {
-            minimum: lower,
-            maximum: upper,
-        } = generics[index].kind
-        {
-            minimum = minimum.max(lower);
-            maximum = maximum.into_iter().chain(upper).min();
-        }
-        if let Some(written) = written.filter(|pack| pack.parameter == index) {
-            let count = written.types.len() as u64;
-            minimum = minimum.max(count);
-            maximum = Some(maximum.map_or(count, |maximum| maximum.min(count)));
-        }
-    }
-    (minimum, maximum)
 }
 
 /// The places a call's arguments are given to, where their types name

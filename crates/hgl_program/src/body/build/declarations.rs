@@ -270,15 +270,17 @@ impl Lower<'_> {
             }
             return;
         }
-        // GEN-39a: the contextual word occupies the function keyword's slot.
-        if root.kind() == K::FnDecl {
-            use hgl_parser::ast::{AstNode, FnDecl};
-            self.body.declaration.dispatch =
-                FnDecl::cast(root.clone()).is_some_and(|f| f.is_dispatch());
+        // GEN-39a, MESH-1: the contextual word occupies the function keyword's slot.
+        use hgl_parser::ast::{AstNode, FnDecl};
+        if let Some(function) = FnDecl::cast(root.clone()) {
+            self.body.declaration.dispatch = function.is_dispatch();
+            self.body.declaration.mesh = function.is_mesh();
         }
         // The keyword that the name follows, where the form has one.
         let keyword = match root.kind() {
-            K::FnDecl if self.body.declaration.dispatch => Some(K::Ident),
+            K::FnDecl if self.body.declaration.dispatch || self.body.declaration.mesh => {
+                Some(K::Ident)
+            }
             K::FnDecl | K::NativeFnDecl => Some(K::KwFn),
             K::OperatorDecl => Some(K::KwOperator),
             K::StructDecl => Some(K::KwStruct),
@@ -434,7 +436,7 @@ impl Lower<'_> {
             let body = match kids.take(|kid| matches!(kid.kind(), K::ArrowBody | K::Block)) {
                 Some(body) => self.lower(&body),
                 // GEN-39a: absence of a default is a complete declaration.
-                None if self.body.declaration.dispatch => return,
+                None if self.body.declaration.dispatch || self.body.declaration.mesh => return,
                 None => self.missing(root, root.span().end),
             };
             self.root(Slot::Body, body);

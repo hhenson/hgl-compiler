@@ -149,7 +149,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "endpoint.position"),
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
-    (Category::Type, "mesh.result"), // MESH-10, pending #3899
+    (Category::Type, "mesh.result"), // MESH-10
     (Category::Type, "key.form"),    // TYPE-25
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
@@ -299,14 +299,13 @@ pub const WARNING_CODES: &[&str] = &[
     // LEX-12: the run's log has it, from `libhglrt`.
     "date_time.offset_chosen",
     "key.unstable_struct", // TYPE-1, pending #3878
-    "mesh.key_struct",     // GEN-40, pending #3884 and #3900
+    "mesh.key_struct",     // GEN-40, pending #3900
     "mesh.no_ask",         // MESH-10, pending #3901
     "name.hides_function",
     "name.hides_declaration",
     "node.no_activation",
     // GEN-6: registered with the specification pin. Emission is tracked by #466.
     "operator.candidates_tie",
-    "operator.sequence_reading",
     "requires.excluded",
     "requires.incomplete",
     "requires.unused",

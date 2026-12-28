@@ -392,6 +392,16 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
     for (module, unit) in program.modules.iter().enumerate() {
         for (index, declaration) in unit.declarations.iter().enumerate() {
             match declaration.kind {
+                // MESH-1 borrows the subscribe key rules, without becoming bindable.
+                DeclarationKind::Mesh => {
+                    interface(
+                        program,
+                        store,
+                        (module, index),
+                        InterfaceKind::Subscribe,
+                        diagnostics,
+                    );
+                }
                 DeclarationKind::Interface(kind) => {
                     interface(program, store, (module, index), kind, diagnostics);
                 }
@@ -461,6 +471,11 @@ fn interface(
         return;
     }
     shape.parameters();
+    if declaration.kind == DeclarationKind::Mesh {
+        shape.mesh();
+        shape.parameter_type();
+        return;
+    }
     shape.options();
     shape.result();
     shape.timeout_default();
@@ -505,11 +520,55 @@ impl<'a> Shape<'a> {
         Location::new(self.declaration.at.file, self.body.origin(written.at).span)
     }
 
+    /// MESH-1, MESH-9: only the key has the shape of a subscription.
+    fn mesh(&mut self) {
+        for option in &self.signature.parameters {
+            if option.configuration && option.name == INTERFACE_PATH && !option.unwritten() {
+                self.reject(
+                    option.at,
+                    "a mesh already has the option `path`".to_string(),
+                    "MESH-9",
+                );
+            }
+        }
+        let result = self.signature.result.as_ref();
+        if matches!(result, Some(Type::Result { error, .. }) if **error == Type::Error)
+            && !self.signature.reference
+        {
+            return;
+        }
+        let at = self
+            .body
+            .root(Slot::Result)
+            .map_or(self.declaration.at, |ty| self.at(ty));
+        if !reported(self.diagnostics, at) {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::MESH_RESULT,
+                at,
+                format!(
+                    "mesh `{}` must give `result<T, error>` with the standard error type",
+                    self.declaration.name
+                ),
+                "MESH-1",
+            ));
+        }
+    }
+
+    /// MESH-1 borrows the form of a subscribe key, including its diagnostics.
+    fn parameter_form(&self) -> (&'static str, &'static str) {
+        if self.declaration.kind == DeclarationKind::Mesh {
+            ("mesh", "MESH-1")
+        } else {
+            (self.kind.as_str(), "SVC-2")
+        }
+    }
+
     /// SVC-2 items 1 to 3 and 8: how many parameters the kind has, each a
     /// plain one.
     fn parameters(&mut self) {
         let name = &self.declaration.name;
-        let word = self.kind.as_str();
+        let (word, rule) = self.parameter_form();
         let mut sent = self.sent();
         let (first, second) = (sent.next(), sent.next());
         if self.kind == InterfaceKind::Feed {
@@ -518,27 +577,27 @@ impl<'a> Shape<'a> {
                     "a `feed` has no parameter, and `{name}` declares `{}`",
                     first.name
                 );
-                self.reject(first.at, message, "SVC-2");
+                self.reject(first.at, message, rule);
             }
             return;
         }
         if first.is_none() {
             let message = format!("a `{word}` has one parameter, and `{name}` declares none");
-            self.reject(self.declaration.at, message, "SVC-2");
+            self.reject(self.declaration.at, message, rule);
         }
         if let Some(second) = second {
             let message = format!(
                 "a `{word}` has one parameter, and `{}` is one more",
                 second.name
             );
-            self.reject(second.at, message, "SVC-2");
+            self.reject(second.at, message, rule);
         }
         self.plain();
     }
 
     /// SVC-2 item 5: "The parameter in parentheses is a plain one".
     pub(crate) fn plain(&mut self) {
-        let word = self.kind.as_str();
+        let (word, rule) = self.parameter_form();
         for parameter in self.sent() {
             let marked = if parameter.constant {
                 "is marked `const`"
@@ -559,7 +618,7 @@ impl<'a> Shape<'a> {
                 "the parameter of a `{word}` is a plain one, and `{}` {marked}",
                 parameter.name
             );
-            self.reject(parameter.at, message, "SVC-2");
+            self.reject(parameter.at, message, rule);
         }
     }
 
@@ -954,6 +1013,14 @@ pub(crate) fn instance_parameter(
     }
 }
 
+/// MESH-1, SVC-42: projected keys use the same test as written keys.
+pub(crate) fn parameter_kind(program: &Program, id: Id) -> Option<InterfaceKind> {
+    match program.modules[id.0].declarations[id.1].kind {
+        DeclarationKind::Mesh => Some(InterfaceKind::Subscribe),
+        kind => kind.interface(),
+    }
+}
+
 /// The report at `at` of the interface `id`'s parameter as `project`
 /// gives its type; `None` where nothing is wrong with it, or where the
 /// declaration itself rejects.
@@ -963,7 +1030,7 @@ pub(crate) fn projected_fault(
     at: Location,
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Option<Diagnostic> {
-    let kind = kind_of(program, id)?;
+    let kind = parameter_kind(program, id)?;
     if kind == InterfaceKind::Channel {
         return crate::channels::instance_fault(program, id, at, project);
     }
@@ -982,7 +1049,7 @@ pub(crate) fn projected_fault(
 /// True for an interface whose instances are tested (SVC-41, SVC-42
 /// item 5, SVC-54 item 4): each that has a parameter.
 pub(crate) fn tests_instances(program: &Program, id: Id) -> bool {
-    kind_of(program, id).is_some_and(|kind| kind != InterfaceKind::Feed)
+    parameter_kind(program, id).is_some_and(|kind| kind != InterfaceKind::Feed)
         && signature_of(program, id).is_some_and(|signature| !signature.generics.is_empty())
 }
 
