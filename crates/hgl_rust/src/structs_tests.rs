@@ -91,10 +91,11 @@ fn only_a_condition_within_another_has_parentheses() {
     assert!(text.contains("if a || (b && c) {"), "{text}");
 }
 
-/// TYPE-3: a struct is asked once for each declaration that holds it, not for
-/// each way to it: here there are 2^40.
+/// TYPE-3, TIME-9: a struct is asked, and its silent fallback made, once for each
+/// declaration and not for each way to it: here there are 2^40. So is the part
+/// of a trace that no cell names.
 #[test]
-fn a_struct_held_many_times_over_is_asked_once() {
+fn a_struct_held_many_times_over_is_written_once() {
     let mut source = "struct S0 { x: i64 }\n".to_string();
     for level in 1..=40 {
         let below = level - 1;
@@ -103,8 +104,19 @@ fn a_struct_held_many_times_over_is_asked_once() {
             "struct S{level} {{\n    a: S{below}\n    b: S{below}\n}}"
         );
     }
-    let (_, said) = written(&source);
+    let path = ".a".repeat(40);
+    let _ = writeln!(source, "fn read(s: S40?) -> i64 => s{path}.x");
+    let _ = writeln!(source, "fn whole(s: S40) -> i64 => s{path}.x");
+    source.push_str("test t { eval whole(s: [delta<S40>()]) }\n");
+    let (text, said) = written(&source);
     assert_eq!(said, [""; 0]);
+    let silent = "or_silent(|| { let silent0 = ::hgl_engine::StructWire::new(\
+                  &::hgl_engine::StructType { name: \"m.S0\", open: false, parents: &[] }, \
+                  [(\"x\", wiring.replay::<i64>(vec![]).into()), ]); let silent1 = ";
+    assert!(text.contains(silent), "{text}");
+    let last = "[(\"a\", silent39.clone().into()), (\"b\", silent39.clone().into()), ]) });";
+    assert!(text.contains(last), "{text}");
+    assert_eq!(text.matches("(vec![])").count(), 2, "{text}");
 }
 
 /// TYPE-5, GEN-21c: a struct is made of its fields in the order written, and a

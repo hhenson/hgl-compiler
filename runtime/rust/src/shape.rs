@@ -20,8 +20,9 @@ use crate::piece::{Fault, NodeDesc, Place};
 use crate::wiring::{NodeId, Wire, Wiring};
 use crate::{Failure, Path, Phase};
 
-/// A struct type as graph construction asks of it (TYPE-3).
-#[derive(Debug, PartialEq, Eq)]
+/// A struct type as graph construction asks of it (TYPE-3). Two are the same
+/// struct where their names are equal, in whatever order each lists its parents.
+#[derive(Debug)]
 pub struct StructType {
     /// Its identity in the program, generic arguments included.
     pub name: &'static str,
@@ -30,6 +31,14 @@ pub struct StructType {
     /// The identities of all it inherits from, at any depth.
     pub parents: &'static [&'static str],
 }
+
+impl PartialEq for StructType {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for StructType {}
 
 /// One field of a [`StructWire`].
 #[derive(Clone)]
@@ -242,6 +251,23 @@ mod tests {
             asked.map(|target| StructWire::default().is(target)),
             [no; 4]
         );
+    }
+
+    /// EXPR-34.8–9: the name is a struct's identity, and the order of its parents
+    /// says nothing.
+    #[test]
+    fn the_order_of_the_parents_does_not_matter() {
+        const TURNED: StructType = StructType {
+            parents: &["Shape", "Flat"],
+            ..SQUARE
+        };
+        let mut wiring = Wiring::new();
+        for (held, target) in [(&SQUARE, &TURNED), (&TURNED, &SQUARE)] {
+            let wire = StructWire::new(held, []);
+            assert_eq!(wire.is(target), Ok(true));
+            assert!(wire.cast(&mut wiring, target, AT).present());
+        }
+        assert_eq!(wiring.failure(), None);
     }
 
     /// EXPR-34.9, GEN-21c, GEN-21e.2: a cast and a write keep the leaf and

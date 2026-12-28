@@ -408,7 +408,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
 | `let round = shape as Round`, `if round != null { return round.radius }` | Gives a `Round?`, null for another shape. On hgl-rust a graph casts a plain connection, and the test for null picks a branch as the graph is built. Running any other cast is **not yet** supported ([3967][i3967]) | [EXPR-34][expr] |
-| `if shape is Round { shape.radius } else { 0 }`, `if shape is Round { return shape.radius }` | A test of the struct held, which `shape` then is. On hgl-rust a graph tests a plain connection as it is built, the second form. The run of any other is **not yet** ([2779][i2779]) | [ERR-12][err] |
+| `if shape is Round { shape.radius } else { 0 }`, `if shape is Round { return shape.radius }` | A test of the struct held, which `shape` then is. Either form runs on hgl-rust in a graph, on a plain connection. In a `const fn` or a node, on an `atomic` or on hgraph, its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |

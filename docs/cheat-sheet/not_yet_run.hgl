@@ -56,10 +56,13 @@ fn tested_radius(shape: Shape) -> i64 {
     return 0
 }
 
-fn both_radii(round: Round) -> i64 => cast_radius(round) + tested_radius(round)
+fn chosen_radius(shape: Shape) -> i64 => if shape is Round { shape.radius } else { 0 }
+
+fn all_radii(round: Round) -> i64 =>
+    cast_radius(round) + tested_radius(round) + chosen_radius(round)
 
 test the_struct_a_connection_holds {
-    assert eval both_radii(round: [Round(name: "disc", radius: 2)]) == [4]
+    assert eval all_radii(round: [Round(name: "disc", radius: 2)]) == [6]
 }
 
 test the_struct_a_value_holds {

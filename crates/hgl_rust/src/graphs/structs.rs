@@ -13,7 +13,7 @@
 //! A struct is carried where each field is an `i64`, `f64`, `bool`, `str` or
 //! such a struct. Nodes and value functions take none yet.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
@@ -164,7 +164,7 @@ impl Writer<'_> {
                 [read] if read.kind == ReadKind::Present => match struct_of(&read.input) {
                     Some(ty) => {
                         let of = self.taken(of, at);
-                        let silent = self.replayed(ty, at, &mut Vec::new(), &[]);
+                        let silent = self.silent_struct(ty, at);
                         return Ok(format!("{of}.or_silent(|| {silent})"));
                     }
                     None => return Err("a read of a connection"),
@@ -422,6 +422,59 @@ impl Writer<'_> {
         self.replayed(ty, at, &mut Vec::new(), &published)
     }
 
+    /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
+    /// than once, at any depth, is made once, and each place has a copy.
+    fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
+        let mut made = String::new();
+        let silent = self.silent_parts(ty, at, &mut HashMap::new(), &mut made);
+        if made.is_empty() {
+            silent
+        } else {
+            format!("{{ {made}{silent} }}")
+        }
+    }
+
+    /// The struct of [`silent_struct`](Self::silent_struct). `made` binds those
+    /// that it holds, and `names` has the number in the name of each.
+    fn silent_parts(
+        &mut self,
+        ty: &Type,
+        at: Location,
+        names: &mut HashMap<(usize, usize), usize>,
+        made: &mut String,
+    ) -> String {
+        let struct_type = self.struct_type(ty, at);
+        if self.piece.reach.broken.is_some() {
+            return String::new();
+        }
+        let mut fields = String::new();
+        for (field, ty) in fields_of(self.lowered.program, ty).unwrap_or_default() {
+            let from = if let Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } = &ty
+            {
+                let held = (*module, *declaration);
+                let name = if let Some(name) = names.get(&held) {
+                    *name
+                } else {
+                    let silent = self.silent_parts(&ty, at, names, made);
+                    let name = names.len();
+                    let _ = write!(made, "let silent{name} = {silent}; ");
+                    names.insert(held, name);
+                    name
+                };
+                format!("silent{name}.clone()")
+            } else {
+                self.silent(&ty, at)
+            };
+            let _ = write!(fields, "({:?}, {from}.into()), ", field.name);
+        }
+        format!("{WIRE}::new({struct_type}, [{fields}])")
+    }
+
     /// The replay of the struct `ty`, to which `path` leads in the trace's.
     fn replayed(
         &mut self,
@@ -430,6 +483,10 @@ impl Writer<'_> {
         path: &mut Vec<String>,
         published: &[(i64, Leaves<'_>)],
     ) -> String {
+        let mut leaves = published.iter().flat_map(|(_, leaves)| leaves);
+        if !leaves.any(|(of, _)| of.starts_with(path)) {
+            return self.silent_struct(ty, at);
+        }
         let struct_type = self.struct_type(ty, at);
         if self.piece.reach.broken.is_some() {
             return String::new();
