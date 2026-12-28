@@ -16,7 +16,10 @@ use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Result, list_checks, packed::children};
+use crate::{
+    Result, list_checks,
+    packed::{self, children, programs::Report},
+};
 
 const MANIFEST: &str = "target/debug/programs.json";
 
@@ -38,7 +41,7 @@ pub(crate) enum PackCommand {
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate or full suite of SDK cases.
-    Sdk { suite: String },
+    Sdk { suite: packed::Suite },
     /// Run a command from the unpacked source tree.
     Run {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -52,6 +55,16 @@ struct Program {
     kind: String,
     label: String,
     path: PathBuf,
+}
+
+impl Program {
+    fn id(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace('@', ":")
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -198,6 +211,9 @@ fn docs(
         "--config",
         &setting,
     ]))?;
+    // keep-doc-test uses a PID for uniqueness. Number each crate's
+    // doctests in the pack instead of publishing process IDs to the tester.
+    let mut counts = std::collections::HashMap::new();
     for file in fs::read_dir(doc)? {
         let file = file?;
         let name = file.file_name();
@@ -211,7 +227,9 @@ fn docs(
                 .ok_or("missing doctest crate")?
                 .to_string_lossy()
         );
-        let path = Path::new("target/debug/tests").join(name);
+        let number = counts.entry(encoded.to_owned()).or_insert(0);
+        *number += 1;
+        let path = Path::new("target/debug/tests").join(format!("{encoded}-doc-{number}"));
         copy(&file.path(), &tree.join(&path))?;
         pack.binaries.push(path.clone());
         pack.programs.push(Program {
@@ -318,7 +336,9 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
         if changed {
             fs::write(&path, bytes)?;
             if cfg!(target_os = "macos") {
-                checked(
+                // codesign can print a successful signature replacement
+                // before the plan, which must be the first line.
+                crate::output(
                     Command::new("/usr/bin/codesign")
                         .args(["--force", "--sign", "-"])
                         .arg(path),
@@ -340,7 +360,13 @@ fn exit_code(status: ExitStatus) -> u8 {
     u8::try_from(code).expect("Unix exit status")
 }
 
-fn test(tree: &Path, program: &Program, threads: usize, lists_passed: bool) -> HarnessResult<u8> {
+fn test(
+    tree: &Path,
+    program: &Program,
+    threads: usize,
+    lists_passed: bool,
+    report: &Report,
+) -> HarnessResult<u8> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
     command
@@ -362,13 +388,14 @@ fn test(tree: &Path, program: &Program, threads: usize, lists_passed: bool) -> H
         }
     }
     // Keep each Cargo record together.
-    let mut log = tempfile::tempfile()?;
-    command.stdout(log.try_clone()?).stderr(log.try_clone()?);
+    let mut log = Report::capture(&mut command)?;
     let child = match children::spawn(&mut command) {
         Ok(child) => child,
         Err(error) if children::stopped() => return Err(error.into()),
         Err(error) => {
-            eprintln!("error: could not start {}: {error}", path.display());
+            let mut output = io::stdout().lock();
+            writeln!(output, "error: could not start {}: {error}", path.display())?;
+            report.result(output, &program.id(), false)?;
             return Ok(1);
         }
     };
@@ -376,7 +403,7 @@ fn test(tree: &Path, program: &Program, threads: usize, lists_passed: bool) -> H
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
-    io::copy(&mut log, &mut output)?;
+    report.replay(BufReader::new(log), &mut output)?;
     if children::stopped() {
         writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
         output.flush()?;
@@ -391,10 +418,16 @@ fn test(tree: &Path, program: &Program, threads: usize, lists_passed: bool) -> H
             program.crate_dir.display()
         )?;
     }
+    report.result(output, &program.id(), status.success())?;
     Ok(exit_code(status))
 }
 
-fn run_programs(tree: &Path, programs: Vec<&Program>, lists_passed: bool) -> Result<u8> {
+fn run_programs(
+    tree: &Path,
+    programs: Vec<&Program>,
+    lists_passed: bool,
+    report: Report,
+) -> Result<u8> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
@@ -410,10 +443,15 @@ fn run_programs(tree: &Path, programs: Vec<&Program>, lists_passed: bool) -> Res
     if jobs == 0 {
         return Err("test thread count must be positive".into());
     }
-    groups(programs, jobs, |program, threads| {
-        test(tree, program, threads, lists_passed)
-    })
-    .map_err(|error| error as Box<dyn std::error::Error>)
+    let run = |program: &Program, threads| test(tree, program, threads, lists_passed, &report);
+    let error = |e| e as Box<dyn std::error::Error>;
+    report.run(
+        io::stdout(),
+        &programs,
+        Program::id,
+        || groups(programs.clone(), jobs, run).map_err(error),
+        |program| run(program, jobs).map_err(error),
+    )
 }
 
 /// #3812: at six threads, the analyser and the rest of the workspace
@@ -482,7 +520,7 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let code = run_programs(&source, programs.iter().collect(), false)?;
+    let code = run_programs(&source, programs.iter().collect(), false, Report::default())?;
     workspace_status(code, cargo_doctests(args))
 }
 
@@ -593,8 +631,10 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
             ..
         }
     );
+    let mut report = Report::default();
     let programs = match mode {
         PackCommand::All { shard, shards, .. } => {
+            report = Report::from_env()?;
             if shard == 0 || shard > shards {
                 return Err("expected 1 <= shard <= shards".into());
             }
@@ -612,35 +652,12 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
                 .collect()
         }
         PackCommand::Sdk { suite } => {
-            let mode = match suite.as_str() {
-                "gate" => "--gate",
-                "full" => "--full",
-                _ => return Err("expected SDK suite gate or full".into()),
-            };
-            let jobs: usize = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
-                .unwrap_or_else(|_| "1".into())
-                .parse()?;
-            let cases = if cfg!(target_os = "macos") {
-                jobs
-            } else {
-                jobs.min(8)
-            };
             let program = pack
                 .programs
                 .iter()
                 .find(|p| p.path.ends_with("hgl_cli-test-hgraph"))
                 .ok_or("pack has no SDK harness")?;
-            return Err(Command::new(tree.join("scripts/check-hgraph-sdk.sh"))
-                .current_dir(&tree)
-                .args([
-                    jobs.to_string(),
-                    cases.to_string(),
-                    mode.into(),
-                    "--packed".into(),
-                ])
-                .arg(&program.path)
-                .exec()
-                .into());
+            return packed::sdk(suite, &tree, Some(&program.path));
         }
         PackCommand::Run { command } => {
             // Resolve a program path against the relocated pack before exec searches PATH.
@@ -657,7 +674,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
                 .into());
         }
     };
-    run_programs(&tree, programs, lists_passed)
+    run_programs(&tree, programs, lists_passed, report)
 }
 
 /// #3954: a step starts with what the step it needs left. Its own tree goes
