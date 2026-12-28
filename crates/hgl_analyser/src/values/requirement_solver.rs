@@ -36,6 +36,9 @@ pub(super) enum Answered {
         generics: Vec<Argument>,
         /// The selected types of each heterogeneous pack (GEN-10).
         type_packs: Vec<hir::TypePackArgument>,
+        /// GEN-2d, GEN-6g: omitted candidate and operator generic slots.
+        defaulted: Vec<usize>,
+        operator_defaulted: Box<[usize]>,
         /// The requirement it answers, as it was under test, while its
         /// own are answered; `None` for FMT-5's conversion, which is a
         /// call and not a requirement.

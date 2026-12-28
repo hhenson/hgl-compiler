@@ -1203,24 +1203,9 @@ impl Program {
         else {
             return None;
         };
-        let owner = self.modules.get(operator.0)?;
-        let Detail::Callable(public) = owner.details.get(operator.1)? else {
-            return None;
-        };
-        let Detail::Callable(candidate) = self.modules.get(*module)?.details.get(*declaration)?
-        else {
-            return None;
-        };
-        if candidate.parameters.get(slot)?.has_default {
-            return None;
-        }
-        let index = public
-            .candidate_parameters(candidate)
-            .position(|index| index == Some(slot))?;
-        if !public.parameters[index].configuration {
-            return None;
-        }
-        owner.defaults.get(operator.1)?.get(index)?.as_ref()
+        let (_, default) =
+            self.operator_parameter_default(*operator, (*module, *declaration), slot, true)?;
+        Some(default)
     }
 }
 
@@ -1235,9 +1220,6 @@ impl Program {
     /// (TYPE-12) or one written `T?`, which has that of itself (UNIT-8).
     /// [`Program::inherited_default`] holds it to the type the call gives.
     pub(crate) fn operators_default(&self, callee: &Callee, slot: usize) -> Option<&DefaultExpr> {
-        if let Some(default) = self.inherited_configuration_default(callee, slot) {
-            return Some(default);
-        }
         let Callee::Candidate {
             operator,
             module,
@@ -1247,16 +1229,30 @@ impl Program {
         else {
             return None;
         };
+        let (_, default) =
+            self.operator_parameter_default(*operator, (*module, *declaration), slot, false)?;
+        Some(default)
+    }
+
+    /// GEN-6g, UNIT-8: the public slot and initializer actually inherited
+    /// by a candidate parameter. Cycle checking needs the declaring slot,
+    /// while specialization uses the expression written there.
+    pub(crate) fn operator_parameter_default(
+        &self,
+        operator: (usize, usize),
+        called: (usize, usize),
+        slot: usize,
+        configuration_only: bool,
+    ) -> Option<(usize, &DefaultExpr)> {
         let owner = self.modules.get(operator.0)?;
         let Detail::Callable(public) = owner.details.get(operator.1)? else {
             return None;
         };
-        let Detail::Callable(candidate) = self.modules.get(*module)?.details.get(*declaration)?
-        else {
+        let Detail::Callable(candidate) = self.modules.get(called.0)?.details.get(called.1)? else {
             return None;
         };
         let taken = candidate.parameters.get(slot)?;
-        if taken.configuration || taken.has_default || taken.var {
+        if taken.has_default || !taken.configuration && (configuration_only || taken.var) {
             return None;
         }
         let index = public
@@ -1264,7 +1260,7 @@ impl Program {
             .position(|index| index == Some(slot))?;
         let default = owner.defaults.get(operator.1)?.get(index)?.as_ref()?;
         let null = matches!(default.value.kind, ExprKind::Literal(Value::Null));
-        (!null || taken.ty == Type::Signal).then_some(default)
+        (taken.configuration || !null || taken.ty == Type::Signal).then_some((index, default))
     }
 
     /// GEN-6/10/17: inherited defaults use the public operator's packs,

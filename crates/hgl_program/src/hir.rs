@@ -1731,6 +1731,8 @@ pub enum Callee {
         /// `Program::modules`, and its position in that module's
         /// `declarations`.
         operator: (usize, usize),
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// The operator's own generic arguments, used to read inherited
         /// configuration defaults in its defining scope (GEN-6, UNIT-7).
         operator_generics: Vec<GenericArgument>,
@@ -2301,6 +2303,10 @@ pub enum Answer {
         generics: Vec<GenericArgument>,
         /// The types of its generic packs in binding order (GEN-10).
         type_packs: Vec<TypePackArgument>,
+        /// GEN-2d: omitted generic arguments by candidate slot.
+        defaulted: Vec<usize>,
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// What answers each requirement the candidate states itself.
         requirements: Vec<Answer>,
     },

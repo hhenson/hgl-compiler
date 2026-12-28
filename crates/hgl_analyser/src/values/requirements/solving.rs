@@ -829,6 +829,8 @@ impl<'a> Typer<'a> {
                 declaration,
                 generics,
                 type_packs,
+                defaulted,
+                operator_defaulted,
                 tested,
                 comparison,
             }) => {
@@ -863,6 +865,8 @@ impl<'a> Typer<'a> {
                     declaration,
                     generics,
                     type_packs,
+                    defaulted,
+                    operator_defaulted,
                     requirements,
                 }
             }
@@ -1395,6 +1399,8 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
+            defaulted,
+            operator_defaulted,
             ..
         } = self
             .answered(
@@ -1444,7 +1450,8 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
-            defaulted: Vec::new(),
+            defaulted,
+            operator_defaulted,
             requirements,
             test_candidates: self.env.test_candidates,
         })
@@ -1759,6 +1766,8 @@ impl<'a> Typer<'a> {
                 Answered::Selected {
                     module: chosen.module,
                     declaration: chosen.declaration,
+                    defaulted: chosen.defaulted().to_vec(),
+                    operator_defaulted: chosen.operator_defaulted(),
                     generics: chosen.generics,
                     type_packs: chosen.type_packs,
                     tested: key.clone().map(Box::new),

@@ -697,6 +697,7 @@ impl<'a> Typer<'a> {
                 module,
                 declaration,
                 defaulted: chosen.defaulted().to_vec(),
+                operator_defaulted: chosen.operator_defaulted(),
                 generics: chosen.generics,
                 type_packs: chosen.type_packs,
                 requirements,

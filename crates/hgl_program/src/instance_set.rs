@@ -584,6 +584,7 @@ impl AnswerKey {
                 generics,
                 type_packs,
                 requirements,
+                ..
             } => AnswerKey::Candidate {
                 operator: *operator,
                 declaration: (*module, *declaration),

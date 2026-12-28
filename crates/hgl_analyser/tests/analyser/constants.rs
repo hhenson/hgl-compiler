@@ -890,6 +890,7 @@ fn a_field_label_reads_no_constant() {
     for rest in [
         "struct Limits { lot: i64 }\nconst limits: Limits = {lot: 5}\nconst lot: i64 = limits.lot\n",
         "const a: S = {a: 1}\n",
+        "const a: result<S, error> = ok({a: 1})\n",
         "const a: S = ({a: 1})\n",
         "const s: S = {a: 5}\nconst a: i64 = s.a\n",
         "const a: S = {a: b}\nconst b: i64 = 3\n",
@@ -907,6 +908,17 @@ fn a_field_label_reads_no_constant() {
     ] {
         assert_eq!(findings(rest), NONE, "{rest}");
     }
+    let imported = check(&[
+        (
+            "lib.hgl",
+            "module lib\nstruct S { a: i64 }\nexport const fn f() -> i64 {\n    let s: S = {a: 1}\n    return s.a\n}\nexport const a: i64 = f()\n",
+        ),
+        (
+            "m.hgl",
+            "module m\nuse lib::{a, f}\nconst value: i64 = a + f()\n",
+        ),
+    ]);
+    assert_eq!(imported.summary(), NONE, "{}", imported.report);
     let cycle = |lines: &[usize]| {
         lines
             .iter()
@@ -951,6 +963,20 @@ fn a_default_reads_only_omitted_arguments() {
             "scaled(1)",
             "scaled{by: 2}(1)",
             27,
+        ),
+        (
+            "operator op<const n: i64 = first()>(x: i64) -> i64\n\
+             impl const fn op<const n: i64>(x: i64) -> i64 => n",
+            "op(1)",
+            "op<2>(1)",
+            28,
+        ),
+        (
+            "operator op<const n: i64 = first()>(x: i64) -> i64\n\
+             impl const fn op(x: i64) -> i64 => x",
+            "op(1)",
+            "op<2>(1)",
+            28,
         ),
         (
             "const fn width<const n: i64 = first()>() -> i64 => n",
@@ -1020,4 +1046,82 @@ fn constants_read_selected_defaults_and_enum_numbers() {
             "{rest}"
         );
     }
+}
+
+/// GEN-6g: an implementation's own generic default overrides the public one.
+#[test]
+fn a_candidate_override_does_not_read_the_public_default() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+        operator op<const n: i64 = first()>(x: i64) -> i64\n\
+        impl const fn op<const n: i64 = 3>(x: i64) -> i64 => n\n\
+        const fn first() -> i64 => op(1)\n",
+    )]);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+}
+
+/// UNIT-13, GEN-2d, FN-17, GEN-16: retain generic defaults when passing
+/// a static callback or selecting an answer, including a nested answer.
+#[test]
+fn invoked_callbacks_and_answers_read_generic_defaults() {
+    for (call, declarations) in [
+        (
+            "apply(width)",
+            "const fn width<const n: i64 = A>() -> i64 => n\n\
+             const fn apply(f: const fn() -> i64) -> i64 => f()",
+        ),
+        (
+            "go(S(x: 1))",
+            "struct S { x: i64 }\n\
+             operator sc<T>(x: T) -> i64\n\
+             impl const fn sc<const n: i64 = A>(x: S) -> i64 => n\n\
+             const fn go<T>(x: T) -> i64 requires sc(T) -> i64 => sc(x)",
+        ),
+        (
+            "go([S(x: 1)])",
+            "struct S { x: i64 }\n\
+             operator sc<T>(x: T) -> i64\n\
+             impl const fn sc<const n: i64 = A>(x: S) -> i64 => n\n\
+             operator outer<T>(x: T) -> i64\n\
+             impl const fn outer<T>(x: list<T>) -> i64 requires sc(T) -> i64 => sc(x[0])\n\
+             const fn go<T>(x: T) -> i64 requires outer(T) -> i64 => outer(x)",
+        ),
+    ] {
+        let text = format!("module m\nconst A: i64 = {call}\n{declarations}\n");
+        let checked = check(&[("m.hgl", &text)]);
+        assert_eq!(
+            checked.judged(),
+            ["m.hgl:2:7 name/constant.cycle UNIT-13"],
+            "{}",
+            checked.report
+        );
+        // Passing the same target without invoking it reads no default.
+        let independent = text
+            .replace("=> f()", "=> 3")
+            .replace("=> sc(x)", "=> 3")
+            .replace("=> outer(x)", "=> 3");
+        let checked = check(&[("m.hgl", &independent)]);
+        assert_eq!(checked.judged(), NONE, "{}", checked.report);
+    }
+}
+
+/// UNIT-8, UNIT-13, GEN-16: the omitted expression uses the same
+/// requirement bindings as the body, only when selected.
+#[test]
+fn only_an_omitted_argument_invokes_its_defaults_requirement() {
+    let findings = |call: &str| {
+        let text = format!(
+            "module m\nconst A: i64 = {call}\n\
+            operator make<T>() -> T\n\
+            impl const fn make() -> i64 => A\n\
+            const fn pick<T>(input: T, fallback: T = make<T>()) -> T requires make() -> T => fallback\n"
+        );
+        check(&[("m.hgl", &text)]).judged()
+    };
+    assert_eq!(
+        findings("pick(1)"),
+        ["m.hgl:2:7 name/constant.cycle UNIT-13"]
+    );
+    assert_eq!(findings("pick(1, 2)"), NONE);
 }

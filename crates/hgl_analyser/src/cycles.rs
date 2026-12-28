@@ -70,7 +70,8 @@ use crate::hir::{
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::types::{Detail, NamedKind, Type};
 use crate::values::{
-    ForwardingInstance, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,
+    ForwardingInstance, OperatorDefaultReads, ParameterDefaultRead, has_forwarded_calls,
+    reread_parameter_default,
 };
 use crate::{codes, error};
 use callbacks::CallbackUses;
@@ -322,44 +323,43 @@ fn reads_of(
         }
         ExprKind::Call {
             callee:
-                Callee::Function {
+                callee @ (Callee::Function {
                     module,
                     declaration,
-                    defaulted,
-                    requirements,
                     ..
                 }
                 | Callee::Candidate {
                     module,
                     declaration,
-                    defaulted,
-                    requirements,
                     ..
-                },
+                }),
             arguments,
             ..
         } => {
             let called = (*module, *declaration);
-            reads.extend(
-                defaulted
-                    .iter()
-                    .map(|&slot| Part::GenericDefault(called, slot)),
-            );
             let body = packs.body_of(program, called, visited);
             let mut callback_reads = Vec::new();
-            read_answers(
+            let supplied = callbacks::supplied_slots(arguments);
+            read_call_defaults(
                 program,
                 callbacks,
                 called,
-                requirements,
+                callee,
+                &supplied,
                 &mut callback_reads,
             );
             for (target, supplied) in callbacks.of_call(called, arguments) {
-                let answers = target.requirements();
-                if let Some(target) = target.declaration() {
-                    callback_reads.push(Part::Body(target));
-                    read_callback_defaults(program, target, supplied, &mut callback_reads);
-                    read_answers(program, callbacks, target, answers, &mut callback_reads);
+                if let Some(declared) = target.declaration() {
+                    callback_reads.push(Part::Body(declared));
+                    let slots = callback_slots(program, declared, supplied);
+                    read_call_defaults(
+                        program,
+                        callbacks,
+                        declared,
+                        target,
+                        &slots,
+                        &mut callback_reads,
+                    );
                 } else if let Callee::Anonymous(function) = target {
                     walk_statements(&function.body.statements, &mut |value| {
                         reads_of(program, value, callbacks, packs, &mut callback_reads);
@@ -367,16 +367,6 @@ fn reads_of(
                 }
             }
             reads.push(packs.bound_body(called, body, callback_reads));
-            read_parameter_defaults(
-                program,
-                called,
-                |position| {
-                    arguments
-                        .iter()
-                        .any(|argument| argument.parameter == Some(position))
-                },
-                reads,
-            );
         }
         ExprKind::Call {
             callee: Callee::Anonymous(function),
@@ -470,22 +460,61 @@ fn read_constructor_defaults(
     }
 }
 
-/// GEN-16: what `called` reads through the operators it requires, with
-/// `answers` the candidates that answer them at one call. Only a
-/// requirement that its body calls, or passes on to one that does, is
-/// read. The candidate's own requirements are answered in turn.
+/// GEN-2d, FN-17: a direct call and an invoked static callback both
+/// carry the generic omissions of their own selection.
+fn read_call_defaults(
+    program: &Program,
+    callbacks: &CallbackUses,
+    called: Declared,
+    callee: &Callee,
+    supplied: &[usize],
+    reads: &mut Vec<Part>,
+) {
+    match callee {
+        Callee::Function { defaulted, .. } => read_generics(called, defaulted, reads),
+        Callee::Candidate {
+            operator,
+            defaulted,
+            operator_defaulted,
+            ..
+        } => {
+            read_generics(called, defaulted, reads);
+            read_generics(*operator, operator_defaulted, reads);
+        }
+        _ => return,
+    }
+    read_answers(
+        program,
+        callbacks,
+        called,
+        callee.requirements(),
+        supplied,
+        reads,
+    );
+}
+
+fn read_generics(owner: Declared, slots: &[usize], reads: &mut Vec<Part>) {
+    reads.extend(slots.iter().map(|&slot| Part::GenericDefault(owner, slot)));
+}
+
+/// GEN-16: only requirements invoked by the body or an omitted default
+/// read their answers. Recurse through the selected candidate's evidence.
 fn read_answers(
     program: &Program,
     callbacks: &CallbackUses,
     called: Declared,
     answers: &[Answer],
+    supplied: &[usize],
     reads: &mut Vec<Part>,
 ) {
-    for (answer, supplied) in callbacks.of_answers(called, answers) {
+    read_parameter_defaults(program, called, supplied, reads);
+    for (answer, given) in callbacks.of_answers(called, answers, supplied) {
         let Answer::Candidate {
             operator,
             module,
             declaration,
+            defaulted,
+            operator_defaulted,
             requirements,
             ..
         } = answer
@@ -494,106 +523,76 @@ fn read_answers(
         };
         let target = (*module, *declaration);
         reads.push(Part::Body(target));
-        let signature = |(module, declaration): Declared| match program.modules[module]
-            .details
-            .get(declaration)
-        {
-            Some(Detail::Callable(signature)) => Some(signature),
-            _ => None,
-        };
-        // GEN-6: the call gives the operator's parameters.
-        if let (Some(public), Some(candidate)) = (signature(*operator), signature(target)) {
-            let slots: Vec<_> = public.candidate_parameters(candidate).collect();
-            let given = |slot: &usize| slots.get(*slot).copied().flatten();
-            read_parameter_defaults(
-                program,
-                target,
-                |position| {
-                    supplied
-                        .iter()
-                        .filter_map(given)
-                        .any(|slot| slot == position)
-                },
-                reads,
-            );
-        }
-        read_answers(program, callbacks, target, requirements, reads);
+        read_generics(target, defaulted, reads);
+        read_generics(*operator, operator_defaulted, reads);
+        let slots = answer_slots(program, *operator, target, given);
+        read_answers(program, callbacks, target, requirements, &slots, reads);
     }
 }
 
-/// FN-18: a callback invocation supplies only ordinary parameters. Map
-/// its argument slots to the declaration positions used by UNIT-8 defaults.
-fn read_callback_defaults(
+/// GEN-6: an invocation of a requirement gives the public operator's slots.
+fn answer_slots(
+    program: &Program,
+    operator: Declared,
+    target: Declared,
+    given: &[usize],
+) -> Vec<usize> {
+    let (Some(Detail::Callable(public)), Some(Detail::Callable(candidate))) = (
+        program.modules[operator.0].details.get(operator.1),
+        program.modules[target.0].details.get(target.1),
+    ) else {
+        return Vec::new();
+    };
+    public
+        .candidate_parameters(candidate)
+        .enumerate()
+        .filter_map(|(slot, position)| position.filter(|_| given.contains(&slot)))
+        .collect()
+}
+
+/// FN-18: callback slots count only ordinary parameters.
+fn callback_slots(program: &Program, called: Declared, supplied: &[usize]) -> Vec<usize> {
+    let Some(Detail::Callable(signature)) = program.modules[called.0].details.get(called.1) else {
+        return Vec::new();
+    };
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| !parameter.configuration)
+        .enumerate()
+        .filter_map(|(slot, (position, _))| supplied.contains(&slot).then_some(position))
+        .collect()
+}
+
+/// UNIT-8: follow omitted parameters to the declaration writing the default.
+fn read_parameter_defaults(
     program: &Program,
     called: Declared,
     supplied: &[usize],
     reads: &mut Vec<Part>,
 ) {
-    let Some(Detail::Callable(signature)) = program.modules[called.0].details.get(called.1) else {
-        return;
-    };
-    let ordinary = signature
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, parameter)| !parameter.configuration);
-    let supplied_positions: Vec<_> = ordinary
-        .enumerate()
-        .filter_map(|(slot, (position, _))| supplied.contains(&slot).then_some(position))
-        .collect();
-    read_parameter_defaults(
-        program,
-        called,
-        |position| supplied_positions.contains(&position),
-        reads,
-    );
-}
-
-/// UNIT-8: a call reads the default of each parameter it leaves out.
-fn read_parameter_defaults(
-    program: &Program,
-    called: Declared,
-    supplied: impl Fn(usize) -> bool,
-    reads: &mut Vec<Part>,
-) {
     let unit = &program.modules[called.0];
+    let declaration = &unit.declarations[called.1];
     let Some(defaults) = unit.defaults.get(called.1) else {
         return;
     };
     for (position, default) in defaults.iter().enumerate() {
+        if supplied.contains(&position) {
+            continue;
+        }
         if default
             .as_ref()
-            .is_some_and(|value| unit.declarations[called.1].declares_default(value))
-            && !supplied(position)
+            .is_some_and(|value| declaration.declares_default(value))
         {
             reads.push(Part::Default(called, position));
-        }
-    }
-    // GEN-6: ordinary parameters correspond by position even when
-    // candidate-only configuration changes their declaration indices.
-    let Some((_, Some(owner))) = unit.declarations[called.1].kind.candidate() else {
-        return;
-    };
-    let operator = (owner.module, owner.declaration);
-    let public = &program.modules[operator.0];
-    let (Some(Detail::Callable(signature)), Some(Detail::Callable(candidate))) =
-        (public.details.get(operator.1), unit.details.get(called.1))
-    else {
-        return;
-    };
-    for (slot, mapped) in signature.candidate_parameters(candidate).enumerate() {
-        if let Some(position) = mapped
-            && !supplied(position)
-            && !candidate.parameters[position].has_default
-            && !candidate.parameters[position].var
-            && let Some(default) = public.defaults[operator.1]
-                .get(slot)
-                .and_then(Option::as_ref)
-            && (signature.parameters[slot].configuration
-                || !matches!(default.value.kind, ExprKind::Literal(Value::Null))
-                || candidate.parameters[position].ty == Type::Signal)
-        {
-            reads.push(Part::Default(operator, slot));
+        } else if let Some((_, Some(owner))) = declaration.kind.candidate() {
+            let operator = (owner.module, owner.declaration);
+            if let Some((slot, _)) =
+                program.operator_parameter_default(operator, called, position, false)
+            {
+                reads.push(Part::Default(operator, slot));
+            }
         }
     }
 }

@@ -2884,12 +2884,16 @@ fn answered_in(
             declaration,
             generics,
             type_packs,
+            defaulted,
+            operator_defaulted,
             requirements,
         } => {
             let mut type_packs = type_packs.clone();
             place_packs(&mut type_packs, map, declared, enclosing_packs);
             hir::Answer::Candidate {
                 operator: *operator,
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
                 module: *module,
                 declaration: *declaration,
                 generics: generics

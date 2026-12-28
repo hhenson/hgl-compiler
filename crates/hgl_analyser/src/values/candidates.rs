@@ -240,7 +240,7 @@ impl<'a> AdmissionReading<'_, 'a> {
         typer: &Typer<'a>,
         taken: &Signature,
         given: &[Given],
-    ) -> Vec<Argument> {
+    ) -> (Vec<Argument>, Vec<usize>) {
         let asked = (self.wanted.place, self.wanted.said);
         typer.public_arguments(self.operator, self.public, taken, asked, given)
     }
@@ -1388,7 +1388,7 @@ impl<'a> Typer<'a> {
             for parameter in &mut partly.parameters {
                 parameter.ty = placed(substitute_within(&parameter.ty, &map), &own);
             }
-            reading.asked_arguments(self, &partly, &tried.given)
+            reading.asked_arguments(self, &partly, &tried.given).0
         };
         let read =
             self.candidate_default_constant(tried.implementation(reading), generic, found, &asked)?;
@@ -1674,11 +1674,34 @@ impl<'a> Typer<'a> {
     ) -> defaults::TakenDefault {
         let signature = tried.signature;
         let wanted = reading.wanted;
+        // GEN-6g: keep public-only omissions from the same lazy reading
+        // that judges the operator's defaults. A candidate's own option
+        // takes precedence over the public option of the same name.
+        let public_slots = std::cell::Cell::new(Vec::new());
         let judged = self.judged_defaults(
             tried.implementation(reading),
             (&taken.generics, &taken.defaulted),
-            &|| reading.asked_arguments(self, &taken.signature, &tried.given),
+            &|| {
+                let (arguments, slots) =
+                    reading.asked_arguments(self, &taken.signature, &tried.given);
+                public_slots.set(slots);
+                arguments
+            },
         );
+        let mut operator_slots = public_slots.into_inner();
+        operator_slots.retain(|&slot| {
+            signature
+                .generics
+                .iter()
+                .all(|own| own.name != reading.public.generics[slot].name)
+        });
+        for &slot in &taken.defaulted {
+            if let Some((Some(index), _)) = self
+                .candidate_default_source(tried.implementation(reading), &signature.generics[slot])
+            {
+                operator_slots.push(index);
+            }
+        }
         let mut read = Vec::new();
         if judged.iter().any(defaults::JudgedDefault::in_doubt) {
             read = self.read_by_admission(&reading.trial(tried, taken), wanted.said);
@@ -1701,7 +1724,7 @@ impl<'a> Typer<'a> {
                     .unwrap_or(defaults::Read::No)
             },
         )
-        .of(&taken.defaulted)
+        .of(&taken.defaulted, operator_slots)
     }
 
     /// The arguments whose result a candidate as `taken` takes (ERR-15).
@@ -1881,7 +1904,7 @@ impl<'a> Typer<'a> {
         asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let arguments = self.public_arguments(operator, public, taken, asked, given);
+        let (arguments, _) = self.public_arguments(operator, public, taken, asked, given);
         let (arguments, mut packs) = self.public_packs(public, arguments);
         // A call of an operator that reflects a pack is judged with its
         // packs, and what they bind, before its candidates are read
@@ -1918,7 +1941,7 @@ impl<'a> Typer<'a> {
         taken: &Signature,
         (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
-    ) -> Vec<Argument> {
+    ) -> (Vec<Argument>, Vec<usize>) {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
         // The public parameter each candidate parameter supplies, taken
@@ -1957,8 +1980,8 @@ impl<'a> Typer<'a> {
         }
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
-        public
+        let defaults = self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
+        let arguments = public
             .generics
             .iter()
             .zip(found)
@@ -1968,7 +1991,8 @@ impl<'a> Typer<'a> {
                     _ => Argument::Type(Type::Unknown),
                 })
             })
-            .collect()
+            .collect();
+        (arguments, defaults)
     }
 
     /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
@@ -4143,6 +4167,7 @@ impl CallbackRequest<'_> {
             ty: Type::Function(Box::new(actual)),
             kind: ExprKind::StaticCallable(Box::new(Callee::Candidate {
                 operator: (operator.module, operator.declaration),
+                operator_defaulted: Box::default(),
                 operator_generics: Vec::new(),
                 operator_type_packs: Vec::new(),
                 module,

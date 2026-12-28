@@ -311,6 +311,7 @@ impl<'a> Typer<'a> {
         (form, at): (Form, Location),
     ) -> (ExprKind, Type) {
         let defaulted = chosen.defaulted().to_vec();
+        let operator_defaulted = chosen.operator_defaulted();
         let Chosen {
             module,
             declaration,
@@ -403,6 +404,7 @@ impl<'a> Typer<'a> {
             callee: Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_generics,
+                operator_defaulted,
                 operator_type_packs: public_type_packs,
                 module,
                 declaration,

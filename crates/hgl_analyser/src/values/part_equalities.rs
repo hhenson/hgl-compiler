@@ -740,6 +740,8 @@ pub(crate) fn part_call(
         declaration,
         generics,
         type_packs,
+        defaulted,
+        operator_defaulted,
         requirements,
     } = called
     else {
@@ -769,7 +771,8 @@ pub(crate) fn part_call(
                 declaration: *declaration,
                 generics: generics.clone(),
                 type_packs: type_packs.clone(),
-                defaulted: Vec::new(),
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
                 requirements: requirements.clone(),
                 test_candidates: scope,
             },

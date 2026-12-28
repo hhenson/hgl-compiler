@@ -18,7 +18,7 @@ use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements
 use crate::program::{Program, Role};
 use crate::types::{Detail, Type};
 
-use super::Declared;
+use super::{Declared, answer_slots, callback_slots};
 
 /// One use of a callable parameter, or of a requirement, by its position,
 /// and the argument slots it receives.
@@ -40,12 +40,16 @@ struct Gathered {
     expanded: HashSet<Location>,
 }
 
+/// The invoking default parameter, if any, and the invocation (UNIT-8).
+type RequirementUses = BTreeSet<(Option<usize>, Invocation)>;
+
 /// Calls of the function parameters of each value declaration.
 #[derive(Default)]
 pub(super) struct CallbackUses {
     bodies: HashMap<Declared, BTreeSet<Invocation>>,
-    /// Calls of the operators each value declaration requires.
-    required: HashMap<Declared, BTreeSet<Invocation>>,
+    /// GEN-16: a requirement invoked by the body (None) or by a
+    /// parameter default (Some(slot)), which only an omission selects.
+    required: HashMap<Declared, RequirementUses>,
     /// Where each directly invoked anonymous function's kept body is: the
     /// module, and its position in `Module::direct_anonymous`.
     direct: HashMap<Location, Vec<(usize, usize)>>,
@@ -67,10 +71,11 @@ impl CallbackUses {
                     .iter()
                     .enumerate()
                     .filter_map(move |(index, body)| {
-                        // FN-20: a native declaration has no `expect`
-                        // lines (the parser rejects them), so a
-                        // declaration with no body has none to read.
-                        let statements = body.as_ref()?.statements.as_slice();
+                        // UNIT-8: even a native declaration with no
+                        // statements can have parameter defaults.
+                        let statements = body
+                            .as_ref()
+                            .map_or(&[][..], |body| body.statements.as_slice());
                         let Detail::Callable(signature) = unit.details.get(index)? else {
                             return None;
                         };
@@ -108,20 +113,46 @@ impl CallbackUses {
                         calls.gather_call(program, expression, &mut gathered)
                     });
                 }
-                for (calls_of, found) in [
-                    (&mut calls.bodies, gathered.found),
-                    (&mut calls.required, gathered.required),
-                ] {
-                    let known = calls_of.entry(declaration).or_default();
-                    let before = known.len();
-                    known.extend(found);
-                    changed |= known.len() != before;
+                let known = calls.bodies.entry(declaration).or_default();
+                let before = known.len();
+                known.extend(gathered.found);
+                changed |= known.len() != before;
+                changed |= calls.record_required(declaration, None, gathered.required);
+
+                // UNIT-7: a default has no formal values in scope, but
+                // its calls use the declaration's own requirements.
+                let unit = &program.modules[declaration.0];
+                let Some(defaults) = unit.defaults.get(declaration.1) else {
+                    continue;
+                };
+                for (slot, default) in defaults.iter().enumerate() {
+                    let Some(default) = default else { continue };
+                    if !unit.declarations[declaration.1].declares_default(default) {
+                        continue;
+                    }
+                    let mut used = Gathered::default();
+                    default
+                        .value
+                        .walk(&mut |expr| calls.gather_call(program, expr, &mut used));
+                    changed |= calls.record_required(declaration, Some(slot), used.required);
                 }
             }
             if !changed {
                 return calls;
             }
         }
+    }
+
+    fn record_required(
+        &mut self,
+        declaration: Declared,
+        slot: Option<usize>,
+        uses: BTreeSet<Invocation>,
+    ) -> bool {
+        let known = self.required.entry(declaration).or_default();
+        let before = known.len();
+        known.extend(uses.into_iter().map(|used| (slot, used)));
+        known.len() != before
     }
 
     /// The checked bodies of the directly invoked anonymous function
@@ -162,23 +193,32 @@ impl CallbackUses {
             })
     }
 
-    /// The answers this call's body calls, with the slots it supplies.
+    /// Answers invoked by the body or a selected default, with the slots supplied.
     pub(super) fn of_answers<'a>(
         &'a self,
         called: Declared,
         answers: &'a [Answer],
+        supplied: &'a [usize],
     ) -> impl Iterator<Item = (&'a Answer, &'a [usize])> + 'a {
         self.required
             .get(&called)
             .into_iter()
             .flatten()
-            .filter_map(move |used| Some((answers.get(used.slot)?, used.supplied.as_slice())))
+            .filter(move |(slot, _)| slot.is_none_or(|slot| !supplied.contains(&slot)))
+            .filter_map(move |(_, used)| Some((answers.get(used.slot)?, used.supplied.as_slice())))
     }
 
     /// The enclosing declaration's own requirements that `called` calls
     /// when they are passed on to it in `answers` (GEN-7).
-    fn gather_answers(&self, called: Declared, answers: &[Answer], gathered: &mut Gathered) {
-        for (answer, supplied) in self.of_answers(called, answers) {
+    fn gather_answers(
+        &self,
+        program: &Program,
+        called: Declared,
+        answers: &[Answer],
+        given: &[usize],
+        gathered: &mut Gathered,
+    ) {
+        for (answer, supplied) in self.of_answers(called, answers, given) {
             match answer {
                 Answer::Stated(position) => {
                     gathered.required.insert(Invocation {
@@ -187,11 +227,16 @@ impl CallbackUses {
                     });
                 }
                 Answer::Candidate {
+                    operator,
                     module,
                     declaration,
                     requirements,
                     ..
-                } => self.gather_answers((*module, *declaration), requirements, gathered),
+                } => {
+                    let target = (*module, *declaration);
+                    let slots = answer_slots(program, *operator, target, supplied);
+                    self.gather_answers(program, target, requirements, &slots, gathered);
+                }
                 Answer::Unread => {}
             }
         }
@@ -242,7 +287,15 @@ impl CallbackUses {
                 let Some(called) = callee.declaration() else {
                     return;
                 };
-                self.gather_answers(called, callee.requirements(), gathered);
+                if !callee.requirements().is_empty() {
+                    self.gather_answers(
+                        program,
+                        called,
+                        callee.requirements(),
+                        &supplied_slots(arguments),
+                        gathered,
+                    );
+                }
                 for (target, supplied) in self.of_call(called, arguments) {
                     match target {
                         Callee::Parameter {
@@ -265,7 +318,14 @@ impl CallbackUses {
                         }
                         _ => {
                             if let Some(called) = target.declaration() {
-                                self.gather_answers(called, target.requirements(), gathered);
+                                let slots = callback_slots(program, called, supplied);
+                                self.gather_answers(
+                                    program,
+                                    called,
+                                    target.requirements(),
+                                    &slots,
+                                    gathered,
+                                );
                             }
                         }
                     }
@@ -276,7 +336,7 @@ impl CallbackUses {
 }
 
 /// The parameters `arguments` give, in order and once each.
-fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
+pub(super) fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
     let slots = arguments.iter().filter_map(|argument| argument.parameter);
     slots.collect::<BTreeSet<_>>().into_iter().collect()
 }

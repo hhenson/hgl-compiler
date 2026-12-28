@@ -19,6 +19,8 @@ pub(super) type CandidateDefault<'a> =
 pub(in crate::values) struct TakenDefault {
     /// The candidate's generic parameters left to a default, by position.
     slots: Vec<usize>,
+    /// Public slots supplying inherited or public-only defaults (GEN-6g).
+    operator_slots: Box<[usize]>,
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
@@ -125,19 +127,31 @@ impl Typer<'_> {
     /// that name.
     pub(in crate::values) fn candidate_default(
         &self,
-        ((candidate, _), (operator, public)): Implementation<'_>,
+        implementation: Implementation<'_>,
         generic: &GenericParameter,
     ) -> Option<SourceUse> {
+        self.candidate_default_source(implementation, generic)
+            .map(|(_, source)| source)
+    }
+
+    /// GEN-6g: keep the public slot when the operator supplies the default.
+    pub(super) fn candidate_default_source(
+        &self,
+        ((candidate, _), (operator, public)): Implementation<'_>,
+        generic: &GenericParameter,
+    ) -> Option<(Option<usize>, SourceUse)> {
         let program = self.env.program;
-        generic_default(program, candidate, generic).or_else(|| {
-            let theirs = public.generics.iter().find(|theirs| {
-                theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
-            })?;
-            generic_default(program, operator, theirs)
-                // GEN-18: a law of the operator's own callback parameter is
-                // read with the candidate that writes it.
-                .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())
-        })
+        if let Some(own) = generic_default(program, candidate, generic) {
+            return Some((None, own));
+        }
+        let (slot, theirs) = public.generics.iter().enumerate().find(|(_, theirs)| {
+            theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
+        })?;
+        // GEN-18: a law of the operator's own callback parameter is
+        // read with the candidate that writes it.
+        generic_default(program, operator, theirs)
+            .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())
+            .map(|source| (Some(slot), source))
     }
 
     /// GEN-2d, EXPR-5: `default`, of the generic value parameter declared
@@ -604,13 +618,21 @@ impl Chosen<'_> {
     pub(in crate::values) fn defaulted(&self) -> &[usize] {
         &self.default.slots
     }
+
+    /// GEN-6g: defaults read in the public operator's scope.
+    pub(in crate::values) fn operator_defaulted(&self) -> Box<[usize]> {
+        self.default.operator_slots.clone()
+    }
 }
 
 impl TakenDefault {
     /// With the parameters it is of, `slots`.
-    pub(super) fn of(self, slots: &[usize]) -> Self {
-        let slots = slots.to_vec();
-        TakenDefault { slots, ..self }
+    pub(super) fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
+        TakenDefault {
+            slots: slots.to_vec(),
+            operator_slots: operator_slots.into_boxed_slice(),
+            ..self
+        }
     }
 
     /// GEN-2d: what is known of the defaults a call takes, `judged`, with a
