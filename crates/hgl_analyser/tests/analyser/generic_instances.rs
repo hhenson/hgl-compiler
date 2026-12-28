@@ -1,9 +1,5 @@
-//! How a `requires`, an operator's candidate and a generic argument are
-//! judged for each concrete instance of a generic function (GEN-3,
-//! GEN-5, GEN-6, GEN-8, ERR-9, UNIT-13). A condition that is not known
-//! where the generic is declared is neither accepted nor rejected there:
-//! it is judged where an instance makes it known. Each test cites its
-//! rule.
+//! Analyser tests for generic declarations and instances. GEN-7 checks
+//! declarations first and defers only what needs concrete arguments.
 
 mod admitted_uses;
 mod declaration_checks;
