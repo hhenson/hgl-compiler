@@ -56,6 +56,24 @@ impl Made {
     fn given(&self) -> Given<'_> {
         (&self.generics, &self.type_packs)
     }
+
+    /// GEN-1a, GEN-7p: an inferred pack can be the only place the
+    /// call passes on an enclosing type, including a field (GEN-10h).
+    fn passes_arguments(&self, declared: &[Location]) -> bool {
+        passes_on(&self.generics, declared) || packs_pass_on(&self.type_packs, declared)
+    }
+
+    /// GEN-7, GEN-17: the caller's instance supplies required candidates,
+    /// generic arguments, reflected members and forwarded packs.
+    fn depends_on_caller(&self, declared: &[Location]) -> bool {
+        self.required.is_some()
+            || self.passes_arguments(declared)
+            || reflects(&self.generics, declared)
+            || self
+                .type_packs
+                .iter()
+                .any(|pack| pack.forwarded_from.is_some())
+    }
 }
 
 /// What `made` gives each generic parameter of its callee, `detail`, and
@@ -329,7 +347,7 @@ pub(in crate::values) fn instances_hold(
                 .unwrap_or_default();
             for (call_index, call) in made.into_iter().enumerate() {
                 // GEN-10h: only the concrete field passes make instances.
-                if passes_on(&call.generics, &fields) || packs_pass_on(&call.type_packs, &fields) {
+                if call.passes_arguments(&fields) {
                     continue;
                 }
                 // FN-19 and GEN-7: in a body that forwards packs, a call
@@ -353,20 +371,7 @@ pub(in crate::values) fn instances_hold(
                     && independent
                         .as_ref()
                         .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)));
-                if call.required.is_some()
-                    || needs_instance
-                    || passes_on(&call.generics, &declared)
-                    // GEN-1a, GEN-7p: an inferred pack can be the only
-                    // place the call passes on an enclosing type.
-                    || packs_pass_on(&call.type_packs, &declared)
-                    // GEN-17: `Only<Ps[key]>` is told with the pack an
-                    // instance is given.
-                    || reflects(&call.generics, &declared)
-                    || call
-                        .type_packs
-                        .iter()
-                        .any(|pack| pack.forwarded_from.is_some())
-                {
+                if needs_instance || call.depends_on_caller(&declared) {
                     passed.entry((index, position)).or_default().push(call);
                 } else {
                     let checks_const_inputs = call.constants.limit.is_some()
