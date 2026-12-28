@@ -700,7 +700,7 @@ parser: done
 analyser: partial
 
 - A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
-- Left: check choice and coverage per program and generic instance (GEN-39c, GEN-39d, SVC-11, #3845).
+- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
 - Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
 
 lowering: planned
@@ -728,4 +728,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh candidates and diagnostics are tracked under GEN-40 (#3900).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. Recursion checks (#3847) and lowering (#3846) remain. Mesh candidates and diagnostics are tracked under GEN-40 (#3900).

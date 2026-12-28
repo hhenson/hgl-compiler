@@ -1633,7 +1633,7 @@ test check_chain {{ assert chain(num, 3) == 0 }}
             checked.report.contains("no `i64` and `str`")
                 && checked
                     .report
-                    .contains("this call makes the instance `chain<[i64]>`"),
+                    .contains("this call makes the instance `chain<[item: i64]>`"),
             "{body}\n{}",
             checked.report
         );
