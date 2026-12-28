@@ -152,11 +152,7 @@ fn holds_window(program: &Program, ty: &Type) -> bool {
 fn whole_element(value: &Type) -> bool {
     matches!(
         value,
-        Type::Nullable(_)
-            | Type::List { .. }
-            | Type::Set(_)
-            | Type::Dict { .. }
-            | Type::Tuple(_)
+        Type::Nullable(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
     )
 }
 

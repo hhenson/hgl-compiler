@@ -2325,7 +2325,9 @@ fn a_window_not_written_yet_is_reported() {
     );
     assert_eq!(
         emitted.blocked("a_nullable_window").as_deref(),
-        Some("m.hgl:12:12 the hgraph target does not write the type `rolling_window<list<f64>?, 3>` yet")
+        Some(
+            "m.hgl:12:12 the hgraph target does not write the type `rolling_window<list<f64>?, 3>` yet"
+        )
     );
     assert!(
         emitted.reported.contains(
