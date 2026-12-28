@@ -629,7 +629,7 @@ impl Reader<'_> {
             // `signal?`.
             None => Position::value("what `?` is applied to", "TYPE-14"),
         };
-        Type::Nullable(Box::new(self.type_(base, base_position)))
+        Type::nullable(self.type_(base, base_position))
     }
 
     /// `list<T>`, `list<T, size>` (TYPE-10).

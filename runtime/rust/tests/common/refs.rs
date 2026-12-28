@@ -69,17 +69,25 @@ node! {
     const PASSIVE: u64 = 0b10;
 }
 
-node! {
-    /// `when modified(key) { return d[key] }`
-    Entry, 4, {},
-    (key: i64, d: Keyed<i64>) -> Ref<i64>,
-    |_own, out, _cx| {
-        if let Some(at) = key.value() && key.modified() {
-            out.name(d.at(*at));
+/// FN-16. Both scalar and record entries follow the key as of the return.
+macro_rules! entry_node {
+    ($name:ident, $value:ty) => {
+        node! {
+            /// `when modified(key) { return d[key] }`
+            $name, 4, {},
+            (key: i64, d: Keyed<$value>) -> Ref<$value>,
+            |_own, out, _cx| {
+                if let Some(at) = key.value() && key.modified() {
+                    out.name(d.at(*at));
+                }
+            }
+            const PASSIVE: u64 = 0b10;
         }
-    }
-    const PASSIVE: u64 = 0b10;
+    };
 }
+
+entry_node!(Entry, i64);
+entry_node!(QuoteAt, hgl_engine::Fields<i64, 2>);
 
 node! {
     /// `when { return d[1] }`, which wakes for the whole dictionary.
