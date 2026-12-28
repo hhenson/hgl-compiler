@@ -424,7 +424,8 @@ hgraph: partial
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
-- A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
+- A node that subscribes to a nonempty fixed list or reads its modification or delta also observes the
+  list it designates, a second `REF` input
   on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is
   declared passive, so hgraph schedules nothing for it at start. The generated start hook subscribes it
   where a handler subscribes to the list, and `activate` and `passivate` change both subscriptions (END-5).
@@ -446,7 +447,7 @@ hgraph: partial
   received (TIME-10, TYPE-11); a reader that held none (a first bind), and one the list stays with, receive
   each. A position read on its own (`delta_value(q[0])`, or through `let row = q[0]`) takes the list's
   designation. A runtime node counts the designations (`DesignationCount`), which the reader takes passively, so
-  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it, quiet as it may be (`modified(q[0])`, `modified(row)`, a window too), with or without a delta read; modification is separate from delta availability, which a window lacks there. A quiet position of a kept list stays silent. A row bound with `let row = q[0]` and given to a value helper or an anonymous function carries the reader's decision for its list, so the helper's `modified(row)` and `delta_value(row)` agree with the node's (FN-14). A list captured by a helper carries the same standing, and a row the helper binds from it reads with it; a nested helper is given it too. A row of a list the node does not observe reads plain. Left: a reader that only tests `modified(q)`, reading no position or delta, is not observed and misses such a switch; a struct, tuple or dictionary position of a fixed list taken whole reports
+  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it, quiet as it may be (`modified(q[0])`, `modified(row)`, a window too), with or without a delta read; modification is separate from delta availability, which a window lacks there. A quiet position of a kept list stays silent. A row bound with `let row = q[0]` and given to a value helper or an anonymous function carries the reader's decision for its list, so the helper's `modified(row)` and `delta_value(row)` agree with the node's (FN-14). A list captured by a helper carries the same standing, and a row the helper binds from it reads with it; a nested helper is given it too. A row of a list the node does not observe reads plain. A reader that only checks `modified(q)` or returns a valid position also sees the switch. Repeating the designation stays quiet (#2350). Left: a struct, tuple or dictionary position of a fixed list taken whole reports
   its plain delta; a growing list is decided by hgraph's own report at the list; and a read through a reader
   variant (`result` or `T?` inputs) keeps the plain delta.
 - A keyed map samples each switched split independently. A `ref` reader observes the

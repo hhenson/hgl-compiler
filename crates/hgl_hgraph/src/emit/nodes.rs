@@ -605,9 +605,9 @@ impl Emitter<'_> {
                 });
             }
         }
-        // TIME-10, TYPE-16e.1: a fixed list whose delta is read is observed
-        // for the list it designates, so a list taken whole reports no
-        // removal it never had. A reader variant keeps its own physical form.
+        // TIME-3, TIME-10, TYPE-16e.1: an observed fixed list can wake its
+        // readers on a whole switch and report the delta of that sample.
+        // A reader variant keeps its own physical form.
         let observed: Vec<usize> = hgl_lower::nodes::observed_inputs(signature, body)
             .into_iter()
             .filter(|local| {
@@ -1740,9 +1740,8 @@ impl Emitter<'_> {
                 split_given.push(port);
             }
         }
-        // TIME-10, TYPE-16e.1: each list whose delta the node reads is given
-        // again to its observer, from the original `REF` port where the
-        // wrapper takes one.
+        // TIME-10: each observed list is given again to its observer, from
+        // the original `REF` port where the wrapper takes one.
         for &local in observed {
             let port = local_names.local(&body.locals, local);
             wired_arguments.push((None, port.clone()));

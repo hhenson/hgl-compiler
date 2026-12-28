@@ -108,9 +108,10 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
         .is_some_and(|parameter| !parameter.constant && parameter.reference)
 }
 
-/// The inputs of the node of `signature`, whose body is `body`, whose
-/// delta it reads, whole or at a position, and which hold a fixed list of positions (TIME-10,
-/// TYPE-16e.1, END-3, END-10): each is given to the node a second time, as
+/// The nonempty fixed-list inputs of the node of `signature` that a
+/// handler subscribes to, a hook can activate, or the body reads for
+/// modification or delta (TIME-3, TIME-10, TYPE-16e.1, END-3, END-10).
+/// Each is given to the node a second time, as
 /// an unchecked `ref` input, so that the node knows in which cycle the list it
 /// reads was designated again. The node declares it passive and subscribes it
 /// as it starts, where a handler subscribes to the list. hgraph's list input
@@ -120,17 +121,29 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
 /// routed (`references`). Parameter positions, in order.
 pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
     let mut read: Vec<usize> = Vec::new();
+    for statement in &body.statements {
+        if let Stmt::Hook {
+            header: Some(header),
+            ..
+        } = statement
+        {
+            read.extend_from_slice(&header.subscribed);
+        }
+    }
     let bound = bound_roots(body);
     walk_statements(&body.statements, &mut |expression| {
         if let ExprKind::Endpoint {
-            operation: EndpointOperation::DeltaValue,
-            inputs: Some(inputs),
+            operation:
+                EndpointOperation::DeltaValue
+                | EndpointOperation::Modified
+                | EndpointOperation::Activate,
+            inputs,
         } = &expression.kind
         {
-            for &local in inputs {
-                if !read.contains(&local) {
-                    read.push(local);
-                }
+            if let Some(inputs) = inputs {
+                read.extend_from_slice(inputs);
+            } else {
+                read.extend(0..signature.parameters.len());
             }
         }
         // A position of such a list read on its own is given the same
