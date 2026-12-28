@@ -1,7 +1,8 @@
 # Tests for the v3 repository pack (file.tester.tests.v1). recipe.toml
 # builds the programs once per feature set and makes the archives.
 #
-# Each step runs in its own copy of the pack. No shell reads a command: it is programs of
+# Each step runs in its own copy of the pack, with what the steps it needs left in theirs:
+# `hgl-tests` removes the source tree that such a step relocated. No shell reads a command: it is programs of
 # the pack joined by `&&`, with no variable and no redirection. `with-sdk` runs a program
 # with the packed SDK, and `hgl-tests` chooses the test programs (both in recipe.toml).
 #

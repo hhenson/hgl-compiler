@@ -277,6 +277,8 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
     Ok(())
 }
 
+/// Move the unpacked `tree` to a directory whose path is as long as the one
+/// compiled into the programs, and write that path into them.
 fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
     let fill = pack
         .place
@@ -284,6 +286,15 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
         .checked_sub(root.as_os_str().len() + 1)
         .filter(|fill| (1..=255).contains(fill))
         .ok_or("pack location does not leave 1 to 255 bytes for the relocated source directory")?;
+    // The tester gives a step the files of the step it needs, so the tree
+    // that `check-lists` relocated is here before this step's own (#3954).
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let relocated = entry.file_name().as_bytes().iter().all(|&b| b == b'x');
+        if relocated && entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
     let tree = root.join("x".repeat(fill));
     fs::rename(root.join("tree"), &tree)?;
     fs::create_dir_all(tree.join("target/tmp"))?;
@@ -631,6 +642,32 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
         }
     };
     run_programs(&tree, programs)
+}
+
+/// #3954: a step starts with what the step it needs left, also where that
+/// one ran under a path of another length.
+#[test]
+fn a_relocated_tree_of_an_earlier_step_is_replaced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let pack = Pack {
+        place: "p".repeat(root.as_os_str().len() + 1 + 8),
+        binaries: Vec::new(),
+        programs: Vec::new(),
+    };
+    fs::create_dir(root.join("sdk"))?;
+    fs::create_dir(root.join("xxx"))?;
+    for step in ["first", "second"] {
+        fs::create_dir(root.join("tree"))?;
+        fs::write(root.join("tree").join(step), "")?;
+        let tree = relocate(root, &pack)?;
+        assert_eq!(tree, root.join("xxxxxxxx"));
+        assert!(tree.join(step).is_file());
+    }
+    assert!(!root.join("xxxxxxxx/first").exists());
+    assert!(!root.join("xxx").exists());
+    assert!(root.join("sdk").is_dir());
+    Ok(())
 }
 
 /// #3812: every group runs even after a failure. A single job stays
