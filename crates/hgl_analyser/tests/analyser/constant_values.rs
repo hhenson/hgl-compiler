@@ -2283,6 +2283,99 @@ fn a_constant_that_fails_is_rejected_where_it_is_declared() {
     );
 }
 
+/// GEN-8, EXPR-5: a written constant keeps its declared struct identity
+/// on either side of the argument, in a function and a type application.
+#[test]
+fn a_written_struct_value_must_fit_its_generic_parameter() {
+    let shared = concat!(
+        "struct S { w: i64 }\n",
+        "struct Other { w: i64 }\n",
+        "const F: S = S(w: 1)\n",
+        "const G: Other = Other(w: 1)\n",
+        "const K: i64 = 3\n",
+        "const XS: list<str> = [\"x\"]\n",
+        "struct B<const s: S> { v: i64 }\n",
+        "const fn b<const s: S>() -> i64 => s.w\n",
+        "const fn n<const s: i64>() -> i64 => s\n",
+        "const fn p(const s: S) -> i64 => s.w\n",
+        "const fn pi(const s: i64) -> i64 => s\n",
+        "const fn ints<const s: list<i64>>() -> i64 => 1\n",
+        "const fn pair<const s: tuple<i64, str>>() -> i64 => 1\n",
+    );
+    expect(
+        &format!("{shared}const fn ok(x: B<F>) -> i64 => b<F>() + n<K>() + p(F) + pi(K)\n"),
+        &[],
+    );
+    for expression in ["b<3>()", "b<K>()", "b<G>()", "n<F>()"] {
+        let checked = module(&format!("{shared}const fn bad() -> i64 => {expression}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:15:28 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+    }
+    for expression in ["p(K)", "p(G)", "pi(F)", "ints<XS>()", "pair<XS>()"] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {expression}\n"),
+            &["15 type.mismatch"],
+        );
+    }
+    expect(
+        &format!("{shared}const fn bad(x: B<3>) -> i64 => x.v\n"),
+        &["15 type.mismatch"],
+    );
+}
+
+/// GEN-2d, GEN-8: defaults depend on bindings in either direction.
+/// A chain resolves to the same arguments in a bare type and a call.
+#[test]
+fn generic_defaults_can_name_later_parameters() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }\n",
+            "const fn read(w: W) -> W<3, 2, 2> => w\n",
+            "const fn make<const A: i64 = B + 1, const B: i64 = 2>() -> W<A, B, B> =>\n",
+            "    W<A, B, B>(v: A)\n",
+            "const fn use_it() -> i64 {\n",
+            "    let w = make()\n",
+            "    return read(w).v\n",
+            "}\n",
+        ),
+        &[],
+    );
+    expect(
+        concat!(
+            "struct Loop<const A: i64 = B, const B: i64 = A> { v: i64 }\n",
+            "const fn bad(x: Loop) -> i64 => 1\n",
+        ),
+        &["3 generic.unresolved"],
+    );
+}
+
+/// GEN-7c, GEN-3: the wrapper must establish the callee's equality
+/// even when the only occurrence of its parameter is a written argument.
+#[test]
+fn a_written_type_argument_must_establish_the_callees_requirement() {
+    expect(
+        concat!(
+            "const fn g<T>() -> i64 requires T == i64 => 1\n",
+            "const fn w<T>() -> i64 => g<T>()\n",
+            "const fn bad() -> i64 => w<str>()\n",
+        ),
+        &["3 requires.unmet"],
+    );
+    expect(
+        concat!(
+            "const fn g<T>() -> i64 requires T == i64 => 1\n",
+            "const fn w<T>() -> i64 requires T == i64 => g<T>()\n",
+            "const fn good() -> i64 => w<i64>()\n",
+            "const fn bad() -> i64 => w<str>()\n",
+        ),
+        &["5 requires.unmet"],
+    );
+}
+
 /// GEN-8: "A call rejects when it leaves a generic parameter
 /// unresolved": a default that names its own parameter gives it no
 /// value. A default that names a parameter before its own is of what
@@ -2315,7 +2408,7 @@ fn a_default_that_names_its_own_parameter_gives_no_value() {
         ),
         &[
             "8 generic.unresolved",
-            "9 generic.argument_count",
+            "9 generic.unresolved",
             "12 type.mismatch",
         ],
     );

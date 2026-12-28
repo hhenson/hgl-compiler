@@ -1744,7 +1744,7 @@ fn constant_expression(
 
 /// The type a constant's declaration, or a generic value parameter's,
 /// writes, as far as it can be read before the program's types are:
-/// a scalar, an enum, a generic parameter, and a nullable, list, set
+/// a scalar, an enum, a plain struct, a parameter, and a nullable, list, set
 /// or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
 /// written type: its owner, that owner's body and its use there.
@@ -1833,14 +1833,30 @@ pub(crate) fn written_type(
                 Binding::Declarations {
                     module,
                     declarations,
-                } => declarations
-                    .iter()
-                    .copied()
-                    .find(|&declaration| {
-                        program.modules[*module].declarations[declaration].kind
-                            == DeclarationKind::Enum
-                    })
-                    .map(|declaration| enum_type(program, (*module, declaration))),
+                } => declarations.iter().find_map(|&declaration| {
+                    // GEN-8, EXPR-5: keep the nominal type on both sides of
+                    // a written argument even before signatures are read.
+                    let declared = &program.modules[*module].declarations[declaration];
+                    match declared.kind {
+                        DeclarationKind::Enum => Some(enum_type(program, (*module, declaration))),
+                        DeclarationKind::Struct => {
+                            // A bare application taking defaults still needs
+                            // the full type reader for its arguments.
+                            let body = body_of(program, declared.owner?)?;
+                            if !crate::constant_terms::generic_forms(body).is_empty() {
+                                return None;
+                            }
+                            Some(Type::Named {
+                                name: declared.name.clone(),
+                                module: *module,
+                                declaration,
+                                arguments: Vec::new(),
+                                kind: NamedKind::Struct,
+                            })
+                        }
+                        _ => None,
+                    }
+                }),
                 Binding::Local { .. } => None,
             }
         }

@@ -568,7 +568,7 @@ impl Reader<'_> {
                 // type named bare is the type with every default, where
                 // every parameter has one.
                 let defaults = (list.is_none() && !position.bare)
-                    .then(|| self.defaults_of((*module, index), node))
+                    .then(|| self.defaults_of((*module, index), name))
                     .flatten();
                 let arguments = match defaults {
                     Some(defaults) => defaults,
@@ -1910,9 +1910,9 @@ impl Reader<'_> {
     /// `Some` only where it has generic parameters and each is a value
     /// with a default (GEN-2). Each is read as a value of its
     /// parameter's type, in the file the declaration is written in. One
-    /// that fails for what an earlier one takes is reported at the
-    /// application, `node` (GEN-2d, GEN-8c).
-    fn defaults_of(&mut self, (module, index): Id, node: Use) -> Option<Vec<Argument>> {
+    /// that fails for what another one takes is reported at the
+    /// application, `name` (GEN-2d, GEN-8c).
+    fn defaults_of(&mut self, (module, index): Id, name: &TokenSite) -> Option<Vec<Argument>> {
         let declaration = &self.program.modules[module].declarations[index];
         let (owner, body) = self.body_of((module, index))?;
         let forms = generic_forms(body);
@@ -1927,7 +1927,7 @@ impl Reader<'_> {
             .iter()
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect();
-        let mut arguments = Vec::new();
+        let mut defaults = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
                 Form::Value => default_of(body, parameter)?,
@@ -1961,30 +1961,39 @@ impl Reader<'_> {
                 Err(Fault::NotConstant) => ConstantValue::Unevaluated,
                 Err(_) => ConstantValue::Unknown,
             };
-            // A default that names a parameter before its own is of the
-            // value that one takes: `W2` of `struct W2<const A: i64 = 1,
-            // const B: i64 = A>` is `W2<1, 1>`. One that names its own,
-            // or one after it, gives it no value (GEN-8: "A call rejects
-            // when it leaves a generic parameter unresolved"), and the
-            // struct is written with too few arguments.
+            let dependencies: Vec<_> = own
+                .iter()
+                .enumerate()
+                .filter_map(|(index, at)| value.names_one_of(&[*at]).then_some(index))
+                .collect();
+            defaults.push((default, value, dependencies));
+        }
+        // GEN-2d, GEN-8: as at a call, a default may name a later
+        // parameter. A cycle leaves the dependent slots unresolved.
+        let mut arguments = vec![None; forms.len()];
+        let resolve = |position: usize, arguments: &[Option<Argument>]| {
+            let (default, value, dependencies) = &defaults[position];
+            if dependencies.iter().any(|&index| arguments[index].is_none()) {
+                return None;
+            }
             let given = |at| {
-                let before = own.iter().position(|own| *own == at)?;
-                match arguments.get(before)? {
+                let index = own.iter().position(|own| *own == at)?;
+                match arguments[index].as_ref()? {
                     Argument::Constant(given) => Some(given.value.clone()),
                     Argument::Type(_) | Argument::NoResult => None,
                 }
             };
-            let value = if crate::constant::fails_when_given(&value, &given) {
+            let value = if crate::constant::fails_when_given(value, &given) {
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.location(node),
+                    self.at(name.span),
                     format!(
                         "this leaves `{}` to its default, `{}`, which fails when it is evaluated \
                          for this type: an operation in it is out of its type's range, divides \
                          by zero or names no member of its enum",
                         forms[position].1.text,
-                        walk::text(body, default)
+                        walk::text(body, *default)
                     ),
                     "GEN-8",
                 ));
@@ -1992,15 +2001,24 @@ impl Reader<'_> {
             } else {
                 value.substituted(&given)
             };
-            if value.names_one_of(&own) {
-                return None;
-            }
-            arguments.push(Argument::Constant(Constant {
-                text: walk::text(body, default),
+            Some(Argument::Constant(Constant {
+                text: walk::text(body, *default),
                 value,
-            }));
+            }))
+        };
+        crate::constant_terms::take_defaults(&mut arguments, resolve, |_| {});
+        if arguments.iter().any(Option::is_none) {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                self.at(name.span),
+                format!("the defaults of `{}` form a cycle", name.text),
+                "GEN-8",
+            ));
+            // ERR-9: the arity is correct. Recover as for missing arguments.
+            return Some(Vec::new());
         }
-        Some(arguments)
+        arguments.into_iter().collect()
     }
 
     /// The type each generic parameter of `target` is declared with, as

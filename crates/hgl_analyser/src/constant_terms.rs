@@ -10,6 +10,7 @@ use crate::body::walk::own;
 use crate::body::{OriginId, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::program::{DeclarationKind, Program};
 use crate::resolve::type_position;
+use crate::types::Argument;
 
 /// ERR-9: true for a child the parser found missing: an empty gap at an
 /// insertion site, where the parser's tree has no node. A missing child
@@ -79,6 +80,49 @@ pub(crate) fn constant_expression(body: &OwnerBody) -> Option<Use> {
 /// The written default of a binder, when one is written after its `=`.
 pub(crate) fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
     binder.default.filter(|default| !missing(body, *default))
+}
+
+/// GEN-2d: take defaults whose diagnostics are judged separately.
+pub(crate) fn take_defaults(
+    found: &mut [Option<Argument>],
+    mut read: impl FnMut(usize, &[Option<Argument>]) -> Option<Argument>,
+    bind: impl FnMut(&mut [Option<Argument>]),
+) {
+    let read =
+        |index, state: &[Option<Argument>]| Ok::<_, std::convert::Infallible>(read(index, state));
+    let _ = try_take_defaults(found, read, bind);
+}
+
+/// GEN-2d: fill all reachable defaults before rebinding requirements.
+/// A pass can only fill empty slots, so even forward references and
+/// cycles terminate. The caller decides which slots to reserve or reject.
+pub(crate) fn try_take_defaults<E>(
+    found: &mut [Option<Argument>],
+    mut read: impl FnMut(usize, &[Option<Argument>]) -> Result<Option<Argument>, E>,
+    mut bind: impl FnMut(&mut [Option<Argument>]),
+) -> Result<(), E> {
+    loop {
+        let mut taken = false;
+        loop {
+            let mut changed = false;
+            for index in 0..found.len() {
+                if found[index].is_none()
+                    && let Some(argument) = read(index, found)?
+                {
+                    found[index] = Some(argument);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+            taken = true;
+        }
+        if !taken {
+            return Ok(());
+        }
+        bind(found);
+    }
 }
 
 /// GEN-2: generic parameter defaults applied when a bare struct `NamedType`

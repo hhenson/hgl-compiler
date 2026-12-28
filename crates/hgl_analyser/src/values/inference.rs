@@ -858,7 +858,10 @@ impl<'a> Typer<'a> {
     ) -> Option<String> {
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value)),
+            // GEN-13b: an unmarked struct parameter has the type of
+            // its argument. Its placeholder must not hide that type.
+            slot.filter(|ty| *ty != Type::Unknown)
+                .or_else(|| self.inferred_value_type(value)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)

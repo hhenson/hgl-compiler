@@ -524,6 +524,30 @@ fn an_inferred_composite_value_is_held_to_its_parameters_type() {
     );
 }
 
+/// GEN-2b, GEN-13b: an unmarked slot supplies the type of the actual
+/// constant when a call infers a marked value parameter from it.
+#[test]
+fn an_unmarked_slot_does_not_hide_the_inferred_values_type() {
+    let checked = module(concat!(
+        "struct Held<N> requires type(N) in {duration, list<i64>} { v: i64 }\n",
+        "const fn span<const K: duration>(x: Held<K>) -> i64 => 1\n",
+        "const fn ints<const K: list<i64>>(x: Held<K>) -> i64 => 1\n",
+        "const fn a(x: Held<[1]>) -> i64 => span(x)\n",
+        "const fn b(x: Held<1s>) -> i64 => ints(x)\n",
+        "const fn c(x: Held<[1]>) -> i64 => ints(x)\n",
+        "const fn d(x: Held<1s>) -> i64 => span(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:41 type/type.mismatch GEN-2",
+            "m.hgl:6:40 type/type.mismatch GEN-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2, GEN-10: the argument that gives a value is found where another
 /// argument decides how its tuple is matched: `a` says what `As` is, so
 /// that `b` gives `k` from `Held<i64, 3>` (#2339).
