@@ -1872,6 +1872,9 @@ impl<'a> RefUseAnalysis<'a> {
                 // children of the connection that the part's value leaves.
                 wire::Parts::Replaced { place, part } => {
                     for position in place.iter().flat_map(wire::Replacement::positions) {
+                        if let wire::Position::Indexed { key, .. } = position {
+                            self.result_node(key, run, locals, demand);
+                        }
                         if let wire::Position::At(index) = position {
                             let index = &index.value;
                             self.collect_hir_expr(index, None, None, locals, None, false, demand);

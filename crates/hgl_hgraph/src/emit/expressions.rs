@@ -370,6 +370,10 @@ impl Emitter<'_> {
             }
             return written.clone();
         }
+        if let Some(inner) = hgl_lower::code::struct_operand(value) {
+            self.expression(scope, inner);
+            return self.missing_reason(value.at, &reasons::STRUCT_TEST);
+        }
         // END-11: a part of `out`, whatever forms the way to it has.
         if let ExprKind::ChildEndpoint {
             operation: hgl_analyser::hir::EndpointOperation::Invalidate,
@@ -544,14 +548,6 @@ impl Emitter<'_> {
                 } else {
                     format!("(!({tested}).has_value())")
                 }
-            }
-            // EXPR-34: not written yet (hgl-compiler#2779, part 4).
-            ExprKind::StructTest { value: inner, .. }
-            | ExprKind::StructCast { value: inner, .. }
-            | ExprKind::CastPresence { value: inner, .. }
-            | ExprKind::ProvedStruct(inner) => {
-                self.expression(scope, inner);
-                self.missing_reason(value.at, &reasons::STRUCT_TEST)
             }
             // ERR-4: `error(message: text, code: code)`, with no context.
             // EXPR-2: the two in the order written, named arguments in

@@ -875,11 +875,11 @@ fn atomic_input(shape: atomic<Shape>) -> atomic<Round?> => shape as Round
     }
 }
 
-/// TIME-9a.1–2: a growing list has no fixed last position. An ordinary
-/// negative index of a fixed list still denotes one child (GEN-21a).
+/// TIME-9a.1–2, EXPR-34.9: apply the operations actually lowered
+/// for graph and node calls, a temporal choice, a write and a cast.
 #[test]
-fn the_declared_list_type_decides_whether_the_end_moves() {
-    use crate::wire::shape::{Shape, UnknownStruct, moving_offset, write_shapes};
+fn graph_calls_keep_the_leaf_and_node_calls_expose_the_declaration() {
+    use crate::wire::shape::{Shape, UnknownStruct};
     let program = program(&[(
         "m.hgl",
         r#"module m
@@ -887,39 +887,96 @@ abstract struct Shape { name: str }
 struct Round : Shape { radius: f64 }
 struct Square : Shape { side: f64 }
 fn by_graph(shape: Shape) -> Shape => shape
-fn moved_end(xs: list<Shape>) -> Round? => xs[-1] as Round
-fn fixed_end(xs: list<Shape, 2>) -> Round? => xs[-1] as Round
-fn other(square: Square) -> Shape => square
-fn passed(round: Round) -> Shape => by_graph(round)
+fn by_node(shape: Shape) -> Shape { when { return shape } }
+const fn title(shape: Shape) -> str => shape.name
+fn lifted(shape: Shape) -> str => title(shape)
+fn counted(book: dict<str, Shape>) -> i64 => len(book)
+fn passed(round: Round) -> Round? => by_graph(round) as Round
+fn other(square: Square) -> Round? => by_graph(square) as Round
+fn lost(round: Round) -> Round? => by_node(round) as Round
+fn mixed(side: bool, round: Round, square: Square) -> Shape =>
+    if side { round } else { square }
+fn moved(key: str, round: Round, square: Square) -> Shape {
+    var book: dict<str, Shape> = {"x": round}
+    book[key] = square
+    return book["x"]
+}
 "#,
     )]);
     let input = |name| &crate::tests::signature(&program, "m", name).parameters[0].ty;
     let declared = input("by_graph");
     let round = Shape::Struct(input("passed"));
     let square = Shape::Struct(input("other"));
-    let moved = input("moved_end");
-    let fixed = input("fixed_end");
-    assert!(moving_offset(moved, Some(-1)));
-    assert!(!moving_offset(moved, Some(0)));
-    assert!(!moving_offset(fixed, Some(-1)));
-    assert_eq!(
-        Shape::selected(declared, [round, Shape::Null, round]),
-        round
-    );
-    let mut parts = [round, square];
-    let selected = Shape::selected(declared, parts);
-    assert_eq!(selected.cast(&program, input("passed")), Err(UnknownStruct));
-    assert_eq!(selected.concrete(&program), Err(UnknownStruct));
-    assert_eq!(parts[1].cast(&program, input("passed")), Ok(Shape::Null));
-    assert_eq!(round.cast(&program, declared), Ok(round));
-    write_shapes(declared, &mut parts, None, square);
-    assert_eq!(parts, [Shape::Struct(declared), square]);
-    write_shapes(declared, &mut parts, Some(0), round);
-    assert_eq!(parts, [round, square]);
-    for (name, moves) in [("fixed_end", false), ("moved_end", true)] {
+    for (name, source, expected) in [
+        ("passed", round, Ok(round)),
+        ("other", square, Ok(Shape::Null)),
+        ("lost", round, Err(UnknownStruct)),
+    ] {
         let run = steps(&program, name);
-        assert!(run.iter().any(|step| matches!(step, Step::Wire(Wire {
-            what: Wired::Child { by, .. }, ..
-        }) if matches!(&**by, wire::Selector::Followed { by: wire::Follow::Offset(_), .. }) == moves)), "{run:#?}");
+        let [Step::Wire(call), Step::Wire(cast)] = run.as_slice() else {
+            panic!("expected a call followed by a cast: {run:#?}")
+        };
+        let held = call.what.output_shape(&program, declared, source).unwrap();
+        assert_eq!(
+            cast.what.output_shape(&program, input("passed"), held),
+            expected
+        );
     }
+    let at = At::new(&program, "mixed", 0);
+    let run = at.lower(0);
+    let Some(choice) = run.steps.iter().find_map(|step| match step {
+        Step::Selection(choice) => Some(choice),
+        _ => None,
+    }) else {
+        panic!("expected a temporal selection: {run:#?}")
+    };
+    let selected = |other| choice.output_shape(0, &at.body.locals, [round, other]);
+    assert_eq!(selected(round), round);
+    assert_eq!(selected(Shape::Null), round);
+    assert_eq!(selected(square).concrete(&program), Err(UnknownStruct));
+    let lifted = last(&At::new(&program, "lifted", 0), 0);
+    let Wired::Lifted { lifted } = lifted.what else {
+        panic!("expected a lifted call")
+    };
+    let argument = lifted.admits[0].as_ref().unwrap();
+    assert_eq!(
+        argument.admission(&program, [round]),
+        Ok(wire::shape::Admission::Whole)
+    );
+    assert_eq!(
+        argument.admission(&program, [selected(square)]),
+        Err(UnknownStruct)
+    );
+    let counted = last(&At::new(&program, "counted", 0), 0);
+    let Wired::Lifted { lifted } = counted.what else {
+        panic!("expected lifted len")
+    };
+    let book = lifted.admits[0].as_ref().unwrap();
+    assert_eq!(
+        book.admission(&program, [round, square]),
+        Ok(wire::shape::Admission::Whole)
+    );
+    assert_eq!(
+        book.admission(&program, [selected(square)]),
+        Ok(wire::shape::Admission::Structure)
+    );
+    let updated = last(&At::new(&program, "moved", 1), 1);
+    let Wired::Made { parts, .. } = updated.what else {
+        panic!("expected a write")
+    };
+    let wire::Parts::Replaced {
+        place: Ok(place), ..
+    } = *parts
+    else {
+        panic!("expected a retained path")
+    };
+    let held = place
+        .member
+        .written_shape(declared, 0, false, round, square);
+    assert_eq!(held.cast(&program, input("passed")), Err(UnknownStruct));
+    let read = last(&At::new(&program, "moved", 2), 2);
+    let Wired::Child { by, .. } = read.what else {
+        panic!("expected a child")
+    };
+    assert_eq!(by.shape(declared, 0, held, [square]), held);
 }

@@ -1125,6 +1125,7 @@ impl<'a> Typer<'a> {
                     _ => &target,
                 };
                 let value = self.expression(&value, Some(expected));
+                self.reject_abstract_read(&value);
                 self.fit(value, &target, "the type of the `var`")
             }
             Some(operator) => {
@@ -1409,6 +1410,7 @@ impl<'a> Typer<'a> {
             }
             None => {
                 let value = self.expression(value, Some(&target.ty));
+                self.reject_abstract_read(&value);
                 self.fit(value, &target.ty, "the type of the place")
             }
             Some(operator) => {

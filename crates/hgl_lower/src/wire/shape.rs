@@ -3,11 +3,14 @@
 
 use crate::types::{fixed_list_size, inherits, unwidened};
 use hgl_analyser::written::WrittenView;
-use hgl_analyser::{NamedKind, Program, Type};
+use hgl_analyser::{DeclarationKind, EndpointShapes, NamedKind, Phase, Program, Type};
+
+use super::{Admits, Call, Position, Selector, StructOp, Wired};
+use crate::selection::Selection;
 
 /// What the graph knows about one plain struct endpoint. A graph call,
 /// a capture and a binding forward this unchanged. A node starts afresh
-/// with its declared type, as does a temporal switch result.
+/// with its declared type. A temporal choice joins the possible sources.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape<'a> {
     /// No struct, including the result of an unsuccessful cast.
@@ -71,7 +74,7 @@ impl<'a> Shape<'a> {
     /// TIME-9a.2: a lifted argument needs a concrete leaf at each part.
     pub fn concrete(self, program: &Program) -> Result<Self, UnknownStruct> {
         if let Self::Struct(ty) = self
-            && abstract_type(program, ty)
+            && (abstract_type(program, ty) || ty.has_window_field(program))
         {
             return Err(UnknownStruct);
         }
@@ -92,19 +95,157 @@ pub fn moving_offset(list: &Type, index: Option<i64>) -> bool {
         && matches!(list, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none())
 }
 
-/// TIME-9a.1: a fixed write replaces one part. A moving write can reach
-/// every part, leaving the old source possible at each of them.
-pub fn write_shapes<'a>(
-    declared: &'a Type,
-    parts: &mut [Shape<'a>],
-    fixed: Option<usize>,
-    value: Shape<'a>,
-) {
-    if let Some(index) = fixed {
-        parts[index] = value;
-    } else {
-        for part in parts {
-            *part = Shape::selected(declared, [*part, value]);
+/// The source set for an indexed read or write (TIME-9a, GEN-21g).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexSource {
+    /// An ordinary key or a position independent of growth.
+    Fixed,
+    /// A live key or index, or a negative offset into a growing list.
+    Moving,
+    /// An ordinary offset whose sign is known only at graph build.
+    AtBuild,
+}
+
+impl IndexSource {
+    /// Resolve the source set once the ordinary index has been evaluated.
+    /// The caller supplies its signed value before normalizing from the end.
+    pub fn moves(self, offset: i64) -> bool {
+        self == Self::Moving || self == Self::AtBuild && offset < 0
+    }
+}
+
+impl Selector {
+    /// TIME-9a.1: `selected` is the resolved child for an ordinary key
+    /// or index. A moving selection considers all positions instead.
+    pub fn shape<'a>(
+        &self,
+        declared: &'a Type,
+        offset: i64,
+        selected: Shape<'a>,
+        parts: impl IntoIterator<Item = Shape<'a>>,
+    ) -> Shape<'a> {
+        if matches!(self, Self::Followed { source, .. } if source.moves(offset)) {
+            Shape::selected(declared, parts)
+        } else {
+            selected
+        }
+    }
+}
+
+impl Position {
+    /// TIME-9a.1: a fixed write replaces a part. A moving write can reach
+    /// every part, leaving the old source possible at each. Apply this to
+    /// each existing part and to the new entry with a null previous source.
+    pub fn written_shape<'a>(
+        &self,
+        declared: &'a Type,
+        offset: i64,
+        selected: bool,
+        previous: Shape<'a>,
+        value: Shape<'a>,
+    ) -> Shape<'a> {
+        if matches!(self, Self::Indexed { source, .. } if source.moves(offset)) {
+            Shape::selected(declared, [previous, value])
+        } else if selected {
+            value
+        } else {
+            previous
+        }
+    }
+}
+
+impl Selection {
+    /// TIME-9a.1: each output of a temporal if or switch keeps the common
+    /// struct of its non-null sources. A missing branch supplies no source.
+    pub fn output_shape<'a>(
+        &'a self,
+        output: usize,
+        locals: &'a [hgl_analyser::hir::Local],
+        sources: impl IntoIterator<Item = Shape<'a>>,
+    ) -> Shape<'a> {
+        Shape::selected(self.gives[output].ty(locals), sources)
+    }
+}
+
+/// TIME-9a.2–3: what a lifted call reads from a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// Read the concrete value, subject to the usual validity guards.
+    Whole,
+    /// Observe list length or valid dictionary entries only.
+    Structure,
+}
+
+impl Admits {
+    /// Check the carried struct of the argument and each of its parts.
+    /// The graph builder supplies them in any order, including nested parts.
+    pub fn admission<'a>(
+        &self,
+        program: &Program,
+        parts: impl IntoIterator<Item = Shape<'a>>,
+    ) -> Result<Admission, UnknownStruct> {
+        if parts
+            .into_iter()
+            .all(|shape| shape.concrete(program).is_ok())
+        {
+            Ok(Admission::Whole)
+        } else if self.structure_only {
+            Ok(Admission::Structure)
+        } else {
+            Err(UnknownStruct)
+        }
+    }
+}
+
+impl Call {
+    /// TIME-9a.1: a graph forwards the connection its body gives, even
+    /// across capture. A node, service or dispatch exposes its declaration.
+    pub fn forwards_shape(&self, program: &Program) -> bool {
+        self.graph.is_some()
+            || self
+                .callee
+                .declaration()
+                .is_some_and(|(module, declaration)| {
+                    let unit = &program.modules[module];
+                    matches!(
+                        unit.declarations[declaration].kind,
+                        DeclarationKind::Function(_) | DeclarationKind::Implementation(_, _)
+                    ) && unit.phases.get(declaration) == Some(&Some(Phase::Graph))
+                })
+    }
+}
+
+impl Wired {
+    /// Compute one plain struct output at graph build. `source` is the
+    /// shape of the supplied operand, evaluated ordinary value, graph
+    /// result or selected part. A write to a child retains its parent's
+    /// original shape. Lifted and node results start at their declaration.
+    pub fn output_shape<'a>(
+        &self,
+        program: &Program,
+        declared: &'a Type,
+        source: Shape<'a>,
+    ) -> Result<Shape<'a>, UnknownStruct> {
+        match self {
+            Self::Struct {
+                operation: StructOp::Cast,
+                ty,
+                ..
+            } => source.cast(program, ty),
+            Self::Alias { .. }
+            | Self::Child { .. }
+            | Self::Made { .. }
+            | Self::View { .. }
+            | Self::Constant { .. }
+            | Self::Capture { .. }
+            | Self::Captured { error: false, .. }
+            | Self::Struct {
+                operation: StructOp::Proved,
+                ..
+            } => Ok(source),
+            Self::Call { call } if call.forwards_shape(program) => Ok(source),
+            Self::Silent { .. } => Ok(Shape::Null),
+            _ => Ok(Shape::Struct(unwidened(declared))),
         }
     }
 }

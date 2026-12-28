@@ -6,6 +6,7 @@
 
 use super::candidates::Given;
 use super::deltas::listed;
+use super::endpoints::EndpointShapes;
 use super::modes::Modes;
 use super::null_tests::proof_binding;
 use super::read_state::{self, Expected};
@@ -196,6 +197,9 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == reported {
             self.check_whole_capture(&value, holding);
+            if self.reads_children() {
+                self.check_abstract_operands(&value.kind);
+            }
         }
         self.expressing -= 1;
         let read = node.view().to(source);
@@ -626,7 +630,8 @@ impl<'a> Typer<'a> {
         }
         // EXPR-34.9: even a successful cast must have an ordinary payload.
         if cast
-            && (connection_in_ordinary(program, &of)
+            && (is_signal(&of)
+                || connection_in_ordinary(program, &of)
                 || struct_with_a_window(program, &of).is_some())
         {
             self.results.diagnostics.emit(error(
@@ -692,16 +697,64 @@ impl<'a> Typer<'a> {
         (kind, boolean)
     }
 
+    /// TIME-9a.3: judge a whole read at its consumer. An endpoint on
+    /// the way to a field or an iteration is still a connection.
+    fn check_abstract_operands(&mut self, kind: &ExprKind) {
+        if let Some((BinaryOperator::Equal | BinaryOperator::NotEqual, left, right)) = kind.binary()
+            && (matches!(left.kind, ExprKind::Literal(Value::Null))
+                || matches!(right.kind, ExprKind::Literal(Value::Null)))
+        {
+            return;
+        }
+        match kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => {
+                for argument in arguments {
+                    let value = &argument.value;
+                    if !value.ty.structure_only(self.env.program, callee) {
+                        self.reject_abstract_read(value);
+                    }
+                }
+            }
+            ExprKind::Construct { arguments, .. } => {
+                for argument in arguments {
+                    self.reject_abstract_read(&argument.value);
+                }
+            }
+            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => {
+                for part in parts {
+                    self.reject_abstract_read(part);
+                }
+            }
+            ExprKind::Pairs(parts) => {
+                for (key, value) in parts {
+                    self.reject_abstract_read(key);
+                    self.reject_abstract_read(value);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.reject_abstract_read(left);
+                self.reject_abstract_read(right);
+            }
+            _ => {}
+        }
+    }
+
     /// TIME-9a.3: a node can forward the declared fields of a plain
     /// abstract endpoint, but cannot take an ordinary value from it.
     pub(super) fn reject_abstract_read(&mut self, value: &Expr) -> bool {
         if !self.reads_children() {
             return false;
         }
-        let read = match &value.kind {
-            ExprKind::CheckedChild { read, .. } => read.as_ref(),
-            _ => value,
-        };
+        let mut read = value;
+        while let ExprKind::CheckedChild { read: inner, .. }
+        | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::PresentChild(inner)
+        | ExprKind::NullableValue(inner) = &read.kind
+        {
+            read = inner;
+        }
         let ty = if let Some(local) = read.named_local()
             && self.is_temporal_input(local)
         {

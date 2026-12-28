@@ -128,6 +128,20 @@ fn wrong_wrapper(shape: atomic<Shape>) -> Round? {
     return shape as Round
 }
 
+# TIME-9a.3: reading a field or counting valid entries needs no whole Shape.
+const fn title(shape: Shape) -> str => shape.name
+
+fn read_title(shape: Shape) -> str {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return title(shape)
+    }
+}
+
+fn count_entries(book: dict<str, Shape>) -> i64 {
+    when { return len(book) }
+}
+
 fn by_graph(shape: Shape) -> Shape => shape
 
 # TST-5: replay may give a concrete input but a trace expects a delta.

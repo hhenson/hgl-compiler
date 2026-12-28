@@ -8,6 +8,7 @@ use hgl_diagnostics::Location;
 
 use super::calls::{Order, default_operand};
 use super::reads::{Read, ReadKind, property};
+use super::shape::IndexSource;
 use super::{Builder, Operand, Unwritten, Wired};
 use crate::calls::{applied_field_default, field_default, fields_of};
 use crate::reasons;
@@ -37,6 +38,8 @@ pub enum Selector {
     },
     /// TIME-10: readers follow the child as its designation changes.
     Followed {
+        /// TIME-9a: which entries can supply this child.
+        source: IndexSource,
         /// What can change the designation.
         by: Follow,
         /// The connection supplying the index or key, including an FN-3 constant.
@@ -103,6 +106,13 @@ pub enum Position {
     Member(usize),
     /// An ordinary index into a fixed list (EXPR-3, EXPR-7).
     At(Box<Ordinary>),
+    /// GEN-21g, TIME-9a: a dictionary entry, growing list or live position.
+    Indexed {
+        /// The key or index evaluated before the right hand side.
+        key: Box<Result<Operand, Unwritten>>,
+        /// Which entries can receive the right hand side.
+        source: IndexSource,
+    },
 }
 
 /// GEN-21e.2, IDX-7: one path through a structural connection. Each
@@ -209,8 +219,30 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
             if matches!(&base.ty, Type::Tuple(_))
                 || matches!(base.ty.omission_removed(), Type::Atomic(payload) if matches!(**payload, Type::Tuple(_))) =>
         {
-            let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                return None;
+            let position = match &index.kind {
+                ExprKind::Literal(Value::Int(position)) => *position,
+                _ => {
+                    let (UnaryOperator::Negate, operand) = index.kind.unary()? else {
+                        return None;
+                    };
+                    let ExprKind::Literal(Value::Int(position)) = operand.kind else {
+                        return None;
+                    };
+                    position.checked_neg()?
+                }
+            };
+            // EXPR-7: even a negative tuple index names one fixed member.
+            let position = if position < 0 {
+                let parts = match base.ty.omission_removed() {
+                    Type::Atomic(payload) => payload.as_ref(),
+                    ty => ty,
+                };
+                let Type::Tuple(parts) = parts else {
+                    return None;
+                };
+                i64::try_from(parts.len()).ok()?.checked_add(position)?
+            } else {
+                position
             };
             Some((base, usize::try_from(position).ok()?))
         }
@@ -220,13 +252,18 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
 
 /// EXPR-3, GEN-21e: the parent of a place that an assignment can rebind, and
 /// for an element of a fixed list its ordinary index.
-fn level(value: &Expr) -> Option<(&Expr, Level<'_>)> {
+fn level(value: &Expr, compound: bool) -> Option<(&Expr, Level<'_>)> {
     if let Some((base, index)) = member(value) {
         return Some((base, Level::Member(index)));
     }
     match &value.kind {
         ExprKind::Index { base, index } if fixed(&base.ty) && !index.is_connection() => {
             Some((base, Level::At(index)))
+        }
+        ExprKind::Index { base, index }
+            if !compound && matches!(base.ty, Type::List { .. } | Type::Dict { .. }) =>
+        {
+            Some((base, Level::Indexed(index)))
         }
         _ => None,
     }
@@ -236,6 +273,7 @@ fn level(value: &Expr) -> Option<(&Expr, Level<'_>)> {
 enum Level<'a> {
     Member(usize),
     At(&'a Expr),
+    Indexed(&'a Expr),
 }
 
 /// TYPE-10: true of a list of a size known here, which has a child for each
@@ -276,6 +314,22 @@ fn constant_index(program: &Program, value: &Expr) -> Option<i64> {
     }
 }
 
+/// TIME-9a.1: a key can follow a changing entry even when the key
+/// itself is fixed. Only the latter determines the possible sources.
+fn index_source(program: &Program, parent: &Type, index: &Expr) -> IndexSource {
+    if index.is_connection() {
+        return IndexSource::Moving;
+    }
+    let offset = constant_index(program, index);
+    if !super::shape::moving_offset(parent.omission_removed(), offset) {
+        IndexSource::Fixed
+    } else if offset.is_some() {
+        IndexSource::Moving
+    } else {
+        IndexSource::AtBuild
+    }
+}
+
 impl Builder<'_, '_> {
     /// EXPR-2: lower the parent before the index, including any bindings
     /// that the index can capture from it.
@@ -299,15 +353,11 @@ impl Builder<'_, '_> {
             if !base.is_connection() {
                 return None;
             }
+            let source = index_source(self.site.program, &base.ty, index);
             let follow = match base.ty.omission_removed() {
                 Type::Dict { .. } => Some(Follow::Key),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
-                list @ Type::List { .. }
-                    if super::shape::moving_offset(
-                        list,
-                        constant_index(self.site.program, index),
-                    ) =>
-                {
+                Type::List { .. } if source != IndexSource::Fixed => {
                     Some(Follow::Offset(index.ty.clone()))
                 }
                 Type::List { .. } => None,
@@ -327,6 +377,7 @@ impl Builder<'_, '_> {
             order.include(index);
             let by = match follow {
                 Some(by) => Selector::Followed {
+                    source,
                     by,
                     key: self.connection(index, &index.ty),
                     at: index.at,
@@ -528,7 +579,7 @@ impl Builder<'_, '_> {
         let mut parents = Vec::new();
         if compound {
             let mut base = place;
-            while let Some((parent, _)) = level(base) {
+            while let Some((parent, _)) = level(base, true) {
                 self.save_parents.push(base.at);
                 parents.push(parent.ty.clone());
                 base = parent;
@@ -545,7 +596,7 @@ impl Builder<'_, '_> {
         let mut levels = Vec::new();
         if parents.is_empty() {
             let mut base = place;
-            while let Some((parent, level)) = level(base) {
+            while let Some((parent, level)) = level(base, compound) {
                 levels.push((parent, level, &base.ty));
                 base = parent;
             }
@@ -553,9 +604,24 @@ impl Builder<'_, '_> {
         }
         let mut path: Vec<_> = levels
             .iter()
-            .map(|(_, level, ty)| {
+            .map(|(parent, level, ty)| {
                 let position = match level {
                     Level::Member(index) => Position::Member(*index),
+                    Level::Indexed(index) => {
+                        let source = index_source(self.site.program, &parent.ty, index);
+                        let key = if index.is_connection() {
+                            self.port(index)
+                        } else {
+                            Ok(self.ordinary(index))
+                        };
+                        if Order::default().include(index) {
+                            bind_expression(&mut self.bound, index);
+                        }
+                        Position::Indexed {
+                            key: Box::new(key),
+                            source,
+                        }
+                    }
                     Level::At(index) => {
                         let ordinary = statement::ordinary(&self.here(), index);
                         if Order::default().include(index) {

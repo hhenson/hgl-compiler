@@ -396,6 +396,7 @@ fn mark_position(
     match position {
         Position::At(index) => mark_insides(program, instances, sinks, &mut index.inside),
         Position::Member(_) => false,
+        Position::Indexed { key, .. } => mark_result(program, instances, sinks, key),
     }
 }
 

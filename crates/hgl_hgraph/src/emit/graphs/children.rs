@@ -110,6 +110,7 @@ impl Printer<'_> {
                 key,
                 at: key_at,
                 by,
+                ..
             } => match by {
                 Follow::Position => {
                     // The runtime only supports a live index into a fixed list.
@@ -191,6 +192,7 @@ impl Printer<'_> {
                 for position in place.iter().flat_map(Replacement::positions) {
                     slots.push(match position {
                         Position::Member(index) => Slot::Field(*index),
+                        Position::Indexed { .. } => return emitter.missing_reason(at, &WIRE_PLACE),
                         Position::At(index) => {
                             let index = emitter.ordinary(scope, index);
                             Slot::Element(Self::hold(

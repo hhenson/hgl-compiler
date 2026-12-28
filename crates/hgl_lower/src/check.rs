@@ -594,6 +594,9 @@ impl Checker {
                 Parts::Replaced { place, part } => {
                     if let Ok(replacement) = place {
                         for position in replacement.positions() {
+                            if let Position::Indexed { key, .. } = position {
+                                self.result(space, key);
+                            }
                             if let Position::At(index) = position {
                                 self.value(space, index);
                             }
