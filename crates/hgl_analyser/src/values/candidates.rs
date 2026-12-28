@@ -5371,8 +5371,9 @@ fn widens_an_entry(value: &Expr) -> bool {
 /// given to: `null` and `.member`, which have no type of their own
 /// (TYPE-14, TYPE-7), and a sequence or a tuple written out, whose
 /// entries are read as the parameter's (EXPR-5, EXPR-9), so that `[1]`
-/// is a `list<f64>` or a `set<i64>` where a candidate takes one. A block
-/// is, when its value is; an `if`, when a branch is (CTRL-10).
+/// is a `list<f64>` or a `set<i64>` where a candidate takes one. A loop
+/// also takes its fixed size from that place (EXPR-17). Blocks and
+/// conditionals pass the place to their values (CTRL-10).
 pub(super) fn typed_by_place(node: &SourceUse) -> bool {
     let node = &node.ungrouped();
     match node.term() {
@@ -5380,9 +5381,7 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
         Term::Iterate {
             collect: CollectionMode::List,
             ..
-        } => node
-            .iteration_body()
-            .is_some_and(|entry| super::braces::contains_braced_literal(entry.view())),
+        } => true,
         Term::Region { .. } => node
             .tail()
             .is_some_and(|value| typed_by_place(&value) || is_integer_written(&value)),

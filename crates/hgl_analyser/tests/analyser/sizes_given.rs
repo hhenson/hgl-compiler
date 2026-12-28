@@ -187,8 +187,8 @@ fn a_struct_application_that_gives_a_window_a_size_it_cannot_have_is_rejected() 
 fn a_call_that_gives_a_list_a_negative_size_is_rejected() {
     let checked = module(concat!(
         "const fn sized<const N: i64>(values: list<i64, N>) -> i64 => 0\n",
-        "const fn make<const N: i64>() -> list<i64, N> => []\n",
-        "const fn by_default<const N: i64 = -4>() -> list<i64, N> => []\n",
+        "const fn make<const N: i64>() -> list<i64, N> => [for i in 0..<N: i]\n",
+        "const fn by_default<const N: i64 = -4>() -> list<i64, N> => [for i in 0..<N: i]\n",
         "const fn uses() -> i64 {\n",
         "    let a = sized<-1>([])\n",
         "    let b = make<-1>()\n",
@@ -218,6 +218,122 @@ fn a_call_that_gives_a_list_a_negative_size_is_rejected() {
         "this call of `by_default` makes its result a `list<i64, -4>`: a list's size is not \
          negative"
     );
+}
+
+/// GEN-7, D1: a body is judged with "each generic parameter standing for
+/// what the `requires` says of it", so a list written out for a
+/// `list<T, N>` rejects where the `requires` does not say that `N` is the
+/// number of its entries (TYPE-10), with or without a call, whatever place
+/// in the body takes it (#2348).
+#[test]
+fn a_written_list_of_a_size_nothing_states_is_rejected_where_it_is_declared() {
+    for (source, place) in [
+        (
+            "const fn g<const N: i64>() -> list<i64, N> => [7, 8]\n",
+            "2:47",
+        ),
+        (
+            "const fn filled<const N: i64>() -> list<i64, N> => [7, 8]\ntest short { assert filled<3>()[0] == 7 }\n",
+            "2:52",
+        ),
+        ("const fn g<const N: i64>() -> list<i64, N> => []\n", "2:47"),
+        (
+            "const fn g<const N: i64>() -> list<i64, N + 1> => [7, 8]\n",
+            "2:51",
+        ),
+        (
+            "const fn g<const N: i64>() -> list<list<i64, N>, 1> => [[7, 8]]\n",
+            "2:57",
+        ),
+        (
+            "const fn g<const N: i64>() -> list<i64, N> requires N in {2, 3} => [7, 8]\n",
+            "2:68",
+        ),
+        (
+            "const fn g<N>(v: list<i64, N>) -> list<i64, N> => [7, 8]\n",
+            "2:51",
+        ),
+        (
+            "const fn take<const M: i64>(v: list<i64, M>) -> i64 => v[0]\nconst fn g<const N: i64>() -> i64 => take<N>([7, 8])\n",
+            "3:46",
+        ),
+        (
+            "struct C<const M: i64> { v: list<i64, M> }\nconst fn g<const N: i64>() -> C<N> => C<N>(v: [7, 8])\n",
+            "3:47",
+        ),
+        (
+            "operator g<const N: i64>() -> list<i64, N>\nimpl const fn g<const N: i64>() -> list<i64, N> => [7, 8]\n",
+            "3:52",
+        ),
+        // The instance's reading of the body tells it no second time.
+        (
+            "const fn g<const N: i64>() -> i64 {\n    let v: list<i64, N> = [7, 8]\n    return v[0]\n}\ntest a { assert g<3>() == 7 }\n",
+            "3:27",
+        ),
+        (
+            "fn g<const N: i64>(x: i64) -> list<i64, N> => [x, x]\n",
+            "2:47",
+        ),
+        (
+            "fn g<const N: i64>(x: i64) -> list<i64, N> { when { return [x, x] } }\n",
+            "2:60",
+        ),
+    ] {
+        let checked = module(source);
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{place} type/type.mismatch TYPE-10")],
+            "{source}: {}",
+            checked.report
+        );
+    }
+    let checked = module(concat!(
+        "const fn stated<const N: i64>() -> list<i64, N> requires N == 2 => [7, 8]\n",
+        "const fn chosen<const N: i64>() -> list<i64, N> requires N in {2} => [7, 8]\n",
+        "const fn more<const N: i64>() -> list<i64, N + 1> requires N == 2 => [7, 8, 9]\n",
+        "const fn none<const N: i64>() -> list<i64, N> requires N == 0 => []\n",
+        "const fn linked<const N: i64, const M: i64>() -> list<i64, N> requires N == M && M == 2 => [7, 8]\n",
+        "const fn unmarked<N>(v: list<i64, N>) -> list<i64, N> requires N == 2 => [7, 8]\n",
+        "fn graph<const N: i64>(x: i64) -> list<i64, N> requires N == 2 => [x, x]\n",
+        "const fn counted<const N: i64>() -> list<i64, N> => [for i in 0..<N: i]\n",
+        "test calls { assert stated<2>()[1] == 8 && chosen<2>()[1] == 8 && counted<3>()[2] == 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7, condition 4: a default is no body. A parameter's whose fit turns
+/// on a generic argument is judged for the call that leaves it to stand, and
+/// rejects there (UNIT-7, UNIT-8, GEN-7p).
+#[test]
+fn a_parameter_default_of_another_length_is_rejected_at_the_call() {
+    for default in ["[7, 8]", "[N * 0 + 7, 8]"] {
+        let shared = format!(
+            "const fn g<const N: i64>(v: list<i64, N> = {default}) -> i64 => v[0]\nconst fn h<const M: i64>() -> i64 => g<M>()\n"
+        );
+        assert_eq!(module(&shared).summary(), Vec::<String>::new(), "{default}");
+        for (call, found) in [
+            ("g<2>()", 0),
+            ("h<2>()", 0),
+            ("g<3>([7, 8, 9])", 0),
+            ("g<1>()", 1),
+            ("g<3>()", 1),
+            ("h<3>()", 1),
+        ] {
+            let checked = module(&format!("{shared}test a {{ assert {call} == 7 }}\n"));
+            let wanted = vec!["m.hgl:4:17 type/type.mismatch TYPE-10"; found];
+            assert_eq!(
+                checked.summary(),
+                wanted,
+                "{default} {call}: {}",
+                checked.report
+            );
+        }
+    }
 }
 
 /// A struct that holds itself with arguments that grow at each level
@@ -349,7 +465,7 @@ fn an_instance_made_on_the_way_holds_its_body_sizes() {
         "    var rest: list<i64, N - 3>\n",
         "    return 4\n",
         "}\n",
-        "const fn outer<const M: i64>() -> i64 => measure<M - 1>([])\n",
+        "const fn outer<const M: i64>() -> i64 requires M == 1 => measure<M - 1>([])\n",
         "const fn through() -> i64 => outer<1>()\n",
         "test native_case { assert measure<2>([1, 2]) == 4 }\n",
     ));
@@ -562,6 +678,137 @@ fn a_value_inferred_past_a_chain_of_packs_is_held_to_its_parameters_type() {
             "m.hgl:4:107 type/type.mismatch GEN-2",
             "m.hgl:7:120 type/type.mismatch GEN-2",
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9, GEN-7l, condition 2: a size is a required constant, so one
+/// whose evaluation fails is `constant.failure`, once, at the size, and
+/// one that has a value and is no count or bound keeps its own code. A
+/// module's constant that fails is reported where it is declared alone,
+/// and a size a call computes is not judged (#240, #2213).
+#[test]
+fn a_written_size_whose_evaluation_fails_is_a_constant_failure() {
+    let checked = module(concat!(
+        "const Z: i64 = 0\n",
+        "const BAD: i64 = 1 // 0\n",
+        "const fn five() -> i64 => 5\n",
+        "fn divided(x: list<i64, 10 // 0>) {}\n",
+        "fn named(x: list<i64, 10 // Z>) {}\n",
+        "fn past(x: list<i64, 4 * 4611686018427387904>) {}\n",
+        "fn ticks(x: rolling_window<f64, 10 // 0>) {}\n",
+        "fn minimum(x: rolling_window<f64, 10, 10 // Z>) {}\n",
+        "fn length(x: rolling_window<f64, 9223372036854775807 * 1s>) {}\n",
+        "fn both(x: rolling_window<f64, 10 // 0, 1s>) {}\n",
+        "const fn local() -> i64 {\n",
+        "    let none: list<i64, 10 // 0>? = null\n",
+        "    let pair: list<i64, 10 // 0> = [1, 2]\n",
+        "    return 1\n}\n",
+        "struct Held { items: list<i64, 10 // 0> }\n",
+        "fn declared(x: list<i64, BAD>, y: rolling_window<f64, BAD>) {}\n",
+        "fn called(x: list<i64, five()>) {}\n",
+        "fn negative(x: list<i64, 0 - 1>, y: rolling_window<f64, 0 // 1>) {}\n",
+        "fn good(x: list<i64, 10 // 2>, y: rolling_window<f64, 10 // 2>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:18 type/constant.failure UNIT-13",
+            "m.hgl:5:25 type/constant.failure TYPE-10",
+            "m.hgl:6:23 type/constant.failure TYPE-10",
+            "m.hgl:7:22 type/constant.failure TYPE-10",
+            "m.hgl:8:33 type/constant.failure TYPE-11",
+            "m.hgl:9:39 type/constant.failure TYPE-11",
+            "m.hgl:10:34 type/constant.failure TYPE-11",
+            "m.hgl:11:32 type/constant.failure TYPE-11",
+            "m.hgl:13:25 type/constant.failure TYPE-10",
+            "m.hgl:14:25 type/constant.failure TYPE-10",
+            "m.hgl:17:32 type/constant.failure TYPE-10",
+            "m.hgl:20:26 type/list.size TYPE-10",
+            "m.hgl:20:57 type/rolling_window.size_bounds TYPE-11",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9, GEN-7l and GEN-7p: a size that fails with what an instance, a
+/// call or a struct application gives it is `constant.failure` there: in
+/// a body, through a second instance, in a field and in a result
+/// (#2213).
+#[test]
+fn a_given_size_whose_evaluation_fails_is_a_constant_failure() {
+    let checked = module(concat!(
+        "const fn sized<const N: i64>() -> i64 {\n",
+        "    let x: list<i64, 10 // N>? = null\n    return 1\n}\n",
+        "const fn times<const N: i64>() -> i64 {\n",
+        "    let x: list<i64, N * 4611686018427387904>? = null\n    return 1\n}\n",
+        "const fn nested<const N: i64>() -> i64 {\n",
+        "    let x: list<i64, 1 + 10 // N>? = null\n    return 1\n}\n",
+        "const fn inner<const N: i64>() -> i64 {\n",
+        "    let x: tuple<list<i64, 10 // N>, str>? = null\n    return 1\n}\n",
+        "const fn outer<const N: i64>() -> i64 => inner<N>()\n",
+        "fn wired<const N: i64>(x: i64) -> i64 {\n",
+        "    let y: list<i64, 10 // N>? = null\n    return x\n}\n",
+        "const fn less<const N: i64>() -> i64 {\n",
+        "    let x: list<i64, 0 - N>? = null\n    return 1\n}\n",
+        "const fn given<const N: i64>() -> list<i64, 10 // N>? => null\n",
+        "struct Items<const N: i64> { items: list<i64, 10 // N> }\n",
+        "struct Recent<const N: i64> { w: rolling_window<f64, 10 // N> }\n",
+        "struct Bounded<const N: i64> { w: rolling_window<f64, 10, 10 // N> }\n",
+        "const fn a() -> i64 => sized<0>()\n",
+        "const fn b() -> i64 => times<4>()\n",
+        "const fn c() -> i64 => nested<0>()\n",
+        "const fn d() -> i64 => outer<0>()\n",
+        "fn e(x: i64) -> i64 => wired<0>(x)\n",
+        "const fn f() -> i64 => less<1>()\n",
+        "const fn g() -> bool => given<0>() == null\n",
+        "fn h(x: Items<0>?) {}\n",
+        "fn i(x: Recent<0>?) {}\n",
+        "fn j(x: Bounded<0>?) {}\n",
+        "fn k(x: Recent<20>?) {}\n",
+        "const fn good() -> i64 => sized<5>() + times<1>() + outer<5>()\n",
+        "fn held(x: Items<5>?, y: Recent<5>?, z: Bounded<5>?) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:31:24 type/constant.failure TYPE-10",
+            "m.hgl:32:24 type/constant.failure TYPE-10",
+            "m.hgl:33:24 type/constant.failure TYPE-10",
+            "m.hgl:34:24 type/constant.failure TYPE-10",
+            "m.hgl:35:24 type/constant.failure TYPE-10",
+            "m.hgl:36:24 type/list.size TYPE-10",
+            "m.hgl:37:25 type/constant.failure TYPE-10",
+            "m.hgl:38:9 type/constant.failure TYPE-10",
+            "m.hgl:39:9 type/constant.failure TYPE-11",
+            "m.hgl:40:9 type/constant.failure TYPE-11",
+            "m.hgl:41:9 type/rolling_window.size_bounds TYPE-11",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked)[0],
+        "this instance of `sized` makes this type a `list<i64, 10 // N>`: evaluating a list's \
+         size, `10 // N`, fails: an operation in it is out of its type's range, or divides by zero"
+    );
+}
+
+/// TYPE-10, UNIT-8: an application checks the field default only when
+/// it omits the field, even if every entry depends on the size (#2348).
+#[test]
+fn a_field_default_counts_entries_at_the_omission() {
+    let checked = module(concat!(
+        "struct L<const N: i64> { v: list<i64, N> = [N, N] }\n",
+        "const fn good() -> L<2> => L<2>()\n",
+        "const fn supplied() -> L<3> => L<3>(v: [1, 2, 3])\n",
+        "const fn bad() -> L<3> => L<3>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:27 type/type.mismatch TYPE-10"],
         "{}",
         checked.report
     );

@@ -584,6 +584,25 @@ impl<'a> Typer<'a> {
         Some((expected, ty))
     }
 
+    /// What the list size `size` is in the body being read, with the
+    /// `requires` of its declaration in place as [`Typer::as_required`] puts
+    /// it in a type: 3 for `n + 1` under `requires n == 2`.
+    pub(super) fn required_size(&self, size: &Constant) -> ConstantValue {
+        if self.flow.equated().is_empty() {
+            return size.value.clone();
+        }
+        let sized = Type::list(Type::Unknown, Some(size.clone()));
+        match self.as_required(&sized, &Type::Unknown) {
+            Some((
+                Type::List {
+                    size: Some(size), ..
+                },
+                _,
+            )) => size.value,
+            _ => size.value.clone(),
+        }
+    }
+
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
     /// (TYPE-14: "either a T or null"); a struct where an abstract struct it

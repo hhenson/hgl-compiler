@@ -5156,7 +5156,7 @@ pub(super) fn may_widen(found: &Option<Argument>) -> bool {
 }
 
 /// The number of entries written out, as a list's size (TYPE-10).
-fn entry_count(length: usize) -> Option<Constant> {
+pub(super) fn entry_count(length: usize) -> Option<Constant> {
     let count = i64::try_from(length).ok()?;
     Some(Constant {
         text: count.to_string(),
@@ -5208,10 +5208,26 @@ pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Typ
 /// and EXPR-9: "The annotation selects the collection type. So does the
 /// type of a parameter or a field, whether or not its element types are
 /// bound". A list that is not written there, a local's `list<i64>`, has no
-/// count to give, and stays as it is.
+/// count to give, and stays as it is. A comprehension can supply the
+/// number of passes established when reading its iterable (EXPR-17).
 pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
     match (pattern, &value.kind, actual) {
         (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
+        // EXPR-17: the iterable gives the count only where the
+        // parameter asks for one. A runtime bound gives no evidence.
+        (
+            Type::List { size: Some(_), .. },
+            hir::ExprKind::ListComprehension {
+                collection_size: Some(count),
+                ..
+            },
+            Type::List {
+                element,
+                size: None,
+            },
+        ) if matches!(count.value, ConstantValue::Int(_)) => {
+            Type::list(*element, Some((**count).clone()))
+        }
         (
             Type::List {
                 element: pattern,
@@ -5229,7 +5245,9 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
             let element = match entries.iter().find(|entry| {
                 matches!(
                     entry.kind,
-                    hir::ExprKind::Sequence(_) | hir::ExprKind::Tuple(_)
+                    hir::ExprKind::Sequence(_)
+                        | hir::ExprKind::Tuple(_)
+                        | hir::ExprKind::ListComprehension { .. }
                 )
             }) {
                 Some(entry) => counted(pattern, entry, *element),

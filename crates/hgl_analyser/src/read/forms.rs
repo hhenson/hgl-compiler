@@ -686,11 +686,16 @@ impl Reader<'_> {
                 problem,
                 "TYPE-10",
             ));
+        } else if let Ok(read) = &read
+            && !deferred_operator
+        {
+            self.size_fails(used, read, ("a list's size", "TYPE-10"));
         }
         // A size reported, or one whose reading was, says nothing more
         // (ERR-9).
         let value = match read {
             Ok(_) if deferred_operator => ConstantValue::Unevaluated,
+            Ok(read) if read.evaluation_failed() => ConstantValue::Unknown,
             Ok(read) => crate::constant::fit(read, Some(&count), self.program)
                 .unwrap_or(ConstantValue::Unknown),
             Err(Fault::NotConstant) => ConstantValue::Unevaluated,
@@ -712,6 +717,27 @@ impl Reader<'_> {
     fn left_out_offset(&self, used: Use, read: &Typed) -> bool {
         !crate::constant::worked_out(&read.value)
             && reads_left_out_offset(self.program, (self.owner, used), &Followed::default())
+    }
+
+    /// ERR-9: a size is a required constant, so one whose evaluation
+    /// fails is reported, as `what` under `rule`, and has no value to be
+    /// a count or within bounds. One this compiler does not work out for
+    /// another reason, as a call (#240), is not. True when it reports.
+    fn size_fails(&mut self, used: Use, read: &Typed, (what, rule): (&str, &'static str)) -> bool {
+        if !read.evaluation_failed() {
+            return false;
+        }
+        self.diagnostics.emit(error(
+            Category::Type,
+            codes::CONSTANT_FAILURE,
+            self.location(used),
+            format!(
+                "evaluating {what} fails: an operation in it is out of its type's range, or \
+                 divides by zero"
+            ),
+            rule,
+        ));
+        true
     }
 
     /// What a constant read as `read` is, where its type is none of
@@ -814,10 +840,19 @@ impl Reader<'_> {
         // A size is a tick count or a duration: either is read as it is.
         let maximum_read = self.typed_constant(maximum_node, None);
         let minimum_read = minimum_node.map(|node| self.typed_constant(node, None));
-        let maximum = self.held(maximum_node, maximum_read.clone(), None, None);
+        // One whose evaluation fails is reported below, and says nothing
+        // more (ERR-9).
+        let mut size = |node: Use, read: &Result<Typed, Fault>| {
+            let mut size = self.held(node, read.clone(), None, None);
+            if read.as_ref().is_ok_and(Typed::evaluation_failed) {
+                size.value = ConstantValue::Unknown;
+            }
+            size
+        };
+        let maximum = size(maximum_node, &maximum_read);
         let minimum = minimum_node
-            .zip(minimum_read.clone())
-            .map(|(node, read)| self.held(node, read, None, None));
+            .zip(minimum_read.as_ref())
+            .map(|(node, read)| size(node, read));
         // GEN-13: a generic parameter named in a size is used as a value.
         for node in std::iter::once(maximum_node).chain(minimum_node) {
             self.note_values_in(node);
@@ -938,7 +973,7 @@ impl Reader<'_> {
     }
 
     /// The kind of one size of a window; `None`, with a report, when it
-    /// is neither a tick count nor a duration.
+    /// is neither a tick count nor a duration, or its evaluation fails.
     fn size_kind(&mut self, node: Use, read: &Result<Typed, Fault>) -> Option<SizeKind> {
         let Ok(read) = read else {
             return Some(SizeKind::Unknown);
@@ -946,6 +981,11 @@ impl Reader<'_> {
         let wrong = match read.ty() {
             _ if self.left_out_offset(node, read) => {
                 format!("this is no compile-time constant: {LEFT_OUT}")
+            }
+            Some(Type::Scalar(Scalar::I64 | Scalar::Duration))
+                if self.size_fails(node, read, ("a window's size", "TYPE-11")) =>
+            {
+                return None;
             }
             Some(Type::Scalar(Scalar::I64)) => return Some(SizeKind::Ticks),
             Some(Type::Scalar(Scalar::Duration)) => return Some(SizeKind::Time),

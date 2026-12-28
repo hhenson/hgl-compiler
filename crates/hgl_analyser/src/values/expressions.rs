@@ -50,7 +50,7 @@ use crate::hir::{
 use crate::program::Naming;
 use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::signals::is_signal;
-use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
 pub(super) use super::read_state::ExpressionFit;
@@ -1840,29 +1840,12 @@ impl<'a> Typer<'a> {
                 let entries: Vec<_> = items.iter().map(|item| item.view()).collect();
                 self.check_collection_constants(entries.into_iter(), expected);
             }
-            // TYPE-10: "Size participates in identity." A list of a
-            // size that is known has that many entries.
+            // TYPE-10: "Size participates in identity."
             if let Type::List {
                 size: Some(size), ..
             } = expected
-                && let ConstantValue::Int(size) = size.value
-                && i64::try_from(elements.len()) != Ok(size)
             {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    node.at(),
-                    format!(
-                        "this has {} {}, and a `{expected}` has {size}",
-                        elements.len(),
-                        if elements.len() == 1 {
-                            "entry"
-                        } else {
-                            "entries"
-                        }
-                    ),
-                    "TYPE-10",
-                ));
+                self.check_count(node.at(), elements.len(), (size, expected));
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected
@@ -2037,11 +2020,45 @@ impl<'a> Typer<'a> {
             (true, false) => Type::Unknown,
             (true, true) => Type::Nullable(Box::new(Type::Unknown)),
         };
-        let ty = Type::List {
-            element: Box::new(element),
-            size: None,
+        // EXPR-9: in composition a connected entry fixes the length,
+        // including any ordinary entries wired as constant connections.
+        let size = if self.modes.graph()
+            && elements
+                .iter()
+                .any(|entry| self.category(entry) == ValueCategory::Connection)
+        {
+            super::inference::entry_count(elements.len())
+        } else {
+            None
         };
+        let ty = Type::list(element, size);
         (ExprKind::Sequence(elements), ty)
+    }
+
+    /// TYPE-10, GEN-7 D1: a body needs its requirements to establish
+    /// that the size equals the literal's count. A dependent default
+    /// is checked at the omission (UNIT-8).
+    #[inline(never)]
+    fn check_count(&mut self, at: Location, count: usize, (size, expected): (&Constant, &Type)) {
+        let wanted = match self.required_size(size) {
+            ConstantValue::Int(size) if i64::try_from(count) == Ok(size) => return,
+            ConstantValue::Int(size) => format!("has {size}"),
+            value
+                if !self.modes.reading_default()
+                    && value.names_one_of(&self.env.generic_locations()) =>
+            {
+                format!("has `{size}`, which the requirements do not establish as {count}")
+            }
+            _ => return,
+        };
+        let entries = if count == 1 { "entry" } else { "entries" };
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!("this has {count} {entries}, and a `{expected}` {wanted}"),
+            "TYPE-10",
+        ));
     }
 
     /// Reports each of `entries` that is a connection of `signal` or of

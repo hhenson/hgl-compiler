@@ -92,3 +92,51 @@ fn to_pack(p: list<f64, 2>) -> i64 => all<list<f64>>(p)
         ]
     );
 }
+
+/// EXPR-9, TYPE-10: a list of connections has a fixed length through
+/// a local and when observed only for its ticks (#2087).
+#[test]
+fn inferred_connections_wire_as_a_fixed_list() {
+    let emitted = super::emit_with(
+        &[(
+            "m.hgl",
+            "module m
+fn sized(v: list<i64, 2>) -> i64 {
+    when valid([]) {
+        if all_valid(v) { return v[0] + v[1] }
+        return 0
+    }
+}
+fn couple(a: i64, b: i64) -> i64 {
+    let v = [a, b]
+    sized(v)
+}
+fn mixed(a: i64) -> i64 {
+    let v = [a, 4]
+    sized(v)
+}
+fn count(t: signal) -> i64 {
+    state n: i64 = 0
+    when modified(t) {
+        n += 1
+        return n
+    }
+}
+fn observed(a: i64, b: i64) -> i64 => count([a, b])
+fn bound(a: i64, b: i64) -> i64 {
+    let v = [a, b]
+    count(v)
+}
+test stage { assert eval couple([1, _, 3], [_, 2, 4]) == [0, 3, 7] }
+test fixed { assert eval mixed([_, 1, 2]) == [0, 5, 6] }
+test ticks { assert eval observed([1, _, 3], [_, 2, 4]) == [1, 2, 3] }
+test named { assert eval bound([1, _, 3], [_, 2, 4]) == [1, 2, 3] }
+",
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for name in ["stage", "fixed", "ticks", "named"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}

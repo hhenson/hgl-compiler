@@ -780,7 +780,18 @@ pub(in crate::values) fn instances_hold(
             if (recheck_told || recheck_resultless) && !recheck_graph && !recheck_endpoints {
                 let paths = chain.paths(program, &root_calls);
                 for report in body_reports.as_slice() {
-                    if recheck_told && diagnostics.as_slice().contains(report) {
+                    // GEN-7 D1: a literal already rejected in the body can
+                    // name the concrete count on this second reading.
+                    if recheck_told
+                        && diagnostics.as_slice().iter().any(|existing| {
+                            existing == report
+                                || report.rule == Some("TYPE-10")
+                                    && report.code == Code::Catalogued(codes::TYPE_MISMATCH)
+                                    && existing.rule == report.rule
+                                    && existing.code == report.code
+                                    && existing.primary == report.primary
+                        })
+                    {
                         continue;
                     }
                     emit_instance_report(report.clone(), &paths, diagnostics);

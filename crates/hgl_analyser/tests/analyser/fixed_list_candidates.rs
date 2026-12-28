@@ -855,3 +855,76 @@ fn to_spread(p: list<f64, 2>) -> i64 => spread(count<list<f64, 3>>, p)"
         sized.report,
     );
 }
+
+/// EXPR-17, GEN-5d: a constant trip count binds the size at a function
+/// or operator input. A bound read at runtime supplies no size (#2466).
+#[test]
+fn a_loop_gives_its_constant_pass_count_to_a_sized_input() {
+    let declarations = concat!(
+        "const fn width<const N: i64>(xs: list<i64, N>) -> i64 => N\n",
+        "operator picked<const N: i64>(xs: list<i64, N>) -> i64\n",
+        "impl const fn picked<const N: i64>(xs: list<i64, N>) -> i64 => N\n",
+    );
+    let checked = module(&format!(
+        "{declarations}const fn given() -> i64 => width<3>([for i in 0..<3: i])
+const fn inferred() -> i64 => width([for i in 0..<3: i])
+const fn chosen() -> i64 => picked([for i in 2..<5: i])
+test lengths {{ assert inferred() == 3 && chosen() == given() }}
+"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(resolved_generics(&checked, "chosen", "picked"), ["3"]);
+    for name in ["width", "picked"] {
+        let checked = module(&format!(
+            "{declarations}const fn variable(n: i64) -> i64 => {name}([for i in 0..<n: i])\n"
+        ));
+        assert_eq!(checked.summary().len(), 1, "{name}: {}", checked.report);
+    }
+}
+
+/// EXPR-9, TYPE-10: the inferred length survives a binding in composition.
+/// An ordinary list without a contextual size remains unsized (#2087).
+#[test]
+fn an_inferred_connection_list_keeps_its_length() {
+    let sized = "fn sized(v: list<i64, 2>) -> i64 => v[0] + v[1]\n";
+    let checked = module(&format!(
+        "{sized}fn direct(a: i64, b: i64) -> i64 => sized([a, b])
+fn couple(a: i64, b: i64) -> i64 {{
+    let v = [a, b]
+    sized(v)
+}}
+fn mixed(a: i64) -> i64 {{
+    let v = [a, 4]
+    sized(v)
+}}
+const fn ordinary(a: i64) -> i64 {{
+    let v = [a, 4]
+    return v[0]
+}}
+"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for (name, expected) in [
+        ("couple", "list<i64, 2>"),
+        ("mixed", "list<i64, 2>"),
+        ("ordinary", "list<i64>"),
+    ] {
+        let local = body(&checked, name)
+            .locals
+            .iter()
+            .find(|local| local.name == "v")
+            .unwrap();
+        assert_eq!(local.ty.to_string(), expected, "{name}");
+    }
+    for list in ["[a]", "[a, 4, a]"] {
+        let checked = module(&format!(
+            "{sized}fn wrong(a: i64) -> i64 {{\n    let v = {list}\n    sized(v)\n}}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:11 type/type.mismatch TYPE-10"],
+            "{}",
+            checked.report
+        );
+    }
+}

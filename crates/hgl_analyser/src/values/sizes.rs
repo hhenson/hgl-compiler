@@ -554,8 +554,9 @@ struct Fault {
     /// The list or the window, with the size the application gives it:
     /// `list<i64, -1>`.
     holder: Type,
-    /// The catalogued code: `list.size`, `rolling_window.size_bounds` or
-    /// `rolling_window.size_kind`.
+    /// The catalogued code: `list.size`, `rolling_window.size_bounds`,
+    /// `rolling_window.size_kind`, or `constant.failure` where the size
+    /// has no value.
     code: &'static str,
     /// The rule it breaks: TYPE-10 or TYPE-11.
     rule: &'static str,
@@ -917,11 +918,35 @@ fn fault_in(
         rule,
         problem,
     };
+    // ERR-9, GEN-7l, condition 2: a size is a required constant, and one
+    // whose evaluation fails with these arguments has no value to hold.
+    let fails = |size: &Constant| {
+        let given = |at: Location| {
+            map.iter()
+                .find(|(own, _)| *own == at)
+                .and_then(|(_, argument)| match argument {
+                    Argument::Constant(constant) => Some(constant.value.clone()),
+                    Argument::Type(_) | Argument::NoResult => None,
+                })
+        };
+        crate::constant::fails_when_given(&size.value, &given)
+    };
+    let failure = |what: &str, size: &Constant| {
+        format!(
+            "evaluating {what}, `{}`, fails: an operation in it is out of its type's range, \
+             or divides by zero",
+            size.text
+        )
+    };
     match declared {
         Type::List {
             size: Some(size), ..
         } if size.value.names_one_of(own) => {
             let holder = substitute_within(declared, map);
+            if fails(size) {
+                let problem = failure("a list's size", size);
+                return Some(fault(holder, (codes::CONSTANT_FAILURE, "TYPE-10", problem)));
+            }
             if let Type::List {
                 size: Some(given), ..
             } = &holder
@@ -941,6 +966,13 @@ fn fault_in(
             );
             if named.0 || named.1 {
                 let holder = substitute_within(declared, map);
+                if let Some(size) = [(Some(maximum), named.0), (minimum.as_ref(), named.1)]
+                    .into_iter()
+                    .find_map(|(size, named)| size.filter(|size| named && fails(size)))
+                {
+                    let problem = failure("a window's size", size);
+                    return Some(fault(holder, (codes::CONSTANT_FAILURE, "TYPE-11", problem)));
+                }
                 if let Type::RollingWindow {
                     maximum, minimum, ..
                 } = &holder
