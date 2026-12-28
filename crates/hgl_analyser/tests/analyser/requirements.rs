@@ -6708,9 +6708,8 @@ fn a_structs_requires_reads_the_types_of_its_pack() {
         ("N<str, str, 1>(v: 1)", holds),
         ("N<1>(v: 1)", holds),
     ] {
-        let source = format!(
-            "{declared}const fn e() -> bool {{ let s = {body}\n    return true\n}}\n"
-        );
+        let source =
+            format!("{declared}const fn e() -> bool {{ let s = {body}\n    return true\n}}\n");
         assert_eq!(codes_by_line(&source), expected, "{body}");
     }
 }
@@ -6727,11 +6726,15 @@ fn a_structs_requires_over_a_pack_passed_on_is_judged_in_each_instance() {
         "}\n",
     );
     assert_eq!(
-        codes_by_line(&format!("{declared}const fn good() -> i64 => wrap((\"a\", \"b\"))\n")),
+        codes_by_line(&format!(
+            "{declared}const fn good() -> i64 => wrap((\"a\", \"b\"))\n"
+        )),
         NONE
     );
     assert_eq!(
-        codes_by_line(&format!("{declared}const fn bad() -> i64 => wrap((\"a\", 1))\n")),
+        codes_by_line(&format!(
+            "{declared}const fn bad() -> i64 => wrap((\"a\", 1))\n"
+        )),
         ["7 constraint/requires.unmet"]
     );
 }
