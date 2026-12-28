@@ -586,7 +586,11 @@ impl SourceUse {
             return None;
         }
         match self.term() {
-            Term::Ref(_) => self.name(),
+            // TYPE-5, LEX-9: the parser permits reserved words as member names.
+            Term::Ref(NameKey::Lexical(path)) => match path.as_slice() {
+                [name] => Some(name.clone()),
+                _ => None,
+            },
             Term::Atom(Literal::Bool(_) | Literal::Null) => self.tokens().next().cloned(),
             _ => None,
         }

@@ -988,3 +988,67 @@ fn a_temporal_body_rejects_what_a_value_function_does() {
         ]
     );
 }
+
+/// FN-19 and TYPE-9: iterating an atomic pack reads each atomic whole,
+/// even when its payload is a struct, tuple or fixed list.
+#[test]
+fn a_homogeneous_pack_loop_admits_atomics_before_projecting_the_payload() {
+    let checked = module(
+        "struct Point { x: i64 }
+fn points(items: ...atomic<Point>) -> i64 {
+    when {
+        var total = 0
+        for point in items { total += point.x }
+        return total
+    }
+}
+fn pairs(items: ...atomic<tuple<i64, i64>>) -> i64 {
+    when {
+        var total = 0
+        for pair in items { total += pair[0] }
+        return total
+    }
+}
+fn fixed(items: ...atomic<list<i64, 2>>) -> i64 {
+    when {
+        var total = 0
+        for row in items { total += row[0] }
+        return total
+    }
+}
+fn spread(items: ...atomic<Point>) -> i64 => points(...items)
+fn made(a: atomic<Point>, b: atomic<tuple<i64, i64>>, c: atomic<list<i64, 2>>) -> i64 =>
+    points(a) + spread(a) + pairs(b) + fixed(c)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TIME-1 and TIME-4: a pack loop still needs ordinary admission for
+/// atomic endpoints and whole-read admission for structural endpoints.
+#[test]
+fn a_homogeneous_pack_loop_checks_the_endpoint_admission() {
+    for (ty, guard, rule) in [
+        ("atomic<list<i64, 2>>", "valid([])", "TIME-4"),
+        ("list<i64, 2>", "", "TIME-1"),
+    ] {
+        let checked = module(&format!(
+            "fn sum(items: ...{ty}) -> i64 {{
+                when {guard} {{
+                    var total = 0
+                    for row in items {{ total += row[0] }}
+                    return total
+                }}
+            }}
+            fn used(row: {ty}) -> i64 => sum(row)
+"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.code == "phase/payload.unguarded" && finding.rule == rule
+            }),
+            "{}",
+            checked.report
+        );
+    }
+}

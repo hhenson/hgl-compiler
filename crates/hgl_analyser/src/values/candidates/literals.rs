@@ -4,9 +4,45 @@
 //! counts at R3 (GEN-5j).
 
 use super::*;
+use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
+
+/// True when an integer literal was widened among the entries of a
+/// sequence or a tuple written out, at any depth. A literal widened
+/// inside a call by name among the entries is that call's, and is not
+/// counted; one widened under a symbol that is core's own arithmetic
+/// is.
+pub(super) fn widens_an_entry(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Widen(_) => true,
+        // CTRL-10, ERR-12: taking the payload of a nullable conditional
+        // still counts any literal widened while fitting its branches.
+        ExprKind::NullRead { value, .. } => widens_an_entry(value),
+        ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
+            entries.iter().any(widens_an_entry)
+        }
+        // Either side of a pair: `["a": 1]` where an `f64` is asked for.
+        ExprKind::Pairs(entries) => entries
+            .iter()
+            .any(|(key, value)| widens_an_entry(key) || widens_an_entry(value)),
+        // The value of a block, and of each branch of an `if`.
+        ExprKind::Block { .. } | ExprKind::If { .. } => value
+            .kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(widens_an_entry)),
+        // A symbol among the entries is read with the entry's type as
+        // its place, so that core's own arithmetic over literals may
+        // widen them: the `1` of `[-1]`, the `1` and `2` of `[1 + 2]`,
+        // where an `f64` is asked for. That is the entry's widening.
+        _ => {
+            negated(value).is_some_and(widens_an_entry)
+                || arithmetic(value)
+                    .is_some_and(|(_, left, right)| widens_an_entry(left) || widens_an_entry(right))
+        }
+    }
+}
 
 /// GEN-5h: a literal can be an argument or part of one read by place.
 pub(super) fn has_literals(given: &[Given]) -> bool {
@@ -155,7 +191,7 @@ impl<'a> Typer<'a> {
             given,
         );
         let operator = (reading.operator.module, reading.operator.declaration);
-        let told = self.types_told(operator, reading.public, (&arguments, &packs));
+        let told = self.types_told(operator, reading.public, (&arguments, &packs), &[]);
         matches!(told, TypeCondition::Holds | TypeCondition::Open)
     }
 
@@ -200,6 +236,7 @@ impl<'a> Typer<'a> {
             (search.module, search.declaration),
             search.signature,
             (search.generics, type_packs),
+            &[],
         )
     }
 
@@ -212,6 +249,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         signature: &Signature,
         generics: (&[Argument], &[hir::TypePackArgument]),
+        laws: &[(crate::body::Site, Option<bool>)],
     ) -> TypeCondition {
         let program = self.env.program;
         let declaration = &program.modules[callee.0].declarations[callee.1];
@@ -226,7 +264,7 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.at)
             .collect();
         let mark = self.mark();
-        let told = self.type_condition_part(callee, generics, &condition, &options);
+        let told = self.type_condition_part(callee, generics, &condition, &options, laws);
         self.take_back(mark, false);
         told
     }
@@ -238,6 +276,7 @@ impl<'a> Typer<'a> {
         generics: (&[Argument], &[hir::TypePackArgument]),
         part: &SourceUse,
         options: &[Location],
+        laws: &[(crate::body::Site, Option<bool>)],
     ) -> TypeCondition {
         use TypeCondition::{Fails, Holds, Open, Untold};
         let program = self.env.program;
@@ -245,7 +284,7 @@ impl<'a> Typer<'a> {
         if part.operations().all(|node| node.quantifier().is_none())
             && !part.generic_reads(program).any(|at| options.contains(&at))
         {
-            return match self.condition_part_holds(callee, generics, (&[], &[]), &part) {
+            return match self.condition_part_holds(callee, generics, (laws, &[]), &part) {
                 Some(true) => Holds,
                 Some(false) => Fails,
                 None => Untold,
@@ -259,7 +298,7 @@ impl<'a> Typer<'a> {
                 let Some(side) = part.operand(Operand::Sole) else {
                     return Untold;
                 };
-                return match self.type_condition_part(callee, generics, &side, options) {
+                return match self.type_condition_part(callee, generics, &side, options, laws) {
                     Holds => Fails,
                     Fails => Holds,
                     other => other,
@@ -270,7 +309,7 @@ impl<'a> Typer<'a> {
         let mut sides = [Untold; 2];
         for (told, slot) in sides.iter_mut().zip([Operand::Left, Operand::Right]) {
             if let Some(side) = part.operand(slot) {
-                *told = self.type_condition_part(callee, generics, &side, options);
+                *told = self.type_condition_part(callee, generics, &side, options, laws);
             }
         }
         [settles, Untold, Open]

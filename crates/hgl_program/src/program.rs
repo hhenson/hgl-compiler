@@ -268,6 +268,9 @@ pub struct DispatchTable {
     pub choices: Vec<(Type, DispatchTarget)>,
     /// The block for an unknown struct, if the dispatch declares one.
     pub default: Option<DispatchTarget>,
+    /// GEN-39g.4: calls on rounds need a switch even for a concrete selector.
+    /// A single expression can be on a round in just one caller specialization.
+    pub rounds: Vec<(crate::InstanceKey, Location)>,
 }
 
 type KeyOrders = HashMap<(String, String), Vec<usize>>;

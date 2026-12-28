@@ -9,14 +9,13 @@ mod admitted_uses;
 mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
+mod pass_selection;
 mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
 
-use crate::common;
-
-use common::{Checked, body, module};
+use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
 use hgl_analyser::{Argument, ConstantValue, Detail};
 
@@ -5219,6 +5218,23 @@ fn late_written_call(signature: &str, chosen: &str, call: &str) -> Checked {
 fn settled_pack_gives_a_late_ordinary_input_priority_over_a_written_value() {
     let checked = late_written_call(
         "const fn f<U, const x: U, ...Ps>(tag: tuple<...Ps>, a: U) -> U => x",
+        "2.5",
+        "f((1,), chosen, x: 1)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(1.0))),
+        "{arguments:?}"
+    );
+}
+
+/// GEN-2b, GEN-13a: replay fits a generic value placed in a result struct.
+#[test]
+fn settled_pack_refits_a_value_placed_in_a_struct() {
+    let checked = late_written_call(
+        "struct Held<T, const n: T> { v: T }\nconst fn f<U, x, ...Ps>(tag: tuple<...Ps>, a: U) -> Held<U, x> => Held<U, x>(v: a)",
         "2.5",
         "f((1,), chosen, x: 1)",
     );

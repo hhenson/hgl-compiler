@@ -13,7 +13,7 @@ analyser: done
 parser: done
 
 - Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
-- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
+- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line.
 
 analyser: done
 
@@ -165,7 +165,7 @@ hgraph: done
 
 parser: done
 
-- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word on its line, or its braces across at most one line break (LEX-10, LEX-5). `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
+- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word or its options (LEX-10, LEX-5). The name can follow the word across one line break at file scope, or follow the options across one line break at either scope. `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
 - A test's `bind` after its other statements, or with its `}` on its line, is reported (TST-3).
 - A `bind` among a module's items is read as one, which the analyser rejects.
 

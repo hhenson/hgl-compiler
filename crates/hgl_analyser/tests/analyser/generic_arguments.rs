@@ -460,6 +460,24 @@ fn any_destinations_allow_descriptors() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
+/// GEN-13a, EXPR-5: a struct argument in the signature gives an
+/// unmarked value parameter its expected type at a call.
+#[test]
+fn written_value_arguments_fit_their_places_in_the_signature() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<T, const n: T> { v: T }
+const fn plain<N>() -> Held<i64, N> => Held<i64, N>(v: 1)
+const fn good() -> i64 => plain<1>().v
+const fn bad() -> i64 => plain<"bad">().v #! type/type.mismatch EXPR-5
+feed sample<T, N>() -> Held<T, N>
+fn good_feed() -> i64 => sample<i64, 1>().v
+fn bad_feed() -> i64 => sample<i64, "bad">().v #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}
+
 /// GEN-2, EXPR-9: empty brackets leave nested collection types to the
 /// nonempty branches or entries beside them, in either order.
 #[test]
@@ -528,4 +546,123 @@ fn a_constant_key_selects_a_pack_member_in_an_ordinary_position() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-13a, EXPR-5: the signature's place controls compile-time arithmetic.
+#[test]
+fn a_signature_placement_contextualizes_constant_arithmetic() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: T }\n",
+        "feed real<N>() -> Held<f64, N>\n",
+        "fn large() -> f64 => real<9223372036854775807 + 1>().v\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-2, GEN-13a: a named value can give an empty list its element type.
+#[test]
+fn a_signature_placement_infers_the_type_of_an_empty_input() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: T }\n",
+        "const fn pick<T, N>(x: list<T>) -> Held<T, N> => Held<T, N>(v: x[0])\n",
+        "const fn read() -> i64 => pick(N: 1, x: []).v\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13a, EXPR-5: one written value must fit every signature placement.
+#[test]
+fn all_signature_placements_are_checked() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<T, const n: T> { v: T }
+struct Outer<T, N> { held: Held<T, N> }
+feed both<T, U, N>() -> tuple<Outer<T, N>, Outer<U, N>>
+fn good() -> tuple<Outer<i64, 1>, Outer<i64, 1>> => both<i64, i64, 1>()
+fn bad() -> i64 {
+    let pair = both<i64, str, 1>() #! type/type.mismatch EXPR-5
+    return 1
+}
+"#,
+    )]);
+}
+
+/// GEN-2, GEN-13a: either order of struct slots exposes the same bindings.
+#[test]
+fn any_signature_placement_can_infer_an_open_type() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: T }\n",
+        "feed left<N, T>() -> tuple<Held<i64, N>, Held<T, N>>\n",
+        "feed right<N, T>() -> tuple<Held<T, N>, Held<i64, N>>\n",
+        "fn use_both() -> i64 {\n",
+        "    let a = left<1>()\n",
+        "    let b = right<1>()\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// CTRL-12, GEN-13a, EXPR-5: a field name is checked in every struct slot.
+#[test]
+fn a_field_name_must_fit_all_signature_placements() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Row { bid: str }
+struct Held<T, const n: T> { v: T }
+const fn both<T, U, N>() -> tuple<Held<T, N>, Held<U, N>>? => null
+const fn scan(row: Row) {
+    for field, value in row {
+        let good = both<str, str, field>()
+        let bad = both<str, i64, field>() #! type/type.mismatch EXPR-5
+    }
+}
+"#,
+    )]);
+}
+
+/// GEN-13a, EXPR-5: repeated paths through a recursive struct retain its slot type.
+#[test]
+fn shared_paths_to_recursive_structs_keep_the_value_placement() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<const n: i64> { v: i64 }
+struct Leaf<N> { tail: Branch<N>? = null
+    held: Held<N> }
+struct Left<N> { leaf: Leaf<N>? = null }
+struct Right<N> { leaf: Leaf<N>? = null }
+struct Branch<N> { left: Left<N>? = null
+    right: Right<N>? = null }
+feed sample<N>() -> Branch<N>
+fn read() -> Branch<1> => sample<1>()
+fn bad() {
+    let rejected = sample<"bad">() #! type/type.mismatch EXPR-5
+}
+"#,
+    )]);
+}
+
+/// GEN-10, GEN-13a, EXPR-5: a symbolic placement cannot hide a fixed mismatch.
+#[test]
+fn a_symbolic_pack_placement_does_not_hide_a_fixed_slot() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Held<T, const n: T> { v: T }
+const fn both<N, ...Ts>(tag: tuple<...Ts>) -> tuple<Held<tuple<...Ts>, N>, Held<i64, N>>? => null
+const fn forward<const V: tuple<...Us>, ...Us>(tag: tuple<...Us>) -> bool {
+    let rejected = both<V, ...Us>(tag) #! type/type.mismatch EXPR-5
+    return true
+}
+const fn widened<N, ...Ts>(tag: tuple<...Ts>) -> tuple<Held<tuple<...Ts>, N>, Held<tuple<f64>, N>>? => null
+const fn literal<...Us>(tag: tuple<...Us>) -> bool {
+    let accepted = widened<(1,), ...Us>(tag)
+    return true
+}
+const fn concrete() -> bool => literal((1.0,))
+"#,
+    )]);
 }

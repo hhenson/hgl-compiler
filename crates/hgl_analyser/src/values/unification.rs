@@ -129,6 +129,33 @@ pub(super) fn infer(
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
 }
 
+/// [`infer`], for the type of a callback. GEN-2b, item 4: a type known in
+/// part decides no pack, so each pack still undecided takes the first of its
+/// occurrences that is whole, an input's or the result's.
+pub(super) fn infer_whole_packs(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    let undecided: Vec<_> = found.iter().map(Option::is_none).collect();
+    let mut captures = Vec::new();
+    infer_with_parts(pattern, actual, generics, found, &mut |at, ty| {
+        captures.push((at, ty.clone()));
+    });
+    for (index, generic) in generics.iter().enumerate() {
+        if undecided[index]
+            && matches!(generic.kind, GenericKind::Pack { .. })
+            && matches!(&found[index], Some(Argument::Type(ty)) if !whole(ty))
+        {
+            found[index] = captures
+                .iter()
+                .find(|(at, ty)| *at == generic.at && whole(ty))
+                .map(|(_, ty)| Argument::Type(ty.clone()));
+        }
+    }
+}
+
 /// What a requested output decides about the result's type (GEN-2).
 /// A nullable place alone leaves a bare type parameter open. An
 /// explicit type argument decides it whole. A requested payload of a
