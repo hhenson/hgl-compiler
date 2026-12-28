@@ -10,7 +10,7 @@ fn count_sets(value: atomic<set<i64>>) -> i64 => size_sets(keep_set(value))
 test sets {
     assert eval count_sets([{1, 2}, {1, 2}]) == [1, 2]
     # TST-16: a trace of a window holds its arrivals, each a whole V.
-    assert eval keep_set([{1, 2}, {1, 2}, {3}]) == [{1, 2}, {1, 2}, {3}]
+    assert eval keep_set([{1, 2}, {1, 2}, {3,}]) == [{1, 2}, {1, 2}, {3,}]
 }
 
 fn size_lists(window: rolling_window<list<f64>, 3, 1>) -> i64 { when { return len(window) } }
