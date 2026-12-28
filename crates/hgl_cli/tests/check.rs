@@ -1148,3 +1148,60 @@ fn the_services_of_each_run_are_admitted() {
         "{reports}"
     );
 }
+
+/// SVC-11 item 7, CTRL-7, FN-17: admission sees services reached through a
+/// specialized callback even when there is no lowering adapter for the child.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn native_collection_callbacks_are_checked_for_service_bindings() {
+    let cases = [
+        (
+            "tree-reduce",
+            r#"fn combine<T>(a: T, b: T) -> T {
+    audit(1.0)
+    return a
+}
+fn entry(xs: dict<str, f64>) -> f64 =>
+    reduce{associative: true, commutative: true}(
+        fn(a: f64, b: f64) => combine<f64>(a, b), xs, 0.0)
+"#,
+            r#"entry([["a": 1.0]])"#,
+        ),
+        (
+            "two-list-map",
+            r#"fn record_pair<T>(first: T, second: T) {
+    audit(1.0)
+}
+fn entry(first: list<f64>, second: list<f64>) -> f64 {
+    map{join: .outer}(record_pair<f64>, first, second)
+    return 0.0
+}
+"#,
+            "entry([[1.0]], [[2.0]])",
+        ),
+    ];
+    for (name, functions, call) in cases {
+        let root = scratch(name);
+        let source = |binding| {
+            format!(
+                "module m\npublish audit(event: f64)\nfeed seen() -> f64\n\
+                 adaptor journal serves audit, seen {{ seen = 0.0 }}\n\
+                 {functions}test t {{\n{binding}    let total = eval {call}\n}}\n"
+            )
+        };
+        let file = write(&root, "m.hgl", &source(""));
+        let output = hgl(&["check", &file]);
+        let reports = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{name}: {reports}");
+        assert!(
+            reports.contains("error[phase/admission.not_bound]")
+                && reports.contains("the default instance of `audit` is called"),
+            "{name}: {reports}"
+        );
+
+        write(&root, "m.hgl", &source("    bind journal\n"));
+        let output = hgl(&["check", &file]);
+        let reports = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{name}: {reports}");
+    }
+}

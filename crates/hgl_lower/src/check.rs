@@ -1287,9 +1287,7 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            if value.ty != boolean
-                || *test != of.tested_as(|id| matches!(code.locals[id].ty, Type::Nullable(_)))
-            {
+            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
                 return Err("invalid null test");
             }
         }

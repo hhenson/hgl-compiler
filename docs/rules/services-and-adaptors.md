@@ -171,6 +171,7 @@ parser: done
 
 analyser: partial
 
+- Item 7 and GEN-39d.5 include calls from bound adaptor bodies in dispatch coverage.
 - Items 1, 2 and 9: a `bind` stands after an application's declarations and before its run statement (`application.statement`), or in a test. It names an adaptor (local `bind.adaptor`).
 - Item 4: each option once, of its type and value code (`argument.unknown`, `argument.duplicate`, `argument.missing`, `call.role`). The path is a compile-time `str` (local `service.path`). An omitted nullable option has the implicit null default (UNIT-8).
 - A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42). An open one is held to them for each set of arguments a run uses, its options too.
@@ -180,6 +181,7 @@ lowering: partial
 
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
+- Item 7: admission reads the specialized callbacks of native `map` and `reduce` even for forms without a lowering adapter (CTRL-7, FN-17).
 - Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).

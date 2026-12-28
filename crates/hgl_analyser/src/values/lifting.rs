@@ -1097,6 +1097,7 @@ pub(super) fn record_with(
                         name,
                         at,
                         variant_proven,
+                        instance_name: None,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {
@@ -1479,8 +1480,8 @@ fn contextual_member(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
     (node.direct() && node.implied()).then_some(node)
 }
 
-/// The contextual leaf its read recorded at a tail's location (TYPE-7,
-/// TYPE-14, EXPR-9). Any other tail has no leaf to read again.
+/// The contextual expression retained at a tail's location (TYPE-5,
+/// TYPE-7, TYPE-14, EXPR-9).
 pub(super) fn contextual_tail_use(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
     typer
         .retained_operand(super::Read::Tail, tail.at)
