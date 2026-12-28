@@ -190,11 +190,14 @@ hgraph: partial
   gives on one, an argument, a part of one or a temporal selection, also through
   nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
 - An argument of which the call returns only a part, or one through a selection,
-  serves the call by one route. That is its value where it may have ticks of its own
-  (`hglrt::has_own_ticks`), and then a saved reader may lose the designation.
-- Left: a branch that gives `.value` on gives the ordinary connection, so a reader
-  that saves the branch's result follows the capture. A designation of an endpoint
-  made inside the part ends with the part.
+  serves the call by one port. That is its value where it may have ticks of its own
+  (`hglrt::has_own_ticks`), and a part of it is designated through the same part of
+  the designation that crossed beside it (`hglrt::captured_argument`).
+- Left: such an argument with ticks of its own that the call returns through a
+  selection is designated as the part's copy of it (#4108). A branch that gives
+  `.value` on gives the ordinary connection, so a reader that saves the branch's
+  result follows the capture. A designation of an endpoint made inside the part
+  ends with the part.
 - A list written in the graph, or a struct or tuple with a field rebound, crosses
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).

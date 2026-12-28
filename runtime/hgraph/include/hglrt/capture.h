@@ -139,6 +139,20 @@ void holds_designation(const hgraph::NodeView& holder, hgraph::DateTime now);
 const std::optional<hgraph::TimeSeriesReference>& held_designation(const hgraph::NodeView& holder,
                                                                    hgraph::DateTime now);
 
+/// EXPR-7, FN-16: while a captured part is composed, the values it has a
+/// designation of apart, each with that one. A part of such a value is then
+/// designated through the same part of the designation (`designated`).
+struct CrossedArguments {
+    inline static thread_local CrossedArguments* current = nullptr;
+    CrossedArguments* outer = std::exchange(current, this);
+    std::vector<std::pair<hgraph::WiringPortRef, hgraph::WiringPortRef>> values;
+
+    CrossedArguments() = default;
+    CrossedArguments(const CrossedArguments&) = delete;
+    CrossedArguments& operator=(const CrossedArguments&) = delete;
+    ~CrossedArguments() { current = outer; }
+};
+
 /// Reads what the captured call returns, inside the part.
 template <class S>
 struct ReturnedDesignation {
@@ -250,6 +264,7 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     struct Part : named<G> {
         static R compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
             hgraph::wire<CapturePart>(wiring);
+            CrossedArguments crossed;
             if constexpr (std::is_void_v<R>) {
                 G::compose(wiring, CaptureArgument<P>::inside(wiring, parameters)...);
             } else {
@@ -361,6 +376,25 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     }
 };
 } // namespace detail
+
+/// The argument a captured call returns a part of, or one through a selection
+/// (EXPR-7, FN-16), which no form of the call takes on both routes. With ticks
+/// of its `own` (`has_own_ticks`, CTRL-13) it is the value, by a node of the
+/// part's, from which `designated` finds the designation. Otherwise what the
+/// designation gives is the value too.
+template <class S>
+hgraph::Port<S> captured_argument(hgraph::Wiring& wiring, const hgraph::Port<S>& value,
+                                  const hgraph::Port<hgraph::REF<S>>& designation, bool own) {
+    const hgraph::Port<S> reference = designation.template as<S>();
+    if (!own) {
+        return reference;
+    }
+    const hgraph::Port<S> crossed = selected_child_result(wiring, value);
+    if (auto* scope = detail::CrossedArguments::current) {
+        scope->values.emplace_back(crossed.erased(), reference.erased());
+    }
+    return crossed;
+}
 
 /// ERR-7, FN-16: `value`, the result of a captured call, which may carry a
 /// designation: that of `reference`, where the call gives it apart (EXPR-7).

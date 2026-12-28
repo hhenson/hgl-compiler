@@ -630,8 +630,8 @@ impl Emitter<'_> {
                 designations.push((parameter, reference));
             }
             let written = if routes.chosen.contains(&index) {
-                // CTRL-13, FN-16: which route serves the call is known where
-                // the argument is wired.
+                // CTRL-13, FN-16: whether the argument has ticks of its own is
+                // known where it is wired.
                 let own = names::temporary("own", self.temporary());
                 let label = names::string(&format!("own_{index}_"));
                 let library = runtime::NAMESPACE;
@@ -639,7 +639,9 @@ impl Emitter<'_> {
                     format!("[[maybe_unused]] ::hgraph::Scalar<{label}, bool> {own}"),
                     format!("::{library}::has_own_ticks({argument})"),
                 ));
-                format!("({own}.value() ? {name} : {written})")
+                format!(
+                    "::{library}::captured_argument({WIRING}, {name}, {written}, {own}.value())"
+                )
             } else {
                 written
             };
@@ -764,11 +766,10 @@ impl Emitter<'_> {
             }
             let reference = names::temporary("ref", self.temporary());
             parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
-            let read = format!("{reference}.as<{schema}>()");
             let written = if routes.chosen.contains(&index) {
-                read
+                reference.clone()
             } else {
-                references.push((index, read));
+                references.push((index, format!("{reference}.as<{schema}>()")));
                 name.to_string()
             };
             let parameter = format!("[[maybe_unused]] ::hgraph::Port<{refs}> {reference}");

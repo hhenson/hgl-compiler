@@ -14,7 +14,9 @@
 #include <hgraph/types/metadata/type_registry.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -373,7 +375,40 @@ const std::optional<hgraph::TimeSeriesReference>& held_designation(const hgraph:
     return Attempt::of(selector).designation;
 }
 
+namespace {
+
+/// The part of a crossed argument's designation that `port` is of its value.
+std::optional<hgraph::WiringPortRef> crossed_designation(const hgraph::WiringPortRef& port) {
+    const auto output = [](const hgraph::WiringPortRef& source) {
+        return source.is_peered_source() && source.peered_output_kind() == hgraph::GraphEdgeSourceKind::Output;
+    };
+    if (!output(port)) {
+        return std::nullopt;
+    }
+    const std::vector<std::size_t> path = port.peered_path();
+    for (const auto* scope = CrossedArguments::current; scope; scope = scope->outer) {
+        for (const auto& [value, designation] : scope->values) {
+            if (!output(value) || !output(designation) || value.peered_node() != port.peered_node()) {
+                continue;
+            }
+            const std::vector<std::size_t> whole = value.peered_path();
+            if (whole.size() > path.size() || !std::equal(whole.begin(), whole.end(), path.begin())) {
+                continue;
+            }
+            std::vector<std::size_t> part = designation.peered_path();
+            part.insert(part.end(), path.begin() + static_cast<std::ptrdiff_t>(whole.size()), path.end());
+            return hgraph::WiringPortRef::peered_source(designation.peered_node(), std::move(part), port.schema);
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 std::optional<hgraph::WiringPortRef> captured_designation(const hgraph::WiringPortRef& port) {
+    if (auto crossed = crossed_designation(port)) {
+        return crossed;
+    }
     const auto named = [](const hgraph::WiringPortRef& source, std::string_view name) {
         if (!source.is_peered_source() || source.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
             return false;

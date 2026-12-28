@@ -176,7 +176,7 @@ pub struct CaptureReferences {
     pub returned: bool,
     /// Subset of the inputs on both routes of which the call returns only a
     /// part, or one through a selection. No form of it takes the routes apart,
-    /// so the boundary gives it one, chosen where the program is wired.
+    /// so the boundary gives it one port, and keeps the designation beside it.
     pub chosen: BTreeSet<usize>,
 }
 

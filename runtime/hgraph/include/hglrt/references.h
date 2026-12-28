@@ -82,7 +82,8 @@ struct MadeReference {
 };
 
 /// ERR-7, FN-16: where `port` is the `.value` of a capture, or a part of it, and
-/// the captured call may return a designation, the connection of that one.
+/// the captured call may return a designation, the connection of that one. So for
+/// an argument that crossed into a captured part beside its designation.
 std::optional<hgraph::WiringPortRef> captured_designation(const hgraph::WiringPortRef& port);
 
 } // namespace detail
