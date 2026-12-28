@@ -225,7 +225,10 @@ struct Warrant : Instrument { on: atomic<Share> }
 dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 { return spot }
 fn share_worth(leg: atomic<Share>, spot: f64) -> f64 => worth(leg, spot)
 impl fn worth(what: atomic<Lent>, spot: f64) -> f64 => worth(not_null(what.on), spot) - 1.0
-impl fn worth(what: atomic<Note>, spot: f64) -> f64 => worth(not_null(what.inner), spot) - 1.0
+impl fn worth(what: atomic<Note>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return worth(inner, spot) - 1.0
+}
 impl fn worth(what: atomic<Warrant>, spot: f64) -> f64 => share_worth(what.on, spot) / 10.0
 fn book(what: atomic<Instrument>, spot: f64) -> f64 => worth(what, spot)
 test parts {
@@ -303,12 +306,12 @@ test both {
 fn an_arm_is_built_as_a_case_is() {
     let source = r#"
 fn note(what: atomic<Instrument>) { when { debug_print("{}", what.id) } }
-dispatch picked{choice: i64 = 1}(what: atomic<Instrument>) -> i64 => choice
-impl fn picked{choice: i64}(what: atomic<Share>) -> i64 {
+dispatch picked{const choice: i64 = 1}(what: atomic<Instrument>) -> i64 => choice
+impl fn picked{const choice: i64}(what: atomic<Share>) -> i64 {
     switch choice { case 1: return 1 }
     return 0
 }
-impl fn picked{choice: i64}(what: atomic<Derivative>) -> i64 {
+impl fn picked{const choice: i64}(what: atomic<Derivative>) -> i64 {
     note(what)
     return 2
 }
