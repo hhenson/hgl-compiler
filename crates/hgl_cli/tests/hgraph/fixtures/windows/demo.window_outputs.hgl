@@ -1,0 +1,38 @@
+module demo.window_outputs
+
+# A value function takes the window that an operator's call gives as the list
+# it holds, the window declared, written in the call or decided by the argument
+# (GEN-5c condition 6, FN-12). Nothing is published before it holds three.
+
+operator recent<V>(value: V) -> rolling_window<V, 3>
+
+impl fn recent<V>(value: V) -> rolling_window<V, 3> {
+    when { return value }
+}
+
+operator same<T>(value: T) -> T
+
+impl fn same<T>(value: T) -> T => value
+
+operator made<T, V, O>(value: V) -> O
+    requires O in {T, result<T, error>}
+
+impl fn made(value: f64) -> rolling_window<f64, 3> {
+    when { return value }
+}
+
+const fn total(prices: list<f64>) -> f64 => prices[0] + prices[1] + prices[2]
+
+const fn size(prices: list<f64>?) -> i64 => if prices == null { 0 } else { len(prices) }
+
+fn declared(price: f64) -> f64 => total(recent(price))
+
+fn written(price: f64) -> f64 => total(made<rolling_window<f64, 3>>(price))
+
+fn nullable(price: f64) -> i64 => size(same(recent(price)))
+
+test the_window_an_operator_gives_is_read_as_its_list {
+    assert eval declared(price: [1.0, 2.0, 3.0, 7.0]) == [_, _, 6.0, 12.0]
+    assert eval written(price: [1.0, 2.0, 3.0, 7.0]) == [_, _, 6.0, 12.0]
+    assert eval nullable(price: [1.0, 2.0, 3.0, 7.0]) == [_, _, 3, 3]
+}

@@ -114,7 +114,10 @@ impl<'a> Typer<'a> {
         let lifted_call = (fit == ExpressionFit::LiftedParameter)
             .then(|| node.ungrouped())
             .filter(|inner| !inner.block() && !inner.conditional())
-            .map(|inner| inner.construction().at());
+            .map(|inner| match super::symbols::symbol_span(&inner) {
+                Some(span) => Location::new(self.env.file, span),
+                None => inner.construction().at(),
+            });
         // EXPR-1, TYPE-10: a block or conditional passes its own
         // place through to the tail. Literal entries get ordinary places.
         let fit = if matches!(

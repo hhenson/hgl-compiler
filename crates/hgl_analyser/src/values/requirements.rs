@@ -444,6 +444,22 @@ impl<'a> Typer<'a> {
         self.type_bound(&condition, parameter, &own)
     }
 
+    /// The type that `member` of a membership writes, and what it is with
+    /// `map` in place, where that is known. `None` for a member of another kind.
+    pub(super) fn listed_type(
+        &self,
+        member: &SourceUse,
+        map: &[(Location, &Argument)],
+        own: &[Location],
+    ) -> Option<(&Type, Option<Type>)> {
+        if !member.source_type() {
+            return None;
+        }
+        let written = &(self.env.program).written_of(member.owner, member.used)?.ty;
+        let ty = placed(substitute_within(written, map), own);
+        Some((written, Some(ty).filter(whole)))
+    }
+
     /// The types an operator's requirement admits for its result, with
     /// the call's generic arguments `map` in place: for `operator
     /// convert<T, V, O>(value: V) -> O requires O in {T, result<T,
@@ -468,18 +484,11 @@ impl<'a> Typer<'a> {
             let mut types = Vec::new();
             let mut slots = Vec::new();
             for member in set.parts() {
-                if !member.source_type() {
-                    return None;
-                }
-                let written = self.env.program.written_of(member.owner, member.used)?;
+                let (written, ty) = self.listed_type(&member, map, own)?;
                 if origins.is_some() {
-                    slots.push(super::requests::output_parameter(public, &written.ty));
+                    slots.push(super::requests::output_parameter(public, written));
                 }
-                let ty = placed(substitute_within(&written.ty, map), own);
-                if !whole(&ty) {
-                    return None;
-                }
-                types.push(ty);
+                types.push(ty?);
             }
             if let Some(origins) = origins.as_deref_mut() {
                 origins.record(&types, slots);

@@ -195,7 +195,7 @@ impl<'a> Typer<'a> {
                 format!("operator `{name}` has no candidate")
             } else {
                 format!(
-                    "no {}candidate of operator `{}` takes {takes}{}",
+                    "no {}candidate of operator `{}` takes {takes}{}{}",
                     if all { "" } else { "value " },
                     name,
                     match (wanted.place, &wanted.among) {
@@ -207,7 +207,13 @@ impl<'a> Typer<'a> {
                             format!(" and gives {}", among.join(" or "))
                         }
                         (None, None) => String::new(),
-                    }
+                    },
+                    // GEN-5c condition 6: what takes the value it passes.
+                    (wanted.lifted.as_ref())
+                        .filter(|lifted| wanted.place != Some(&lifted.place))
+                        .map_or_else(String::new, |lifted| {
+                            format!(", for a parameter of `{}`", lifted.place)
+                        })
                 )
             };
             let mut diagnostic = error(

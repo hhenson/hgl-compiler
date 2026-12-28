@@ -10,14 +10,13 @@ use super::dependent_packs::{
 use super::fit::{fitted_input_pattern, negated, open, placed, whole};
 use super::held::held_type;
 use super::inference::{
-    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
-    widening_input,
+    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
-use super::requirements::result_sets;
+use super::requirements::{result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{bare_parameter, infer, type_pack};
@@ -154,6 +153,30 @@ pub(super) enum OutputInputs<'a> {
     DeclarationWitness,
 }
 
+/// What a call's place says of its result, a type parameter alone, before
+/// the arguments are looked at (GEN-11a).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PlaceBinding {
+    /// It binds the parameter.
+    Binds,
+    /// It binds nothing (condition 2).
+    Open,
+    /// The arguments have yet to say what a type listed is.
+    Waits,
+}
+
+/// What `arguments` put in place of the `generics` in a type, but for a type
+/// pack, which is no one type (GEN-10).
+fn ordinary_arguments<'a>(
+    generics: &[GenericParameter],
+    arguments: &'a [Argument],
+) -> Vec<(Location, &'a Argument)> {
+    (generics.iter().zip(arguments))
+        .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|(generic, argument)| (generic.at, argument))
+        .collect()
+}
+
 /// The type packs that `requested` gives, each with its types. A pack the
 /// call writes, or its place gives, is held as a tuple of them (GEN-8b).
 fn written_packs(
@@ -249,37 +272,67 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-11a, condition 2: whether a place that takes `expected` from
-    /// lifting binds nothing of the result of `callee`, an operator or a
-    /// function: its `requires` lists what the result can be, `expected` is
-    /// none of it, and a type that the call writes, one of `said`, is and is
-    /// passed as another type (FN-12). A list with a type the call has yet to
-    /// settle is not told, and leaves the place to bind.
-    pub(super) fn leaves_result_open(
+    /// GEN-11a, condition 2: what a place that takes `expected` from lifting
+    /// says of the result of `callee`, an operator or a function. It binds
+    /// nothing where the `requires` lists what the result can be, `expected`
+    /// is none of it, and a type that the call writes, one of `said`, is and
+    /// is passed as another type (FN-12). `known` is what is known of the
+    /// generic parameters so far, for the types that the list names.
+    pub(super) fn place_binding(
         &self,
         callee: OperatorRef,
         public: &Signature,
-        said: &[Option<Argument>],
+        (said, known): (&[Option<Argument>], &[Option<Argument>]),
         expected: &Type,
-    ) -> bool {
-        let Some(Type::Parameter { at: result, .. }) = &public.result else {
-            return false;
-        };
+    ) -> PlaceBinding {
         let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
-        let map: Vec<(Location, &Argument)> = (own.iter().copied().zip(said))
-            .filter_map(|(at, said)| Some((at, said.as_ref()?)))
-            .collect();
-        if open(expected) || map.iter().any(|(at, _)| at == result) {
-            return false;
-        }
-        let Some(among) = self.result_intersection(callee, public, &map, &own, None) else {
-            return false;
+        let result = match &public.result {
+            Some(Type::Parameter { at, .. }) => own.iter().position(|own| own == at),
+            _ => None,
         };
-        !among.contains(expected)
-            && said.iter().flatten().any(|said| {
-                matches!(said, Argument::Type(ty)
-                    if among.contains(ty) && held_type(self.env.program, ty) != *ty)
+        let passed: Vec<&Type> = (said.iter().flatten())
+            .filter_map(|said| match said {
+                Argument::Type(ty) if held_type(self.env.program, ty) != *ty => Some(ty),
+                _ => None,
             })
+            .collect();
+        if open(expected) || passed.is_empty() || result.is_none_or(|slot| said[slot].is_some()) {
+            return PlaceBinding::Binds;
+        }
+        let map: Vec<(Location, &Argument)> = (own.iter().copied().zip(known))
+            .filter_map(|(at, known)| Some((at, known.as_ref()?)))
+            .collect();
+        let listed: Vec<Vec<Option<Type>>> = (self.result_memberships(callee, public))
+            .unwrap_or_default()
+            .iter()
+            .map(|set| {
+                let members = set.parts();
+                members
+                    .map(|member| self.listed_type(&member, &map, &own)?.1)
+                    .collect()
+            })
+            .collect();
+        // Requirements joined by `&&` all hold: a type listed is in every set.
+        let lists = |ty: &Type| {
+            if (listed.iter()).all(|set| set.iter().flatten().any(|member| member == ty)) {
+                Some(true)
+            } else if (listed.iter()).any(|set| {
+                (set.iter()).all(|member| member.as_ref().is_some_and(|member| member != ty))
+            }) {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        match lists(expected) {
+            Some(true) => PlaceBinding::Binds,
+            place if passed.iter().any(|ty| lists(ty) == Some(true)) => match place {
+                Some(false) => PlaceBinding::Open,
+                _ => PlaceBinding::Waits,
+            },
+            _ if passed.iter().all(|ty| lists(ty) == Some(false)) => PlaceBinding::Binds,
+            _ => PlaceBinding::Waits,
+        }
     }
 
     /// GEN-5c, condition 6: the place `expected` of a call that a lifted value
@@ -292,24 +345,21 @@ impl<'a> Typer<'a> {
         found: &[Option<Argument>],
     ) -> LiftedPlace {
         let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
-        let arguments: Vec<Argument> = (public.generics.iter().zip(found))
-            .map(|(generic, found)| {
-                found.clone().unwrap_or_else(|| match generic.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .collect();
-        let map: Vec<(Location, &Argument)> = (public.generics.iter().zip(&arguments))
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect();
+        let arguments = trial_arguments(&public.generics, found);
+        let map = ordinary_arguments(&public.generics, &arguments);
         LiftedPlace {
             place: expected.clone(),
             known: public.result.as_ref().map_or(Type::Unknown, |result| {
                 placed(substitute_within(result, &map), &own)
             }),
         }
+    }
+
+    /// The same for a symbol, which writes no type of its operator's result.
+    pub(super) fn lifted_symbol_place(&self, public: &Signature, expected: &Type) -> LiftedPlace {
+        let mut found = vec![None; public.generics.len()];
+        from_place(public, Some(expected), &mut found);
+        self.lifted_place(public, expected, &found)
     }
 
     /// GEN-2d, GEN-8d: a public guard and an output request read the
@@ -432,23 +482,8 @@ impl<'a> Typer<'a> {
         // which agrees with any. So a `list<list<f64, cols>, rows>` with
         // `rows` 3 and `cols` not said is still asked to have three
         // rows.
-        let explicit: Vec<Argument> = found
-            .into_iter()
-            .zip(&public.generics)
-            .map(|(found, generic)| {
-                found.unwrap_or_else(|| match generic.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .collect();
-        let map: Vec<(Location, &Argument)> = public
-            .generics
-            .iter()
-            .zip(&explicit)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect();
+        let explicit = trial_arguments(&public.generics, &found);
+        let map = ordinary_arguments(&public.generics, &explicit);
         // GEN-13: a default the call takes is of its parameter's type
         // as the call resolves it. One that is not of the type as it is
         // declared is reported where it is declared, and is none of the
@@ -481,13 +516,7 @@ impl<'a> Typer<'a> {
                 _ => inferred.clone(),
             })
             .collect();
-        let output_map: Vec<_> = public
-            .generics
-            .iter()
-            .zip(&output_arguments)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect();
+        let output_map = ordinary_arguments(&public.generics, &output_arguments);
         let place: Option<Type> = asked
             .then(|| {
                 public

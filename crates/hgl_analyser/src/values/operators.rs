@@ -13,7 +13,7 @@ use super::candidates::{
 };
 use super::modes::Modes;
 use super::requests::{
-    OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
+    OutputInputs, PlaceBinding, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
 use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
@@ -152,17 +152,20 @@ struct PublicRequest<'c, 'a> {
     said_public: Vec<Option<Argument>>,
     /// The same with what the call's place says (GEN-2).
     found: Vec<Option<Argument>>,
-    /// The place, where a lifted value function takes the result (GEN-5c,
-    /// condition 6).
-    lifted: Option<LiftedPlace>,
-    /// Whether that place binds nothing of the result (GEN-11a, condition 2).
-    left_open: bool,
+    /// What the parameter of a lifted value function that takes the result
+    /// expects of it (GEN-5c, condition 6).
+    taken: Option<&'c Type>,
+    /// What that says of the result (GEN-11a, condition 2).
+    binding: PlaceBinding,
 }
 
 /// What a call asks of the operator's candidates once its arguments are
 /// read: [`Requested`], with its defaults and packs taken.
 struct OperatorOutput {
     requested: Option<Type>,
+    /// The place that lifting serves, as far as the call's result is known
+    /// before its arguments (GEN-5c, condition 6).
+    lifted: Option<LiftedPlace>,
     among: Option<Vec<Type>>,
     origins: super::reports::ResultOrigins,
     /// Arguments for the operator's defaults a candidate takes.
@@ -535,13 +538,12 @@ impl<'a> Typer<'a> {
         let mut found = said_public.clone();
         let taken =
             (call.expected).filter(|expected| self.modes.lifts_call(list.at()) && !open(expected));
-        let left_open = taken.is_some_and(|expected| {
-            self.leaves_result_open(operator, public, &said_public, expected)
+        let binding = taken.map_or(PlaceBinding::Binds, |expected| {
+            self.place_binding(operator, public, (&said_public, &said_public), expected)
         });
-        if !left_open {
+        if binding == PlaceBinding::Binds {
             from_place(public, call.expected, &mut found);
         }
-        let lifted = taken.map(|expected| self.lifted_place(public, expected, &found));
         Some(PublicRequest {
             call,
             candidates,
@@ -556,8 +558,8 @@ impl<'a> Typer<'a> {
             explicit,
             said_public,
             found,
-            lifted,
-            left_open,
+            taken,
+            binding,
         })
     }
 
@@ -1124,6 +1126,7 @@ impl<'a> Typer<'a> {
             generics,
             ..
         } = request.call;
+        let lifted = self.settle_place(request, given);
         let found = std::mem::take(&mut request.found);
         // The generic arguments the call writes, for a requirement to
         // agree with (GEN-8).
@@ -1206,6 +1209,7 @@ impl<'a> Typer<'a> {
         };
         Some(OperatorOutput {
             requested,
+            lifted,
             among,
             origins,
             // Public constraints and pack checks above use the original
@@ -1216,6 +1220,30 @@ impl<'a> Typer<'a> {
             type_packs: operator_type_packs,
             pending_default,
         })
+    }
+
+    /// GEN-11a, condition 2: a place that waited for the types of the
+    /// arguments, `given`, binds the result now, or leaves it open. Gives the
+    /// place where lifting serves it.
+    fn settle_place(
+        &self,
+        request: &mut PublicRequest<'_, 'a>,
+        given: &[Given],
+    ) -> Option<LiftedPlace> {
+        let OperatorCall {
+            operator, public, ..
+        } = request.call;
+        let expected = request.taken?;
+        if request.binding == PlaceBinding::Waits {
+            let mut known = request.said_public.clone();
+            self.infer_operator_inputs(public, &mut known, &public_inputs(public, given));
+            let said = (&request.said_public[..], &known[..]);
+            request.binding = self.place_binding(operator, public, said, expected);
+            if request.binding != PlaceBinding::Open {
+                from_place(public, Some(expected), &mut request.found);
+            }
+        }
+        Some(self.lifted_place(public, expected, &request.found))
     }
 
     /// OPS-2: a callback whose own pack holds, one of `fitting`, keeps its
@@ -1254,8 +1282,7 @@ impl<'a> Typer<'a> {
             candidates,
             explicit,
             said_public,
-            lifted,
-            left_open,
+            binding,
             ..
         } = request;
         let OperatorCall {
@@ -1279,12 +1306,11 @@ impl<'a> Typer<'a> {
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
-            place: requested.or(expected.filter(|expected| !left_open && !open(expected))),
+            place: requested
+                .or(expected.filter(|expected| binding != PlaceBinding::Open && !open(expected))),
             among: output.among,
             explicit_result: result_written,
-            // GEN-5c condition 6: what the call writes is asked of the
-            // connection itself.
-            lifted: lifted.filter(|_| requested.is_none()),
+            lifted: output.lifted.map(|lifted| lifted.asking(requested)),
             said: Some(&said_public),
             callback: None,
         };

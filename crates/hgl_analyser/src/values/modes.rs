@@ -212,8 +212,9 @@ impl Modes {
         self.designating
     }
 
-    /// Whether the call at `at` is read for a parameter of a value function
-    /// that lifting calls. The location tells it from a call inside it.
+    /// Whether the call at `at`, its list or the token of its symbol, is read
+    /// for a parameter of a value function that lifting calls. The location
+    /// tells it from a call inside it.
     pub(super) fn lifts_call(&self, at: Location) -> bool {
         self.lifted_call == Some(at)
     }

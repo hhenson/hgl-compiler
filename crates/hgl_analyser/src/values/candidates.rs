@@ -737,7 +737,7 @@ impl<'a> Typer<'a> {
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
                             explicit_result: wanted.explicit_result,
-                            lifted: wanted.lifted.clone().filter(|_| request.place.is_none()),
+                            lifted: wanted.lifted.clone(),
                             callback: None,
                         });
                         let mut next = self.admitted_as(
@@ -2958,12 +2958,11 @@ impl<'a> Typer<'a> {
         let Some(result) = result else {
             return false;
         };
-        if wanted.place.is_some_and(|expected| meets(expected, result)) {
-            return true;
-        }
         let passed = super::held::held_type(self.env.program, result);
-        (wanted.place.is_none() || passed != *result)
-            && self.admits(&lifted.known, result)
+        if wanted.place == Some(&lifted.place) && passed == *result {
+            return meets(&lifted.place, result);
+        }
+        meets(&lifted.known, result)
             && (meets(&lifted.place, &passed)
                 // TYPE-10, GEN-5d: a parameter `list<V>` takes any size.
                 || fixed_list_for_parameter(&lifted.place, &passed))

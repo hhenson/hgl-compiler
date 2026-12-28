@@ -690,6 +690,15 @@ impl LiftedPlace {
             known: project(&self.known),
         }
     }
+
+    /// The place of a call that asks for `requested` itself, by what it writes
+    /// or a default it takes (GEN-5c): that is asked of the connection.
+    pub fn asking(self, requested: Option<&Type>) -> Self {
+        Self {
+            known: requested.cloned().unwrap_or(self.known),
+            ..self
+        }
+    }
 }
 
 /// A call of an operator, in the body of a generic declaration, that

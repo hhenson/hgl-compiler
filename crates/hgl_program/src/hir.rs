@@ -1148,6 +1148,9 @@ pub enum ExprKind {
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
+        /// Whether a value function that lifting calls takes the result
+        /// (GEN-5c condition 6).
+        lifted: bool,
         /// Where the operand was written.
         operand_at: Location,
         /// Configuration entries in written order (EXPR-13).
@@ -1179,6 +1182,9 @@ pub enum ExprKind {
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
+        /// Whether a value function that lifting calls takes the result
+        /// (GEN-5c condition 6).
+        lifted: bool,
         /// The source locations of the two written operands.
         operands: [Location; 2],
         /// Configuration entries in written order (EXPR-13).
