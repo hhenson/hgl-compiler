@@ -204,7 +204,21 @@ pub fn capture_references(
     });
     let returned = RefUseAnalysis::new(program, instances, &instances.expansions.borrow())
         .capture_designates(capture);
-    child_references(program, instances, body, &capture.child, inputs, returned)
+    let (arguments, returned) = match returned {
+        // The call can make a designation itself, whatever it is given.
+        Some((arguments, true)) => (arguments, Some(BTreeSet::new())),
+        Some((arguments, false)) => (arguments.clone(), Some(arguments)),
+        None => Default::default(),
+    };
+    let mut routes = child_references(program, instances, body, &capture.child, inputs, returned);
+    // EXPR-7, FN-16: a part of an argument is designated through the reference
+    // to the whole. The captured part restores that reference in a node
+    // of its own, which also supplies the value, so one route serves both.
+    for index in arguments {
+        routes.preserved.insert(index);
+        routes.projected.remove(&index);
+    }
+    routes
 }
 
 /// MAP-2, FN-14, FN-16, TIME-10: the routes of the arguments a `map` gives
@@ -1362,8 +1376,12 @@ impl<'a> RefUseAnalysis<'a> {
 
     /// ERR-7, FN-16: whether the call that `capture` covers may give a
     /// designation, so that `.value` passes it on
-    /// ([`CaptureReferences::returned`]).
-    fn capture_designates(&mut self, capture: &'a wire::Capture) -> Option<BTreeSet<usize>> {
+    /// ([`CaptureReferences::returned`]). Gives the inputs it may be that of,
+    /// or of a part of, and whether it may also be another.
+    fn capture_designates(
+        &mut self,
+        capture: &'a wire::Capture,
+    ) -> Option<(BTreeSet<usize>, bool)> {
         let [Output::Returned(ty)] = capture.child.gives.as_slice() else {
             return None;
         };
@@ -1376,20 +1394,20 @@ impl<'a> RefUseAnalysis<'a> {
             return None;
         }
         let mut arguments = BTreeSet::new();
-        if summary.designates {
-            return Some(arguments);
-        }
+        let mut other = summary.designates;
         for input in &call.inputs {
             if !summary.designated_params.contains(&input.parameter) {
                 continue;
             }
-            // One that is not the boundary's input as it is may be any.
-            let Ok(Operand::Input { index, .. }) = &input.from else {
-                return Some(BTreeSet::new());
-            };
-            arguments.insert(*index);
+            match &input.from {
+                Ok(Operand::Input { index, .. }) => {
+                    arguments.insert(*index);
+                }
+                // One that is not the boundary's input as it is may be any.
+                _ => other = true,
+            }
         }
-        Some(arguments)
+        Some((arguments, other))
     }
 
     /// [`Self::capture_designates`] of the call of a capture as it is written.
