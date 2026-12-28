@@ -54,6 +54,8 @@ pub(super) enum ExpressionFit {
     InputPattern,
     /// TYPE-10: an unsized list parameter accepts a sized block tail.
     ListParameter,
+    /// FN-12: keep the connection until the whole argument is lifted.
+    LiftedParameter,
     /// ERR-12, TYPE-14: an intrinsic presence test needs no payload type.
     NullTest,
 }

@@ -102,3 +102,48 @@ fn a_requirement_does_not_take_a_window_as_its_list() {
     ));
     assert!(checked.judged().is_empty(), "{}", checked.report);
 }
+
+/// FN-12, GEN-5d, TYPE-9, TYPE-11. A block keeps the physical connection
+/// and a callback takes the same held value as a direct call.
+#[test]
+fn lifted_inputs_keep_their_shape_until_read() {
+    let checked = module(
+        r#"
+struct Box<T> { item: T }
+const fn unpack(x: Box<Order>) -> i64 => x.item.qty
+fn boxed(x: Box<atomic<Order>>) -> i64 => unpack(x)
+fn block(x: atomic<Order>) -> i64 => qty({ x })
+fn branch(c: bool, x: atomic<Order>, y: atomic<Order>) -> i64 => qty(if c { x } else { y })
+fn inferred(x: atomic<list<i64>>) -> i64 => sized(x)
+fn callback(x: atomic<list<i64>>) -> i64 => listed(sized, x)
+operator measure<T>(x: T) -> i64
+impl const fn measure<T>(x: list<T>) -> i64 => 1
+fn selected(x: atomic<list<i64>>) -> i64 => measure(x)
+const fn read(xs: dict<str, list<i64>>) -> i64 => xs["a"][0]
+fn apply(f: fn(dict<str, rolling_window<i64, 2>>) -> i64,
+         xs: dict<str, rolling_window<i64, 2>>) -> i64 => f(xs)
+fn nested(xs: dict<str, rolling_window<i64, 2>>) -> i64 => apply(read, xs)
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// TYPE-3, TYPE-9, GEN-5d. Temporal inputs and delta arguments keep their types.
+#[test]
+fn lifting_stops_at_temporal_parameters_and_delta_arguments() {
+    for source in [
+        "fn take(x: dict<str, Order>) -> i64 => 1
+fn refused(x: dict<str, atomic<Order>>) -> i64 => take(x)",
+        "struct Change<T> { change: delta<T> }
+const fn take(x: Change<Order>) -> i64 => 1
+fn refused(x: Change<atomic<Order>>) -> i64 => take(x)",
+    ] {
+        let checked = module(source);
+        assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+        assert!(
+            checked.judged()[0].contains("type.mismatch"),
+            "{}",
+            checked.report
+        );
+    }
+}

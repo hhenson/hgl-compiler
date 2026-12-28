@@ -1,5 +1,5 @@
-//! The type of the value a connection holds, read whole or written whole
-//! in a hook: an `atomic<V>` inside it is its V, and a window that is
+//! The type of the value a connection holds, passed by lifting or read
+//! or written whole in a hook: an `atomic<V>` inside it is its V, and a window that is
 //! read the list of its values (TYPE-9, TYPE-11); and what a trace holds
 //! (TST-3). Part of the typing pass ([`super`]).
 
@@ -30,7 +30,7 @@ use crate::type_facts::stays_atomic;
 /// A `Box<atomic<Order>>` holds a `Box<Order>`, as each field, so read, is
 /// the field of one. A struct with a `delta<T>` field keeps the argument
 /// it has for T: `delta<atomic<Order>>` and `delta<Order>` are two types.
-pub(super) fn held_type(program: &Program, ty: &Type) -> Type {
+pub fn held_type(program: &Program, ty: &Type) -> Type {
     Reading {
         program,
         purpose: Purpose::Value,

@@ -11,7 +11,7 @@ analyser: partial
 - A generic used only as a complete, unqualified result can bind to no result from a supplied callback (FN-17). A nested type, ordinary input, `ref` result or constraint still needs a type.
 - An instance with no result is called as a statement. A call in a value position and a written type in the body that needs the absent generic report `type.mismatch` (FN-7, GEN-7).
 - A type argument that stands in an ordinary position is an ordinary value type, `type.not_ordinary` for a window and an `atomic`: the parameters and the result of a value function, including substituted type pack entries, and those of a `const fn` a temporal function takes. A known constant key selects the pack member checked in such a position (GEN-1a, #1359, #1360, #3080). A `delta<T>`, including in a struct's field, still takes a window or an `atomic` under TYPE-16. An `atomic<U?>` or `atomic<delta<U>>` of a caller's own U is not judged where it is written, as it can be an ordinary type (TYPE-9). Tests: `generic_arguments`.
-- A connection given to a lifted function says its parameter by the value passed, an `atomic<S>` as its S at any depth but in a `delta`: `kept(q)` of an `atomic<Quote>` is a `Quote`, and a `dict<str, atomic<Quote>>` fits a `dict<str, Quote>` (GEN-5d, FN-6). Tests: `generic_arguments`.
+- A connection given to a lifted function says its parameter by the value passed, an `atomic<S>` as its S and a window as its list at any depth but in a `delta`: `kept(q)` of an `atomic<Quote>` is a `Quote`, and a `dict<str, atomic<Quote>>` fits a `dict<str, Quote>` (GEN-5d, FN-6). Tests: `generic_arguments`.
 - Left: the other occurrence requirements in temporal bodies
 
 ## GEN-2

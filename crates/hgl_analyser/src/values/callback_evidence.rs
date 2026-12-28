@@ -1043,7 +1043,7 @@ impl<'a> Typer<'a> {
         let argument = node.ungrouped();
         let resolved = self.function_target(&argument, template, inputs);
         let (kind, ty) = resolved.map_or((ExprKind::Unread, Type::Unknown), |(callee, actual)| {
-            if !matches_template(template, &actual) {
+            if !matches_template(self.env.program, template, &actual) {
                 self.template_mismatch(at, template, &actual);
                 return (ExprKind::Unread, Type::Unknown);
             }

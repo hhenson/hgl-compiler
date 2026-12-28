@@ -660,7 +660,7 @@ impl<'a> Typer<'a> {
             value.clone()
         } else if given.by_function
             && let Type::Function(template) = ty
-            && (given.retried || !keeps_function_read(&given.value, template))
+            && (given.retried || !keeps_function_read(self.env.program, &given.value, template))
         {
             self.operator_function_argument(given.source(), template, &CallbackInputs::default())
         } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {

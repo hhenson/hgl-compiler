@@ -1198,8 +1198,14 @@ impl GraphDestinations {
                     || "the function parameter".to_owned(),
                     |name| format!("the parameter `{name}`"),
                 );
-                if !fixed_list_for_parameter(input.ty(), &argument.value.ty) {
-                    self.fit(typer, &mut argument.value, input.ty(), &place, true);
+                // FN-12, FN-17: a value callback reads the same held input
+                // when the connection becomes known in this instance.
+                let ty = input.ty();
+                if !fixed_list_for_parameter(ty, &argument.value.ty)
+                    && !typer.lifted_window(ty, template.value, &argument.value, Takes::Parameters)
+                    && !typer.lifted_atomic(ty, template.value, &argument.value, Takes::Parameters)
+                {
+                    self.fit(typer, &mut argument.value, ty, &place, true);
                 }
             }
             return;

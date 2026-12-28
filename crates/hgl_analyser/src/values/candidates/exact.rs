@@ -194,18 +194,14 @@ impl<'a> Typer<'a> {
         }
         // GEN-5d: lifting passes an atomic as its payload and a window as
         // the list it reads as, and neither is a widening (TYPE-9, TYPE-11).
-        let window;
-        let actual = match argument.ty().omission_removed() {
-            Type::Atomic(payload)
-                if self.lifted_atomic(expected, true, &argument.value, Takes::Parameters) =>
-            {
-                payload
-            }
-            held if self.lifted_window(expected, true, &argument.value, Takes::Parameters) => {
-                window = window_value(held);
-                &window
-            }
-            _ => argument.ty(),
+        let held;
+        let actual = if self.lifted_atomic(expected, true, &argument.value, Takes::Parameters)
+            || self.lifted_window(expected, true, &argument.value, Takes::Parameters)
+        {
+            held = crate::held_type(self.env.program, argument.ty().omission_removed());
+            &held
+        } else {
+            argument.ty()
         };
         // GEN-5l.3,6: a requirement witness has no literal expression.
         // Admission already verified that the integer fits this float slot.

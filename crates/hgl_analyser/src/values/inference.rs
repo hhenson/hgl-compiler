@@ -3699,7 +3699,7 @@ impl<'a> Typer<'a> {
             return true;
         };
         if conflict
-            || !super::fit::possible_template(template, &actual)
+            || !super::fit::possible_template(self.env.program, template, &actual)
             || !repeated_inputs_agree(pattern, template, &actual)
         {
             self.template_mismatch(node.at(), template, &actual);

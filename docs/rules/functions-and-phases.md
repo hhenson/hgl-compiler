@@ -307,6 +307,7 @@ hgraph: partial
 analyser: partial
 
 - A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11). An operator's value candidate takes the window as its `list<V>` in the same way, and the candidate is lifted over it; a temporal candidate's `list<T>` takes no window, and a window whose V is not the list's element admits no candidate (#997)
+- Lifting reads atomics as payloads and windows as lists at any depth outside a `delta`. A valid dictionary omits invalid entries. A valid window below its minimum holds the call back. Blocks and branches keep the connection until the call (GEN-5d, TYPE-9, TYPE-11). Tests in `lifted_callbacks`, `lifted_ties` and `demo.inner_values.hgl`.
 - A lifted helper whose parameter takes the complete ordinary V of an `atomic<V>` is given the payload read whole, one invocation per publication (TYPE-9, #962); an operator's value candidate is lifted over the atomic the same way.
 
 lowering: partial

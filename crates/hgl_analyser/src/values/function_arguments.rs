@@ -155,7 +155,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
-        let matched = matches_template(template, &actual);
+        let matched = matches_template(self.env.program, template, &actual);
         let reported = self.results.diagnostics.len();
         // Whether the callback's `requires` was tested here.
         let mut tested = false;
@@ -387,8 +387,9 @@ impl<'a> Typer<'a> {
                 typer.with_env(env, |typer| {
                     let mark = typer.mark();
                     let read = typer.operator_target(node, name, operator, (&listed, inputs));
-                    let selects =
-                        read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
+                    let selects = read.is_some_and(|(_, actual)| {
+                        matches_template(typer.env.program, &listed, &actual)
+                    });
                     typer.take_back(mark, false) && selects
                 })
             })
@@ -663,7 +664,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(template, &actual) && !self.modes.defer_parts() {
+            if matches_template(self.env.program, template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -970,7 +971,7 @@ impl<'a> Typer<'a> {
             value: true,
             ..signature.clone()
         };
-        if !matches_template(template, &candidate) {
+        if !matches_template(self.env.program, template, &candidate) {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -1011,7 +1012,20 @@ impl<'a> Typer<'a> {
         // GEN-3, GEN-10: a later input can settle a pack that an earlier
         // tuple could not split, so the equations are read to a fixed
         // point. A split nothing decides stays open.
-        let mut equations = reference_equations(signature, template);
+        // FN-17a, GEN-5d: infer a lifted callback's generics from the
+        // values it receives. The result is still the requested result.
+        let mut lifted;
+        let inputs = if !template.value && declared.kind.role() == Some(Role::Value) {
+            lifted = template.clone();
+            for input in &mut lifted.parameters {
+                let given = input.ty().omission_removed();
+                *input.ty_mut() = super::held::held_type(self.env.program, given);
+            }
+            &lifted
+        } else {
+            template
+        };
+        let mut equations = reference_equations(signature, inputs);
         equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
             let index = callback_parameter(signature, &given.key)?;
             Some((&signature.parameters[index].ty, given.inference_type()))

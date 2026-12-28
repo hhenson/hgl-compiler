@@ -17,10 +17,8 @@ use hgl_diagnostics::{Category, Location, Severity};
 use hgl_source::Span;
 
 use super::Typer;
-use super::fit::{
-    field_value_type, fixed_list_for_parameter, is_atomic_field, whole, window_value,
-};
-use super::held::{holds_trace, ordinary_place, publications, takes_ticks};
+use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
+use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
@@ -1032,17 +1030,21 @@ impl<'a> Typer<'a> {
                     self.read_source(node, argument_place(&ordinary, node))
                 } else {
                     let place = argument_place(&slot.ty, node);
-                    // TYPE-10: a fixed list at the tail of a block
-                    // or conditional keeps its size at an unsized input.
+                    // FN-12, TYPE-10: a block or branch can supply an
+                    // endpoint or a fixed list. Keep its actual type.
+                    let lifted = slot.listed && self.in_composition();
                     if takes == Takes::Parameters
-                        && slot.any_size
-                        && super::slots::takes_any_size(&slot.ty)
+                        && (lifted || slot.any_size && super::slots::takes_any_size(&slot.ty))
                         && (node.ungrouped().block() || node.ungrouped().conditional())
                     {
                         self.read_source_with_fit(
                             node,
                             place,
-                            super::expressions::ExpressionFit::ListParameter,
+                            if lifted {
+                                super::expressions::ExpressionFit::LiftedParameter
+                            } else {
+                                super::expressions::ExpressionFit::ListParameter
+                            },
                         )
                     } else {
                         self.read_source(node, place)
@@ -1168,7 +1170,7 @@ impl<'a> Typer<'a> {
         let (Type::Function(template), Type::Function(actual)) = (&slot.ty, &value.ty) else {
             return self.fit_argument(value, slot, traced, takes);
         };
-        if super::fit::matches_template(template, actual) {
+        if super::fit::matches_template(self.env.program, template, actual) {
             return value;
         }
         self.template_mismatch(value.at, template, actual);
@@ -1205,11 +1207,8 @@ impl<'a> Typer<'a> {
             return value.ty.clone();
         }
         let given = self.omission_removed(&value.ty);
-        if listed && matches!(given, Type::RollingWindow { .. }) {
-            return window_value(given);
-        }
         if listed {
-            return ordinary_place(self.env.program, given).into_owned();
+            return held_type(self.env.program, given);
         }
         given.clone()
     }

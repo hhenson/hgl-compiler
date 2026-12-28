@@ -5983,8 +5983,8 @@ fn temporal_structs_and_nullables_are_written() {
 
 /// Report temporal shapes still beyond the target: a struct whose field
 /// has no form of its own (a set of sets), a struct with an
-/// unsupported generic value argument kind (`str`), and a tuple with an
-/// atomic position.
+/// unsupported generic value argument kind (`str`). A standalone tuple
+/// with an atomic struct position has a schema (TYPE-9, FN-12).
 #[test]
 fn temporal_structs_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -6016,7 +6016,6 @@ fn temporal_structs_not_written_yet_are_reported() {
         [
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
-            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
         ]
     );
 }
