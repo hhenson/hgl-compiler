@@ -15,7 +15,7 @@
 use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 
-use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
 
 use crate::body::Site;
 use crate::declared::substitute_within;
@@ -25,6 +25,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
     Scalar, Signature, Type,
 };
+use crate::{codes, error};
 
 use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
@@ -96,53 +97,58 @@ fn materialize_module(
             check.owner,
             false,
         );
-        let mut silent = Diagnostics::new();
-        let mut typer = readers.reader(&stand_in, &mut silent);
+        let mut reported = Diagnostics::new();
+        let mut typer = readers.reader(&stand_in, &mut reported);
         // GEN-8, GEN-10b: one request includes every role, candidate
         // and retry. Do not publish a partial result on exhaustion.
-        let before = faults.len();
         let selected = typer.with_witness_limit(check.at, |typer| {
-            let mut selected = Vec::new();
-            for check in checks {
-                let callee_module = &program.modules[check.callee.0];
-                let callee_decl = &callee_module.declarations[check.callee.1];
-                let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1)
-                else {
-                    continue;
-                };
-                let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
-                match callee_decl.kind {
-                    DeclarationKind::Function(_) | DeclarationKind::Dispatch => {
-                        selected.extend(materialize_function(
+            typer.with_requirement_root(check.at, |typer| {
+                let mut selected = Vec::new();
+                for check in checks {
+                    let callee_module = &program.modules[check.callee.0];
+                    let callee_decl = &callee_module.declarations[check.callee.1];
+                    let Some(Detail::Callable(signature)) =
+                        callee_module.details.get(check.callee.1)
+                    else {
+                        continue;
+                    };
+                    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
+                    if typer.results.diagnostics.has_errors() {
+                        return Vec::new();
+                    }
+                    match callee_decl.kind {
+                        DeclarationKind::Function(_) | DeclarationKind::Dispatch => selected
+                            .extend(materialize_function(
+                                typer,
+                                check.at,
+                                check.callee,
+                                signature,
+                                &arguments,
+                            )),
+                        DeclarationKind::Operator => selected.extend(materialize_operator(
                             typer,
                             check.at,
-                            check.callee,
+                            OperatorRef {
+                                module: check.callee.0,
+                                declaration: check.callee.1,
+                            },
                             signature,
                             &arguments,
-                            faults,
-                        ))
+                        )),
+                        _ => {}
                     }
-                    DeclarationKind::Operator => selected.extend(materialize_operator(
-                        typer,
-                        check.at,
-                        OperatorRef {
-                            module: check.callee.0,
-                            declaration: check.callee.1,
-                        },
-                        signature,
-                        &arguments,
-                        faults,
-                    )),
-                    _ => {}
                 }
-            }
-            selected
+                selected
+            })
         });
+        let failed = reported.has_errors();
+        faults.extend(reported.as_slice().iter().cloned());
         let Some(selected) = selected else {
-            faults.truncate(before);
-            faults.extend(silent.as_slice().iter().cloned());
             continue;
         };
+        if failed {
+            continue;
+        }
         for request in selected {
             push_unique(&mut requests, request);
         }
@@ -250,13 +256,9 @@ fn materialize_function(
     callee: (usize, usize),
     signature: &Signature,
     arguments: &[Argument],
-    faults: &mut Vec<Diagnostic>,
 ) -> Option<InstantiationRequest> {
     let program = typer.env.program;
-    if signature.generics.is_empty()
-        || program.modules[callee.0].bodies.get(callee.1)?.is_none()
-        || !supports_standalone_instance(signature)
-    {
+    if signature.generics.is_empty() {
         return None;
     }
 
@@ -267,7 +269,7 @@ fn materialize_function(
     let fixed_count = first_pack.unwrap_or(signature.generics.len());
     let completed;
     let arguments = if arguments.len() < fixed_count {
-        completed = with_defaults(typer, at, callee, signature, arguments, faults)?;
+        completed = with_defaults(typer, at, callee, signature, arguments)?;
         &completed[..]
     } else {
         arguments
@@ -313,7 +315,29 @@ fn materialize_function(
         return None;
     }
 
-    if !requires_satisfied(typer, callee, &generics, &type_packs) {
+    if let Some((condition, held, _)) =
+        typer.requires_told_with_packs(callee, &generics, &type_packs, None)
+    {
+        if held == Some(false) && !typer.results.diagnostics.has_errors() {
+            let name = &program.modules[callee.0].declarations[callee.1].name;
+            typer.results.diagnostics.emit(
+                error(
+                    Category::Constraint,
+                    codes::REQUIRES_UNMET,
+                    at,
+                    format!("the `requires` of `{name}` does not hold for this request"),
+                    "GEN-8",
+                )
+                .with_related(condition.at(), "the condition that does not hold"),
+            );
+        }
+        if held != Some(true) {
+            return None;
+        }
+    }
+    if program.modules[callee.0].bodies.get(callee.1)?.is_none()
+        || !supports_standalone_instance(signature)
+    {
         return None;
     }
     let requirements = typer.answers(callee.0, callee.1, &generics);
@@ -337,15 +361,12 @@ fn with_defaults(
     callee: (usize, usize),
     signature: &Signature,
     arguments: &[Argument],
-    faults: &mut Vec<Diagnostic>,
 ) -> Option<Vec<Argument>> {
     let mut found: Vec<_> = arguments.iter().cloned().map(Some).collect();
     found.resize(signature.generics.len(), None);
     let reported = typer.results.diagnostics.len();
     typer.complete_function_bindings(at, callee, signature, (&[], &[]), &mut found, None);
-    let new = &typer.results.diagnostics.as_slice()[reported..];
-    if !new.is_empty() {
-        faults.extend(new.iter().cloned());
+    if typer.results.diagnostics.len() > reported {
         return None;
     }
     let first_pack = (signature.generics.iter())
@@ -413,7 +434,6 @@ fn materialize_operator(
     operator: OperatorRef,
     public: &Signature,
     arguments: &[Argument],
-    faults: &mut Vec<Diagnostic>,
 ) -> Vec<InstantiationRequest> {
     let program = typer.env.program;
     if public
@@ -429,8 +449,25 @@ fn materialize_operator(
     let request = match Requested::new(typer, (operator_declaration, public), arguments, at) {
         Ok(request) => request,
         Err(fails) => {
-            faults.push(*fails);
+            typer.results.diagnostics.emit(*fails);
             return Vec::new();
+        }
+    };
+    let complete = !public.generics.is_empty()
+        && arguments.len() == public.generics.len()
+        && arguments.iter().all(is_concrete_argument);
+    let no_candidate = |typer: &mut Typer<'_>| {
+        if complete && !typer.results.diagnostics.has_errors() {
+            typer.results.diagnostics.emit(error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                at,
+                format!(
+                    "no candidate of `{}` admits this request",
+                    operator_declaration.name
+                ),
+                "GEN-8",
+            ));
         }
     };
     // If every public generic parameter is fixed and the operator's own
@@ -438,9 +475,11 @@ fn materialize_operator(
     if let Some(all) = request.found.iter().cloned().collect::<Option<Vec<_>>>()
         && requires_fails(typer, target, &all)
     {
+        no_candidate(typer);
         return Vec::new();
     }
     let mut requests = Vec::new();
+    let mut may_admit = false;
     for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
         for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
             // TST-1: module-level `instantiate` never pulls in test candidates.
@@ -458,26 +497,23 @@ fn materialize_operator(
             if !matches!(candidate.kind.candidate(), Some((_, Some(of))) if of == operator) {
                 continue;
             }
-            if cand_module
-                .bodies
-                .get(cand_decl_index)
-                .is_none_or(Option::is_none)
-            {
-                continue;
-            }
             let Some(Detail::Callable(cand_sig)) = cand_module.details.get(cand_decl_index) else {
                 continue;
             };
-            if cand_sig.generics.is_empty()
-                || !supports_standalone_instance(cand_sig)
+            if !supports_standalone_instance(cand_sig)
                 || cand_sig
                     .generics
                     .iter()
                     .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
             {
+                // This pass cannot decide admission for these signatures.
+                may_admit = true;
                 continue;
             }
 
+            if cand_sig.generics.is_empty() && !complete {
+                continue;
+            }
             let implementation = ((candidate, cand_sig), (operator_declaration, public));
             let Some(bound) = bind_candidate_generics(typer, implementation, &request) else {
                 continue;
@@ -492,12 +528,21 @@ fn materialize_operator(
             }
             if let Some(failed) = bound.failed {
                 if !requires_fails(typer, candidate_target, &cand_generics) {
-                    faults.push(failed.report(at));
+                    typer.results.diagnostics.emit(failed.report(at));
                     return Vec::new();
                 }
                 continue;
             }
             if !requires_satisfied(typer, candidate_target, &cand_generics, &[]) {
+                continue;
+            }
+            may_admit = true;
+            if cand_sig.generics.is_empty()
+                || cand_module
+                    .bodies
+                    .get(cand_decl_index)
+                    .is_none_or(Option::is_none)
+            {
                 continue;
             }
             let requirements = typer.answers(cand_module_index, cand_decl_index, &cand_generics);
@@ -510,6 +555,9 @@ fn materialize_operator(
                 test_candidates: typer.env.test_candidates,
             });
         }
+    }
+    if !may_admit {
+        no_candidate(typer);
     }
     requests
 }

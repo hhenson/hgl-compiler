@@ -160,7 +160,6 @@ fn a_request_works_out_the_defaults_it_takes() {
         ("skip_false", skipped, "op<5>", one(&[5, 0])),
         ("public_bound_zero", bound_public, "op<0>", one(&[0, 0])),
         ("public_bound_match", bound_public, "op<4>", one(&[4, 4])),
-        ("public_bound_mismatch", bound_public, "op<4, 5>", vec![]),
         ("public_bound_hole", bound_public, "op<4, _>", vec![]),
         ("own_bound_zero", bound_own, "op<0>", one(&[0, 0])),
         ("input_default", input, "op<f64>", typed(3)),
@@ -229,6 +228,55 @@ fn a_request_works_out_the_defaults_it_takes() {
             "{name}: {definition}{request}"
         );
     }
+}
+
+/// GEN-8, GEN-3, GEN-15: judge concrete requests and leave holes open.
+/// A matching non-generic candidate is admissible without an instance.
+#[test]
+fn a_concrete_request_requires_an_admissible_target() {
+    let checked = module(concat!(
+        "const fn id<T>(x: T) -> T requires T in {i64, f64} => x\n",
+        "operator pick<T>(x: T) -> i64\n",
+        "impl const fn pick(x: i64) -> i64 => x\n",
+        "operator same<const a: i64, const b: i64>(x: i64) -> i64 requires b == a\n",
+        "impl const fn same<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
+        "instantiate id<str>, id<_>, id<i64>\n",
+        "instantiate pick<str>, pick<_>, pick<i64>\n",
+        "instantiate same<4, 5>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 3, "{}", checked.report);
+    for (line, code) in summary.iter().zip([
+        "constraint/requires.unmet",
+        "operator/operator.no_candidate",
+        "operator/operator.no_candidate",
+    ]) {
+        assert!(line.contains(code), "{}", checked.report);
+    }
+    let [request] = checked.modules()[0].instantiation_requests.as_slice() else {
+        panic!("expected just id<i64>: {}", checked.report);
+    };
+    assert_eq!(
+        request.generics,
+        [Argument::Type(Type::Scalar(Scalar::I64))]
+    );
+}
+
+/// GEN-3, GEN-8: compare a computed operand with the concrete values that
+/// the request writes before deciding whether to materialize an instance.
+#[test]
+fn a_request_evaluates_a_computed_requirement() {
+    let checked = module(concat!(
+        "const fn op<const a: i64, const b: i64>() -> i64 requires b == a + 1 => b\n",
+        "instantiate op<1, 2>, op<1, 5>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 1, "{}", checked.report);
+    assert!(summary[0].contains("requires.unmet"), "{}", checked.report);
+    assert_eq!(
+        requested_values(&checked.modules()[0]),
+        [vec![Some(1), Some(2)]]
+    );
 }
 
 /// GEN-8a, GEN-8c, GEN-2d: a request whose default fails, or is not of the
