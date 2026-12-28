@@ -36,6 +36,10 @@ pub(crate) struct Counts {
     pub(crate) resolved: usize,
     /// Entries that the schedulers read of their pending wakes.
     pub(crate) wakes: usize,
+    /// Peak number of member hints retained at a host's finish.
+    pub(crate) member_hints: usize,
+    /// Member hint lookups at a host's finish.
+    pub(crate) hint_lookups: usize,
     /// Entries of the tables' lists of touched slots that were visited.
     pub(crate) touches: usize,
 }
@@ -45,7 +49,8 @@ thread_local! {
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
-            touches: 0, pending_words: 0, cleared_words: 0, end_accesses: 0,
+            member_hints: 0, hint_lookups: 0, touches: 0,
+            pending_words: 0, cleared_words: 0, end_accesses: 0,
         })
     };
     /// See [`wants`].

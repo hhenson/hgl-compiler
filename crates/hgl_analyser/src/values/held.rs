@@ -8,12 +8,14 @@ use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
 use crate::layout_queries::LayoutChecks;
 use crate::types::{
-    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, StructType, Type,
+    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, StructType, Type,
 };
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
+use super::call_terms::Place;
+use super::candidates::parameter_type;
 use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
@@ -55,6 +57,30 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
         }
     }
     Cow::Borrowed(ty)
+}
+
+/// GEN-16b, GEN-1a: a requirement supplies types without a hook read
+/// to turn a connection into its held value. Does any ordinary position
+/// of the substituted value candidate still hold a connection?
+pub(super) fn candidate_holds_connection(
+    program: &Program,
+    signature: &Signature,
+    type_packs: &[hir::TypePackArgument],
+    bound: &[Place],
+) -> bool {
+    signature
+        .result
+        .iter()
+        .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
+        // GEN-10: a heterogeneous pack keeps its entries separately.
+        .chain(bound.iter().filter_map(|&place| match place {
+            Place::Pack(..) => parameter_type(signature, type_packs, place),
+            _ => None,
+        }))
+        .filter(|ty| !matches!(ty, Type::Endpoint(_)))
+        .any(|ty| {
+            connection_in_ordinary(program, ty) || struct_with_a_window(program, ty).is_some()
+        })
 }
 
 /// GEN-1a, TYPE-12: true where a window or an `atomic` stands outside a

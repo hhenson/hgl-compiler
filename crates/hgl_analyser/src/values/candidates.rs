@@ -714,9 +714,7 @@ impl<'a> Typer<'a> {
         // GEN-5e: R1 stands before R3, so a call that reads a result does
         // not settle its literals before a candidate that takes one as an
         // `f64` is known to read no fewer. The first pass waits here.
-        let has_literals = given
-            .iter()
-            .any(|argument| argument.by_place || is_integer_literal(&argument.value));
+        let has_literals = literals::has_literals(given);
         let mut kept: Option<Admissions> = None;
         let mut untold = false;
         for widening in [false, true] {
@@ -2517,80 +2515,6 @@ impl<'a> Typer<'a> {
         (selected, untold)
     }
 
-    /// GEN-5: "Among candidates that tie and differ only in which
-    /// integer literals they take as an `f64`, the one that takes every
-    /// one of them as an `f64` is selected." So `1 + 2` where an `f64`
-    /// is expected is the candidate for two `f64`, and not a tie with
-    /// those that widen one literal.
-    ///
-    /// `selected` is the tied candidates, and is left as it is where
-    /// they differ in anything else, or no one of them widens every
-    /// literal.
-    fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
-        if selected
-            .iter()
-            .any(|chosen| chosen.taken.result != selected[0].taken.result)
-        {
-            return;
-        }
-        // GEN-5h.4: ignore places on which all candidates agree. A
-        // generic option has a fitted value in each chosen instance,
-        // both for a written call and for a requirement without HIR.
-        let mut widest: Vec<usize> = (0..selected.len()).collect();
-        for (position, argument) in given.iter().enumerate() {
-            let types: Vec<_> = selected
-                .iter()
-                .map(|chosen| {
-                    argument_place_type(&chosen.taken, &chosen.type_packs, chosen.bound[position])
-                })
-                .collect();
-            if types.iter().all(|ty| *ty == types[0]) {
-                continue;
-            }
-            if matches!(selected[0].bound[position], Place::Generic(_)) {
-                // GEN-5h.2,4: a winning reading must take every differing
-                // entry as float. Comparing the fitted trees also handles
-                // crossed tuples, where no candidate widens every entry.
-                let values: Option<Vec<_>> = selected
-                    .iter()
-                    .map(|chosen| {
-                        let Place::Generic(slot) = chosen.bound[position] else {
-                            return None;
-                        };
-                        let Argument::Constant(value) = &chosen.generics[slot] else {
-                            return None;
-                        };
-                        Some(&value.value)
-                    })
-                    .collect();
-                let Some(values) = values else { return };
-                widest.retain(|&index| {
-                    values
-                        .iter()
-                        .all(|value| widens_default_literals(value, values[index]))
-                });
-            } else if !argument.by_place
-                && argument.explicit.is_none()
-                && is_integer_literal(&argument.value)
-            {
-                widest.retain(|&index| types[index].is_some_and(accepts_float));
-            } else {
-                return;
-            }
-        }
-        // GEN-5e.3: a literal preference cannot reverse opposite
-        // exact matches. Compare just the proposed winner with its peers.
-        if let [only] = widest[..]
-            && selected.iter().all(|other| {
-                self.exact_match(&selected[only], other, given, true) == Specific::Same
-            })
-        {
-            let chosen = selected.swap_remove(only);
-            selected.clear();
-            selected.push(chosen);
-        }
-    }
-
     /// GEN-5 A3 to A5, GEN-6, UNIT-8: whether `signature`, the candidate
     /// as the call takes it, fits the call before its `requires` is told:
     /// its result fits the place and the operator's own requirement of
@@ -2626,25 +2550,14 @@ impl<'a> Typer<'a> {
             return false;
         }
         let value_candidate = candidate.kind.role() == Some(Role::Value);
-        // GEN-16b, GEN-1a: a requirement supplies types, with no hook
-        // read to turn a connection into its held value. Judge the
-        // substituted positions before ranking or testing the guard.
         if requirement_probe
             && value_candidate
-            && signature
-                .result
-                .iter()
-                .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
-                // GEN-10: a heterogeneous pack keeps its entries separately.
-                .chain(bound.iter().filter_map(|&place| match place {
-                    Place::Pack(..) => parameter_type(signature, type_packs, place),
-                    _ => None,
-                }))
-                .filter(|ty| !matches!(ty, Type::Endpoint(_)))
-                .any(|ty| {
-                    super::held::connection_in_ordinary(self.env.program, ty)
-                        || super::held::struct_with_a_window(self.env.program, ty).is_some()
-                })
+            && super::held::candidate_holds_connection(
+                self.env.program,
+                signature,
+                type_packs,
+                bound,
+            )
         {
             return false;
         }
@@ -2862,7 +2775,20 @@ impl<'a> Typer<'a> {
         let below = self.solver.replace_unjudged(earlier);
         match held {
             Some(true) => Admits::Yes,
-            Some(false) if option_guard || quantified => Admits::Guarded,
+            Some(false) if option_guard || quantified => {
+                // GEN-5i, GEN-5j: a failed guard can settle R3 only if
+                // the types alone do not rule out the integer reading.
+                // The written signature distinguishes sizes from options.
+                if !widening
+                    && literals::has_literals(given)
+                    && self.types_told((module, declaration), written, (generics, type_packs))
+                        == literals::TypeCondition::Fails
+                {
+                    Admits::No
+                } else {
+                    Admits::Guarded
+                }
+            }
             Some(false) => Admits::No,
             None => {
                 // One rejected where it is written is not reported again
@@ -3748,16 +3674,20 @@ impl<'a> Typer<'a> {
             let (Key::Generic(name), Some(node)) = (key, node) else {
                 continue;
             };
-            let Ok(value) = self.source_constant(node, None) else {
+            // GEN-7l, ERR-9: retain the operation until we have checked
+            // it. Reading with the instance already in place loses both
+            // the parameter reference and the cause of a failed operation.
+            let Ok(read) = self.typed_written_value(node.view(), None) else {
                 continue;
             };
+            let value = read.value;
             if !value.names_one_of(&own) || matches!(value, ConstantValue::Parameter { .. }) {
                 continue;
             }
-            if crate::constant::worked_out(&value.substituted(&given)) {
+            let known = (program, &self.constants);
+            let Some(fails) = crate::constant::unvalued_when_given(&value, &given, known) else {
                 continue;
-            }
-            let fails = crate::constant::fails_when_given(&value, &given);
+            };
             let (code, why) = crate::constant::Refused::for_a_call(fails);
             let operator_name =
                 &program.modules[operator.module].declarations[operator.declaration].name;
@@ -4062,6 +3992,13 @@ impl Given {
         } else {
             self.explicit.as_ref().unwrap_or(&self.value.ty)
         }
+    }
+
+    /// The written numeric type still supplies context when the selected
+    /// candidate takes the resulting value through a wider parameter.
+    pub(super) fn reread_place<'t>(&'t self, candidate: &'t Type) -> &'t Type {
+        let written = self.explicit.as_ref().filter(|_| !self.by_place);
+        written.unwrap_or(candidate)
     }
 
     /// An argument that contributes a type when resolving a bare callback.
@@ -5113,7 +5050,11 @@ fn candidate_bindings(
             let fixed;
             let held;
             let input = if given.by_place {
-                fixed = super::inference::counted(&parameter.ty, &given.value, actual.clone());
+                // EXPR-9, GEN-2: a candidate supplies the collection
+                // reading before its element parameters are known.
+                let collection =
+                    super::inference::collected(&parameter.ty, &given.value, actual.clone());
+                fixed = super::inference::counted(&parameter.ty, &given.value, collection);
                 &fixed
             } else if value_candidate
                 && matches!(actual.omission_removed(), Type::RollingWindow { .. })

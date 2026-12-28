@@ -8,6 +8,13 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
 
+/// GEN-5h: a literal can be an argument or part of one read by place.
+pub(super) fn has_literals(given: &[Given]) -> bool {
+    given
+        .iter()
+        .any(|argument| argument.by_place || is_integer_literal(&argument.value))
+}
+
 impl Admissions<'_> {
     /// What R1 and R3 leave of `self`, admitted with every integer literal
     /// an `i64`, and `widened`, admitted with one taken as an `f64`, and
@@ -46,7 +53,81 @@ pub(super) enum TypeCondition {
     Untold,
 }
 
-impl Typer<'_> {
+impl<'a> Typer<'a> {
+    /// GEN-5: "Among candidates that tie and differ only in which
+    /// integer literals they take as an `f64`, the one that takes every
+    /// one of them as an `f64` is selected." So `1 + 2` where an `f64`
+    /// is expected is the candidate for two `f64`, and not a tie with
+    /// those that widen one literal.
+    ///
+    /// `selected` is the tied candidates, and is left as it is where
+    /// they differ in anything else, or no one of them widens every
+    /// literal.
+    pub(super) fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
+        if selected
+            .iter()
+            .any(|chosen| chosen.taken.result != selected[0].taken.result)
+        {
+            return;
+        }
+        // GEN-5h.4: ignore places on which all candidates agree. A
+        // generic option has a fitted value in each chosen instance,
+        // both for a written call and for a requirement without HIR.
+        let mut widest: Vec<usize> = (0..selected.len()).collect();
+        for (position, argument) in given.iter().enumerate() {
+            let types: Vec<_> = selected
+                .iter()
+                .map(|chosen| {
+                    argument_place_type(&chosen.taken, &chosen.type_packs, chosen.bound[position])
+                })
+                .collect();
+            if types.iter().all(|ty| *ty == types[0]) {
+                continue;
+            }
+            if matches!(selected[0].bound[position], Place::Generic(_)) {
+                // GEN-5h.2,4: a winning reading must take every differing
+                // entry as float. Comparing the fitted trees also handles
+                // crossed tuples, where no candidate widens every entry.
+                let values: Option<Vec<_>> = selected
+                    .iter()
+                    .map(|chosen| {
+                        let Place::Generic(slot) = chosen.bound[position] else {
+                            return None;
+                        };
+                        let Argument::Constant(value) = &chosen.generics[slot] else {
+                            return None;
+                        };
+                        Some(&value.value)
+                    })
+                    .collect();
+                let Some(values) = values else { return };
+                widest.retain(|&index| {
+                    values
+                        .iter()
+                        .all(|value| widens_default_literals(value, values[index]))
+                });
+            } else if !argument.by_place
+                && argument.explicit.is_none()
+                && is_integer_literal(&argument.value)
+            {
+                widest.retain(|&index| types[index].is_some_and(accepts_float));
+            } else {
+                return;
+            }
+        }
+        // GEN-5e.3: a literal preference cannot reverse opposite
+        // exact matches. Compare just the proposed winner with its peers.
+        if let [only] = widest[..]
+            && selected.iter().all(|other| {
+                self.exact_match(&selected[only], other, given, true) == Specific::Same
+            })
+        {
+            let chosen = selected.swap_remove(only);
+            selected.clear();
+            selected.push(chosen);
+        }
+    }
+
     /// Whether the whole call shows that a candidate counts at R3 with its
     /// pack's literals read by type (GEN-5i, condition 1): it reads every
     /// sequence of every argument as the group does, and the operator's own
@@ -126,7 +207,7 @@ impl Typer<'_> {
     /// with its types come to. A quantifier, and a condition on an option, a
     /// value parameter that no parameter's type writes, do not count with
     /// them.
-    fn types_told(
+    pub(super) fn types_told(
         &mut self,
         callee: (usize, usize),
         signature: &Signature,
