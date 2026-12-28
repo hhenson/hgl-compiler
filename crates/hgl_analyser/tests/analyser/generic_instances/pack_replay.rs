@@ -811,6 +811,25 @@ fn settled_pack_gives_a_callbacks_own_pack_its_width() {
     assert_eq!(pack_types(body(&early, "run_it")), [["f64"], ["f64"]]);
 }
 
+/// GEN-3, GEN-10, FN-17d: so does one that an input can split only once
+/// another has decided the pack beside it, in either order (#2100).
+#[test]
+fn split_input_gives_a_callbacks_own_pack_its_types() {
+    let declaration = "native const fn after<T, ...Us, ...Vs>(u: tuple<...Us, ...Vs>, v: tuple<...Vs>) -> tuple<list<T>, ...Us>\n\
+        native const fn before<T, ...Us, ...Vs>(v: tuple<...Vs>, u: tuple<...Us, ...Vs>) -> tuple<list<T>, ...Us>\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>, tuple<i64>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true\n\
+        const fn g<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<i64>, tuple<...Qs>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true";
+    for call in ["f((1.5, 1), after, (1,))", "g((1.5, 1), before, (1,))"] {
+        let early = early_pack_call(declaration, "1", call);
+        assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);
+        assert_eq!(
+            pack_types(body(&early, "run_it")),
+            [vec!["f64", "i64"], vec!["f64"]],
+            "{call}"
+        );
+    }
+}
+
 /// GEN-2, GEN-2b (item 4), FN-17: an input that has only a width leaves the
 /// pack to the callback's result, with no later argument to decide it (#2100).
 #[test]

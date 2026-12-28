@@ -30,7 +30,7 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
-use super::unification::{infer, infer_whole_packs, type_pack};
+use super::unification::{infer, infer_whole_packs, revisit_tuple_inputs, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
@@ -1021,10 +1021,14 @@ impl<'a> Typer<'a> {
             Some((&signature.parameters[index].ty, given.inference_type()))
         }));
         // GEN-2b, item 4: a result known in part leaves a pack to an input
-        // that is whole. What no equation gives whole keeps its width below.
-        for (pattern, actual) in &equations {
-            infer_whole_packs(pattern, actual, &signature.generics, &mut found);
-        }
+        // that is whole, also one that a later input makes it possible to
+        // split. What no equation gives whole keeps its width below.
+        revisit_tuple_inputs(
+            &equations,
+            &signature.generics,
+            &mut found,
+            infer_whole_packs,
+        );
         infer_equations(&equations, &signature.generics, &mut found);
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
