@@ -14,7 +14,17 @@ const fn adjust_lots(lots: i64) -> i64 =>
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 const fn reverse(lots: i64) -> i64 => transform(neg_, lots)
 
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 test a_function_written_in_place {
+    assert read_lots(signed_lots, 5) == -5
     assert reverse(3) == -3
     # EXPR-1, FN-17: grouping preserves the named callee.
     assert (one_more)(3) == 4

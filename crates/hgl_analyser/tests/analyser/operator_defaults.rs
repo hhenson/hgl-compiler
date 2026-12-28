@@ -697,3 +697,36 @@ const fn omitted() -> i64? => optional(1)",
     );
     assert!(!checked.rejected, "{}", checked.report);
 }
+
+/// GEN-6b, GEN-6g, TYPE-7: boxing retains the public enum context.
+#[test]
+fn an_inherited_enum_member_can_be_boxed() {
+    let checked = module(
+        "enum Side { buy = 1 }
+operator f(x: Side = .buy) -> i64
+impl const fn f(x: any) -> i64 => 1
+const fn use_it() -> i64 => f()",
+    );
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6f, GEN-6g: a known call result excludes the narrow candidate before ranking.
+#[test]
+fn a_call_default_leaves_a_fallback_candidate() {
+    let checked = module(
+        "const fn half() -> f64 => 1.5
+operator scaled<T, R>(value: T, by: T = half()) -> R
+impl const fn scaled(value: i64, by: i64) -> i64 => by
+impl const fn scaled<T>(value: T, by: T? = null) -> str => \"fallback\"
+const fn use_it() -> str {
+    let r = scaled(2)
+    return r
+}",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}

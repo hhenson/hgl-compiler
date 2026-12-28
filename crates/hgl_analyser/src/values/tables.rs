@@ -88,6 +88,16 @@ impl<'a> BareReaders<'a> {
         declaration: &'r Declaration,
         diagnostics: &'r mut Diagnostics,
     ) -> super::Typer<'r> {
+        self.signature_reader(declaration, &self.empty, diagnostics)
+    }
+
+    /// GEN-6: read a constraint with its generic parameters in scope.
+    pub(super) fn signature_reader<'r>(
+        &'r self,
+        declaration: &'r Declaration,
+        signature: &'r Signature,
+        diagnostics: &'r mut Diagnostics,
+    ) -> super::Typer<'r> {
         let found = Tables {
             annotations: &self.annotations,
             applications: &self.applications,
@@ -97,7 +107,7 @@ impl<'a> BareReaders<'a> {
             self.program,
             self.module,
             declaration,
-            &self.empty,
+            signature,
             found,
             diagnostics,
         )

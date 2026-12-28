@@ -896,7 +896,13 @@ fn a_result_contract_leaves_unbound_sizes_open() {
         "operator generic<const N: i64>(x: list<i64, N>) -> list<i64, N>\n",
         "impl const fn generic<const M: i64>(x: list<i64, M>) -> list<i64> => []\n",
     ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // TYPE-10: M is fixed by the input even though its numeric value is symbolic.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:57 operator/impl.result GEN-6"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-6: an unresolved parameter does not hide a known contradiction
@@ -1661,6 +1667,26 @@ fn a_generic_candidate_gives_the_result_its_operator_does() {
             "<const N: i64>(a: list<i64, N>) -> list<i64, 2>",
             "[1, 2]",
         ),
+        (
+            "<T>(v: T) -> T",
+            "<T>(v: T) -> f64 requires T == i64",
+            "2.5",
+        ),
+        (
+            "<T>(v: T) -> T",
+            "<T>(v: T) -> f64 requires T in {i64}",
+            "2.5",
+        ),
+        (
+            "<T>(v: T) -> T requires T == i64",
+            "<U>(v: U) -> f64",
+            "2.5",
+        ),
+        (
+            "<A, B>(a: A, b: B) -> A",
+            "<A, B>(a: A, b: B) -> f64 requires A == B",
+            "2.5",
+        ),
         // A set of two types makes `T` neither of them.
         (
             "<T>(v: T) -> T",
@@ -1749,6 +1775,14 @@ fn a_generic_candidates_result_may_be_its_operators_by_name_or_equality() {
 fn a_generic_candidate_must_have_an_admitted_instance() {
     for (operator, candidate) in [
         (
+            "<T>(v: T) requires T in {i64}",
+            "<T>(v: T) requires T in {i64, str} && T != i64 {}",
+        ),
+        (
+            "<R>(v: i64) -> result<R, error> requires R in {i64}",
+            "(v: i64) -> f64 => 1.5",
+        ),
+        (
             "<T>(v: T) -> T requires T in {i64, f64}",
             "<T>(v: T) -> T requires T in {str} => v",
         ),
@@ -1794,4 +1828,19 @@ const fn named() -> {result} => apply(checked, 1)"
         ));
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
     }
+}
+
+/// GEN-6b, GEN-6d, TYPE-9: an atomic scalar can normalize but a list stays wrapped.
+#[test]
+fn atomic_candidate_shape_depends_on_its_payload() {
+    let checked = module("operator f<T>(v: T) requires T in {i64}\nimpl fn f<U>(v: atomic<U>) {}");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked =
+        module("operator f<T>(v: T) -> atomic<list<T>>\nimpl fn f<T>(v: T) -> str => \"bad\"");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:23 operator/impl.result GEN-6"],
+        "{}",
+        checked.report
+    );
 }

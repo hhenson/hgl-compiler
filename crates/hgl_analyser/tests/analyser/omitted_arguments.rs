@@ -905,7 +905,8 @@ fn operator_candidates_and_instantiate_requests_settle_omitted_generics() {
         concat!(
             "operator op_order<T>(x: T) -> Size<5>\n",
             "impl const fn op_order<T, const M: i64 = N, const N: i64 = 5>(x: T) -> Size<5> => Size<5>(v: M)\n",
-            "operator op_param_eq<T, const A: i64 = 3>(x: T) -> Size<3>\n",
+            // GEN-6d: N == A guarantees Size<A>, including when A overrides its default.
+            "operator op_param_eq<T, const A: i64 = 3>(x: T) -> Size<A>\n",
             "impl const fn op_param_eq<T, const A: i64 = 3, const N: i64 = 4>(x: T) -> Size<N> requires N == A => Size<N>(v: 1)\n",
             "operator op_type_eq<S>(x: S) -> Size<5>\n",
             "impl const fn op_type_eq<S, const N: i64 = 4>(x: S) -> Size<N> requires S == list<i64, N> => Size<N>(v: 1)\n",

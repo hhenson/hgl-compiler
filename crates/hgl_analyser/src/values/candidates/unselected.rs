@@ -109,13 +109,14 @@ impl<'a> Typer<'a> {
         excluded: Option<&[&str]>,
     ) -> bool {
         let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
+        for (slot, (parameter, index)) in public
             .parameters
             .iter()
             .zip(public.candidate_parameters(signature))
+            .enumerate()
         {
             if let Some(index) = index {
-                declared[index] = Some(parameter);
+                declared[index] = Some((slot, parameter));
             }
         }
         let program = self.env.program;
@@ -129,7 +130,8 @@ impl<'a> Typer<'a> {
                 if parameter.pack.is_some()
                     || bound.iter().any(|place| place.parameter() == Some(index))
                     || excluded.is_some_and(|excluded| {
-                        let name = declared[index].map_or(&parameter.name, |public| &public.name);
+                        let name =
+                            declared[index].map_or(&parameter.name, |(_, public)| &public.name);
                         excluded.contains(&name.as_str())
                     })
                 {
@@ -146,7 +148,7 @@ impl<'a> Typer<'a> {
                 {
                     return true;
                 }
-                let Some(inherited) = declared[index].filter(|slot| slot.has_default) else {
+                let Some((slot, inherited)) = declared[index].filter(|(_, p)| p.has_default) else {
                     return false;
                 };
                 let Some(default) = default_at(program, declaration, inherited) else {
@@ -175,15 +177,68 @@ impl<'a> Typer<'a> {
                         given,
                     )
                 });
-                !matches!(
-                    self.instance_default_value(
-                        default.view(),
-                        expected,
-                        (&public.generics, arguments)
-                    ),
-                    Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_))
-                )
+                // TYPE-8: boxing preserves the public context of .member and aggregates.
+                let bindings: Vec<_> = public
+                    .generics
+                    .iter()
+                    .map(|g| g.at)
+                    .zip(arguments.iter())
+                    .collect();
+                let context = substitute_within(&inherited.ty, &bindings);
+                let expected = if matches!(expected, Type::Scalar(Scalar::Any))
+                    && whole(&context)
+                    && !names_parameter(&context)
+                {
+                    crate::values::constants::parameter_default_type(&context, false)
+                } else {
+                    expected
+                };
+                match self.instance_default_value(
+                    default.view(),
+                    expected,
+                    (&public.generics, arguments),
+                ) {
+                    Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
+                    // GEN-6g: a call need not be constant for its result to be known.
+                    Err(Fault::NotConstant) => self
+                        .default_call_result(&default)
+                        .or_else(|| {
+                            program.modules[operator.module]
+                                .defaults
+                                .get(operator.declaration)
+                                .and_then(|defaults| defaults.get(slot))
+                                .and_then(Option::as_ref)
+                                .map(|read| substitute_within(&read.value.ty, &bindings))
+                        })
+                        .is_none_or(|actual| {
+                            !whole(&actual)
+                                || names_parameter(&actual)
+                                || self.admits(expected, &actual)
+                                || fixed_list_for_parameter(expected, &actual)
+                        }),
+                    _ => true,
+                }
             })
+    }
+
+    /// UNIT-8, GEN-6g: during the first pass the default body may not be
+    /// available yet. A named function already has its declared result.
+    fn default_call_result(&self, default: &SourceUse) -> Option<Type> {
+        let (module, [index]) = self.named_declarations(&default.ungrouped().callee()?)? else {
+            return None;
+        };
+        let unit = &self.env.program.modules[module];
+        let Detail::Callable(signature) = &unit.details[*index] else {
+            return None;
+        };
+        let result = super::super::requirements::determined_public_result(signature)?;
+        // GEN-6d: an operator may deliver only the plain payload.
+        if unit.declarations[*index].kind == DeclarationKind::Operator
+            && matches!(result, Type::Nullable(_) | Type::Result { .. })
+        {
+            return None;
+        }
+        Some(result)
     }
 
     /// The report of a call of an operator, named `name` and written at

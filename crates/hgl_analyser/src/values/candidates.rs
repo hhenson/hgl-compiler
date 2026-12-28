@@ -41,7 +41,7 @@ mod success;
 mod tag_tests;
 pub(super) use success::{
     ParameterTypes, callback_result, guarantees_success, homogeneous_candidate_pack,
-    parameter_types, payload_fits, result_in_candidate,
+    parameter_types, payload_fits,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;

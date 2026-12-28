@@ -682,7 +682,20 @@ To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
 integer batch number, the `active_batch` node makes `lots` a connection
 of integers. The graph instance can then choose integer negation.
 
+The decoder in `read_lots` may return no quantity. Passing `signed_lots`
+works because its integer implementation always returns a quantity, which
+satisfies the promised nullable result ([GEN-6][generics], [FN-17][functions]).
+
 ```hgl
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 operator active_batch<T>(batch: T) -> bool
 impl const fn active_batch<T>(batch: T) -> bool => true
 impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
@@ -695,6 +708,7 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 }
 
 test reverse_active_fills {
+    assert read_lots(signed_lots, 5) == -5
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
 ```
@@ -727,7 +741,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:254 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:258 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money

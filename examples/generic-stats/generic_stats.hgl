@@ -377,6 +377,15 @@ test a_forward_trade_alone_has_months {
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
 }
 
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 operator active_batch<T>(batch: T) -> bool
 impl const fn active_batch<T>(batch: T) -> bool => true
 impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
@@ -389,6 +398,7 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 }
 
 test reverse_active_fills {
+    assert read_lots(signed_lots, 5) == -5
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
 

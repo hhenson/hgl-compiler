@@ -34,7 +34,7 @@ use crate::read::written_type;
 use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
-    GenericKind, Member, Scalar, StructType, Type,
+    GenericKind, Member, NamedKind, Scalar, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -2550,11 +2550,83 @@ fn known_apart(left: &ConstantValue, right: &ConstantValue, fixed: &[Location]) 
     (own(left) && known(right)) || (known(left) && own(right))
 }
 
+/// TYPE-9: whether this payload can be its own atomic type.
+pub(crate) fn atomic_may_unwrap(payload: &Type) -> bool {
+    match payload {
+        Type::Unknown
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::StripNull(_)
+        | Type::Scalar(_)
+        | Type::Error
+        | Type::Result { .. }
+        | Type::Atomic(_)
+        | Type::Delta(_)
+        | Type::Named {
+            kind: NamedKind::Enum | NamedKind::Native,
+            ..
+        } => true,
+        Type::Nullable(inner) => atomic_may_unwrap(inner),
+        _ => false,
+    }
+}
+/// TYPE-16: whether substitution can change the outer delta shape.
+pub(crate) fn delta_may_normalize(of: &Type) -> bool {
+    match of {
+        Type::Unknown
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::StripNull(_)
+        | Type::Scalar(_)
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Result { .. }
+        | Type::Named {
+            kind: NamedKind::Enum | NamedKind::Native,
+            ..
+        }
+        | Type::Delta(_)
+        | Type::RollingWindow { .. } => true,
+        // TYPE-16: `delta<tuple<>>` is `tuple<>`, which a tuple of
+        // nothing but packs may come to (GEN-10).
+        Type::Tuple(elements) => elements
+            .iter()
+            .all(|element| matches!(element, Type::Parameter { .. } | Type::Expansion { .. })),
+        Type::Atomic(inner) => match inner.as_ref() {
+            // TYPE-16: `delta<atomic<W?>>` is a type of its own when W
+            // is composite, and normalizes via TYPE-9 when W is not.
+            Type::Nullable(payload) => atomic_may_unwrap(payload),
+            _ => true,
+        },
+        Type::Nullable(inner) => match inner.as_ref() {
+            // TYPE-16: a delta with its own identity is an ordinary
+            // value. Its nullable's delta keeps that identity too.
+            Type::Delta(payload) => delta_may_normalize(payload),
+            Type::Unknown
+            | Type::Parameter { .. }
+            | Type::PackMember { .. }
+            | Type::StripNull(_)
+            | Type::RollingWindow { .. }
+            | Type::Atomic(_)
+            | Type::Signal
+            | Type::Nullable(_) => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// These forms cannot be judged by outer shape alone. An atomic or a
 /// delta can normalize when its payload is known (TYPE-9, TYPE-16), and
 /// structural equality does not compare an open callback slot on its own.
-fn open_result_form(ty: &Type) -> bool {
-    matches!(ty, Type::Atomic(_) | Type::Delta(_) | Type::Function(_))
+fn open_result_form(ty: &Type, other: &Type) -> bool {
+    let may_change = match ty {
+        Type::Atomic(inner) => atomic_may_unwrap(inner) && atomic_may_unwrap(other),
+        Type::Delta(inner) => delta_may_normalize(inner),
+        Type::Function(_) => true,
+        _ => false,
+    };
+    may_change
         && ty.any_part(
             &|part| {
                 matches!(part, Type::Unknown | Type::Parameter { .. })
@@ -2705,7 +2777,8 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
                         || other_size.value.same_extent(&size.value)
                 }
                 (Some(size), None) if matches!(agreement, Agreement::CandidateResult(_)) => {
-                    size.value.key().is_none()
+                    size.value.key().is_none() && !matches!((&size.value, agreement),
+                        (ConstantValue::Parameter { at, .. }, Agreement::CandidateResult(fixed)) if fixed.contains(at))
                 }
                 (Some(size), None) if matches!(agreement, Agreement::InputPattern | Agreement::BraceInput) => {
                     !matches!(size.value, ConstantValue::Unbounded)
@@ -2759,7 +2832,7 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
         (left, right) => {
             left == right
                 || (matches!(agreement, Agreement::CandidateResult(_))
-                    && (open_result_form(left) || open_result_form(right)))
+                    && (open_result_form(left, right) || open_result_form(right, left)))
                 || (matches!(agreement, Agreement::AsRead)
                     && (unread_form(left) || unread_form(right)))
         }

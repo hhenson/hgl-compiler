@@ -13,7 +13,7 @@ use crate::values::unification::same_argument;
 /// in the candidate's callback parameter, including a shared option key.
 /// Without the pack or key, only that member's type is still open.
 /// GEN-10: an exact homogeneous pack supplies its tuple elements.
-pub(in crate::values) fn result_in_candidate(
+fn result_in_candidate(
     result: &Type,
     public: &Signature,
     candidate: &Signature,
@@ -236,56 +236,56 @@ fn normalized_binding(
     candidate: &Signature,
     arguments: &mut [Option<Argument>],
 ) {
-    let (Some(Type::Parameter { at, .. }), Some(result @ (Type::Atomic(_) | Type::Delta(_)))) =
-        (&public.result, &candidate.result)
-    else {
+    let (Some(pattern), Some(result)) = (&public.result, &candidate.result) else {
         return;
     };
-    let Some(index) = public.generics.iter().position(|generic| generic.at == *at) else {
-        return;
-    };
-    if !matches!(&arguments[index], Some(Argument::Type(ty)) if ty != result) {
+    if !result.any_part(
+        &|part| matches!(part, Type::Atomic(_) | Type::Delta(_)),
+        &|_| false,
+    ) {
         return;
     }
-    let proposed = Argument::Type(result.clone());
-    let bindings: Vec<_> = public
-        .generics
-        .iter()
-        .zip(arguments.iter())
-        .enumerate()
-        .filter_map(|(i, (generic, arg))| {
-            Some((
-                generic.at,
-                if i == index { &proposed } else { arg.as_ref()? },
-            ))
-        })
-        .collect();
-    let mut normalizes = false;
-    for (input, slot) in public
-        .parameters
-        .iter()
-        .zip(public.candidate_parameters(candidate))
-    {
-        if !mentions(&input.ty, &[*at]) {
+    let mut proposed = vec![None; public.generics.len()];
+    infer(pattern, result, &public.generics, &mut proposed);
+    for (index, alternative) in proposed.into_iter().enumerate() {
+        let Some(proposed @ Argument::Type(Type::Atomic(_) | Type::Delta(_))) = alternative else {
+            continue;
+        };
+        if !matches!(&arguments[index], Some(current) if current != &proposed) {
             continue;
         }
-        let Some(slot) = slot else {
-            return;
-        };
-        normalizes |= input.ty.any_part(
-            &|ty| matches!(ty,Type::Atomic(inner) | Type::Delta(inner) if mentions(inner,&[*at])),
-            &|_| false,
-        );
-        if same_type(
-            &substitute_within(&input.ty, &bindings),
-            &candidate.parameters[slot].ty,
-        ) != Some(true)
-        {
-            return;
+        let at = public.generics[index].at;
+        let bindings: Vec<_> = public
+            .generics
+            .iter()
+            .zip(arguments.iter())
+            .filter_map(|(generic, arg)| {
+                Some((
+                    generic.at,
+                    if generic.at == at {
+                        &proposed
+                    } else {
+                        arg.as_ref()?
+                    },
+                ))
+            })
+            .collect();
+        let mut normalizes = false;
+        let reproduced = public.parameters.iter().zip(public.candidate_parameters(candidate))
+            .filter(|(input, _)| mentions(&input.ty, &[at]))
+            .all(|(input, slot)| {
+                normalizes |= input.ty.any_part(
+                    &|ty| matches!(ty, Type::Atomic(inner) | Type::Delta(inner) if mentions(inner, &[at])),
+                    &|_| false,
+                );
+                slot.is_some_and(|slot| same_type(
+                    &substitute_within(&input.ty, &bindings),
+                    &candidate.parameters[slot].ty,
+                ) == Some(true))
+            });
+        if reproduced && normalizes {
+            arguments[index] = Some(proposed);
         }
-    }
-    if normalizes {
-        arguments[index] = Some(proposed);
     }
 }
 
@@ -392,6 +392,29 @@ pub(in crate::values) struct ParameterTypes<'a> {
 }
 
 impl ParameterTypes<'_> {
+    /// GEN-6b: public parameters paired with the candidate's arguments.
+    pub(in crate::values) fn bindings(&self, public: &Signature) -> Vec<(Location, &Argument)> {
+        public
+            .generics
+            .iter()
+            .map(|g| g.at)
+            .zip(&self.arguments)
+            .collect()
+    }
+
+    /// GEN-6d: project the promised result, including absence and pack expansion.
+    pub(in crate::values) fn projected_result(
+        &self,
+        public: &Signature,
+        candidate: &Signature,
+    ) -> Option<Type> {
+        let bindings = self.bindings(public);
+        let result = bind_result(public.result.as_ref(), &bindings)?;
+        Some(result_in_candidate(
+            result, public, candidate, &bindings, self,
+        ))
+    }
+
     /// GEN-39b: compare dispatch inputs with the same GEN-17 pack
     /// correspondence used to infer the result.
     pub(in crate::values) fn dispatch_input(
@@ -490,16 +513,9 @@ pub(in crate::values) fn guarantees_success(
     let Ok(parameters) = parameter_types(public, candidate, role, None) else {
         return false;
     };
-    let bindings: Vec<_> = public
-        .generics
-        .iter()
-        .zip(&parameters.arguments)
-        .map(|(generic, argument)| (generic.at, argument))
-        .collect();
-    let Some(result) = bind_result(public.result.as_ref(), &bindings) else {
+    let Some(mut expected) = parameters.projected_result(public, candidate) else {
         return false;
     };
-    let mut expected = result_in_candidate(result, public, candidate, &bindings, &parameters);
     if let Type::Nullable(inner) = expected {
         expected = *inner;
     }
@@ -537,19 +553,7 @@ pub(in crate::values) fn callback_result(
         return None;
     }
     let parameters = parameter_types(public, taken, role, None).ok()?;
-    let bindings: Vec<_> = public
-        .generics
-        .iter()
-        .map(|g| g.at)
-        .zip(&parameters.arguments)
-        .collect();
-    let expected = result_in_candidate(
-        public.result.as_ref()?,
-        public,
-        taken,
-        &bindings,
-        &parameters,
-    );
+    let expected = parameters.projected_result(public, taken)?;
     if same_type(&expected, requested) != Some(true) {
         return None;
     }

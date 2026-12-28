@@ -7,11 +7,9 @@
 use super::{ConstraintKey, PackScope};
 use crate::body::terms::Predicate;
 use crate::constant::ConstantSubstitution;
-use crate::declared::{names_parameter, same_type};
+use crate::declared::{atomic_may_unwrap, delta_may_normalize, names_parameter, same_type};
 use crate::hir::TypePackArgument;
-use crate::types::{
-    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
-};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
 use crate::values::SourceUse;
 use crate::values::fit::whole;
 use crate::values::operands::SourceOperands;
@@ -119,69 +117,6 @@ pub(super) fn types_meet_under(
                 Type::Unknown | Type::PackMember { .. } => true,
                 _ => false,
             };
-        }
-    }
-    fn atomic_may_unwrap(payload: &Type) -> bool {
-        match payload {
-            Type::Unknown
-            | Type::Parameter { .. }
-            | Type::PackMember { .. }
-            | Type::StripNull(_)
-            | Type::Scalar(_)
-            | Type::Error
-            | Type::Result { .. }
-            | Type::Atomic(_)
-            | Type::Delta(_)
-            | Type::Named {
-                kind: NamedKind::Enum | NamedKind::Native,
-                ..
-            } => true,
-            Type::Nullable(inner) => atomic_may_unwrap(inner),
-            _ => false,
-        }
-    }
-    fn delta_may_normalize(of: &Type) -> bool {
-        match of {
-            Type::Unknown
-            | Type::Parameter { .. }
-            | Type::PackMember { .. }
-            | Type::StripNull(_)
-            | Type::Scalar(_)
-            | Type::Error
-            | Type::ErrorContext
-            | Type::Result { .. }
-            | Type::Named {
-                kind: NamedKind::Enum | NamedKind::Native,
-                ..
-            }
-            | Type::Delta(_)
-            | Type::RollingWindow { .. } => true,
-            // TYPE-16: `delta<tuple<>>` is `tuple<>`, which a tuple of
-            // nothing but packs may come to (GEN-10).
-            Type::Tuple(elements) => elements
-                .iter()
-                .all(|element| matches!(element, Type::Parameter { .. } | Type::Expansion { .. })),
-            Type::Atomic(inner) => match inner.as_ref() {
-                // TYPE-16: `delta<atomic<W?>>` is a type of its own when W
-                // is composite, and normalizes via TYPE-9 when W is not.
-                Type::Nullable(payload) => atomic_may_unwrap(payload),
-                _ => true,
-            },
-            Type::Nullable(inner) => match inner.as_ref() {
-                // TYPE-16: a delta with its own identity is an ordinary
-                // value. Its nullable's delta keeps that identity too.
-                Type::Delta(payload) => delta_may_normalize(payload),
-                Type::Unknown
-                | Type::Parameter { .. }
-                | Type::PackMember { .. }
-                | Type::StripNull(_)
-                | Type::RollingWindow { .. }
-                | Type::Atomic(_)
-                | Type::Signal
-                | Type::Nullable(_) => true,
-                _ => false,
-            },
-            _ => false,
         }
     }
     let delta_can_change_shape = |ty: &Type| match ty {
