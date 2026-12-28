@@ -1270,6 +1270,8 @@ pub enum DeclarationKind {
     Function(Role),
     /// GEN-39a: a graph function with candidates and an optional default block.
     Dispatch,
+    /// MESH-1: a temporal computation by key.
+    Mesh,
     /// `native fn` or `native const fn` with no body: the shared
     /// declaration (NATIVE-3).
     NativeFunction(Role),
@@ -1311,11 +1313,12 @@ pub enum DeclarationKind {
 }
 
 impl DeclarationKind {
-    /// GEN-4a.4 extends HGL implementations to dispatch. NATIVE-1
+    /// GEN-4a.4 extends HGL implementations to dispatch and mesh. NATIVE-1
     /// still gives a native candidate an operator as its target.
     pub fn takes_candidate(self, candidate: Self) -> bool {
         self == Self::Operator
-            || self == Self::Dispatch && matches!(candidate, Self::Implementation(..))
+            || matches!(self, Self::Dispatch | Self::Mesh)
+                && matches!(candidate, Self::Implementation(..))
     }
 
     /// The kind of an interface (SVC-2), or `None` for what is none.
@@ -1341,7 +1344,9 @@ impl DeclarationKind {
     pub fn binding_role(self) -> Option<Role> {
         match self {
             DeclarationKind::Function(role) | DeclarationKind::NativeFunction(role) => Some(role),
-            DeclarationKind::Dispatch | DeclarationKind::Interface(_) => Some(Role::Temporal),
+            DeclarationKind::Mesh | DeclarationKind::Dispatch | DeclarationKind::Interface(_) => {
+                Some(Role::Temporal)
+            }
             _ => None,
         }
     }
@@ -1370,7 +1375,9 @@ impl DeclarationKind {
             | DeclarationKind::Implementation(role, _)
             | DeclarationKind::NativeCandidate(role, _)
             | DeclarationKind::NativeCandidateImplementation(role) => Some(role),
-            DeclarationKind::Dispatch | DeclarationKind::Interface(_) => Some(Role::Temporal),
+            DeclarationKind::Mesh | DeclarationKind::Dispatch | DeclarationKind::Interface(_) => {
+                Some(Role::Temporal)
+            }
             _ => None,
         }
     }
@@ -1397,6 +1404,7 @@ impl DeclarationKind {
                 format!("native {} implementation", role.as_str())
             }
             DeclarationKind::Dispatch => "dispatch".to_string(),
+            DeclarationKind::Mesh => "mesh".to_string(),
             DeclarationKind::Operator => "operator".to_string(),
             DeclarationKind::Implementation(role, _) => {
                 format!("{} operator implementation", role.as_str())

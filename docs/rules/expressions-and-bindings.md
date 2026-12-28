@@ -258,6 +258,7 @@ parser: done
 analyser: partial
 
 - An inferred struct keeps nested empty brackets until a sibling supplies the field type. A complete tuple key is checked at the literal even when a sibling waits for the graph instance. The instance checks newly inferred set and struct keys. A complete dictionary entry before or after a sibling can type a null inside that sibling’s nested tuples and collections. Without a place or such a sibling, the null needs a type (GEN-7, TYPE-1, TYPE-14, #3115).
+- Brackets are always a list, and a set or a dictionary stands in braces. Left: the entries below that read brackets as a set or a dictionary are the earlier rule, which the compiler follows until #4062 and #4064 (hgl_spec#699).
 - A sequence of values is a list or a set by the type expected, and with none a list of its values' one type, nullable when a `null` is among them; entries of two types, and entries that give no type, rejected
 - An inferred list with unfinished entries keeps its element type open until graph specialization can join them and widen eligible literals (EXPR-5, GEN-7).
 - Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets leave nested collection types to nonempty entries or branches beside them, in either order (#3080). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
@@ -507,11 +508,11 @@ analyser: planned
 
 parser: planned
 
-- Proposed: sparse delta fields use the shared sequence-of-pairs syntax, including empty brackets.
+- Proposed: the entries of a sparse delta field stand in braces, and so do its removals, including the empty `{:}` and `{,}` (EXPR-9).
 
 analyser: planned
 
-- Proposed: reads sparse delta field entries in the shared sequence-of-pairs form.
+- Proposed: reads the entries of a sparse delta field as a dictionary and its removals as a set, both in braces (EXPR-9).
 
 ## EXPR-26
 

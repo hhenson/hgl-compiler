@@ -2275,9 +2275,18 @@ impl<'a> Typer<'a> {
                             ),
                             "CTRL-12",
                         ));
-                    } else if read.is_ok() {
-                        let at = label.at;
-                        self.report_failed_constant(written.view(), &of, at, "a `switch` label");
+                    } else if let Ok(value) = &read {
+                        // GEN-7l, ERR-9: placement compares resolved labels,
+                        // but a computed label can also fail to evaluate.
+                        if !matches!(value, ConstantValue::Parameter { .. }) {
+                            self.defer_value_check(value, written.view());
+                        }
+                        self.report_failed_constant(
+                            written.view(),
+                            &of,
+                            label.at,
+                            "a `switch` label",
+                        );
                     }
                     // CTRL-6, GEN-7 I8: a reread judges both duplicates
                     // and return paths here, before placing the body.
