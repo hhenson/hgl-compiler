@@ -1012,24 +1012,7 @@ impl<'a> Typer<'a> {
         let mut found = bindings.explicit.fixed.clone();
         // GEN-5d, FN-17a: a lifted value function reads a window as its list.
         let read = lifted_template(template, declared.kind.role() == Some(Role::Value));
-        // GEN-3, GEN-10: a later input can settle a pack that an earlier
-        // tuple could not split, so the equations are read to a fixed
-        // point. A split nothing decides stays open.
-        let mut equations = reference_equations(signature, &read);
-        equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
-            let index = callback_parameter(signature, &given.key)?;
-            Some((&signature.parameters[index].ty, given.inference_type()))
-        }));
-        // GEN-2b, item 4: a result known in part leaves a pack to an input
-        // that is whole, also one that a later input makes it possible to
-        // split. What no equation gives whole keeps its width below.
-        revisit_tuple_inputs(
-            &equations,
-            &signature.generics,
-            &mut found,
-            infer_whole_packs,
-        );
-        infer_equations(&equations, &signature.generics, &mut found);
+        infer_from_template(signature, &read, given.unwrap_or_default(), &mut found);
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
             .iter()
@@ -1585,6 +1568,29 @@ struct ReferenceArguments {
     generics: Vec<Argument>,
     type_packs: Vec<TypePackArgument>,
     defaulted: Vec<usize>,
+}
+
+/// What the receiving `template` and the operands `given` say of the generic
+/// arguments of a function given by reference (FN-17d).
+fn infer_from_template(
+    signature: &Signature,
+    template: &FunctionType,
+    given: &[Given],
+    found: &mut [Option<Argument>],
+) {
+    // GEN-3, GEN-10: a later input can settle a pack that an earlier
+    // tuple could not split, so the equations are read to a fixed
+    // point. A split nothing decides stays open.
+    let mut equations = reference_equations(signature, template);
+    equations.extend(given.iter().filter_map(|given| {
+        let index = callback_parameter(signature, &given.key)?;
+        Some((&signature.parameters[index].ty, given.inference_type()))
+    }));
+    // GEN-2b, item 4: a result known in part leaves a pack to an input
+    // that is whole, also one that a later input makes it possible to
+    // split. What no equation gives whole keeps its width below.
+    revisit_tuple_inputs(&equations, &signature.generics, found, infer_whole_packs);
+    infer_equations(&equations, &signature.generics, found);
 }
 
 /// FN-17c, condition 2: whether `place`, what is asked of the function's
