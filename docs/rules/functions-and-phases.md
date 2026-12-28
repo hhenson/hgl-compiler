@@ -313,6 +313,8 @@ hgraph: partial
 analyser: partial
 
 - A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11). An operator's value candidate takes the window as its `list<V>` in the same way, and the candidate is lifted over it; a temporal candidate's `list<T>` takes no window, and a window whose V is not the list's element admits no candidate (#997)
+- Lifting reads atomics as payloads and windows as lists at any depth outside a `delta`. A valid dictionary omits invalid entries. A valid window below its minimum holds the call back. Blocks and branches keep the connection until the call (GEN-5d, TYPE-9, TYPE-11). Tests in `lifted_callbacks`, `lifted_ties` and `demo.inner_values.hgl`.
+- An unsized list parameter checks the elements of the held list. A fixed list of windows supplies a list of lists once all positions are ready. An earlier argument that fixed the parameter type still constrains the size (TYPE-10, GEN-2b). Tests in `fixed_list_candidates`.
 - A lifted helper whose parameter takes the complete ordinary V of an `atomic<V>` is given the payload read whole, one invocation per publication (TYPE-9, #962); an operator's value candidate is lifted over the atomic the same way.
 
 lowering: partial
@@ -397,7 +399,7 @@ analyser: partial
 - `modified(out)` of a `ref` result is `out.tick_read`, as of any result, and `delta_value(out)` is `ref.read`; in `start` each is the lifecycle error alone (TIME-9)
 - The mark is recorded on the parameter and on the signature, and is no part of the type (`Parameter::reference`, `Signature::reference`): a caller, a graph among them, gives a `ref` parameter a connection of its type, and a `ref` result is a connection of its type
 - A function fits a function type whether or not either marks its result `ref`, and the mark does not rank two function types (FN-17b, GEN-12). Where the type marks its result and the function does not, the function's own output is the connection
-- A value function given where the program writes `fn(...)` fits an `atomic<S>` input as its S and a window input as its list, as a lifted call of it does (FN-17a, GEN-5d). A temporal function does not. Left: a member of a collection given to `map`, `map(qty, orders)` over a `dict<str, atomic<Order>>`
+- A value function given where the program writes `fn(...)` fits an `atomic<S>` input as its S and a window input as its list, as a lifted call of it does (FN-17a, GEN-5d). Fixed inputs supply these held types even when another input awaits a graph instance (GEN-7a D1, `late_arguments`). A temporal function keeps the connection types. Left: a member of a collection given to `map`, `map(qty, orders)` over a `dict<str, atomic<Order>>`
 - A mark on a value function, a value candidate, a graph, an operator, or a native implementation part that is a graph (`{}`) is `ref.position`; a node, a temporal candidate that is one, and a native temporal declaration with no body take it
 - A mark on a `signal` parameter, `ref tick: signal` or one that may be left out, of any of them is `ref.position` too (with TYPE-12: "a signal has no payload to designate")
 - A mark on a window parameter or a window result, one that may be left out among them, is `ref.position` too: "Nor does `ref` stand on a window"; a window inside what is marked, a struct's field, is not
