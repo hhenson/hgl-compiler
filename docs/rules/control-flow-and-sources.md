@@ -520,7 +520,10 @@ analyser: partial
   concrete outer field pass. Pack membership guards validate their key
   before selection. A selected arm reports its own source name and pack
   member faults. A nested field-name guard selects its arm before reporting
-  those faults. A runtime guard checks both arms (#3458).
+  those faults. A runtime guard checks both arms (#3458). A direct pack
+  guard around a loop over a generic struct's fields has its arms checked
+  where the body is declared, as one inside the loop has (GEN-7b, GEN-7c,
+  #3581).
 - An `if` in any body on a constant condition that holds a test of a type,
   `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
   selects (#2779). Where the condition names a generic parameter each

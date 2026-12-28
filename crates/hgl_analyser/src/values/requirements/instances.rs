@@ -874,8 +874,25 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        let generics: Vec<Argument> = call
-                            .generics
+                        // GEN-10d: a struct's arguments hold every type of
+                        // a pack that is spread among them.
+                        let applied = matches!(
+                            program.modules[call.callee.0].details.get(call.callee.1),
+                            Some(Detail::Struct(_))
+                        );
+                        let mut arguments = Vec::new();
+                        for argument in &call.generics {
+                            let spread = applied
+                                .then(|| spread_types(argument, &map, &enclosing_packs))
+                                .flatten();
+                            match spread {
+                                Some(types) => {
+                                    arguments.extend(types.into_iter().map(Argument::Type));
+                                }
+                                None => arguments.push(argument.clone()),
+                            }
+                        }
+                        let generics: Vec<Argument> = arguments
                             .iter()
                             .map(|argument| {
                                 if let Argument::Type(ty) = argument
@@ -2378,6 +2395,28 @@ fn place_packs(
             placed(ty, declared)
         });
         enclosing.place_forwarded(pack);
+    }
+}
+
+/// GEN-10d, GEN-30: the types that `argument`, one of a struct's arguments
+/// in a generic body, spreads with the packs of an instance, `enclosing`, in
+/// place. `None` where it spreads none that the instance settles.
+fn spread_types(
+    argument: &Argument,
+    map: &[(Location, &Argument)],
+    enclosing: &PackTypes<'_>,
+) -> Option<Vec<Type>> {
+    let Argument::Type(ty) = argument else {
+        return None;
+    };
+    let list = Type::Tuple(vec![ty.clone()]);
+    let mut packs = enclosing.bindings().iter();
+    if !packs.any(|(at, _)| crate::declared::spreads(&list, *at)) {
+        return None;
+    }
+    match enclosing.project(&list, map) {
+        Ok(Type::Tuple(types)) => Some(types),
+        _ => None,
     }
 }
 

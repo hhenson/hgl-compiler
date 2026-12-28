@@ -4612,20 +4612,87 @@ pub(super) fn rejected_where_written(diagnostics: &Diagnostics, condition: &Sour
 }
 
 /// Whether a `requires` of `callee` not told for `generics` is one this
-/// compiler cannot judge: every argument is known. The check of a struct
-/// is not given the types of its type pack, so what its `requires` says
-/// of them is not checked (GEN-3, GEN-10, #2101).
-fn judgeable(
+/// compiler cannot judge: every argument is known. Where a struct's
+/// arguments do not say what its type pack holds, the application has
+/// another fault, or is read again once they do (GEN-3, GEN-10).
+fn judgeable(program: &Program, callee: (usize, usize), generics: &[Argument]) -> bool {
+    all_known(generics)
+        && (packed_struct(program, callee).is_none()
+            || applied_packs(program, callee, generics).is_some())
+}
+
+/// The struct `callee` is, where it has a type pack.
+fn packed_struct(
     program: &Program,
     (module, declaration): (usize, usize),
-    generics: &[Argument],
-) -> bool {
-    let packed = matches!(
-        program.modules[module].details.get(declaration),
-        Some(Detail::Struct(read))
-            if read.generics.iter().any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-    );
-    !packed && all_known(generics)
+) -> Option<&crate::types::StructType> {
+    let Detail::Struct(read) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    let packed = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+    read.generics.iter().any(packed).then_some(read)
+}
+
+/// GEN-3, GEN-10c: the types that `arguments`, those of an application of
+/// the struct `callee`, give its type pack, for the check of its `requires`.
+/// A pack of the enclosing declaration passed on among them stays its
+/// source, as a call's does. `None` where `callee` is no struct with one
+/// pack, or the arguments do not say what it holds: too few or too many,
+/// which is reported of the application itself, or one that is not known.
+fn applied_packs(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &[Argument],
+) -> Option<Vec<hir::TypePackArgument>> {
+    let read = packed_struct(program, callee)?;
+    let bounds = |generic: &GenericParameter| match generic.kind {
+        GenericKind::Pack { minimum, maximum } => Some((minimum, maximum)),
+        _ => None,
+    };
+    let mut bounds = read.generics.iter().filter_map(bounds);
+    // Two packs side by side divide the arguments no one way.
+    let (Some((minimum, maximum)), None) = (bounds.next(), bounds.next()) else {
+        return None;
+    };
+    if arguments.len() + 1 < read.generics.len() {
+        return None;
+    }
+    let mut packs = crate::key_types::struct_packs(read, arguments);
+    let pack = packs.first_mut()?;
+    if pack.types == [Type::Unknown] {
+        return None;
+    }
+    for ty in &pack.types {
+        let source = match ty {
+            Type::Expansion { pack, .. } => *pack,
+            Type::Parameter { at, .. } if type_pack_bounds(program, *at).is_some() => *at,
+            _ => continue,
+        };
+        if !pack.tuple_sources.contains(&source) {
+            pack.tuple_sources.push(source);
+        }
+    }
+    pack.forwarded_from = pack.tuple_sources.first().copied();
+    let held = pack.types.len() as u64;
+    let counted = held >= minimum && maximum.is_none_or(|maximum| held <= maximum);
+    (counted || pack.forwarded_from.is_some()).then_some(packs)
+}
+
+/// What an application or a call gives `callee`, with one argument for each
+/// generic parameter and the types of each type pack apart: a struct's
+/// application writes its pack's types among its arguments (GEN-10c).
+fn arguments_by_slot<'g>(
+    program: &Program,
+    callee: (usize, usize),
+    (generics, type_packs): (&'g [Argument], &'g [hir::TypePackArgument]),
+) -> (Cow<'g, [Argument]>, Cow<'g, [hir::TypePackArgument]>) {
+    if type_packs.is_empty()
+        && let Some(read) = packed_struct(program, callee)
+        && let Some(packs) = applied_packs(program, callee, generics)
+    {
+        return (read.slotted(generics), Cow::Owned(packs));
+    }
+    (Cow::Borrowed(generics), Cow::Borrowed(type_packs))
 }
 
 /// The rejection of a call or an application whose generic arguments are

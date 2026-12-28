@@ -171,6 +171,30 @@ const fn field_before_pack<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requ
     return 0
 }
 
+# GEN-7b.3, GEN-7c.4-5, GEN-7j.2: a direct pack guard around the field loop.
+const fn pack_before_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64 requires S in struct {
+    if KEY in arg_keys(Ps) {
+        for name in row {
+            # expect-error(operator, "operator.no_candidate")
+            let less = v < v
+            # expect-error(constraint, "requires.unmet")
+            let needed = needs_integer(v)
+        }
+    }
+    return 0
+}
+
+const fn stated_pack_before_field<S, T, ...Ps>(row: S, v: T, args: ...{Ps}) -> i64
+    requires S in struct && T == i64 {
+    if KEY in arg_keys(Ps) {
+        for name in row {
+            let less = v < v
+            let needed = needs_integer(v)
+        }
+    }
+    return 0
+}
+
 operator integer_only(value: i64) -> i64
 impl const fn integer_only(value: i64) -> i64 => value
 

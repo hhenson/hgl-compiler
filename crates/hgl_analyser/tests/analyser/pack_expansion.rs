@@ -1373,6 +1373,54 @@ fn a_list_past_the_limit_is_refused_as_undecided() {
     assert_eq!(faults(&list(12)), ["type/generic.argument_kind Y1"]);
 }
 
+/// GEN-10, GEN-14, ERR-9: a count that the kinds were judged by is not
+/// searched for again. One search here spends 4,083 of the 10,000 failed
+/// tries, so a third would add the limit's report to the first.
+#[test]
+fn a_count_that_is_known_is_not_searched_for_again() {
+    let bounded: String = (1..=11).map(|at| format!("...P{at}{{0:1}}, ")).collect();
+    let mut spread: Vec<String> = Vec::new();
+    for at in 1..=11 {
+        spread.extend(vec![format!("...P{at}"); at]);
+    }
+    for (pack, times) in [("...X", 100), ("...Y", 200), ("...Z", 300)] {
+        spread.extend(vec![pack.to_string(); times]);
+    }
+    let spread = spread.join(", ");
+    let source = format!(
+        "struct R<...Ts{{10065}}, const n: i64> {{ x: i64 }}\n\
+         const fn probe<{bounded}...X, ...Y, ...Z>(t: R<{spread}>) -> i64 => 1\n"
+    );
+    assert_eq!(faults(&source), ["type/generic.argument_kind P1"]);
+}
+
+/// GEN-2b (item 4), GEN-5, TYPE-14, EXPR-9: a tuple with a part that has no
+/// type decides no pack of a candidate, which then does not admit the call. A
+/// later tuple that is whole decides it, and gives the part its type.
+#[test]
+fn a_partly_known_tuple_decides_no_pack_of_a_candidate() {
+    let candidate = "impl const fn f<...Ps>(a: tuple<...Ps>) -> i64 => 1\n";
+    for operator in [
+        "operator f<...Ps>(a: tuple<...Ps>) -> i64\n",
+        "operator f<T>(a: T) -> i64\n",
+    ] {
+        for given in ["(1, null)", "(1, [])", "(1, .bad)"] {
+            rejects_with(
+                &format!("{operator}{candidate}const fn probe() -> i64 => f({given})\n"),
+                "operator/operator.no_candidate",
+            );
+        }
+        accepts(&format!(
+            "{operator}{candidate}const fn probe() -> i64 => f((1, \"a\"))\n"
+        ));
+    }
+    accepts(
+        "operator g<A, B>(a: A, b: B) -> i64\n\
+         impl const fn g<...Ps>(a: tuple<...Ps>, b: tuple<...Ps>) -> i64 => 1\n\
+         const fn probe() -> i64 => g((1, []), (2, [\"a\"]))\n",
+    );
+}
+
 /// GEN-13, GEN-14: a parameter whose kind its own declaration does not
 /// tell may be a type or a value among the arguments.
 #[test]

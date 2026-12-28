@@ -102,8 +102,12 @@ use super::requirement_solver::{AdmissionFrame, Unjudged};
 use super::requirements::{Condition, Unvalued, holds};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
+use super::shared_packs::{is_pack, open_pack};
 use super::slots::Takes;
-use super::unification::{bare_parameter, infer, tuple_pack_cardinality, type_pack};
+use super::unification::{
+    bare_parameter, infer, infer_whole_packs, revisit_tuple_inputs, tuple_pack_cardinality,
+    type_pack,
+};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
@@ -4993,6 +4997,12 @@ fn candidate_bindings(
     let mut contextual = Vec::new();
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
+    // Every input that can say what a type pack is, in declared order.
+    let mut pack_inputs: Vec<(Type, Type)> = Vec::new();
+    let packs: Vec<Location> = (generics.iter())
+        .filter(|generic| is_pack(generic))
+        .map(|generic| generic.at)
+        .collect();
     // GEN-5, GEN-17: the result can give a tuple literal its place.
     // Only inputs can supply the reflected pack itself.
     let mut reflected_slots = Vec::new();
@@ -5140,18 +5150,32 @@ fn candidate_bindings(
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
                 .then(|| field_value_type(&parameter.ty));
-            infer(
-                payload.as_ref().unwrap_or(&parameter.ty),
-                input,
-                generics,
-                &mut found,
-            );
+            let pattern = payload.as_ref().unwrap_or(&parameter.ty);
+            infer(pattern, input, generics, &mut found);
+            if packs.iter().any(|&at| mentions(pattern, &[at])) {
+                pack_inputs.push((pattern.clone(), input.clone()));
+            }
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
     }
     super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+    // GEN-2b (item 4), GEN-5: a tuple known in part, `(1, null)`, decides no
+    // pack. A later input that is whole does, and where there is none the
+    // pack is unresolved, so the candidate is not admitted. A callback that
+    // reflects the pack supplies its types below (GEN-17).
+    let mut reopened = false;
+    for (slot, bound) in found.iter_mut().enumerate() {
+        if open_pack(bound) && !reflected_slots.contains(&slot) {
+            *bound = None;
+            reopened = true;
+        }
+    }
+    if reopened {
+        let inputs: Vec<_> = pack_inputs.iter().map(|(of, given)| (of, given)).collect();
+        revisit_tuple_inputs(&inputs, generics, &mut found, infer_whole_packs);
+    }
     for pack in
         super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
     {

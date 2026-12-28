@@ -316,13 +316,18 @@ impl<'a> Typer<'a> {
         trial: TrialFacts<'_>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
+        // GEN-10c: a struct's application gives its pack's types among its
+        // arguments, and each requirement that spells the pack reads them.
+        let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
+        let supplied_packs = trial.supplied_packs || matches!(applied, Cow::Owned(_));
+        let (generics, type_packs) = (&*generics, &*applied);
         let (parameters, condition) = required(program, owner)?;
         let condition = trial.part.cloned().unwrap_or(condition);
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
         // As `admits_call` supplies them, for a condition that does not
         // come through it whole.
-        let packs = (trial.supplied_packs && !type_packs.is_empty())
+        let packs = (supplied_packs && !type_packs.is_empty())
             .then(|| PackTypes::new(parameters, type_packs));
         // What a constant the condition compares with comes to, read
         // where the declaration is written (`crate::constant`). The

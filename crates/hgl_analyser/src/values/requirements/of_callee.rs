@@ -2,8 +2,8 @@
 //! that a generic body leaves to field passes or operator selection.
 
 use super::{
-    LawAnswer, TrialFacts, conjoined_terms, named_operator, packs_pass_on, passes_on, reflects,
-    required,
+    LawAnswer, TrialFacts, arguments_by_slot, conjoined_terms, named_operator, packs_pass_on,
+    passes_on, reflects, required,
 };
 use crate::body::{Site, terms::Predicate};
 use crate::hir;
@@ -59,6 +59,7 @@ impl Typer<'_> {
             return Vec::new();
         }
         let program = self.env.program;
+        let (generics, packs) = &arguments_by_slot(program, callee, (generics, packs));
         let Some((parameters, condition)) = required(program, callee) else {
             return Vec::new();
         };
@@ -102,6 +103,7 @@ impl Typer<'_> {
     ) -> Vec<SourceUse> {
         let program = self.env.program;
         let own: Vec<Location> = self.env.generic_locations();
+        let (generics, type_packs) = &arguments_by_slot(program, callee, (generics, type_packs));
         let Some((parameters, _)) = required(program, callee) else {
             return Vec::new();
         };

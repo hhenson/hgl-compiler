@@ -55,10 +55,10 @@ const PRESENT: i64 = read_second(7, 8)
     }
 }
 
-/// GEN-7b, GEN-17: a compound guard establishes the key. Arithmetic on
+/// GEN-7b, GEN-17: a compound or a direct guard establishes the key. Arithmetic on
 /// parameters of the reflected type still needs a stated type bound.
 #[test]
-fn compound_field_pack_guards_check_reflected_operands() {
+fn field_pack_guards_check_reflected_operands() {
     for (bound, diagnostic) in [
         (
             "",
@@ -75,7 +75,7 @@ const fn ident<T>(value: T) -> T => value
 
 const fn total<...Ps>(f: const fn(...{{Ps}}) -> i64, a: Ps[key], b: Ps[key]) -> i64{bound} {{
     for name in POINT {{
-        if (key in arg_keys(Ps)) == true {{
+        if GUARD {{
             {diagnostic}let n = ADDITION
         }}
     }}
@@ -83,11 +83,13 @@ const fn total<...Ps>(f: const fn(...{{Ps}}) -> i64, a: Ps[key], b: Ps[key]) -> 
 }}
 "#,
         );
-        for addition in ["a + b", "ident<Ps[key]>(a) + b"] {
-            crate::common::as_annotated(
-                "field_pack_guards.reflected.hgl",
-                &text.replace("ADDITION", addition),
-            );
+        for guard in ["(key in arg_keys(Ps)) == true", "key in arg_keys(Ps)"] {
+            for addition in ["a + b", "ident<Ps[key]>(a) + b"] {
+                crate::common::as_annotated(
+                    "field_pack_guards.reflected.hgl",
+                    &text.replace("GUARD", guard).replace("ADDITION", addition),
+                );
+            }
         }
     }
 }

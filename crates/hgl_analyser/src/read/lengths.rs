@@ -25,10 +25,15 @@ const LIMIT: u32 = 10_000;
 pub(crate) struct Undecided;
 
 /// The tries of one application that fitted nothing, counted over all its
-/// checks.
+/// checks, and what those checks have told of it.
 #[derive(Default)]
 pub(crate) struct Tries {
     failed: u32,
+    /// Some lengths are known to give the application as many arguments as
+    /// it takes, so that its count needs no second search.
+    pub(crate) counted: bool,
+    /// An argument of the application is reported as one of the wrong kind.
+    pub(crate) misplaced: bool,
 }
 
 impl Tries {

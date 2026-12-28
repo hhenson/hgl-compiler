@@ -542,11 +542,13 @@ impl<'a> Typer<'a> {
                 kind => {
                     // CTRL-16, GEN-7j: a direct pack guard leaves its arms to
                     // the instance. Check declaration admission in field
-                    // passes and in an admission read already in progress.
+                    // passes, around a loop over the fields of a generic
+                    // struct, and in an admission read already in progress.
                     let admit = admit
                         && (self.modes.admitting_branch()
                             || !self.flow.field_names().is_empty()
-                            || !self.flow.field_passes().is_empty());
+                            || !self.flow.field_passes().is_empty()
+                            || self.holds_generic_field_loop(branches));
                     return self.instance_branches(kind, branches, place, node, admit);
                 }
             }
@@ -1239,6 +1241,33 @@ impl<'a> Typer<'a> {
             self.results.defer_field_loop();
         }
         pass_block(statements, at)
+    }
+
+    /// GEN-7c.4, GEN-7j.2: whether a branch holds a loop over the fields of a
+    /// value of a generic struct type, whose body the declaration checks for
+    /// every layout (CTRL-12).
+    fn holds_generic_field_loop(
+        &self,
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
+    ) -> bool {
+        !self.modes.graph()
+            && [Some(then), otherwise]
+                .into_iter()
+                .flatten()
+                .flat_map(SourceUse::operations)
+                .filter_map(|part| part.iteration_domain())
+                .map(ungrouped)
+                .filter(|domain| domain.is_name())
+                .filter_map(|domain| self.source_local(&domain))
+                .any(|local| {
+                    let ty = &self.flow.locals()[local].ty;
+                    matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
+                        && super::requirements::category_holds(
+                            self.env.program,
+                            ty,
+                            super::requirements::Categories::ANY_STRUCT,
+                        ) == Some(true)
+                })
     }
 
     /// GEN-7j: preserve declaration admission in a deferred field branch
