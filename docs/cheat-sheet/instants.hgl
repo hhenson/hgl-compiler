@@ -13,6 +13,7 @@ const elapsed: duration = 1h30m
 const settles: tenor = 3M
 
 test literals {
+    assert @2026-07-24T12:00 + 100s == @2026-07-24T12:01:40
     assert zoned == written
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
     assert instant - offset == 4h
