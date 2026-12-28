@@ -225,6 +225,7 @@ hgl-rust: partial
 analyser: done
 
 - The result type determines the admitted policies in value functions, node hooks and graph composition. In each, `f64` admits every policy, `i64` and `duration` admit `.error` and `.fail`, and `.error` selects a tagged result.
+- In enum numbers, integer `//` and `%` reject `.nan` and `.ieee` at the operator symbol. The constant reader recognizes both implied members and members qualified by Core's `ZeroPolicy` (TYPE-7).
 
 hgraph: done
 
