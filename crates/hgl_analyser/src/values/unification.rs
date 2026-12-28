@@ -10,6 +10,27 @@ use crate::types::{
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
 
+/// GEN-6: an open public type or size cannot complete a candidate.
+pub(super) fn mentions_open_type(ty: &Type, open: &[Location]) -> bool {
+    !open.is_empty()
+        && ty.any_part(
+            &|part| matches!(part, Type::Parameter { at, .. } if open.contains(at)),
+            &|constant| constant.value.names_one_of(open),
+        )
+}
+
+/// Whether an inferred argument still depends on an open public slot.
+pub(super) fn mentions_any(argument: &Argument, open: &[Location]) -> bool {
+    if open.is_empty() {
+        return false;
+    }
+    match argument {
+        Argument::Type(ty) => mentions_open_type(ty, open),
+        Argument::Constant(constant) => constant.value.names_one_of(open),
+        Argument::NoResult => false,
+    }
+}
+
 /// GEN-3, GEN-6: two readings fix the same argument only when equality
 /// is known, including the value of a constant argument.
 pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {

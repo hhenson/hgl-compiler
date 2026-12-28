@@ -35,7 +35,7 @@ use super::inference::{
 };
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
-use super::unification::infer;
+use super::unification::{infer, mentions_any, mentions_open_type};
 use super::{Typer, tables};
 
 /// Populates [`crate::Module::instantiation_requests`] for every module in `program`
@@ -1195,25 +1195,6 @@ fn wild_any_as_unknown(ty: &Type) -> Type {
 
 fn is_open_public_param(ty: &Type, open_public: &[Location]) -> bool {
     matches!(ty, Type::Parameter { at, .. } if open_public.contains(at))
-}
-
-fn mentions_open_type(ty: &Type, open: &[Location]) -> bool {
-    !open.is_empty()
-        && ty.any_part(
-            &|part| matches!(part, Type::Parameter { at, .. } if open.contains(at)),
-            &|constant| constant.value.names_one_of(open),
-        )
-}
-
-fn mentions_any(argument: &Argument, open: &[Location]) -> bool {
-    if open.is_empty() {
-        return false;
-    }
-    match argument {
-        Argument::Type(ty) => mentions_open_type(ty, open),
-        Argument::Constant(constant) => constant.value.names_one_of(open),
-        Argument::NoResult => false,
-    }
 }
 
 /// True when a concrete candidate parameter type `cand_ty` admits an operand

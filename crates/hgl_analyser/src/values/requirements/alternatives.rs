@@ -6,20 +6,20 @@ use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::TypePackArgument;
 use crate::program::{Declaration, Program};
 use crate::types::{Argument, GenericKind, GenericParameter, Type};
-use crate::values::SourceUse;
 use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::whole;
 use crate::values::inference::mentions;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
-use crate::values::quantifiers::view_elements_with_completeness;
+use crate::values::quantifiers::{read_membership, trial_packs, view_elements_with_completeness};
 use crate::values::requirements::RequirementSource;
 use crate::values::selection::{Specific, alternative_specificity};
 use crate::values::unification::infer;
+use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 
 /// Settle one slot, then let equalities use that type before looking again.
 pub(super) fn bind(
-    program: &Program,
+    typer: &Typer<'_>,
     declaration: &Declaration,
     condition: &SourceUse,
     generics: &[GenericParameter],
@@ -27,10 +27,20 @@ pub(super) fn bind(
     held: &[Location],
     found: &mut [Option<Argument>],
 ) -> bool {
-    let readings = memberships(program, declaration, condition, generics, packs, found);
+    let readings = memberships(
+        typer.env.program,
+        declaration,
+        condition,
+        generics,
+        packs,
+        found,
+    );
+    let fits = |trial: &mut [Option<Argument>]| {
+        compatible(typer, declaration, condition, generics, packs, held, trial)
+    };
     for (index, generic) in generics.iter().enumerate() {
         if !held.contains(&generic.at)
-            && let Ok(ty) = best_alternative(index, &readings, generics, found)
+            && let Ok(ty) = best_alternative(index, &readings, generics, found, &fits)
         {
             found[index] = Some(Argument::Type(ty));
             return true;
@@ -43,16 +53,20 @@ pub(super) fn bind(
 /// unresolved, where more than one fits and none is best: a note for the
 /// report of the call.
 pub(in crate::values) fn tied_alternatives(
-    program: &Program,
+    typer: &Typer<'_>,
     declaration: &Declaration,
     generics: &[GenericParameter],
     packs: &[TypePackArgument],
     found: &[Option<Argument>],
 ) -> Option<String> {
+    let program = typer.env.program;
     let condition = declaration.written_condition(program)?;
+    let fits = |trial: &mut [Option<Argument>]| {
+        compatible(typer, declaration, &condition, generics, packs, &[], trial)
+    };
     let memberships = memberships(program, declaration, &condition, generics, packs, found);
     (0..generics.len()).find_map(|index| {
-        let tied = best_alternative(index, &memberships, generics, found).err()?;
+        let tied = best_alternative(index, &memberships, generics, found, &fits).err()?;
         let mut names: Vec<String> = Vec::new();
         for alternative in tied {
             let name = format!("`{alternative}`");
@@ -99,37 +113,17 @@ fn memberships(
     }
     let types = PackTypes::new(generics, packs);
     let mut readings = Vec::new();
-    let mut read = |term: &SourceUse, key: Option<(Location, &Argument)>| {
-        let term = term.condition_term();
-        if term.predicate() != Some(Predicate::Membership) {
-            return;
-        }
-        let Some((subject, set)) = term.predicate_pair() else {
-            return;
-        };
-        if !set.constraint_set() {
-            return;
-        }
-        let mut map: Vec<_> = generics
-            .iter()
-            .zip(found)
-            .filter_map(|(g, a)| Some((g.at, a.as_ref()?)))
-            .collect();
-        map.extend(key);
-        let written = |part: SourceUse| {
-            let ty = &program.written_of(part.owner, part.used)?.ty;
-            super::strip_null(types.project(ty, &map).ok()?)
-        };
-        if let Some(subject) = written(subject) {
+    let mut read = |term: &SourceUse, keys: &[(Location, &Argument)]| {
+        if let Some(membership) = read_membership(program, term, generics, &types, keys, found) {
             readings.push(Reading {
-                subject,
-                alternatives: set.parts().filter_map(written).collect(),
+                subject: membership.subject,
+                alternatives: membership.alternatives.into_iter().flatten().collect(),
             });
         }
     };
     for term in terms {
         if term.relation() {
-            read(&term, None);
+            read(&term, &[]);
         } else if let (Some(view), Some(body), Some(name)) = (
             term.iteration_domain(),
             term.iteration_body(),
@@ -139,7 +133,7 @@ fn memberships(
         {
             let at = Location::new(declaration.at.file, name.span);
             for element in &elements {
-                read(&body, Some((at, element)));
+                read(&body, &[(at, element)]);
             }
         }
     }
@@ -164,11 +158,31 @@ fn matching(
     (same_type(&checked, subject) == Some(true)).then_some(trial)
 }
 
+/// GEN-34.3–4: a tentative type can unlock an equality or conflict
+/// with a sibling that only tests the type. Reject only known failures.
+fn compatible(
+    typer: &Typer<'_>,
+    declaration: &Declaration,
+    condition: &SourceUse,
+    generics: &[GenericParameter],
+    packs: &[TypePackArgument],
+    held: &[Location],
+    trial: &mut [Option<Argument>],
+) -> bool {
+    typer.close_equalities(declaration, generics, packs, held, trial);
+    let Some(target) = super::declaration_index(typer.env.program, declaration) else {
+        return true;
+    };
+    let sequences = trial_packs(generics, packs, trial);
+    typer.condition_holds_for_binding(target, condition, generics, &sequences, trial) != Some(false)
+}
+
 fn best_alternative<'m>(
     index: usize,
     memberships: &'m [Reading],
     generics: &[GenericParameter],
     found: &[Option<Argument>],
+    fits: &impl Fn(&mut [Option<Argument>]) -> bool,
 ) -> Result<Type, Vec<&'m Type>> {
     if found[index].is_some()
         || !matches!(generics[index].kind, GenericKind::Plain | GenericKind::Type)
@@ -216,6 +230,9 @@ fn best_alternative<'m>(
     'solutions: for solution in solutions {
         let mut trial = found.to_vec();
         trial[index] = Some(Argument::Type(solution.clone()));
+        if !fits(&mut trial) {
+            continue;
+        }
         let mut chosen = Vec::new();
         for m in &naming {
             let mut best: Option<&Type> = None;
@@ -236,7 +253,20 @@ fn best_alternative<'m>(
             };
             chosen.push(best);
         }
-        compatible.push((solution, trial, chosen));
+        // GEN-34.5: a concrete winner can displace the alternative
+        // that seeded this trial. Another winner must still supply it.
+        let supplied = chosen.iter().zip(&naming).any(|(pattern, reading)| {
+            if !names(pattern) {
+                return false;
+            }
+            let mut evidence = trial.clone();
+            evidence[index] = None;
+            infer(pattern, &reading.subject, generics, &mut evidence);
+            matches!(&evidence[index], Some(Argument::Type(ty)) if same_type(ty, &solution) == Some(true))
+        });
+        if supplied {
+            compatible.push((solution, trial, chosen));
+        }
     }
     let better = |(_, one, chosen): &(Type, Vec<_>, Vec<&Type>),
                   (_, two, others): &(Type, Vec<_>, Vec<&Type>)| {

@@ -1254,6 +1254,18 @@ fn a_membership_of_alternatives_supplies_an_unresolved_type() {
             "ap(pair)",
             "list<list<i64, 2>>",
         ),
+        // GEN-34.3–4: a sibling that tests P can rule out the member.
+        (
+            ap("{P, list<P, 2>} && P in {list<i64, 2>}"),
+            "ap(pair)",
+            "list<list<i64, 2>>",
+        ),
+        // GEN-34.5: only the second membership supplies P.
+        (
+            "const fn ap<A, B, P>(a: A, b: B) -> list<P> requires A in {P, i64} && B in {P} => []\n".into(),
+            "ap(1, pair)",
+            "list<list<i64, 2>>",
+        ),
         // Conditions 1 and 3: the body of an `each`, with one `P` for
         // every entry of the pack.
         (
@@ -1297,12 +1309,42 @@ fn a_membership_of_alternatives_supplies_an_unresolved_type() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
+/// GEN-3c, GEN-34.4: only the whole pair lets the equality bind N.
+/// Neither the rejected type nor its tentative size escapes the trial.
+#[test]
+fn membership_checks_the_equalities_each_choice_unlocks() {
+    for condition in [
+        "A in {P, list<P, 2>} && B == list<P, N>",
+        "B == list<P, N> && A in {list<P, 2>, P}",
+    ] {
+        assert_locals(
+            &format!(
+                "const fn ap<A, B, P, const N: i64>(a: A, b: B) -> list<P, N>? requires {condition} => null\n\
+                 const fn f(pair: list<i64, 2>, rows: list<list<i64, 2>, 3>) -> i64 {{\n    let made = ap(pair, rows)\n    return 1\n}}\n"
+            ),
+            &[
+                "pair: list<i64, 2>",
+                "rows: list<list<i64, 2>, 3>",
+                "made: list<list<i64, 2>, 3>?",
+            ],
+        );
+    }
+}
+
 /// GEN-34 (proposed), conditions 1, 5 and 7: alternatives that differ and
 /// are not one more specific than the other, a negated or disjoined
 /// membership, and one no `P` satisfies supply no type.
 #[test]
 fn a_membership_without_one_best_alternative_supplies_no_type() {
     for (declaration, call) in [
+        (
+            "const fn ap<A, P>(a: A) -> list<P> requires A in {P, i64} => []",
+            "ap(1)",
+        ),
+        (
+            "const fn ap<A, P>(a: A) -> list<P> requires A in {i64, P} => []",
+            "ap(1)",
+        ),
         (
             "const fn ap<A, P, const N: i64>(a: A) -> list<P> requires A in {P, list<P, N>} => []",
             "ap(pair)",
@@ -1355,7 +1397,9 @@ fn a_tie_of_alternatives_is_named_in_the_report() {
     let ap = "const fn ap<A, P>(a: A) -> list<P> requires A in {dict<P, str>, dict<i64, P>} => []";
     let pack = "const fn ap<...As, P>(a: ...As) -> list<P> requires each T in types(As) { T in {dict<P, str>, dict<i64, P>} } => []";
     let operator = format!("operator ap<A, R>(a: A) -> R\nimpl {ap}");
+    let public = "operator ap<A, P>(a: A) -> list<P> requires A in {dict<P, str>, dict<i64, P>}\nimpl const fn ap<A, Q>(a: A) -> list<Q> => []";
     for (declaration, code) in [
+        (public, "operator/operator.no_candidate"),
         (ap, "type/generic.unresolved"),
         (pack, "type/generic.unresolved"),
         (operator.as_str(), "operator/operator.no_candidate"),

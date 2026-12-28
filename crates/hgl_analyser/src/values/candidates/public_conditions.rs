@@ -6,6 +6,16 @@ use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
+/// What one candidate reading supplies to the public condition and
+/// which public parameters were open before solving it (GEN-4).
+struct PublicTrial<'a> {
+    declaration: &'a Declaration,
+    public: &'a Signature,
+    open: Vec<bool>,
+    bound: Vec<Option<Argument>>,
+    packs: Vec<hir::TypePackArgument>,
+}
+
 impl<'a> Typer<'a> {
     /// [`Typer::public_arguments`], with the operator's type packs: each
     /// one a tuple captures, moved into its own sequence, and each one a
@@ -156,32 +166,28 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// GEN-3c, GEN-4: project what the public condition resolves back
-    /// into this candidate's open slots by position, regardless of names.
-    /// Use the candidate's reading of literals and its ordered pack entries.
-    pub(super) fn bind_by_operator(
+    /// GEN-4: use the same input evidence for admission and for
+    /// explaining a tie in the operator's own requirements.
+    fn public_trial(
         &self,
         candidate: &Declaration,
         signature: &Signature,
         places: PackPlaces<'_>,
         (given, wanted): (&[Given], &Wanted),
-        found: &mut [Option<Argument>],
-    ) {
-        if found.iter().all(Option::is_some) {
-            return;
-        }
+        found: &[Option<Argument>],
+    ) -> Option<PublicTrial<'_>> {
         let Some((_, Some(operator))) = candidate.kind.candidate() else {
-            return;
+            return None;
         };
         let program = self.env.program;
         let unit = &program.modules[operator.module];
         let declaration = &unit.declarations[operator.declaration];
         let Some(Detail::Callable(public)) = unit.details.get(operator.declaration) else {
-            return;
+            return None;
         };
         if declaration.requirement(program).is_none() || reflects(unit, public) {
             // Reflected requests already carry their bindings before admission.
-            return;
+            return None;
         }
         let known = crate::values::requirements::trial_arguments(&signature.generics, found);
         let map: Vec<_> = signature
@@ -201,6 +207,45 @@ impl<'a> Typer<'a> {
         );
         let open: Vec<_> = bound.iter().map(Option::is_none).collect();
         self.bind_by_requirement(declaration, &public.generics, &packs, &mut bound);
+        Some(PublicTrial {
+            declaration,
+            public,
+            open,
+            bound,
+            packs,
+        })
+    }
+
+    /// GEN-3c, GEN-4: project what the public condition resolves back
+    /// into this candidate's open slots by position, regardless of names.
+    /// Use the candidate's reading of literals and its ordered pack entries.
+    pub(super) fn bind_by_operator(
+        &self,
+        candidate: &Declaration,
+        signature: &Signature,
+        places: PackPlaces<'_>,
+        (given, wanted): (&[Given], &Wanted),
+        found: &mut [Option<Argument>],
+    ) -> bool {
+        if found.iter().all(Option::is_some) {
+            return false;
+        }
+        let Some(PublicTrial {
+            public,
+            open,
+            bound,
+            packs,
+            ..
+        }) = self.public_trial(candidate, signature, places, (given, wanted), found)
+        else {
+            return false;
+        };
+        let unresolved: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&bound)
+            .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
+            .collect();
         let map: Vec<_> = public
             .generics
             .iter()
@@ -215,7 +260,7 @@ impl<'a> Typer<'a> {
             .filter_map(|((g, open), a)| (open && a.is_some()).then_some(g.at))
             .collect();
         if resolved.is_empty() {
-            return;
+            return false;
         }
         let parameters = public
             .parameters
@@ -226,15 +271,107 @@ impl<'a> Typer<'a> {
             });
         let packs = crate::values::quantifiers::trial_packs(&public.generics, &packs, &bound);
         let types = PackTypes::new(&public.generics, &packs);
-        for (pattern, own) in
-            parameters.chain(public.result.as_ref().zip(signature.result.as_ref()))
-        {
+        let mut inferred = found.to_vec();
+        for (pattern, own) in parameters {
             if mentions(pattern, &resolved)
                 && let Ok(ty) = types.project(pattern, &map)
             {
-                infer(own, &ty, &signature.generics, found);
+                infer(own, &ty, &signature.generics, &mut inferred);
             }
         }
+        if let Some((pattern, own)) = public.result.as_ref().zip(signature.result.as_ref())
+            && mentions(pattern, &resolved)
+            && let Ok(ty) = types.project(pattern, &map)
+        {
+            // A fallible candidate can supply the requested success type.
+            let _ = infer_from_place(own, &ty, true, &signature.generics, &mut inferred);
+        }
+        let mut changed = false;
+        for (slot, value) in found.iter_mut().zip(inferred) {
+            if slot.is_none()
+                && let Some(value) = value
+                && !crate::values::unification::mentions_any(&value, &unresolved)
+            {
+                *slot = Some(value);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// GEN-34 (proposed), condition 7: for the report of a call that no
+    /// candidate admits, a note of each candidate whose alternatives fit
+    /// with none best.
+    pub(in crate::values) fn tied_candidates(
+        &self,
+        public: &Signature,
+        candidates: &[Candidate<'_>],
+        given: &[Given],
+        wanted: &Wanted,
+    ) -> Vec<String> {
+        if given
+            .iter()
+            .any(|arg| !arg.by_place && !arg.by_function && !whole(arg.ty()))
+        {
+            return Vec::new();
+        }
+        let program = self.env.program;
+        // A diagnostic retry must not spend paths of the enclosing call.
+        let _report = crate::program::WitnessAllowance::enter(program);
+        let tied = |&(module, declaration, signature): &Candidate<'_>| {
+            let unit = &program.modules[module];
+            let candidate = &unit.declarations[declaration];
+            let membership = |decl: &Declaration| {
+                decl.written_condition(program).is_some_and(|term| {
+                    term.operations()
+                        .any(|term| term.predicate() == Some(Predicate::Membership))
+                })
+            };
+            let operator = candidate.kind.candidate().and_then(|(_, op)| op);
+            let public_membership = operator.is_some_and(|op| {
+                membership(&program.modules[op.module].declarations[op.declaration])
+            });
+            if !public_membership && !membership(candidate) {
+                return None;
+            }
+            let bound = bound(signature, public, given, dependent_slot(unit, signature))?;
+            let (found, packs, _) = candidate_bindings(
+                self,
+                signature,
+                (module, candidate),
+                (given, &bound),
+                wanted,
+                (&|earlier, later| self.widens(earlier, later), None),
+                &mut |_| ResultBinding::Whole,
+            )?;
+            crate::values::requirements::tied_alternatives(
+                self,
+                candidate,
+                &signature.generics,
+                &packs,
+                &found,
+            )
+            .or_else(|| {
+                if !public_membership {
+                    return None;
+                }
+                let trial = self.public_trial(
+                    candidate,
+                    signature,
+                    (&packs, &bound),
+                    (given, wanted),
+                    &found,
+                )?;
+                crate::values::requirements::tied_alternatives(
+                    self,
+                    trial.declaration,
+                    &trial.public.generics,
+                    &trial.packs,
+                    &trial.bound,
+                )
+            })
+        };
+        candidates.iter().filter_map(tied).collect()
     }
 
     /// GEN-18, GEN-3: what this call answers to each law the operator's

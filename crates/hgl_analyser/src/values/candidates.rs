@@ -3527,56 +3527,6 @@ impl<'a> Typer<'a> {
         AtInstance::Rejected(report)
     }
 
-    /// GEN-34 (proposed), condition 7: for the report of a call that no
-    /// candidate admits, a note of each candidate whose alternatives fit
-    /// with none best.
-    pub(super) fn tied_candidates(
-        &self,
-        public: &Signature,
-        candidates: &[Candidate<'_>],
-        given: &[Given],
-        wanted: &Wanted,
-    ) -> Vec<String> {
-        if given
-            .iter()
-            .any(|arg| !arg.by_place && !arg.by_function && !whole(arg.ty()))
-        {
-            return Vec::new();
-        }
-        let program = self.env.program;
-        // A diagnostic retry must not spend paths of the enclosing call.
-        let _report = crate::program::WitnessAllowance::enter(program);
-        let tied = |&(module, declaration, signature): &Candidate<'_>| {
-            let unit = &program.modules[module];
-            let candidate = &unit.declarations[declaration];
-            if !candidate
-                .written_condition(program)?
-                .operations()
-                .any(|term| term.predicate() == Some(Predicate::Membership))
-            {
-                return None;
-            }
-            let bound = bound(signature, public, given, dependent_slot(unit, signature))?;
-            let (found, packs, _) = candidate_bindings(
-                self,
-                signature,
-                (module, candidate),
-                (given, &bound),
-                wanted,
-                (&|earlier, later| self.widens(earlier, later), None),
-                &mut |_| ResultBinding::Whole,
-            )?;
-            super::requirements::tied_alternatives(
-                program,
-                candidate,
-                &signature.generics,
-                &packs,
-                &found,
-            )
-        };
-        candidates.iter().filter_map(tied).collect()
-    }
-
     /// Fits `value` to `place`, what a graph gives out: its result, or
     /// the output an adaptor assigns (SVC-10).
     pub(super) fn fit_result(&mut self, value: Expr, result: &Type, place: &str) -> Expr {
@@ -4583,7 +4533,7 @@ fn instance<'s>(
     if generics.is_empty() {
         return Some(trial);
     }
-    let (mut found, type_packs, nullable_result_fallback) = candidate_bindings(
+    let (mut found, mut type_packs, nullable_result_fallback) = candidate_bindings(
         typer,
         signature,
         (module, declaration),
@@ -4609,6 +4559,9 @@ fn instance<'s>(
         defaults,
         &mut found,
     );
+    // GEN-2d, GEN-31: an equality may first capture a sequence after
+    // the defaults supply a size. Move it before projecting the signature.
+    capture_candidate_packs(typer, generics, &mut found, &mut type_packs)?;
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -4792,6 +4745,32 @@ fn infer_option_bindings(
             infer(ty, &option.ty, generics, found);
         }
     }
+}
+
+/// GEN-10c, GEN-31: every tuple capture must fit the candidate's
+/// bounds, including one obtained from the public result or a default.
+fn capture_candidate_packs(
+    typer: &Typer<'_>,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    type_packs: &mut Vec<hir::TypePackArgument>,
+) -> Option<()> {
+    for pack in
+        super::inference::tuple_pack_bindings(generics, found, &typer.env.signature.generics)
+    {
+        if !super::inference::tuple_pack_fits(
+            &pack,
+            &generics[pack.parameter],
+            &typer.env.signature.generics,
+            typer.env.program,
+        ) {
+            return None;
+        }
+        type_packs.retain(|other| other.parameter != pack.parameter);
+        type_packs.push(pack);
+    }
+    type_packs.sort_by_key(|pack| pack.parameter);
+    Some(())
 }
 
 /// Infer a candidate's generic parameters from the requested result and
@@ -5037,24 +5016,10 @@ fn candidate_bindings(
         }
     }
     super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
-    for pack in
-        super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
-    {
-        if !super::inference::tuple_pack_fits(
-            &pack,
-            &generics[pack.parameter],
-            &typer.env.signature.generics,
-            typer.env.program,
-        ) {
-            return None;
-        }
-        type_packs.retain(|other| other.parameter != pack.parameter);
-        type_packs.push(pack);
-    }
+    capture_candidate_packs(typer, generics, &mut found, &mut type_packs)?;
     for slot in reflected_slots {
         found[slot] = Some(Argument::Type(Type::Unknown));
     }
-    type_packs.sort_by_key(|pack| pack.parameter);
     infer_option_bindings(
         generics,
         (given, bound),
@@ -5134,11 +5099,22 @@ fn candidate_bindings(
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
-    let bind = |found: &mut [Option<Argument>]| {
+    // GEN-3c, GEN-4: a public binding can unlock another candidate
+    // equality. Repeat only when the public pass filled an open slot.
+    let bind = |found: &mut [Option<Argument>]| loop {
         if !contextual.is_empty() && reflects(owner, signature) {
             typer.bind_before_literal_fit(declaration, generics, &type_packs, &contextual, found);
         } else {
             typer.bind_by_requirement(declaration, generics, &type_packs, found);
+        }
+        if !typer.bind_by_operator(
+            declaration,
+            signature,
+            (&type_packs, bound),
+            (given, wanted),
+            found,
+        ) {
+            break;
         }
     };
     // GEN-3: a positive equality can solve the result without the
@@ -5157,19 +5133,7 @@ fn candidate_bindings(
     if !solved_result {
         bind(&mut found);
     }
-    typer.bind_by_operator(
-        declaration,
-        signature,
-        (&type_packs, bound),
-        (given, wanted),
-        &mut found,
-    );
-    type_packs.extend(super::inference::tuple_pack_bindings(
-        generics,
-        &mut found,
-        &typer.env.signature.generics,
-    ));
-    type_packs.sort_by_key(|pack| pack.parameter);
+    capture_candidate_packs(typer, generics, &mut found, &mut type_packs)?;
     Some((
         found,
         type_packs,

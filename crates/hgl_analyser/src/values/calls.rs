@@ -1224,7 +1224,7 @@ impl<'a> Typer<'a> {
             let mut laws = self.unstated_defaults(callee, signature, arguments, &without);
             let program = self.env.program;
             laws.extend(super::requirements::tied_alternatives(
-                program,
+                self,
                 &program.modules[callee.0].declarations[callee.1],
                 generics,
                 &packs.known,
@@ -3400,7 +3400,7 @@ impl<'a> Typer<'a> {
                 "GEN-8",
             );
             report.notes.extend(super::requirements::tied_alternatives(
-                self.env.program,
+                self,
                 declared,
                 &signature.generics,
                 packs,

@@ -720,3 +720,21 @@ fn a_call_under_an_equality_has_the_result_its_candidate_gives() {
         checked.report
     );
 }
+
+/// GEN-2, GEN-3c, GEN-4: public evidence settles a fallible candidate's
+/// bare success before a nullable place can supply a provisional guess.
+#[test]
+fn a_public_equality_resolves_a_fallible_candidates_success() {
+    let checked = module(concat!(
+        "operator convert_value<O>(value: i64) -> O requires O == i64\n",
+        "impl const fn convert_value<T>(value: i64) -> result<T, error> =>\n",
+        "    err(error(message: \"none\", code: \"sample.none\"))\n",
+        "const fn read() -> i64? => convert_value(1)\n",
+        "errors { \"sample.none\" }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        called(&checked, body(&checked, "read")),
+        ["convert_value<i64>: result<i64, error>"]
+    );
+}

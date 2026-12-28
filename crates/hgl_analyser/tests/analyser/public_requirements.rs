@@ -1067,3 +1067,47 @@ fn an_operators_equality_takes_an_argument_apart() {
         );
     }
 }
+
+/// GEN-3c, GEN-4: the candidate's equality becomes solvable only after
+/// the operator supplies the result. An open public slot supplies nothing.
+#[test]
+fn public_and_candidate_equalities_share_only_resolved_arguments() {
+    admitted(concat!(
+        "operator o<T>(x: i64) -> list<T> requires T == str\n",
+        "impl const fn o<Q, U>(x: i64) -> list<Q> requires U == Q => []\n",
+        "const fn t() -> list<str> {\n    let made = o(1)\n    return made\n}\n",
+    ));
+    let public = "operator o<T, U>(x: i64) -> list<tuple<T, U>> requires T == str\n";
+    let candidate = "impl const fn o<X, Y>(x: i64) -> list<tuple<X, Y>>";
+    let call = "const fn t() -> i64 {\n    let made = o(1)\n    return 1\n}\n";
+    refused(&format!("{public}{candidate} => []\n{call}"), NO_CANDIDATE);
+    admitted(&format!(
+        "{public}{candidate} requires Y == X => []\n{call}"
+    ));
+}
+
+/// GEN-31, GEN-10c: the projected sequence must meet the candidate's bounds.
+#[test]
+fn public_tuple_capture_respects_candidate_cardinality() {
+    let source = |count| {
+        format!(
+            "operator o<T>(x: i64) -> list<T> requires T == tuple<i64, str>\n\
+         impl const fn o<...Ts{{{count}}}>(x: i64) -> list<tuple<...Ts>> => []\n\
+         const fn t() -> list<tuple<i64, str>> {{\n    let made = o(1)\n    return made\n}}\n"
+        )
+    };
+    admitted(&source(2));
+    refused(&source(3), NO_CANDIDATE);
+}
+
+/// GEN-2d, GEN-31: the equality can capture the pack only once N defaults.
+#[test]
+fn a_candidate_keeps_the_pack_bound_after_defaults() {
+    admitted(concat!(
+        "operator o<R>(x: i64) -> R\n",
+        "impl const fn o<const N: i64 = 2, ...Ts>(x: i64) -> list<tuple<...Ts>>\n",
+        "    requires tuple<...Ts> == tuple<list<i64, N>, str> => []\n",
+        "const fn t() -> list<tuple<list<i64, 2>, str>> {\n",
+        "    let made = o(1)\n    return made\n}\n",
+    ));
+}
