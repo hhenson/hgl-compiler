@@ -1180,30 +1180,14 @@ pub(in crate::values) fn instances_hold(
                 program.record_call_fit(key.clone(), rejected);
                 let child_calls = untold(&told, &key, &making);
                 if !child_calls.is_empty() && seen.insert(key) {
-                    let mut caller = *link.get_or_insert_with(|| {
-                        let index = parents.len();
-                        parents.push((
-                            MakingCall::new(
-                                program,
-                                made.callee,
-                                &made.generics,
-                                &made.type_packs,
-                                made.at,
-                            ),
-                            parent,
-                        ));
-                        index
-                    });
-                    if let Some(path) = via {
-                        // The new instance is the first call on this path.
-                        // Keep any omitted defaults between it and its body.
-                        let defaults: Vec<_> = path.calls().skip(1).collect();
-                        for default in defaults.into_iter().rev() {
-                            let index = parents.len();
-                            parents.push((default.clone(), Some(caller)));
-                            caller = index;
-                        }
-                    }
+                    let caller = link_caller(
+                        program,
+                        &made,
+                        parent,
+                        &mut parents,
+                        &mut link,
+                        via.as_deref(),
+                    );
                     waiting.push_back((
                         Made {
                             rejected,
@@ -1231,6 +1215,42 @@ pub(in crate::values) fn instances_hold(
         }
     }
     rejected_calls.emit(diagnostics);
+}
+
+/// Share the caller's parent link across its children and retain any
+/// omitted defaults between the new instance and the caller (GEN-7p).
+fn link_caller(
+    program: &Program,
+    made: &Made,
+    parent: Option<usize>,
+    parents: &mut Vec<(MakingCall, Option<usize>)>,
+    link: &mut Option<usize>,
+    via: Option<&MakingPath>,
+) -> usize {
+    let mut caller = *link.get_or_insert_with(|| {
+        let index = parents.len();
+        parents.push((
+            MakingCall::new(
+                program,
+                made.callee,
+                &made.generics,
+                &made.type_packs,
+                made.at,
+            ),
+            parent,
+        ));
+        index
+    });
+    if let Some(path) = via {
+        // The first call on the path already belongs to the new instance.
+        let defaults: Vec<_> = path.calls().skip(1).collect();
+        for default in defaults.into_iter().rev() {
+            let index = parents.len();
+            parents.push((default.clone(), Some(caller)));
+            caller = index;
+        }
+    }
+    caller
 }
 
 /// GEN-7: check a forwarded pack before reading the callee's requirements.
