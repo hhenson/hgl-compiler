@@ -120,11 +120,11 @@ test an_ordinary_node_makes_a_new_connection { assert eval copied_prices([0, 1, 
 # ERR-8: what the part wrote before it failed in the same pass stands.
 fn quote_then_fail(side: i64, bid: i64, ask: i64) -> ref i64 {
     inject out
-    state part: i64 = 0
+    state share: i64 = 0
     when modified(side) && valid([]) {
         if side == 1 { out = bid }
         if side == 2 { out = ask }
-        part = 10 // (side - 2)
+        share = 10 // (side - 2)
     }
 }
 
