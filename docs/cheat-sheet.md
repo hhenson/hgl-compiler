@@ -152,6 +152,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `if c { a } else { b }` | In a graph, one branch runs, the other stops.<br>A change ticks with the value held | [CTRL-2][ctrl], [CTRL-13][ctrl] |
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
+| `let rate = if a { 1.5 } else if b { 2 } else { 3 }` | In value code, infers `f64` for the whole conditional and widens the integers in the nested arms | [CTRL-10][ctrl], [EXPR-5][expr] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
