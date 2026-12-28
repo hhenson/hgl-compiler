@@ -41,7 +41,7 @@ use crate::{codes, error};
 /// given (`callback_operand`). An operand of a requirement has no
 /// expression either, but is taken as the type it is (GEN-16c); its
 /// category is not settled.
-fn is_callback_operand(value: &Expr) -> bool {
+pub(super) fn is_callback_operand(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
 }
 
@@ -2183,6 +2183,25 @@ fn lifted_input(ty: &Type) -> Option<Type> {
         Type::Atomic(_) | Type::RollingWindow { .. }
     ))
     .then_some(read)
+}
+
+/// GEN-5d, FN-17b: `template` as a function infers its generics from it,
+/// `value` being true for a value function. One given where `fn(...)` is
+/// expected is lifted, so a window there says the list that lifting passes
+/// (TYPE-11, FN-12).
+pub(super) fn lifted_template(template: &FunctionType, value: bool) -> Cow<'_, FunctionType> {
+    let window = |ty: &Type| matches!(ty.omission_removed(), Type::RollingWindow { .. });
+    if !value || template.value || !template.parameters.iter().any(|input| window(input.ty())) {
+        return Cow::Borrowed(template);
+    }
+    let mut lifted = template.clone();
+    for input in &mut lifted.parameters {
+        if window(input.ty()) {
+            let read = hook_payload_type(input.ty());
+            *input.ty_mut() = read;
+        }
+    }
+    Cow::Owned(lifted)
 }
 
 /// FN-17's fixed input types, required names and phase. A `ref` mark on
