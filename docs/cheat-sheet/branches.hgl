@@ -103,7 +103,13 @@ struct Quote {
 fn bid_or_none(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }
 fn ack(x: tuple<>?) -> bool => x != null
 
+# ERR-12, TYPE-14, CTRL-10: the comparison needs only presence.
+fn compound_null(gate: bool) -> bool {
+    when { return (if gate { null } else { null }) == null }
+}
+
 test of_a_nullable {
     assert eval bid_or_none(q: [Quote(bid: 3, ask: 4), null]) == [3, 0]
     assert eval ack(x: [(), null, ()]) == [true, false, true]
+    assert eval compound_null([true, false]) == [true, true]
 }

@@ -138,8 +138,22 @@ fn nested_capture(held: i64, step: i64) -> i64 {
     return seen.value
 }
 
+fn outer_branch(held: i64, step: i64) -> i64 {
+    let value = if step > 0 {
+        let inner = capture(observe_inner, held, step)
+        inner.value
+    } else { -1 }
+    return outer_gate(value, step)
+}
+
+fn nested_branch_capture(held: i64, step: i64) -> i64 {
+    let seen = capture(outer_branch, held, step)
+    return seen.value
+}
+
 test a_nested_capture_samples_on_outer_restart {
     assert eval nested_capture([5], [0, _, 7, 8]) == [_, _, 17, 8]
+    assert eval nested_branch_capture([5], [0, _, 7, 8]) == [_, _, 17, 8]
 }
 
 # CTRL-2, TYPE-11: a sampled window has a timestamp and no arrival delta.

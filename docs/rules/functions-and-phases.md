@@ -448,6 +448,12 @@ hgraph: partial
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
   Widening `ref T` to `ref T?` fails in hgraph.
 
+hgl-rust: partial
+
+- A hand-wired node can name a dictionary key or a position before it
+  exists. A relay can keep the current entry until it expires (#3860).
+- General field designations and generated code remain open.
+
 ## FN-17
 
 parser: partial

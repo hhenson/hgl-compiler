@@ -28,6 +28,7 @@ constexpr const char* selector_name = "hgl.capture_key";
 
 struct Attempt {
     hgraph::DateTime ended_at{};
+    hgraph::DateTime restarted_at = hgraph::MIN_DT;
     hgraph::GraphValue* part = nullptr;
     i64 key = 0;
     bool initial = true;
@@ -234,16 +235,17 @@ hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now
     return selector;
 }
 
-/// An inner capture starts its first attempt inside a restarting outer
-/// part. Carry that startup sample through the inner boundary too.
+/// Carry the sample through inner captures started during the outer part's
+/// restart cycle, including branches first selected during evaluation.
 const void* enclosing_restart(hgraph::GraphView graph, hgraph::DateTime now) {
     while (graph.parent_kind() == hgraph::GraphParentKind::Nested) {
         auto parent = graph.as_nested().parent_node().graph();
-        if (graph.is_starting() && graph.node_count() != 0) {
+        if (graph.node_count() != 0) {
             const auto selector = find_selector(parent, now);
             if (selector.valid()) {
                 const auto& attempt = Attempt::of(selector);
-                if (!attempt.initial && attempt.part == graph.node_at(0).graph_value()) {
+                if (!attempt.initial && attempt.restarted_at == now &&
+                    attempt.part == graph.node_at(0).graph_value()) {
                     return graph.data();
                 }
             }
@@ -273,6 +275,9 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
     auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
     attempt.part = node.graph_value();
+    if (!attempt.initial) {
+        attempt.restarted_at = now;
+    }
     const auto* inherited = attempt.initial ? enclosing_restart(boundary.graph(), now) : nullptr;
     if (attempt.initial && !inherited) {
         return;
@@ -298,15 +303,9 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
         // the fresh, silent route first, then rebuild its declared view
         // from the host since that view may be owned by the old binding.
         target.borrowed_ref(hgraph::MIN_DT).unbind_output();
-        if (!binding.source_path.empty() && binding.source_path.back() == hgraph::ts_key_set_path_component) {
-            auto source = hgraph::walk_source_to_output(inputs.borrowed_ref(), binding.source_path);
-            source = hgraph::detail::declared_source_view(target, std::move(source), binding.source_view_schema);
-            hgraph::bind_sampled_input_to_source(std::move(target), source, now);
-        } else {
-            hgraph::bind_nested_input_to_source(
-                std::move(target), hgraph::walk_ts_path(inputs.borrowed_ref(), binding.source_path),
-                now, true, binding.source_view_schema);
-        }
+        auto source = hgraph::walk_source_to_output(inputs.borrowed_ref(), binding.source_path);
+        source = hgraph::detail::declared_source_view(target, std::move(source), binding.source_view_schema);
+        hgraph::bind_sampled_input_to_source(std::move(target), source, now);
     }
 }
 
