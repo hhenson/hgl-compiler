@@ -22,7 +22,7 @@ use crate::hir::Callee;
 use crate::program::{Declaration, Module, Program};
 pub(crate) use crate::resolve::Law;
 use crate::resolve::predicate_term;
-use crate::type_facts::names_parameter;
+use crate::type_facts::{mentions_any, names_parameter};
 use crate::types::{ConstantValue, FunctionParameter, FunctionType, Signature, Type};
 use crate::{codes, error};
 
@@ -239,7 +239,7 @@ pub(crate) fn holds(
             let Some(domain) = program.written_of(owner, domain).map(|entry| &entry.ty) else {
                 continue;
             };
-            if !names_parameter(domain)
+            if !mentions_any(domain)
                 && operands
                     .iter()
                     .all(|ty| same_type(domain, ty) == Some(true))
@@ -327,7 +327,7 @@ pub(crate) fn check_properties(
                     let Some(ty) = program.written_of(owner, domain).map(|entry| &entry.ty) else {
                         continue;
                     };
-                    if names_parameter(ty) {
+                    if mentions_any(ty) {
                         diagnostics.emit(error(
                             Category::Type,
                             codes::PROPERTY_DOMAIN,
