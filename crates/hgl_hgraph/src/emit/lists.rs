@@ -16,7 +16,7 @@
 //! | `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::admitted_value(child)`: null where the child is not valid |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
 //! | `items[idx]`, a child of a fixed list at a live index (EXPR-7) | `::hglrt::element_port(port, idx)`, a node of its own |
-//! | `values[i]` of a growing list connection, `i` a constant below zero, or no constant lowering can read, a `const` parameter among them, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
+//! | `values[i]` of a growing list connection, `i` a connection, a constant below zero, or no constant lowering can read, a `const` parameter among them, one below zero counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
 //! | A fixed list made of connections (EXPR-9, EXPR-17) | A structural port whose children are the entries in order |
 //! | An ordinary list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
@@ -427,8 +427,8 @@ impl Emitter<'_> {
         self.structural_parent(ty) || (fixed_list(ty) && self.list_parent(ty))
     }
 
-    /// EXPR-7, TIME-10: emit the node following an offset from the moving
-    /// end of a list. Return its name and the schema its readers see.
+    /// EXPR-7, GEN-21, TIME-10: emit the node following a live index into a
+    /// growing list, or an offset from its moving end. Return its name and the schema its readers see.
     pub(super) fn selected_element(
         &mut self,
         at: Location,
@@ -454,7 +454,7 @@ impl Emitter<'_> {
         let line = self.line_of(at);
         let graph = &self.program.modules[self.module].path;
         let text = format!(
-            "// The child of a growing list its index counts from the current end, on line {line}: a\n\
+            "// The child of a growing list its index names at the current length, on line {line}: a\n\
              // designation of it (EXPR-7, GEN-21, TIME-10).\n\
              struct {name}\n\
              {{\n\

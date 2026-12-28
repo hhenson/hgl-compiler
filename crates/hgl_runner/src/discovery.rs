@@ -90,18 +90,15 @@ pub fn inventory(
     cases
 }
 
-/// TST-15: the identity a run prints for each rejection case, in source
-/// order, found without analysing the program.
+/// TST-15: the identity a run prints for each rejection case.
 pub fn rejection_identities(
     sources: &SourceMap,
     files: &[ParsedFile],
     diagnostics: &Diagnostics,
 ) -> Vec<String> {
     let found = Discovery::of(sources, files, diagnostics);
-    let owning = found.owning.iter();
-    owning
-        .map(|&owner| found.identity(sources, owner))
-        .collect()
+    let cases = found.owning.iter();
+    cases.map(|&case| found.identity(sources, case)).collect()
 }
 
 /// The rejection cases of a program, found before any is checked.

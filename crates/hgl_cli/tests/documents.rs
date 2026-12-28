@@ -200,7 +200,10 @@ passed   rejection   cases/demo.hgl:4 const fn wron
 ",
     );
     let places = shown_places(&Document::read(&Checked::example(&demo)));
-    rejects(&places, "`cases/demo.hgl:3 const fn wrong` is no rejection");
+    rejects(
+        &places,
+        "`./cases/demo.hgl:3 const fn wrong` is no rejection",
+    );
     rejects(&places, "`cases/demo.hgl:7 const fn inner` is no rejection");
     rejects(&places, "`cases/demo.hgl:4 const fn wron` is no rejection");
     assert_eq!(places.len(), 3, "{places:?}");

@@ -476,43 +476,27 @@ pub fn shown_code(document: &Document) -> Vec<String> {
 }
 
 /// Item 1, places: each rejection case that a `console` fence lists as
-/// `FILE:LINE NAME`, with or without `./`, is one the runner finds in the
-/// document's sources, at that line and under that name. Running the
-/// command shows it too, but only on the SDK.
+/// `FILE:LINE NAME` is one the runner finds in the document's sources.
 pub fn shown_places(document: &Document) -> Vec<String> {
-    let mut shown = Vec::new();
+    let roots = [SourcePath::given(document.sources.clone())];
+    let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
+    let found =
+        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let mut problems = Vec::new();
     for fence in document.checked_fences(Language::Console) {
         for (offset, line) in fence.text.lines().enumerate() {
             // A test's identity, `module.path::name`, has no space.
             if let Some(case) = line.strip_prefix("passed   rejection   ")
                 && case.contains(' ')
+                // Paths compare by component, so a `./` makes no difference.
+                && !found.iter().any(|found| Path::new(found) == document.sources.join(case))
             {
-                shown.push((fence.line + offset, case.trim_start_matches("./")));
+                let problem = format!("`{case}` is no rejection case of the sources: {found:?}");
+                problems.push(document.at(fence.line + offset, problem));
             }
         }
     }
-    if shown.is_empty() {
-        return Vec::new();
-    }
-    let roots = [SourcePath::given(document.sources.clone())];
-    let parsed = parse_program_as_written(&roots, Default::default(), false)
-        .expect("the document's sources are read");
-    let root = format!("{}/", document.sources.display()).replace('\\', "/");
-    let found: Vec<String> =
-        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics)
-            .iter()
-            .map(|case| case.replace('\\', "/").replacen(&root, "", 1))
-            .collect();
-    shown
-        .into_iter()
-        .filter(|(_, case)| !found.iter().any(|found| found == case))
-        .map(|(line, case)| {
-            document.at(
-                line,
-                format!("`{case}` is no rejection case of the sources, which have {found:?}"),
-            )
-        })
-        .collect()
+    problems
 }
 
 /// A command of a `console` fence: what follows `$ hgl`, the status it

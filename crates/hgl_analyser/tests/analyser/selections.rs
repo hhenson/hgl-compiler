@@ -1632,11 +1632,12 @@ const fn value(a: bool, b: bool) -> bool => a &&{strict: true} b
     }
 }
 
-/// EXPR-6, ERR-12, GEN-5: the null test on the left of a configured link
-/// narrows no read on its right where the narrowed operand would select a
-/// candidate that gives a connection: the link would evaluate both (#2669).
+/// EXPR-20, EXPR-6, ERR-12, GEN-5: a configured link evaluates both operands,
+/// so the null test on its left narrows no read on its right, whether the
+/// candidate that the right operand selects gives a value or a connection.
+/// The read selects the candidate of the whole `T?` (#2669).
 #[test]
-fn a_configured_links_guard_selects_no_connection() {
+fn a_configured_link_narrows_no_selection_in_its_right_operand() {
     let program = |body: &str| {
         format!(
             "module m\n\

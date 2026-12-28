@@ -294,6 +294,26 @@ fn a_failing_pass_reports_at_the_making_call() {
     );
 }
 
+/// GEN-8, GEN-17: a key given as a generic value argument is the constant of
+/// its pass, and one of another type than the parameter rejects.
+#[test]
+fn a_key_given_as_a_generic_argument_is_held_to_its_parameter() {
+    let checked = module(concat!(
+        "const fn position<const Key: i64>() -> i64 => Key\n",
+        "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
+        "fn wrong<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    var total = 0\n",
+        "    for key in arg_keys(Ps) { total += position<key>() }\n",
+        "    return input + total\n",
+        "}\n",
+        "fn graph(input: i64) -> i64 => wrong(fields, input)\n",
+    ));
+    assert!(!checked.findings.is_empty(), "the keys are names");
+    for finding in &checked.findings {
+        assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    }
+}
+
 /// The iterable of a pack-key loop is checked where it is written.
 #[test]
 fn the_iterable_is_checked_where_it_is_written() {
