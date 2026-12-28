@@ -48,7 +48,7 @@ use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
-    GenericKind, GenericParameter, Pack, Parameter, Scalar, Signature, Type,
+    GenericKind, GenericParameter, NamedKind, Pack, Parameter, Scalar, Signature, Type,
 };
 use crate::{Program, codes, error};
 
