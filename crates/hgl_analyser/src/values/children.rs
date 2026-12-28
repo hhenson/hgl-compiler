@@ -847,7 +847,7 @@ impl<'a> Typer<'a> {
     /// names come from the type". None of its payload is read, so nothing
     /// is admitted there, and each field the body reads is judged where
     /// the body reads it (TIME-1). A second name binds each field's value.
-    pub(super) fn names_fields(&self, node: Written<'_>, ty: &Type) -> bool {
+    pub(super) fn names_concrete_fields(&self, node: Written<'_>, ty: &Type) -> bool {
         // TYPE-9: an `atomic<S>` has the fields of its S.
         let ty = match ty {
             Type::Atomic(payload) => payload,
@@ -887,7 +887,7 @@ impl<'a> Typer<'a> {
     pub(super) fn held_sequence(&self, node: Written<'_>, sequence: Expr) -> Option<Expr> {
         let of_input = self.input_of(&sequence).is_some()
             || matches!(sequence.kind, ExprKind::Local(local) if self.is_temporal_input(local));
-        if !of_input || !self.reads_children() || !self.names_fields(node, &sequence.ty) {
+        if !of_input || !self.reads_children() || !self.names_concrete_fields(node, &sequence.ty) {
             return Some(sequence);
         }
         self.child_origin(&sequence)?;
@@ -959,7 +959,12 @@ impl<'a> Typer<'a> {
     /// [`ExprKind::CheckedChild`] records. TIME-4: "A child's guard is a
     /// test of `all_valid` of its input, or of `valid` of the child as
     /// the read names it, `valid(parts[1])` for `parts[1]`".
-    pub(super) fn read_child_leaf(&mut self, node: Written<'_>, value: Expr) -> Expr {
+    pub(super) fn read_child_leaf(
+        &mut self,
+        node: Written<'_>,
+        value: Expr,
+        names_fields: bool,
+    ) -> Expr {
         // ERR-14: the alias selects the same entry and child as its
         // initializer. Judge the full projection once, at its use.
         if let ExprKind::BoundChild(local) = value.kind
@@ -978,7 +983,7 @@ impl<'a> Typer<'a> {
             }
             return value;
         }
-        if self.names_fields(node, &value.ty) && self.input_of(&value).is_some() {
+        if names_fields && self.input_of(&value).is_some() {
             return Expr {
                 ty: held_type(self.env.program, &value.ty),
                 ..value
@@ -2059,7 +2064,7 @@ impl<'a> Typer<'a> {
         }
         let named = (known.ty.as_ref()).filter(|_| ends && kind == DeferredRead::Value);
         // CTRL-12: a `for` over the names of its fields reads none.
-        if named.is_some_and(|ty| self.names_fields(read, ty)) {
+        if named.is_some_and(|ty| self.names_concrete_fields(read, ty)) {
             return true;
         }
         let whole = named.is_some_and(read_whole_all_valid);

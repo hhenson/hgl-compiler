@@ -1071,6 +1071,7 @@ impl<'a> Typer<'a> {
             &arguments,
             condition,
             &Told {
+                field: None,
                 stated: &[],
                 value_types: &[],
                 used_value_type: None,
@@ -2514,7 +2515,8 @@ impl<'a> Typer<'a> {
             }
             _ => match self.field_quantifier(node, subject) {
                 Some((name, body)) => {
-                    self.stated_guarantees(&body, &[(name, Argument::Type(field.clone()))])
+                    let at = Location::new(self.env.file, name.span);
+                    self.stated_guarantees(&body, &[(at, Argument::Type(field.clone()))])
                 }
                 None => Vec::new(),
             },
@@ -4068,6 +4070,8 @@ type QuantifiedCall<'a> =
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
 struct Told<'t> {
+    /// GEN-10h: try a selected field against its universal predicate.
+    field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller states too.
     stated: &'t [crate::body::Site],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
@@ -4110,12 +4114,24 @@ pub(super) fn declared_requirement(
     arguments: &[Argument],
 ) -> Option<bool> {
     let (_, condition) = required(scope.program, operator)?;
+    declared_condition(scope, operator, arguments, &condition, None)
+}
+
+/// Judge the declaration or one universal field predicate in the same scope.
+fn declared_condition(
+    scope: &Scope,
+    operator: (usize, usize),
+    arguments: &[Argument],
+    condition: &SourceUse,
+    field: Option<(&TokenSite, &Type)>,
+) -> Option<bool> {
     requires_holds(
         scope.program,
         operator,
         arguments,
-        &condition,
+        condition,
         &Told {
+            field,
             stated: &[],
             value_types: &[],
             used_value_type: None,
@@ -4341,44 +4357,47 @@ fn requires_holds(
     // GEN-7c: a few forms are read by every instance. Any other condition is
     // read below, all of it.
     let packs = (pack_types.bindings(), &pack as &_);
-    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map) {
+    if place.field.is_none()
+        && let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map)
+    {
         return held;
     }
-    holds_with_packs(
-        condition,
-        &Condition {
-            program,
-            stated: &[],
-            value_of: &value_of,
-            constant: &constant,
-            equal: &equal,
-            type_of: &type_of,
-            declared: &|name| match given(name) {
-                Some((_, ty, _)) => told(ty.clone()),
-                None => declared_value_type(program, &parameters[option(name)?], &map),
-            },
-            annotation: &written,
-            callable: place.callable,
-            field_category: place.field_category,
-            caller_type: &caller_type,
-            unvalued: place.unvalued,
-            open_alternatives: place.open_alternatives,
+    let of = Condition {
+        program,
+        stated: &[],
+        value_of: &value_of,
+        constant: &constant,
+        equal: &equal,
+        type_of: &type_of,
+        declared: &|name| match given(name) {
+            Some((_, ty, _)) => told(ty.clone()),
+            None => declared_value_type(program, &parameters[option(name)?], &map),
         },
-        Some(&PackScope {
-            file,
-            pack: &pack,
-            annotation: &keyed_type,
-            symbolic: &symbolic,
-            stated: place.stated,
-            callable: &callable,
-            constant: place.constant,
-            caller_pack: place.caller_pack,
-            takes_names: &takes_names,
-            named: &named,
-            value_type: &value_type,
-        }),
-        &[],
-    )
+        annotation: &written,
+        callable: place.callable,
+        field_category: place.field_category,
+        caller_type: &caller_type,
+        unvalued: place.unvalued,
+        open_alternatives: place.open_alternatives,
+    };
+    let scope = PackScope {
+        file,
+        pack: &pack,
+        annotation: &keyed_type,
+        symbolic: &symbolic,
+        stated: place.stated,
+        callable: &callable,
+        constant: place.constant,
+        caller_pack: place.caller_pack,
+        takes_names: &takes_names,
+        named: &named,
+        value_type: &value_type,
+    };
+    if let Some(field) = place.field {
+        type_pass(condition, &of, &scope, &[], field, None)
+    } else {
+        holds_with_packs(condition, &of, Some(&scope), &[])
+    }
 }
 
 /// What a requirement's GEN-18 predicate, by its site, says of the

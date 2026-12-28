@@ -356,13 +356,23 @@ impl Typer<'_> {
     /// GEN-19b, TIME-1: a struct requirement can identify a projection
     /// while its receiver type and field name both await fitting.
     pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
-        self.continues_child_chain(node, ty, || {
-            super::requirements::category_holds(
-                self.env.program,
-                ty,
-                super::requirements::Categories::ANY_STRUCT,
-            ) == Some(true)
-        })
+        self.continues_child_chain(node, ty, || self.requires_struct(ty))
+    }
+
+    /// GEN-3: structural fields are available for every admitted type.
+    pub(super) fn requires_struct(&self, ty: &Type) -> bool {
+        super::requirements::category_holds(
+            self.env.program,
+            ty,
+            super::requirements::Categories::ANY_STRUCT,
+        ) == Some(true)
+    }
+
+    /// CTRL-12, EXPR-17: naming fields needs only the layout, even
+    /// when a generic requirement establishes it for an input child.
+    pub(super) fn names_fields(&self, node: Written<'_>, ty: &Type) -> bool {
+        self.names_concrete_fields(node, ty)
+            || self.loop_names_only(node) && self.requires_struct(ty)
     }
 
     /// TIME-1: check the child when the projection ends.
@@ -370,7 +380,8 @@ impl Typer<'_> {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
-        self.read_child_leaf(node, value)
+        let names_fields = self.names_fields(node, &value.ty);
+        self.read_child_leaf(node, value, names_fields)
     }
 
     /// FN-1: only a reread with substituted inputs can need the original

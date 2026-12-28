@@ -3,8 +3,9 @@
 //! pack members. Each admitted assignment is tried once per equality class.
 
 use super::{
-    Categories, MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember, category_holds,
-    conjoined_relations, pack_view, solving::resolved_argument, strip_null_where_resolved,
+    Categories, MemberChoices, RequirementSource, StatedMemberTypes, StatedPackKey,
+    StatedPackMember, category_holds, conjoined_relations, pack_view, solving::resolved_argument,
+    strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
 use crate::constant::ConstantSubstitution;
@@ -98,13 +99,15 @@ impl Typer<'_> {
             let Type::Parameter { at: subject, .. } = &field.over else {
                 continue;
             };
-            for (name, body) in self.field_quantifiers(&condition, *subject) {
+            for fact in self.field_conditions(&condition, *subject, None) {
+                if !fact.term.relation() {
+                    continue;
+                }
+                let name = fact.at();
                 if !own.contains(&name) {
                     own.push(name);
                 }
-                let mut terms = Vec::new();
-                conjoined_relations(&body, &mut terms);
-                relations.extend(terms.into_iter().map(|term| (term, Some((name, field.at)))));
+                relations.push((fact.term, Some((name, field.at))));
             }
         }
         let mut present = Vec::new();
@@ -185,6 +188,16 @@ impl Typer<'_> {
             self.apply_present_member_bounds(&mut domains, &present, &own);
         }
         domains.add_dependent_memberships(dependent);
+        // GEN-10h: the cached field bound and operator selection both
+        // consume these domains before a helper's combined trials.
+        for field in self.flow.fields() {
+            if let Some(index) = domains.group(&FiniteSlot::Parameter(field.at))
+                && let Some(choices) = &mut domains.groups[index].choices
+                && choices.len() <= crate::INSTANCES
+            {
+                choices.retain(|choice| self.admits_trial(&[(field.at, choice.clone())]));
+            }
+        }
         domains
     }
 

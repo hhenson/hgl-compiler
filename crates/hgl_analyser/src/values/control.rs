@@ -959,20 +959,11 @@ impl<'a> Typer<'a> {
         let names = node.iteration_names();
         let sequence = self.loop_iterable(&domain);
         if !self.modes.graph()
-            && matches!(names.len(), 1 | 2)
-            && let Type::Named {
-                module,
-                declaration,
-                kind: NamedKind::Struct,
-                ..
-            } = &sequence.ty
-            && let Some(Detail::Struct(layout)) =
-                self.env.program.modules[*module].details.get(*declaration)
+            && let Some(members) = self.iteration_fields(&sequence, &names)
         {
-            let sequence = self.held_sequence(domain.view(), sequence);
             let body = node.iteration_body();
             let statements =
-                self.field_passes(sequence, &names, &layout.members, |typer, mut pass| {
+                self.field_passes((&domain, sequence), &names, members, |typer, mut pass| {
                     pass.extend(typer.loop_body(body.as_ref()));
                     Some(pass_block(pass, at))
                 });
@@ -1004,11 +995,7 @@ impl<'a> Typer<'a> {
                 sequence.ty,
                 Type::Parameter { .. } | Type::PackMember { .. }
             )
-            && super::requirements::category_holds(
-                self.env.program,
-                &sequence.ty,
-                super::requirements::Categories::ANY_STRUCT,
-            ) == Some(true);
+            && self.requires_struct(&sequence.ty);
         let types = if generic_fields {
             self.results.defer_field_loop();
             // GEN-19b: with one name, `getattr_(q, name)` reads the field,
@@ -1152,18 +1139,41 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
+    /// CTRL-12, EXPR-17: only a nominal struct with one or two
+    /// bindings expands into a pass per field.
+    fn iteration_fields(
+        &self,
+        sequence: &Expr,
+        names: &[TokenSite],
+    ) -> Option<&'a [crate::types::Member]> {
+        if matches!(names.len(), 1 | 2)
+            && let Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } = &sequence.ty
+            && let Some(Detail::Struct(layout)) =
+                self.env.program.modules[*module].details.get(*declaration)
+        {
+            Some(&layout.members)
+        } else {
+            None
+        }
+    }
+
     /// CTRL-12/15: visit the nominal layout, which has the parents'
     /// fields in order before the struct's own. Each pass has a typed
-    /// field binding and its own lexical block. `sequence` is `None`
-    /// where nothing is held for the passes (`held_sequence`).
+    /// field binding and its own lexical block.
     fn field_passes(
         &mut self,
-        sequence: Option<Expr>,
+        (domain, sequence): (&SourceUse, Expr),
         names: &[TokenSite],
         members: &[crate::types::Member],
         mut visit: impl FnMut(&mut Self, Vec<Stmt>) -> Option<Stmt>,
     ) -> Vec<Stmt> {
         let mut statements = Vec::new();
+        let sequence = self.held_sequence(domain.view(), sequence);
         let base = sequence.map(|sequence| {
             let category = if self.modes.graph() {
                 self.category(&sequence)
@@ -1452,7 +1462,7 @@ impl<'a> Typer<'a> {
     fn field_list(
         &mut self,
         entry: &SourceUse,
-        sequence: Option<Expr>,
+        (domain, sequence): (&SourceUse, Expr),
         names: &[TokenSite],
         members: &[crate::types::Member],
         expected: Option<&Type>,
@@ -1466,32 +1476,32 @@ impl<'a> Typer<'a> {
             ),
             _ => (None, false),
         };
-        let over_connection = self.modes.graph()
-            && sequence
-                .as_ref()
-                .is_some_and(|value| self.category(value) == ValueCategory::Connection);
+        let over_connection =
+            self.modes.graph() && self.category(&sequence) == ValueCategory::Connection;
         let mut entries = Vec::with_capacity(members.len());
-        let statements = self.field_passes(sequence, names, members, |typer, statements| {
-            let before = typer.flow.assigned().to_vec();
-            let returned = typer.flow.returned();
-            let present = typer.flow.present().len();
-            let (value, _) =
-                typer.expression_with_fit(entry, element.as_ref(), ValueUse::Required, fit);
-            let ty = element.get_or_insert_with(|| value.ty.clone());
-            let pattern = fit.input_type(&value, ty);
-            let value = typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry");
-            typer.flow.cut_facts(present);
-            typer.flow.resume(&before, returned, true);
-            entries.push(Expr::unsettled(
-                ExprKind::Block {
-                    statements,
-                    value: Some(Box::new(value)),
-                },
-                ty.clone(),
-                entry.at(),
-            ));
-            None
-        });
+        let statements =
+            self.field_passes((domain, sequence), names, members, |typer, statements| {
+                let before = typer.flow.assigned().to_vec();
+                let returned = typer.flow.returned();
+                let present = typer.flow.present().len();
+                let (value, _) =
+                    typer.expression_with_fit(entry, element.as_ref(), ValueUse::Required, fit);
+                let ty = element.get_or_insert_with(|| value.ty.clone());
+                let pattern = fit.input_type(&value, ty);
+                let value =
+                    typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry");
+                typer.flow.cut_facts(present);
+                typer.flow.resume(&before, returned, true);
+                entries.push(Expr::unsettled(
+                    ExprKind::Block {
+                        statements,
+                        value: Some(Box::new(value)),
+                    },
+                    ty.clone(),
+                    entry.at(),
+                ));
+                None
+            });
         if element.is_none() && expected.is_none() {
             self.results.diagnostics.emit(error(
                 Category::Type,
@@ -1542,18 +1552,15 @@ impl<'a> Typer<'a> {
         let before_sequence = self.results.diagnostics.len();
         let mut sequence = self.loop_iterable(&sequence_node);
         // EXPR-17: the names bind as a `for` statement's do (CTRL-12).
-        if matches!(names.len(), 1 | 2)
-            && let Type::Named {
-                module,
-                declaration,
-                kind: NamedKind::Struct,
-                ..
-            } = &sequence.ty
-            && let Some(Detail::Struct(layout)) =
-                self.env.program.modules[*module].details.get(*declaration)
-        {
-            let sequence = self.held_sequence(sequence_node.view(), sequence);
-            return self.field_list(&entry, sequence, &names, &layout.members, expected, fit);
+        if let Some(members) = self.iteration_fields(&sequence, &names) {
+            return self.field_list(
+                &entry,
+                (&sequence_node, sequence),
+                &names,
+                members,
+                expected,
+                fit,
+            );
         }
         let (bindings, outer, over, generic_fields) =
             self.bind_iteration(&sequence_node, &sequence, &names);

@@ -421,6 +421,7 @@ impl<'a> Typer<'a> {
             generics,
             &condition,
             &Told {
+                field: None,
                 stated: trial.stated,
                 value_types: trial.value_types,
                 used_value_type: trial.used_value_type,

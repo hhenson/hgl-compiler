@@ -3,8 +3,9 @@
 //! it is written, and which requirements its `each` makes known in a
 //! loop over the struct's fields.
 
-use super::{Categories, CategorySubject, category_facts, conjoined_terms};
-use crate::body::terms::CollectionMode;
+use super::{Categories, CategorySubject, category_facts};
+use crate::body::TokenSite;
+use crate::body::terms::{CollectionMode, Predicate};
 use crate::declared::MemberTypes;
 use crate::hir::{Body, Local};
 use crate::values::operands::DeclarationOperands;
@@ -170,6 +171,21 @@ pub(super) fn field_values(body: &Body) -> Vec<Location> {
         .collect()
 }
 
+/// GEN-10h: a condition on a selected field, with its lexical binder.
+pub(super) struct FieldCondition {
+    /// The type name introduced by the universal quantifier.
+    pub(super) name: TokenSite,
+    /// A predicate that holds for every field.
+    pub(super) term: SourceUse,
+}
+
+impl FieldCondition {
+    /// Identity of the bound type, independent of spelling.
+    pub(super) fn at(&self) -> Location {
+        Location::new(self.term.view().at().file, self.name.span)
+    }
+}
+
 impl Typer<'_> {
     /// GEN-10: `node` as an `each` over `field_types(S)`, `S` bound to the
     /// generic parameter declared at `subject`: where its name is bound,
@@ -178,7 +194,7 @@ impl Typer<'_> {
         &self,
         node: &SourceUse,
         subject: Location,
-    ) -> Option<(Location, SourceUse)> {
+    ) -> Option<(TokenSite, SourceUse)> {
         if node.quantifier() != Some(CollectionMode::All) {
             return None;
         }
@@ -190,22 +206,48 @@ impl Typer<'_> {
             kind: LocalKind::GenericParameter,
         }) if *at == subject);
         let bound = node.quantifier_name().filter(|_| over_subject)?;
-        Some((
-            Location::new(self.env.file, bound.span),
-            node.iteration_body()?,
-        ))
+        Some((bound.clone(), node.iteration_body()?))
     }
 
-    /// Each such `each` that `condition` cannot hold without (GEN-10h).
-    pub(super) fn field_quantifiers(
+    /// GEN-10h: an alternative proves only the facts both arms share.
+    /// Compare resolved operands after identifying the two bound names.
+    pub(super) fn field_conditions(
         &self,
         condition: &SourceUse,
         subject: Location,
-    ) -> Vec<(Location, SourceUse)> {
-        let mut stated = Vec::new();
-        let over = |term: &SourceUse| self.field_quantifier(term, subject);
-        conjoined_terms(condition, &|term| over(term).is_some(), &mut stated);
-        stated.iter().filter_map(over).collect()
+        bound: Option<&TokenSite>,
+    ) -> Vec<FieldCondition> {
+        let term = condition.condition_term();
+        if matches!(term.predicate(), Some(Predicate::And | Predicate::Or))
+            && let Some((left, right)) = term.predicate_pair()
+        {
+            let mut facts = self.field_conditions(&left, subject, bound);
+            let other = self.field_conditions(&right, subject, bound);
+            if term.predicate() == Some(Predicate::And) {
+                facts.extend(other);
+            } else {
+                facts.retain(|a| other.iter().any(|b| self.same_field_condition(a, b)));
+                // The disjunction itself can prove a category or exclude
+                // a trial even when the arms share no individual conjunct.
+                if let Some(name) = bound {
+                    facts.push(FieldCondition {
+                        name: name.clone(),
+                        term,
+                    });
+                }
+            }
+            return facts;
+        }
+        if let Some(name) = bound {
+            vec![FieldCondition {
+                name: name.clone(),
+                term,
+            }]
+        } else if let Some((name, body)) = self.field_quantifier(&term, subject) {
+            self.field_conditions(&body, subject, Some(&name))
+        } else {
+            Vec::new()
+        }
     }
 
     /// Whether `ty`, the field value of a loop over an `S`, is in one of
@@ -226,9 +268,15 @@ impl Typer<'_> {
         let program = self.env.program;
         let condition = self.env.declaration.written_condition(program)?;
         let mut facts = Vec::new();
-        for (name, body) in self.field_quantifiers(&condition, *subject) {
-            let subject = CategorySubject::Parameter(name);
-            facts.extend(category_facts(&body, program, self.env.file, subject, true));
+        for fact in self.field_conditions(&condition, *subject, None) {
+            let subject = CategorySubject::Parameter(fact.at());
+            facts.extend(category_facts(
+                &fact.term,
+                program,
+                self.env.file,
+                subject,
+                true,
+            ));
         }
         asked.told_by(&facts)
     }

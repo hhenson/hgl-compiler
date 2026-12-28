@@ -400,6 +400,18 @@ fn an_each_that_lists_the_field_types_makes_their_operations_known() {
     let only = "each T in field_types(S) { T == i64 }";
     for (requires, body) in [
         (either, "if value + value > value { total += 1 }"),
+        (
+            "S in struct && (each T in field_types(S) { T in {i64, f64} } || each U in field_types(S) { U in {f64, i64} })",
+            "if value > 0 { total += 1 }",
+        ),
+        (
+            "each T in field_types(S) { T in {i64, f64} || T in {i64, f64} }",
+            "if value > 0 { total += 1 }",
+        ),
+        (
+            "each T in field_types(S) { T in {i64, str} && T != str }",
+            "if value > 0 { total += 1 }",
+        ),
         (either, "if value > 0 { total += 1 }"),
         (only, "if value > 0 { total += 1 }"),
         (only, "total += value"),
@@ -465,6 +477,18 @@ fn a_field_value_satisfies_a_callee_by_what_the_each_states() {
         (either, ("X in {i64, f64}", "v > 0")),
         (either, ("X in {i64, f64, str}", "true")),
         (either, ("X != str", "true")),
+        (
+            "each T in field_types(S) { T != str }",
+            ("X != str", "true"),
+        ),
+        (
+            "each T in field_types(S) { T in {i64, str} && T != str }",
+            ("X in {i64}", "true"),
+        ),
+        (
+            "S in struct && (each T in field_types(S) { T != str } || each U in field_types(S) { str != U })",
+            ("X != str", "true"),
+        ),
         (either, ("lt_(X, X) -> bool", "v < v")),
         // GEN-7c.6: operator conjuncts wait for the concrete pass.
         ("S in struct", ("lt_(X, X) -> bool", "v < v")),
@@ -516,6 +540,15 @@ fn a_field_value_a_callee_may_not_take_rejects_where_the_loop_is_declared() {
         (either, "X in {str}"),
         (either, "X in {i64}"),
         (either, "X != i64"),
+        ("each T in field_types(S) { T != str }", "X != i64"),
+        (
+            "each T in field_types(S) { T in {i64} || T != str }",
+            "X in {i64}",
+        ),
+        (
+            "each T in field_types(S) { T in {i64, str} && T != str }",
+            "X in {str}",
+        ),
         (either, "X in struct"),
         ("S in struct", "X in {i64, f64}"),
         ("S in struct", "X in struct"),

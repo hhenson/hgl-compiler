@@ -1269,6 +1269,30 @@ fn a_generic_field_name_selects_an_input_endpoint() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
+/// CTRL-12, EXPR-17, TIME-1: neither form reads the payload of a
+/// constant-index child just to obtain names from its generic layout.
+#[test]
+fn a_generic_child_needs_no_guard_to_name_its_fields() {
+    let checked = module(
+        "struct Quote { bid: i64 }\n\
+         fn count<S>(rows: list<S, 2>, tick: i64) -> i64 requires S in struct {\n\
+             when valid(tick) {\n\
+                 var n = 0\n\
+                 for name in rows[0] {\n\
+                     if valid(getattr_(rows[0], name)) { n += 1 }\n\
+                 }\n\
+                 return n\n\
+             }\n\
+         }\n\
+         fn names<S>(rows: list<S, 2>, tick: i64) -> list<str> requires S in struct {\n\
+             when valid(tick) { return [for name in rows[0]: name] }\n\
+         }\n\
+         fn counted(rows: list<Quote, 2>, tick: i64) -> i64 => count(rows, tick)\n\
+         fn labels(rows: list<Quote, 2>, tick: i64) -> list<str> => names(rows, tick)\n",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// EXPR-17, TIME-1: naming the fields reads no payload. Binding the
 /// values reads the whole input and needs all_valid.
 #[test]
