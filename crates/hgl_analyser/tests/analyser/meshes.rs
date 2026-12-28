@@ -325,13 +325,13 @@ impl fn bare<const e: Empty, const f: Empty>(id: str) -> result<f64, error> requ
     )]);
 }
 
-/// Checks a mesh with `count` options `o0`, `o1` and so on, each a `bool`,
-/// and a candidate for each condition: whether it takes every set.
+/// Checks a mesh with `count` options `o0`, `o1` and so on, each a `bool`, an
+/// option `n` that is an `i64`, and a candidate for each condition: whether it takes every set.
 #[track_caller]
 fn check_many(count: usize, candidates: &[(&str, bool)]) {
     let options: Vec<_> = (0..count).map(|n| format!("const o{n}: bool")).collect();
     let head = format!(
-        "many<{}>(id: str) -> result<f64, error>",
+        "many<{}, const n: i64>(id: str) -> result<f64, error>",
         options.join(", ")
     );
     let mut text = format!("module m\nmesh {head} => ok(0.0)\n");
@@ -399,6 +399,28 @@ fn conditions_that_share_no_option_are_judged_apart() {
                 true,
             ),
             ("(o0 == true && o1 == true) || o0 == false", false),
+        ],
+    );
+}
+
+/// GEN-40.3: where one option ties two conditions together, those that only
+/// one of them names do not multiply what is tried. `n` has no list of values.
+#[test]
+fn conditions_that_share_one_option_come_apart_at_it() {
+    let (a, b) = (both_values(0..19), both_values(19..39));
+    check_many(
+        40,
+        &[
+            (
+                &format!("({a} && o39 == true) || ({b} && o39 == false)"),
+                true,
+            ),
+            (
+                &format!("({a} && o39 == true) || ({b} && o38 == true && o39 == false)"),
+                false,
+            ),
+            (&format!("({a} && n == 1) || ({b} && !(n == 1))"), true),
+            (&format!("({a} && n == 1) || ({b} && n == 2)"), false),
         ],
     );
 }

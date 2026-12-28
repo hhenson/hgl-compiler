@@ -766,7 +766,18 @@ impl<'a> Sets<'a> {
             return first.is_some_and(each);
         }
         let (public, own) = given;
-        let next = slots.iter().find_map(|&slot| {
+        // Claims come apart once what they share is known. An option of one
+        // claim alone is tried only where no claim can be taken apart.
+        let named: Vec<_> = (claims.iter())
+            .map(|claim| self.open_in(claim, slots))
+            .collect();
+        let uses = |slot: &usize| named.iter().filter(|named| named.contains(slot)).count();
+        let mut order = slots.to_vec();
+        order.sort_by_key(|slot| std::cmp::Reverse(uses(slot)));
+        if first.is_some() {
+            order.retain(|slot| uses(slot) > 1);
+        }
+        let next = order.into_iter().find_map(|slot| {
             let choices = self.in_mesh(public, |scope| self.choices(scope, slot))?;
             Some((slot, choices))
         });
