@@ -131,7 +131,8 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
 }
 
 /// NATIVE-2: exact written signatures establish identity even when the
-/// typed comparison defers symbolic parts. Compare the header only.
+/// typed comparison defers symbolic parts. Defaults are outside the
+/// comparison (#517), as they are for typed signatures.
 fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration) -> bool {
     let header = |declaration: &Declaration| {
         let body = store.owner(declaration.owner?);
@@ -141,13 +142,37 @@ fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration
             .map_or(declaration.span().end, |contract| {
                 body.origin(contract.at).span.start
             });
+        let fields = &body.declaration;
+        let defaults: Vec<_> = fields
+            .generics
+            .iter()
+            .chain(&fields.configuration)
+            .chain(&fields.parameters)
+            .filter_map(|binder| {
+                let assign = binder.assign.as_ref()?;
+                let end = body.origin(binder.at).span.end;
+                Some(assign.span.start..end)
+            })
+            .collect();
         let mut tokens: Vec<_> = body.origins[..body.primary]
             .iter()
             .flat_map(|origin| &origin.tokens)
             .map(|(_, token)| token)
             .filter(|token| token.span.start >= start && token.span.end <= end)
+            .filter_map(|token| {
+                let text = if let Some(default) = defaults
+                    .iter()
+                    .find(|default| default.contains(&token.span.start))
+                {
+                    // LEX-17: a glued `>=` also closes the type.
+                    (token.span.start == default.start && &*token.text == ">=").then_some(">")?
+                } else {
+                    token.text.as_ref()
+                };
+                Some((token.span.start, text))
+            })
             .collect();
-        tokens.sort_by_key(|token| token.span.start);
+        tokens.sort_by_key(|&(start, _)| start);
         Some(tokens)
     };
     let (Some(public), Some(part)) = (header(public), header(part)) else {
@@ -156,8 +181,8 @@ fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration
     !public.is_empty()
         && public
             .iter()
-            .map(|token| &token.text)
-            .eq(part.iter().map(|token| &token.text))
+            .map(|&(_, text)| text)
+            .eq(part.iter().map(|&(_, text)| text))
 }
 
 /// NATIVE-2: report repeated candidate declarations with known equal signatures.

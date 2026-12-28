@@ -31,8 +31,9 @@ pub struct Operation {
     pub form: Form,
     /// The generic parameters that a function's types name, in the declared
     /// order: a call gives them by position, so another core may spell them
-    /// otherwise (GEN-8). None for a candidate, whose spelling tells it apart:
-    /// core's two generic `compare_` differ in nothing else a row has.
+    /// otherwise (GEN-8). Candidate rows list binders when they match by
+    /// position. Other candidates retain their written type spellings, which
+    /// distinguish rows such as core's two generic `compare_` declarations.
     pub generics: &'static [&'static str],
     /// The declared parameter types in their canonical spelling, in the order
     /// a provider takes them ([`provider_order`]).
@@ -104,7 +105,7 @@ impl Operation {
     }
 
     /// Whether core declares it with these types, however it spells the
-    /// generic parameters of a function (GEN-8).
+    /// generic parameters that the row lists (GEN-8).
     fn declares(&self, declared: &Declared) -> bool {
         let same = |row: &str, written: &str| {
             by_position(row, self.generics) == by_position(written, &declared.generics)
@@ -211,9 +212,16 @@ impl Declared {
             .map(|(_, parameter)| parameter.ty.to_string())
             .collect();
         let result = signature.result.as_ref().map(ToString::to_string);
+        let match_generics = form == Form::Function
+            || OPERATIONS.iter().any(|row| {
+                row.form == form && row.name == declared.name && !row.generics.is_empty()
+            });
         let named = |name: &String| {
-            let mut types = parameters.iter().chain(&result);
-            form == Form::Function && types.any(|ty| words(ty).any(|word| word == name))
+            match_generics
+                && parameters
+                    .iter()
+                    .chain(&result)
+                    .any(|ty| words(ty).any(|word| word == name))
         };
         let generics = signature.generics.iter().map(|generic| &generic.name);
         Some(Self {

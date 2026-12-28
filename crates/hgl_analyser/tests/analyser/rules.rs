@@ -1717,7 +1717,7 @@ native impl const fn apply<const N: i64>(f: const fn(list<i64, N + 1>) -> i64) -
             "interface.hgl",
             "module m
 operator apply<F>(f: F) -> i64
-native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64
+native impl const fn apply<const N: i64 = 2>(f: const fn(list<i64, N>) -> i64) -> i64
 ",
         ),
         (
