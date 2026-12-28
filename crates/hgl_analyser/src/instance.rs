@@ -637,6 +637,8 @@ impl Program {
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
+        let (module, declaration) = instance.declaration;
+        let node = self.modules[module].phases.get(declaration) == Some(&Some(Phase::Node));
         // ERR-12: a read a test proved not null is the payload of its
         // local's type. Where the instance's types make the two one, as a
         // `V?` of a `V` that is itself `i64?` is, the test narrowed
@@ -653,6 +655,9 @@ impl Program {
                     != Some(&expression.ty)
             {
                 expression.kind = ExprKind::Local(local);
+            }
+            if node {
+                place_hook_read(self, locals, expression);
             }
         });
     }
@@ -1277,6 +1282,83 @@ impl Program {
             widened: false,
         };
         Some((key, entry))
+    }
+}
+
+/// TYPE-14: only the instance may know that an input's `?` marks omission.
+/// The walk visits a use before its operands, so adjust the enclosing read
+/// while its operand still has the generic body's projected type.
+fn place_hook_read(program: &Program, locals: &[Local], expression: &mut Expr) {
+    use crate::hir::BinaryOperator::{Equal, NotEqual};
+
+    let omitted = |value: &Expr| {
+        let local = value.local_read()?;
+        let declared = &locals[local].ty;
+        let published = declared.omission_removed();
+        (published != declared && (value.ty == *declared || value.ty == *published))
+            .then_some((local, published))
+    };
+    match &mut expression.kind {
+        // ERR-12: the implicit read of V? as V has no nullable layer
+        // to take. A nullable payload inside an atomic belongs to V.
+        ExprKind::NullRead { value, .. } => {
+            if let Some((local, published)) = omitted(value)
+                && expression.ty == *published
+            {
+                expression.kind = ExprKind::Local(local);
+                expression.ty = crate::values::held_type(program, published);
+            }
+        }
+        ExprKind::Binary {
+            operator: Equal | NotEqual,
+            left,
+            right,
+            ..
+        } => {
+            let tested = if matches!(left.kind, ExprKind::Literal(Value::Null)) {
+                right
+            } else if matches!(right.kind, ExprKind::Literal(Value::Null)) {
+                left
+            } else {
+                return;
+            };
+            let Some((_, published)) = omitted(tested) else {
+                return;
+            };
+            // ERR-14, ERR-15: as in compared_with_null, an incomplete
+            // window or collection gives null instead of raising.
+            let kind = match published {
+                Type::RollingWindow { .. } => ExprKind::CheckedWindow(tested.clone()),
+                Type::Dict { .. } | Type::List { size: None, .. } => {
+                    ExprKind::CheckedWhole(tested.clone())
+                }
+                _ => return,
+            };
+            let held = crate::values::held_type(program, published);
+            let result = Expr {
+                kind,
+                ty: Type::Result {
+                    value: Box::new(held.clone()),
+                    error: Box::new(Type::Error),
+                },
+                at: tested.at,
+                category: tested.category,
+                widened: false,
+            };
+            tested.kind = ExprKind::OrNull {
+                result: Box::new(result),
+                reader: false,
+            };
+            tested.ty = Type::Nullable(Box::new(held));
+        }
+        // TYPE-9, TYPE-11: keep the declaration for endpoint questions
+        // and wiring, but read the value held in the hook.
+        ExprKind::Local(_) => {
+            if let Some((_, published)) = omitted(expression) {
+                expression.ty = crate::values::held_type(program, published);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -123,6 +123,12 @@ fn graph_cast(shape: Shape) -> f64 {
     return 0.0
 }
 
+# GEN-7 D1, TYPE-9, EXPR-34.9: both possible casts give i64? even
+# before any call decides whether the input is a plain struct.
+fn generic_scalar<T>(x: T) -> i64? => x as i64
+# expect-error(type, "type.mismatch")
+fn wrong_scalar<T>(x: T) -> str => x as i64
+
 fn wrong_wrapper(shape: atomic<Shape>) -> Round? {
     # expect-error(type, "type.mismatch")
     return shape as Round

@@ -437,6 +437,7 @@ impl Builder<'_, '_> {
                     at: call.at,
                     steps: child.steps,
                     ends: false,
+                    discarded_call: false,
                 }],
                 gives: returned.into_iter().collect(),
                 holds_sink: false,

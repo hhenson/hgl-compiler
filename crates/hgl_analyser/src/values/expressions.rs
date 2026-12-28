@@ -684,7 +684,9 @@ impl<'a> Typer<'a> {
             // cast instead publishes a single nullable value on each tick.
             let lifted = connection_cast && !pending_input && !plain_struct(&value.ty);
             let result = nullable(of.clone());
-            let result = if pending_input {
+            // GEN-7 D1, TYPE-9: only defer the type if the two forms
+            // differ. A scalar cast gives the same nullable either way.
+            let result = if pending_input && Type::atomic(result.clone()) != result {
                 Type::Unknown
             } else if lifted {
                 Type::atomic(result)
