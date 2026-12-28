@@ -2529,10 +2529,10 @@ fn child_designations_are_written() {
         // A position of a tuple, as a field is.
         "::hgraph::In<\"designated:data.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
         "::hglrt::field_port<1>(data_hgl)",
-        // FN-16, END-4, MAP-8: a missing position can be invalid without
-        // reporting either event. Only the chosen path may withdraw out.
+        // FN-16, MAP-8, TIME-10: a missing position can be invalid without
+        // reporting either event. The chosen path publishes an empty reference.
         "if (designates_ == 0 && (::hglrt::ticked(designated_00_f1_) || !designated_00_f1_.valid()))",
-        "::hglrt::follow_designation(designated_00_f1_, out_);",
+        "out_.set(::hglrt::designation(designated_00_f1_));",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
         "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx_hgl), state_.modify().designated_01_elem_, out_);",
@@ -7638,4 +7638,34 @@ fn an_applications_native_entry_is_wired_as_a_temporal_call() {
             "{call}"
         );
     }
+}
+
+/// EXPR-34.9: until #3967 writes casts, refusal reaches precisely the
+/// tests that depend on them.
+#[test]
+fn an_unwritten_struct_cast_blocks_its_caller() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"module m
+struct Round { radius: f64 }
+const fn cast(value: Round) -> Round? => value as Round
+test uses_cast {
+    assert cast(Round(radius: 2.0)) != null
+}
+test independent {
+    assert true
+}
+"#,
+    )]);
+    let test = emitted
+        .output
+        .tests
+        .iter()
+        .find(|test| test.name == "uses_cast")
+        .unwrap();
+    assert_eq!(
+        test.blocked.as_ref().unwrap().code.as_str(),
+        "target.unsupported"
+    );
+    assert_eq!(emitted.blocked("independent"), None);
 }

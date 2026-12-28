@@ -2182,6 +2182,7 @@ impl<'a> Typer<'a> {
     fn replay_facts(&mut self, source: &hir::ContextualArgument) -> Vec<Fact> {
         let local = |at: &Location| self.flow.declared().get(at).copied();
         let facts = source.facts.iter().filter_map(|fact| match fact {
+            hir::ArgumentFact::Struct(at, ty) => local(at).map(|id| Fact::Struct(id, ty.clone())),
             hir::ArgumentFact::Present(at) => local(at).map(Fact::Present),
             hir::ArgumentFact::Valid(at) => local(at).map(Fact::Valid),
             hir::ArgumentFact::Success(at) => local(at).map(Fact::Success),

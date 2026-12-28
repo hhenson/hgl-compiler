@@ -999,24 +999,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// FN-17a, GEN-5d: a lifted callback receives the held values of
-    /// its inputs. The result is still the requested result.
-    pub(super) fn lifted_template(
-        &self,
-        template: &FunctionType,
-        role: Option<Role>,
-    ) -> Option<FunctionType> {
-        if template.value || role != Some(Role::Value) {
-            return None;
-        }
-        let mut lifted = template.clone();
-        for input in &mut lifted.parameters {
-            let given = input.ty().omission_removed();
-            *input.ty_mut() = super::held::held_type(self.env.program, given);
-        }
-        Some(lifted)
-    }
-
     /// Resolve the generic arguments shared by function and operator
     /// references, with any written arguments taking precedence (FN-17).
     fn reference_arguments(

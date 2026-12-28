@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use hgl_source::Span;
 
 use super::Typer;
-use super::fit::{field_value_type, is_atomic_field, whole};
+use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
 use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
@@ -1211,6 +1211,31 @@ impl<'a> Typer<'a> {
             return held_type(self.env.program, given);
         }
         given.clone()
+    }
+
+    /// TYPE-10, GEN-5d: check size against the connection itself or,
+    /// for a value function, the ordinary value that lifting passes.
+    /// The caller decides whether the parameter accepts any size (GEN-2b).
+    /// Keep the original connection for FN-12 admission.
+    pub(super) fn fixed_list_input(&self, expected: &Type, listed: bool, value: &Expr) -> bool {
+        fixed_list_for_parameter(expected, &value.ty)
+            || listed && self.lifted_fixed_list(expected, value)
+    }
+
+    /// The additional size match available only after reading a connection.
+    pub(super) fn lifted_fixed_list(&self, expected: &Type, value: &Expr) -> bool {
+        if !super::fit::unsized_list(expected) {
+            return false;
+        }
+        let given = self.omission_removed(&value.ty);
+        if !matches!(given, Type::Atomic(_) | Type::List { .. }) {
+            return false;
+        }
+        if !(self.composes(value) || super::fit::is_callback_operand(value)) {
+            return false;
+        }
+        let read = held_type(self.env.program, given);
+        read != *given && fixed_list_for_parameter(expected, &read)
     }
 
     /// True where `value`, given to a parameter of type `ty`, is an

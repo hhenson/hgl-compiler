@@ -179,8 +179,11 @@ impl<'a> Typer<'a> {
                 Fact::Failure(local) => {
                     Some(hir::ArgumentFact::Failure(self.flow.locals()[*local].at))
                 }
-                // EXPR-34: a connection in composition is proved no struct.
-                Fact::Struct(..) => None,
+                // EXPR-34.8: preserve a plain connection's proof on replay.
+                Fact::Struct(local, ty) => Some(hir::ArgumentFact::Struct(
+                    self.flow.locals()[*local].at,
+                    ty.clone(),
+                )),
                 // Child reads consume these only in hooks
                 // (TIME-1); replay is graph composition.
                 Fact::AllValid(_)
@@ -3654,6 +3657,24 @@ impl<'a> Typer<'a> {
             actual.parameters.push(input);
         }
         true
+    }
+
+    /// FN-17a, GEN-5d: a lifted callback receives the held values of
+    /// its inputs. The result is still the requested result.
+    pub(super) fn lifted_template(
+        &self,
+        template: &FunctionType,
+        role: Option<Role>,
+    ) -> Option<FunctionType> {
+        if template.value || role != Some(Role::Value) {
+            return None;
+        }
+        let mut lifted = template.clone();
+        for input in &mut lifted.parameters {
+            let given = input.ty().omission_removed();
+            *input.ty_mut() = super::held::held_type(self.env.program, given);
+        }
+        Some(lifted)
     }
 
     /// FN-17b, FN-17d.5: the template can supply missing generic
