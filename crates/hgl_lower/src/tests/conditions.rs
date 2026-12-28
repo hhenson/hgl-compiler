@@ -3,19 +3,11 @@
 
 use hgl_diagnostics::Diagnostics;
 
-use super::{PASSES, declaration, program};
-use crate::instances::CallableLimits;
-use crate::runs::{Given, Trace};
+use super::{LIMITS, PASSES, declaration, each_cell, program};
 use crate::selection::Step;
 use crate::services::BodyId;
 use crate::simple::{Leaf, Simple, struct_leaves};
 use crate::wire::condition::{Carried, Condition};
-
-const LIMITS: CallableLimits = CallableLimits {
-    size: 128,
-    depth: 16,
-    growth: 16,
-};
 
 const TYPES: &str = "module m
 abstract struct Shape { name: str }
@@ -94,20 +86,8 @@ fn a_struct_test_is_decided_as_the_graph_is_built() {
 /// The leaves of each cell of `trace`, given to a parameter of `ty`.
 fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
     let source = format!("{TYPES}fn f(x: {ty}) {{ when {{ }} }}\ntest t {{ eval f({trace}) }}\n");
-    let program = program(&[("m.hgl", &source)]);
-    let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
-    let module = program.module_index("m").unwrap();
-    let test = lowered.runs.test(module, 0).unwrap();
-    let planned = lowered.runs.eval(module, 0, test.statements[0]).unwrap();
-    let Given::Replayed(replayed) = &planned.as_ref().unwrap().given[0] else {
-        panic!("a trace")
-    };
-    let Trace::Cells(cells) = &replayed.trace else {
-        panic!("a trace written out")
-    };
-    let cell = |cell: &hgl_analyser::hir::Cell| {
-        let leaves = struct_leaves(&program, &replayed.ty, cell.value.as_ref()?)?;
+    each_cell(&source, |program, ty, cell| {
+        let leaves = struct_leaves(program, ty, cell.value.as_ref()?)?;
         let leaf = |(path, leaf): &(Vec<String>, Leaf)| {
             let value = match leaf {
                 Leaf::Text(text) => format!("{text:?}"),
@@ -118,8 +98,7 @@ fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
             format!("{}={value}", path.join("."))
         };
         Some(leaves.iter().map(leaf).collect::<Vec<_>>().join(" "))
-    };
-    cells.iter().map(cell).collect()
+    })
 }
 
 /// TST-5, TYPE-16, EXPR-5: a whole struct gives each of its fields, and a delta

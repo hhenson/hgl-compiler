@@ -2,10 +2,12 @@
 //! `i64` and `f64` (core's NUM-1 to NUM-3 and NUM-12) here, dates, times and
 //! durations in [`temporal`] (OPS-1, OPS-10), the text of these and of `bool`
 //! and `str` in [`text`] (FMT-5, OPS-6), [`mod@format`] and [`pattern`]
-//! (FMT-4), and `write` in [`output`] (OUT-1, OUT-2).
+//! (FMT-4), and `write` in [`output`] (OUT-1, OUT-2). [`structs`] answers
+//! which struct a value holds (EXPR-34.8).
 //!
 //! It is no stage of the pipeline: it is what a stage calls to compute a
 //! value as the language says. The analyser's constant evaluator calls it,
+//! lowering asks it for the struct of a connection,
 //! and the Rust engine will (#2929), so that a constant has the value its
 //! expression has when the program runs. It knows nothing of the compiler or
 //! of a target, and depends on nothing. The hgraph target's C++ library has
@@ -30,6 +32,7 @@ pub mod convert;
 pub mod format;
 pub mod output;
 pub mod pattern;
+pub mod structs;
 pub mod temporal;
 pub mod tenors;
 pub mod text;

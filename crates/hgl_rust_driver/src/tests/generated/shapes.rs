@@ -23,7 +23,9 @@ fn a_leaf_keeps_its_fields_through_graph_calls() {
         ("made", &["cell 0 6", "cell 2 8"]),
         ("nested", &["cell 0 10", "cell 1 11"]),
         ("chosen", &["cell 0 2", "cell 0 0"]),
+        ("null_child", &["cell 0 2", "cell 0 6", "cell 1 7"]),
         ("unknown", &["broke struct.unknown"; 2]),
+        ("unknown_child", &["broke struct.unknown"]),
     ];
     let mut lines = vec!["target hgl-rust".to_string()];
     for (test, cells) in expected {

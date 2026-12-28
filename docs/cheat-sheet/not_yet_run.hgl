@@ -36,16 +36,35 @@ test a_fixed_list_at_an_unsized_input {
 }
 
 abstract struct Shape { name: str }
-struct Round : Shape { radius: f64 }
+struct Round : Shape { radius: i64 }
 
-const fn radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
+const fn radius(shape: Shape) -> i64 => if shape is Round { shape.radius } else { 0 }
 
 # EXPR-34: a successful cast still has a nullable result.
 const fn as_round(shape: Shape) -> Round? => shape as Round
 
+# TIME-9a: a graph asks the struct of a connection as it is built. hgl-rust
+# runs these.
+fn cast_radius(shape: Shape) -> i64 {
+    let round = shape as Round
+    if round != null { return round.radius }
+    return 0
+}
+
+fn tested_radius(shape: Shape) -> i64 {
+    if shape is Round { return shape.radius }
+    return 0
+}
+
+fn both_radii(round: Round) -> i64 => cast_radius(round) + tested_radius(round)
+
+test the_struct_a_connection_holds {
+    assert eval both_radii(round: [Round(name: "disc", radius: 2)]) == [4]
+}
+
 test the_struct_a_value_holds {
-    assert as_round(Round(name: "disc", radius: 2.0)) != null
-    assert radius(Round(name: "disc", radius: 2.0)) == 2.0
+    assert as_round(Round(name: "disc", radius: 2)) != null
+    assert radius(Round(name: "disc", radius: 2)) == 2
 }
 
 # EXPR-17, UNIT-12, CTRL-15: exporting a temporal case binding is not yet supported (#1042).

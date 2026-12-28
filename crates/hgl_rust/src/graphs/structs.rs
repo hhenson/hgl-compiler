@@ -13,6 +13,7 @@
 //! A struct is carried where each field is an `i64`, `f64`, `bool`, `str` or
 //! such a struct. Nodes and value functions take none yet.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
@@ -56,6 +57,18 @@ fn leaf_type(ty: &Type) -> Option<&'static str> {
 /// Why a connection of the struct at `declaration` is not written, if it is
 /// not: its generic parameters, or the first field of another type.
 pub(crate) fn uncarried(program: &Program, declaration: (usize, usize)) -> Option<String> {
+    first_uncarried(program, declaration, &mut HashSet::new())
+}
+
+/// [`uncarried`] of a struct that is not among those `seen`, each asked once.
+fn first_uncarried(
+    program: &Program,
+    declaration: (usize, usize),
+    seen: &mut HashSet<(usize, usize)>,
+) -> Option<String> {
+    if !seen.insert(declaration) {
+        return None;
+    }
     let (module, index) = declaration;
     let name = &program.modules[module].declarations[index].name;
     let Detail::Struct(read) = &program.modules[module].details[index] else {
@@ -64,14 +77,13 @@ pub(crate) fn uncarried(program: &Program, declaration: (usize, usize)) -> Optio
     if !read.generics.is_empty() {
         return Some(format!("the generic struct `{name}`"));
     }
-    // A plain struct cannot hold itself (TYPE-6), so the walk ends.
     read.members.iter().find_map(|member| match &member.ty {
         Type::Named {
             module,
             declaration,
             kind: NamedKind::Struct,
             ..
-        } => uncarried(program, (*module, *declaration)),
+        } => first_uncarried(program, (*module, *declaration), seen),
         ty if leaf_type(ty).is_some() => None,
         ty => Some(format!(
             "the field `{}: {ty}` of the struct `{name}`",
@@ -146,8 +158,17 @@ impl Writer<'_> {
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
             Wired::View { .. } => return Err(TAKEN),
+            // TIME-9: no guard need have proved it, and a child of a null is
+            // invalid.
             Wired::Read { of, reads, .. } => match reads.as_slice() {
-                [read] if read.kind == ReadKind::Present && struct_of(&read.input).is_some() => of,
+                [read] if read.kind == ReadKind::Present => match struct_of(&read.input) {
+                    Some(ty) => {
+                        let of = self.taken(of, at);
+                        let silent = self.replayed(ty, at, &mut Vec::new(), &[]);
+                        return Ok(format!("{of}.or_silent(|| {silent})"));
+                    }
+                    None => return Err("a read of a connection"),
+                },
                 _ => return Err("a read of a connection"),
             },
             Wired::Child { parent, of, by, .. } => match &**by {
@@ -314,7 +335,11 @@ impl Writer<'_> {
             }
             arms[usize::from(!holds)] = body;
         }
-        let condition = self.condition(&condition);
+        let condition = match &condition {
+            Condition::And(both) => self.both(both, "&&"),
+            Condition::Or(both) => self.both(both, "||"),
+            condition => self.condition(condition),
+        };
         let [then, other] = arms;
         let mut text = format!("if {condition} {{\n{then}{tab}}}");
         if !other.is_empty() {
@@ -344,14 +369,16 @@ impl Writer<'_> {
                 format!("{of}.holds(wiring, {target}, {at})")
             }
             Condition::Not(of) => format!("!{}", self.condition(of)),
-            Condition::And(both) => self.both(both, "&&"),
-            Condition::Or(both) => self.both(both, "||"),
+            Condition::And(both) => format!("({})", self.both(both, "&&")),
+            Condition::Or(both) => format!("({})", self.both(both, "||")),
         }
     }
 
+    /// Two conditions joined, with no parentheses: Rust warns of those around the
+    /// whole condition of an `if`.
     fn both(&mut self, both: &[Condition<'_>; 2], operator: &str) -> String {
         let [left, right] = both.each_ref().map(|side| self.condition(side));
-        format!("({left} {operator} {right})")
+        format!("{left} {operator} {right}")
     }
 
     fn carried(&mut self, of: &Carried<'_>) -> String {

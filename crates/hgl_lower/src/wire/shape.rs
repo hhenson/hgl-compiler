@@ -4,6 +4,9 @@
 use crate::types::{fixed_list_size, inherits, unwidened};
 use hgl_analyser::written::WrittenView;
 use hgl_analyser::{DeclarationKind, EndpointShapes, NamedKind, Phase, Program, Type};
+use hgl_value_rules::structs;
+
+pub use hgl_value_rules::structs::UnknownStruct;
 
 use super::{Admits, Call, Position, Selector, StructOp, Wired};
 use crate::selection::Selection;
@@ -17,16 +20,6 @@ pub enum Shape<'a> {
     Null,
     /// The type carried by this connection, possibly still abstract.
     Struct(&'a Type),
-}
-
-/// Graph construction fails where a concrete struct is required but the
-/// declared fields leave the answer open (TIME-9a.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnknownStruct;
-
-impl UnknownStruct {
-    /// The error caught by a test of graph construction.
-    pub const CODE: &'static str = "struct.unknown";
 }
 
 impl<'a> Shape<'a> {
@@ -51,15 +44,12 @@ impl<'a> Shape<'a> {
         let Self::Struct(held) = self else {
             return Ok(false);
         };
-        if held == target || inherits(program, held, target) {
-            return Ok(true);
-        }
-        if abstract_type(program, held)
-            && (abstract_type(program, target) || inherits(program, target, held))
-        {
-            return Err(UnknownStruct);
-        }
-        Ok(false)
+        structs::is(
+            held,
+            target,
+            |ty, parent| inherits(program, ty, parent),
+            |ty| abstract_type(program, ty),
+        )
     }
 
     /// EXPR-34.9: success keeps the very same connection and its children.

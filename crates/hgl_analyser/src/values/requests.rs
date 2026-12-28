@@ -1085,6 +1085,7 @@ impl<'a> Typer<'a> {
         };
         if !self.lifted_window(ty, true, &value, Takes::Parameters)
             && !self.lifted_atomic(ty, true, &value, Takes::Parameters)
+            && !self.lifted_fixed_list(ty, &value)
         {
             let ty = fitted_input_pattern(&value, ty).unwrap_or_else(|| ty.clone());
             self.fit_input(value, &ty, &format!("the parameter `{name}`"));

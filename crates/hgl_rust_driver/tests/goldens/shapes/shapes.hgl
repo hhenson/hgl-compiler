@@ -1,4 +1,4 @@
-# eval-run: golden, 7 tests: struct connections compiled by the hgl-rust target (TIME-9a, #3968)
+# eval-run: golden, 9 tests: struct connections compiled by the hgl-rust target (TIME-9a, #3968)
 module bench.shapes
 
 # The graph cases of examples.shape_held (TIME-9a), with i64 results.
@@ -63,6 +63,46 @@ fn chosen(round: Round, square: Square, const first: bool) -> i64 {
     return radius(shape)
 }
 
+# TIME-9: the children of the null that a failed cast gives are invalid.
+fn unguarded(round: Round?) -> i64 => round.radius
+
+fn failed_cast(square: Square) -> i64 {
+    let shape: Shape = square
+    return unguarded(shape as Round)
+}
+
+fn good_cast(round: Round) -> i64 {
+    let shape: Shape = round
+    return unguarded(shape as Round)
+}
+
+abstract struct Held { name: str }
+
+struct Two : Held { pair: Pair }
+
+struct One : Held { size: i64 }
+
+fn within(two: Two?) -> i64 => two.pair.left.radius
+
+# The child has its declared type still, and a write finds its fields.
+fn written(size: i64, two: Two?) -> i64 {
+    var round = two.pair.left
+    round.radius = size
+    return radius(round)
+}
+
+fn failed_within(one: One) -> i64 {
+    let held: Held = one
+    return within(held as Two)
+}
+
+fn failed_written(one: One, size: i64) -> i64 {
+    let held: Held = one
+    return written(size, held as Two)
+}
+
+fn unproved(shape: Shape) -> i64 => unguarded(shape as Round)
+
 test passed {
     assert eval passed(round: [Round(name: "a", radius: 2), delta<Round>(radius: 5)]) == [2, 5]
     assert eval passed(round: [delta<Round>(name: "a"), delta<Round>(radius: 5)]) == [_, 5]
@@ -105,8 +145,20 @@ test chosen {
     ) == [0]
 }
 
+test null_child {
+    assert eval failed_cast(square: [Square(name: "b", sides: 4, side: 3)]) == [_]
+    assert eval good_cast(round: [Round(name: "a", radius: 2)]) == [2]
+    assert eval failed_within(one: [One(name: "c", size: 1)]) == [_]
+    assert eval failed_written(one: [One(name: "c", size: 1)], size: [6, 7]) == [6, 7]
+}
+
 # An eval's trace has the declared type, which is abstract here (TIME-9a.1).
 test unknown {
     assert raises("struct.unknown") { eval radius(shape: [Round(name: "a", radius: 2)]) }
     assert raises("struct.unknown") { eval radius(shape: [delta<Shape>(name: "a")]) }
+}
+
+# The child that is read of the null does not hide why the graph failed.
+test unknown_child {
+    assert raises("struct.unknown") { eval unproved(shape: [Round(name: "a", radius: 2)]) }
 }

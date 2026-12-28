@@ -5,12 +5,15 @@
 //! connection: a name for each field and the wire that gives it. It makes no
 //! node, and nothing of it is left once the graph has its [`Plan`](crate::Plan).
 //!
-//! The answers of [`StructWire::is`] are those of `Shape::is` in the
-//! compiler's lowering (`crates/hgl_lower/src/wire/shape.rs`). They are given
-//! here because one graph function takes connections of several structs.
+//! [`StructWire::is`] answers here, and not in the compiler, because one graph
+//! function takes connections of several structs. The rule is the one that
+//! lowering asks too, [`structs::is`].
 
 use std::any::TypeId;
 use std::rc::Rc;
+
+use hgl_value_rules::structs;
+pub use hgl_value_rules::structs::UnknownStruct;
 
 use crate::memory::Stored;
 use crate::piece::{Fault, NodeDesc, Place};
@@ -27,10 +30,6 @@ pub struct StructType {
     /// The identities of all it inherits from, at any depth.
     pub parents: &'static [&'static str],
 }
-
-/// TIME-9a.2: the struct of the connection leaves the answer open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnknownStruct;
 
 /// One field of a [`StructWire`].
 #[derive(Clone)]
@@ -87,21 +86,19 @@ impl StructWire {
         let Some(Held { ty, .. }) = self.0 else {
             return Ok(false);
         };
-        if ty.name == target.name || ty.parents.contains(&target.name) {
-            return Ok(true);
-        }
-        // A leaf below `ty` may inherit from another abstract struct too.
-        if ty.open && (target.open || target.parents.contains(&ty.name)) {
-            return Err(UnknownStruct);
-        }
-        Ok(false)
+        structs::is(
+            ty,
+            target,
+            |ty, parent| ty.parents.contains(&parent.name),
+            |ty| ty.open,
+        )
     }
 
     /// `self is target` at `at` (EXPR-34.8). An open answer fails the build of
     /// the graph (`struct.unknown`), and is false.
     pub fn holds(&self, wiring: &mut Wiring, target: &StructType, at: Place) -> bool {
         self.is(target).unwrap_or_else(|UnknownStruct| {
-            wiring.fail(Fault::new("struct.unknown", at));
+            wiring.fail(Fault::new(UnknownStruct::CODE, at));
             false
         })
     }
@@ -114,6 +111,13 @@ impl StructWire {
         } else {
             Self::default()
         }
+    }
+
+    /// TIME-9: the struct that a child of a nullable is read from. For a null it
+    /// is `silent`'s, whose fields never tick, so the child is invalid.
+    #[must_use]
+    pub fn or_silent(self, silent: impl FnOnce() -> Self) -> Self {
+        if self.present() { self } else { silent() }
     }
 
     /// The field `name`, which gives a `T`. Panics if there is none: the
@@ -265,6 +269,21 @@ mod tests {
         assert_eq!(changed.struct_field("two").is(&ROUND), Ok(true));
         assert!(!round.cast(&mut wiring, &SQUARE, AT).present());
         assert_eq!(wiring.failure(), None);
+    }
+
+    /// TIME-9: the fields of a null are a silent struct's, and those of a struct
+    /// its own.
+    #[test]
+    fn a_null_gives_a_silent_struct() {
+        let mut wiring = Wiring::new();
+        let radius = wiring.replay::<f64>(vec![(0, 2.0)]);
+        let round = StructWire::new(&ROUND, [("radius", radius.into())]);
+        let kept = round.clone().or_silent(|| unreachable!());
+        assert!(kept.field::<f64>("radius").node() == radius.node());
+        let null = round.cast(&mut wiring, &SQUARE, AT);
+        let silent = wiring.replay::<f64>(vec![]);
+        let read = null.or_silent(|| StructWire::new(&ROUND, [("radius", silent.into())]));
+        assert!(read.field::<f64>("radius").node() == silent.node());
     }
 
     /// TIME-9a.2: the first open answer is the graph's failure.

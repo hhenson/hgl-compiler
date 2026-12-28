@@ -1,12 +1,14 @@
 //! Real analysed programs for tests of the facts lowering exposes to targets.
 
-use hgl_analyser::hir::{Body, Expr, Stmt};
-use hgl_analyser::{Detail, Module, ParsedFile, Program, Signature, analyse};
+use hgl_analyser::hir::{Body, Cell, Expr, Stmt};
+use hgl_analyser::{Detail, Module, ParsedFile, Program, Signature, Type, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+use crate::instances::CallableLimits;
+use crate::runs::{Given, Trace};
 use crate::selection::Site;
 use crate::wire::{Builder, Run, Unwritten};
 
@@ -79,10 +81,7 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
 /// The instances `program` asks for, as the analyser's
 /// monomorphisation pass makes them under `limits` (GEN-2, FN-17), named
 /// for a target. The pass reports nothing for a fixture that checks.
-fn typed(
-    program: &Program,
-    limits: crate::instances::CallableLimits,
-) -> crate::instances::Instances {
+fn typed(program: &Program, limits: CallableLimits) -> crate::instances::Instances {
     let mut diagnostics = Diagnostics::new();
     let made = hgl_analyser::monomorphise(program, limits, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -91,6 +90,35 @@ fn typed(
 
 /// The passes a graph's returning loops may be written out as (CTRL-5).
 const PASSES: usize = 128;
+
+/// Limits that no small fixture reaches (GEN-2).
+const LIMITS: CallableLimits = CallableLimits {
+    size: 128,
+    depth: 16,
+    growth: 16,
+};
+
+/// What `map` makes of each cell of the trace that the first `eval` of the first
+/// test of the module `m` in `source` gives its first input. `map` takes the
+/// program and the type that the trace has too.
+fn each_cell<T>(source: &str, map: impl Fn(&Program, &Type, &Cell) -> T) -> Vec<T> {
+    let program = program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let module = program.module_index("m").unwrap();
+    let test = lowered.runs.test(module, 0).unwrap();
+    let planned = lowered.runs.eval(module, 0, test.statements[0]).unwrap();
+    let Given::Replayed(replayed) = &planned.as_ref().unwrap().given[0] else {
+        panic!("a trace")
+    };
+    let Trace::Cells(cells) = &replayed.trace else {
+        panic!("a trace written out")
+    };
+    let cells = cells.iter();
+    cells
+        .map(|cell| map(&program, &replayed.ty, cell))
+        .collect()
+}
 
 /// `expr`, a value of the graph `site` is in, as a run of its own.
 fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {

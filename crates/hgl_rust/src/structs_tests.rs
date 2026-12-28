@@ -1,6 +1,8 @@
 //! Struct connections in graphs as text (`graphs::structs`). The driver's
 //! `generated::shapes` compiles and runs a program of them.
 
+use std::fmt::Write as _;
+
 use crate::tests::module;
 
 const TYPES: &str = "module m
@@ -32,7 +34,11 @@ fn a_cast_is_asked_as_the_graph_is_built() {
     let round = shape.clone().cast(wiring, &::hgl_engine::StructType { \
                     name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, crate::at(6));
     if round.present() {
-        let temp0 = round.clone();
+        let temp0 = round.clone().or_silent(|| ::hgl_engine::StructWire::new(\
+                    &::hgl_engine::StructType { \
+                    name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, \
+                    [(\"name\", wiring.replay::<::hgl_engine::types::Str>(vec![]).into()), \
+                    (\"radius\", wiring.replay::<i64>(vec![]).into()), ]));
         return temp0.field::<i64>(\"radius\");
     }
     wiring.replay::<i64>(vec![(0, 0)])
@@ -54,8 +60,8 @@ fn a_struct_test_is_a_rust_condition() {
 ",
     );
     assert_eq!(said, [""; 0]);
-    let holds = "if (on && !shape.holds(wiring, &::hgl_engine::StructType { \
-                 name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, crate::at(6))) {";
+    let holds = "if on && !shape.holds(wiring, &::hgl_engine::StructType { \
+                 name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, crate::at(6)) {";
     assert!(text.contains(holds), "{text}");
     let chosen = "    let temp0 = if on {
         shape.clone()
@@ -66,6 +72,39 @@ fn a_struct_test_is_a_rust_condition() {
     let kept = temp0;
 ";
     assert!(text.contains(chosen), "{text}");
+}
+
+/// EXPR-6: a condition within another keeps its parentheses, and the whole one of
+/// an `if` has none, which Rust would warn of.
+#[test]
+fn only_a_condition_within_another_has_parentheses() {
+    let (text, said) = written(
+        "fn asked(const a: bool, const b: bool, const c: bool) -> i64 {
+    if (a || b) && !(b && c) { return 1 }
+    if a || b && c { return 2 }
+    return 0
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert!(text.contains("if (a || b) && !(b && c) {"), "{text}");
+    assert!(text.contains("if a || (b && c) {"), "{text}");
+}
+
+/// TYPE-3: a struct is asked once for each declaration that holds it, not for
+/// each way to it: here there are 2^40.
+#[test]
+fn a_struct_held_many_times_over_is_asked_once() {
+    let mut source = "struct S0 { x: i64 }\n".to_string();
+    for level in 1..=40 {
+        let below = level - 1;
+        let _ = writeln!(
+            source,
+            "struct S{level} {{\n    a: S{below}\n    b: S{below}\n}}"
+        );
+    }
+    let (_, said) = written(&source);
+    assert_eq!(said, [""; 0]);
 }
 
 /// TYPE-5, GEN-21c: a struct is made of its fields in the order written, and a
