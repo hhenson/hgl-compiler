@@ -88,7 +88,7 @@ impl Typer<'_> {
         let ty = given[argument].value.ty.clone();
         let is_whole = match (part, &ty) {
             (Type::Function(expected), Type::Function(actual)) => {
-                matches_template(expected, actual)
+                matches_template(program, expected, actual)
             }
             (part, ty) => part == ty,
         };

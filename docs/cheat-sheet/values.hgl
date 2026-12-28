@@ -298,6 +298,14 @@ const fn lots(quantity: i64) -> result<i64, error> {
     if quantity % 100 != 0 { return err(error(message: "part of a lot")) }
     return ok(quantity // 100)
 }
+# ERR-3: a rejected quantity counts as zero or keeps the previous count.
+const fn counted(r: result<i64, error>, reset: bool, previous: i64) -> i64 {
+    if reset {
+        if is_err(r) { return 0 }
+    } else if is_err(r) { return previous }
+    return r.value
+}
+
 const fn text(problem: error) -> str => problem.message
 
 fn good(quantity: i64) -> i64 {
@@ -347,7 +355,12 @@ test connections {
 }
 
 test value_code {
-    let r = lots(300)
+    # ERR-2, ERR-3
+    let r: result<i64, error> = ok(3)
+    assert r == ok(3)
+    assert counted(r, true, 7) == 3
+    assert counted(lots(250), true, 7) == 0
+    assert counted(lots(250), false, 7) == 7
     if is_ok(r) { assert r.value == 3 }
     let n: i64 = lots(300)
     let p: i64? = lots(250)

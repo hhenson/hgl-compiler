@@ -159,9 +159,7 @@ impl Typer<'_> {
         if matches!(value, ConstantValue::Null) {
             return (!matches!(expected, Type::Nullable(_))).then_some(Fault::Mismatch(None));
         }
-        let actual = self
-            .inferred_value_type(value)
-            .or_else(|| crate::constant::given_type(self.env.program, value))?;
+        let actual = self.value_type_from_signature(value)?;
         ((structure || crate::constant::struct_place(&actual)) && !self.admits(expected, &actual))
             .then(|| Fault::Mismatch(Some(Box::new(actual))))
     }

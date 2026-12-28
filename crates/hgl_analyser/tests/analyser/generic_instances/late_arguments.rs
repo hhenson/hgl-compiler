@@ -628,7 +628,7 @@ fn late_graph_nested_calls() {
          const fn show{const p: str = \"{:x}\"}(v: f64) -> str => format(p, v)\n\
          const fn apply<V>(f: const fn(V) -> str, v: V) -> str => f(v)\n\
          struct One<V> requires V == i64 { v: V }\n\
-         const fn wrap_one<V>(v: V) -> One<V> => One(v: v)\n\
+         const fn wrap_one<V>(v: V) -> One<V> requires V == i64 => One(v: v)\n\
          const fn takes<V>(a: V) -> bool => true",
         "bool",
         "let x = if predicate(input) { 1.5 }\n\
@@ -638,8 +638,8 @@ fn late_graph_nested_calls() {
         checked.summary(),
         [
             "m.hgl:14:49 type/format.specifier FMT-4",
-            "m.hgl:16:24 type/format.specifier FMT-4",
-            "m.hgl:16:24 constraint/requires.unmet GEN-3"
+            "m.hgl:16:24 constraint/requires.unmet GEN-3",
+            "m.hgl:16:24 type/format.specifier FMT-4"
         ],
         "{}",
         checked.report
@@ -1000,6 +1000,20 @@ fn late_graph_uncalled_callback_constraints() {
         bare,
         &NONE,
     );
+}
+
+/// GEN-7a D1, FN-17a, GEN-5d: the two fixed inputs must agree as
+/// values passed by lifting, even while the last input remains open.
+#[test]
+fn late_graph_uncalled_callback_infers_from_held_inputs() {
+    let gid = "const fn gid<U, V>(a: U, b: U, c: V) -> i64 => 1\n";
+    let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
+    for (element, expected) in [("i64", &NONE[..]), ("str", &mismatch)] {
+        let ap = format!(
+            "fn ap<P>(f: fn(dict<str, rolling_window<i64, 2>>, dict<str, list<{element}>>, P) -> i64, x: P) -> i64 => 1"
+        );
+        check_uncalled(gid, &ap, "1", "return ap(gid, chosen)", expected);
+    }
 }
 
 /// GEN-2d, TYPE-10, FN-17b: the open tuple member cannot supply N

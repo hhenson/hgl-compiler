@@ -180,7 +180,9 @@ impl Reader<'_> {
                     self.outermost(node);
                 }
                 // EXPR-34: "`T is S` asks the same of a type".
-                Term::Ref(NameKey::Lexical(_)) if self.tested_type(node) => {
+                Term::Ref(NameKey::Lexical(_))
+                    if self.tested_type(node) || self.field_domain_type(node) =>
+                {
                     if !self.read.contains_key(&node.term) {
                         let ty = self.named(node, Position::PLAIN);
                         self.record(node, self.span(node), ty);
@@ -243,6 +245,24 @@ impl Reader<'_> {
                 _ => {}
             }
         }
+    }
+
+    /// GEN-10e: the sole name in field_types is written as an expression,
+    /// but a struct there needs its arguments just as in a type annotation.
+    fn field_domain_type(&self, node: Use) -> bool {
+        let body = self.body();
+        if body.parents.root(node.term) != Some(crate::body::Slot::Requires) {
+            return false;
+        }
+        let Around::Input { parent, input } = self.around(node) else {
+            return false;
+        };
+        input.role == Role::Positional
+            && matches!(body.term(parent.term), Term::Apply { head: Head::Callable(callee), .. }
+            if self.name_of(*callee).is_some_and(|name| name.text.as_ref() == "field_types"))
+            && matches!(self.binding(node), Some(Binding::Declarations { module, declarations })
+                if declarations.iter().any(|&index|
+                    self.program.modules[*module].declarations[index].kind == DeclarationKind::Struct))
     }
 
     /// EXPR-34: whether `used` is the left side of an `is` and names a type

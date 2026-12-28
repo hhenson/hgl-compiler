@@ -86,8 +86,8 @@ use super::dependent_packs::{
 };
 use super::fit::{
     accepts_float, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, lifted_value, matches_template, not_null,
-    operator_callback_type, placed, whole, window_value,
+    fixed_list_for_unsized, is_integer_literal, matches_template, not_null, operator_callback_type,
+    placed, whole,
 };
 use super::forms::Taken;
 use super::inference::{
@@ -2517,6 +2517,7 @@ impl<'a> Typer<'a> {
                             role(other) == Some(preferred)
                                 && exact(other, chosen) == Specific::Same
                                 && same_parameter_types(
+                                    program,
                                     public,
                                     (other, role(other)),
                                     (chosen, role(chosen)),
@@ -2990,7 +2991,7 @@ impl<'a> Typer<'a> {
         }
         match (ty, given.ty()) {
             (Type::Function(template), Type::Function(actual)) => {
-                matches_template(template, actual)
+                matches_template(self.env.program, template, actual)
             }
             (Type::Function(_), _) | (_, Type::Function(_)) => false,
             // A braced literal may take a candidate's fixed list extent,
@@ -3061,7 +3062,8 @@ impl<'a> Typer<'a> {
             || (value_candidate
                 || constant && self.category(&given.value) == hir::ValueCategory::Value)
                 && place.parameter().is_some()
-                && fixed_list_for_parameter(ty, given.ty())
+                && (fixed_list_for_parameter(ty, given.ty())
+                    || value_candidate && self.lifted_fixed_list(ty, &given.value))
             // TYPE-11, FN-12: an unsized `list<T>` parameter of a
             // value candidate accepts a window's connection in
             // composition as the list it holds; the candidate is
@@ -3206,7 +3208,9 @@ impl<'a> Typer<'a> {
             let Type::Function(mut template) = substitute_within(&parameter.ty, &map) else {
                 return None;
             };
-            if given.dependent_callback.is_none() && keeps_function_read(&given.value, &template) {
+            if given.dependent_callback.is_none()
+                && keeps_function_read(self.env.program, &given.value, &template)
+            {
                 checking[position].value = given.value.clone();
                 continue;
             }
@@ -3929,7 +3933,7 @@ fn stated_member_types(
 /// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
 /// keyed brace is a dictionary or a struct; parentheses are a tuple.
 /// Only what the form rules out is false.
-fn form_admits(node: &SourceUse, ty: &Type) -> bool {
+pub(super) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     let collection = matches!(
@@ -3938,8 +3942,13 @@ fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     );
     match node.view().aggregate() {
         Some(Aggregate::Sequence) => match ty {
-            Type::Dict { .. } => {
-                node.empty_collection() || node.view().entries().any(|entry| entry.pair())
+            Type::Dict { .. } | Type::Set(_) => {
+                // EXPR-9: the parser keeps entries uniform. Empty
+                // brackets take either kind from their place.
+                node.view()
+                    .entries()
+                    .next()
+                    .is_none_or(|entry| entry.pair() == matches!(ty, Type::Dict { .. }))
             }
             Type::Tuple(_) => false,
             Type::Scalar(scalar) if *scalar != Scalar::Any => false,
@@ -4194,7 +4203,11 @@ impl CallbackRequest<'_> {
 
 /// An already typed static argument can keep its body and captures when
 /// the candidate gives the same complete function context (FN-17, GEN-7).
-pub(super) fn keeps_function_read(value: &Expr, template: &FunctionType) -> bool {
+pub(super) fn keeps_function_read(
+    program: &Program,
+    value: &Expr,
+    template: &FunctionType,
+) -> bool {
     let Type::Function(actual) = &value.ty else {
         return false;
     };
@@ -4203,7 +4216,7 @@ pub(super) fn keeps_function_read(value: &Expr, template: &FunctionType) -> bool
         && template.value == actual.value
         && template.parameters.iter().all(|input| whole(input.ty()))
         && template.result.as_ref().is_none_or(whole)
-        && matches_template(template, actual)
+        && matches_template(program, template, actual)
 }
 
 impl Place {
@@ -4227,9 +4240,9 @@ impl Place {
 /// differ as written are the same where a temporal candidate's is the
 /// other's as the value lifting passes for it (FN-12), so that the
 /// connection selects it before the value candidate it could only lift
-/// (FN-4). Two that are equal as written stay the same: a bare `T` binds
-/// an atomic connection's own type on both sides.
+/// (FN-4). Two that are equal as written stay the same.
 fn same_parameter_types(
+    program: &Program,
     public: &Signature,
     (left, left_role): (&Chosen, Option<Role>),
     (right, right_role): (&Chosen, Option<Role>),
@@ -4301,7 +4314,8 @@ fn same_parameter_types(
         Type::Function(function)
     }
     /// The value a candidate of `role` is passed for a parameter of `ty`.
-    fn passed(ty: &Type, role: Option<Role>) -> Type {
+    fn passed(program: &Program, ty: &Type, role: Option<Role>) -> Type {
+        let lifted_value = |ty: &Type| super::held::held_type(program, ty);
         match ty {
             _ if role != Some(Role::Temporal) => ty.clone(),
             // FN-17b, condition 1: a value function lifted there has each
@@ -4328,10 +4342,9 @@ fn same_parameter_types(
                 let (right_pack, right_types) = taken(right, r);
                 left_pack == right_pack
                     && left_types.len() == right_types.len()
-                    && left_types
-                        .iter()
-                        .zip(&right_types)
-                        .all(|(l, r)| l == r || passed(l, left_role) == passed(r, right_role))
+                    && left_types.iter().zip(&right_types).all(|(l, r)| {
+                        l == r || passed(program, l, left_role) == passed(program, r, right_role)
+                    })
             }
             _ => true,
         })
@@ -5012,14 +5025,35 @@ fn candidate_bindings(
             reflected_slots.push(slot);
         }
     }
+    // GEN-5d: keep these alive through the tuple equations. A temporal
+    // candidate always sees the original connection.
+    let held: Vec<_> = given
+        .iter()
+        .map(|arg| {
+            if !value_candidate || arg.by_place || arg.explicit.is_some() {
+                return None;
+            }
+            let ty = arg.ty();
+            let special =
+                |part: &Type| matches!(part, Type::Atomic(_) | Type::RollingWindow { .. });
+            if !ty.any_part(&special, &|_| false)
+                || !(typer.composes(&arg.value) || super::fit::is_callback_operand(&arg.value))
+            {
+                return None;
+            }
+            let ty = typer.omission_removed(ty);
+            Some(super::held::held_type(typer.env.program, ty))
+        })
+        .collect();
     for (index, parameter) in signature.parameters.iter().enumerate() {
         let arguments = given
             .iter()
+            .zip(&held)
             .zip(bound)
-            .filter_map(|(given, place)| (place.parameter() == Some(index)).then_some(given));
+            .filter_map(|(arg, place)| (place.parameter() == Some(index)).then_some(arg));
         if let Some(generic) = type_pack(parameter, generics) {
             let mut entries = Vec::new();
-            for (position, given) in arguments.enumerate() {
+            for (position, (given, read)) in arguments.enumerate() {
                 if given.by_place && given.explicit.is_none() {
                     contextual.push((generic, position));
                 }
@@ -5032,14 +5066,17 @@ fn candidate_bindings(
                     .map_or(hir::PackKey::Position(position), |name| {
                         hir::PackKey::Name(name.to_string())
                     });
-                entries.push((key, given.ty().clone()));
+                entries.push((key, read.as_ref().unwrap_or(given.ty()).clone()));
             }
             found[generic] = Some(Argument::Type(Type::Unknown));
             type_packs.push(hir::TypePackArgument::keyed(generic, entries));
             continue;
         }
-        for given in arguments {
-            let actual = given.inference_type();
+        for (given, read) in arguments {
+            let actual = read
+                .as_ref()
+                .filter(|_| given.type_evidence)
+                .unwrap_or_else(|| given.inference_type());
             let actual = match converting {
                 Some((typer, forms, (payload_parameters, kept_whole), rejects_form))
                     if given.explicit.is_none()
@@ -5095,23 +5132,12 @@ fn candidate_bindings(
             // GEN-2, TYPE-10: a fixed-list candidate can infer its extent
             // from the number of entries in the written sequence.
             let fixed;
-            let held;
             let input = if given.by_place {
                 // EXPR-9, GEN-2: a candidate supplies the collection
                 // reading before its element parameters are known.
                 let collection = super::fit::collected(&parameter.ty, &given.value, actual.clone());
                 fixed = super::inference::counted(&parameter.ty, &given.value, collection);
                 &fixed
-            } else if value_candidate
-                && matches!(actual.omission_removed(), Type::RollingWindow { .. })
-            {
-                // TYPE-11, FN-12: a value candidate's parameter binds a
-                // window's connection in composition as the list it holds:
-                // the `T` of `list<T>` is V, and a bare `T` is `list<V>`
-                // (fit::inferred_from). A temporal one takes no window. An
-                // omission mark changes nothing here (TYPE-14).
-                held = typer.inferred_from(true, &given.value, Takes::Parameters);
-                &held
             } else {
                 actual
             };
