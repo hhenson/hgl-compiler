@@ -7,7 +7,7 @@
 //! instance's arguments (TYPE-18): `Program::instance_query_type`, a door of
 //! the layers, answers it.
 
-use crate::constant::ConstantSubstitution;
+use crate::constant::{ConstantSubstitution, contains_unknown};
 use crate::values::InstanceQueries;
 use easy_ext::ext;
 use hgl_diagnostics::Location;
@@ -58,12 +58,19 @@ pub(crate) fn substitute(
             }
             _ => unreachable!("only a descriptor calls this projection"),
         };
+        let value = constant.value.substituted_with_types(
+            &|at| given(at).map(|given| given.value.clone()),
+            &descriptor,
+        );
+        // GEN-2: `N + 1` with `N` open is as open as `N`, whose `_` it takes.
+        let open = contains_unknown(&value) && !contains_unknown(&constant.value);
         Constant {
-            text: constant.text.clone(),
-            value: constant.value.substituted_with_types(
-                &|at| given(at).map(|given| given.value.clone()),
-                &descriptor,
-            ),
+            text: if open {
+                "_".into()
+            } else {
+                constant.text.clone()
+            },
+            value,
         }
     };
     let sequence_of = |elements: &[Type]| -> Vec<Type> {

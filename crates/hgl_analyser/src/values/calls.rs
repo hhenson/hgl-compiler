@@ -1216,15 +1216,7 @@ impl<'a> Typer<'a> {
             let without: Vec<_> = (0..generics.len())
                 .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
                 .collect();
-            let mut laws = self.unstated_defaults(callee, signature, arguments, &without);
-            let program = self.env.program;
-            laws.extend(super::requirements::tied_alternatives(
-                self,
-                &program.modules[callee.0].declarations[callee.1],
-                generics,
-                &packs.known,
-                found,
-            ));
+            let laws = self.unstated_defaults(callee, signature, arguments, &without);
             self.report_unresolved(name, &unresolved, laws);
         }
 
@@ -3381,7 +3373,7 @@ impl<'a> Typer<'a> {
                 })
                 .map(|generic| format!("`{}`", generic.name))
                 .collect();
-            let mut report = error(
+            let report = error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 at,
@@ -3393,13 +3385,6 @@ impl<'a> Typer<'a> {
                 ),
                 "GEN-8",
             );
-            report.notes.extend(super::requirements::tied_alternatives(
-                self,
-                declared,
-                &signature.generics,
-                packs,
-                found,
-            ));
             self.results.diagnostics.emit(report);
         }
     }

@@ -3522,9 +3522,6 @@ impl<'a> Typer<'a> {
         if selected.is_empty() {
             let operator = (operator.module, operator.declaration);
             report = self.with_law_note(report, operator, public, &given);
-            report
-                .notes
-                .extend(self.tied_candidates(public, &candidates, &given, &wanted));
         }
         AtInstance::Rejected(report)
     }

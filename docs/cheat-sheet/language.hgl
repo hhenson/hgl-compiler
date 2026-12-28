@@ -88,13 +88,23 @@ const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
 const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } && n != 0 => n
 
-# GEN-34. A pair supplies its element type before the bare alternative.
-const fn empty_like<A, P>(value: A) -> list<P>
-    requires A in {P, list<P, 2>} => []
+# GEN-3c. The operator's equality supplies P to its candidate.
+operator empty_like<A, P>(value: A) -> list<P>
+    requires A == list<P, 2>
+impl const fn empty_like<A, P>(value: A) -> list<P> => []
 
 const fn from_pair(pair: list<i64, 2>) -> list<i64> {
     let items = empty_like(pair)
     return items
+}
+
+# GEN-3c, GEN-31. The equality supplies the whole pack.
+const fn no_rows<...Ts>() -> list<tuple<...Ts>>
+    requires tuple<...Ts> == tuple<i64, str> => []
+
+const fn named_rows() -> list<tuple<i64, str>> {
+    let rows = no_rows()
+    return rows
 }
 
 test operators_and_packs {
@@ -112,6 +122,7 @@ test operators_and_packs {
     assert latest(1, 2, 3) == 3
     assert counted_later(1, 2, 3) == 4 && counted_later() == 0
     assert shown("a", 1) == "a"
+    assert from_pair([1, 2]) == [] && named_rows() == []
 }
 
 fn cost(price: i64, lots: i64) -> i64 => nodes::costed(price, lots)

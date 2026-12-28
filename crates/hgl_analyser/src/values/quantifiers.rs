@@ -1283,52 +1283,6 @@ pub(super) fn every_alternative_names(program: &Program, set: &SourceUse, at: Lo
     })
 }
 
-/// GEN-3d, GEN-10b, GEN-34: retain the written set and every position,
-/// including an alternative whose strip_null input is still unresolved.
-pub(super) struct Membership {
-    /// The projected left operand.
-    pub(super) subject: Type,
-    /// The written set for GEN-10b's check of every alternative.
-    pub(super) set: SourceUse,
-    /// One projected type per written position, or None if still unknown.
-    pub(super) alternatives: Vec<Option<Type>>,
-}
-
-/// Read a type membership under the current bindings and quantifier keys.
-/// The caller chooses between written order and structural specificity.
-pub(super) fn read_membership(
-    program: &Program,
-    relation: &SourceUse,
-    generics: &[GenericParameter],
-    packs: &PackTypes<'_>,
-    keys: &[(Location, &Argument)],
-    found: &[Option<Argument>],
-) -> Option<Membership> {
-    let relation = relation.condition_term();
-    if relation.predicate() != Some(Predicate::Membership) {
-        return None;
-    }
-    let (left, set) = relation.predicate_pair()?;
-    if !set.constraint_set() {
-        return None;
-    }
-    let mut map: Vec<_> = generics
-        .iter()
-        .zip(found)
-        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-        .collect();
-    map.extend_from_slice(keys);
-    let written = |node: SourceUse| {
-        let ty = &program.written_of(node.owner, node.used)?.ty;
-        super::requirements::strip_null(packs.project(ty, &map).ok()?)
-    };
-    Some(Membership {
-        subject: written(left)?,
-        alternatives: set.parts().map(written).collect(),
-        set,
-    })
-}
-
 /// GEN-10: a membership in a set of types, as the body of an `any`,
 /// offers a binding for each alternative that can hold, in the order
 /// written (GEN-10b, condition 2). An alternative binds only where every
@@ -1344,16 +1298,30 @@ fn membership_offers(
     found: &[Option<Argument>],
 ) -> (Vec<AnyOffer>, bool) {
     let mut offers = Vec::new();
-    let Some(Membership {
-        subject: left,
-        set: right,
-        alternatives,
-    }) = read_membership(program, relation, generics, packs, keys, found)
-    else {
+    if relation.predicate() != Some(Predicate::Membership) {
+        return (offers, false);
+    }
+    let Some((left, right)) = relation.predicate_pair() else {
+        return (offers, false);
+    };
+    if !right.constraint_set() {
+        return (offers, false);
+    }
+    let mut map: Vec<_> = generics
+        .iter()
+        .zip(found)
+        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+        .collect();
+    map.extend_from_slice(keys);
+    let written = |node: SourceUse| {
+        let ty = &program.written_of(node.owner, node.used)?.ty;
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    };
+    let Some(left) = written(left) else {
         return (offers, false);
     };
     let mut complete = true;
-    for (index, alternative) in alternatives.into_iter().enumerate() {
+    for (index, alternative) in right.parts().map(written).enumerate() {
         let Some(alternative) = alternative else {
             // strip_null(K) may supply a type once K is resolved.
             complete = false;

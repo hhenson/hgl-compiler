@@ -1101,6 +1101,51 @@ fn public_and_candidate_equalities_share_only_resolved_arguments() {
     ));
 }
 
+/// GEN-2, GEN-31: a repeated pack takes the occurrence whose entries are
+/// all known, whichever comes first. An open entry alone completes no pack.
+#[test]
+fn a_partial_public_capture_does_not_decide_a_repeated_pack() {
+    let source = |public: &str, candidate: &str| {
+        format!(
+            "operator o<T, U>(x: list<tuple<{public}>>) -> i64 requires T == str\n\
+             impl const fn o<X, ...Xs>(x: list<tuple<{candidate}>>) -> i64 => 1\n\
+             const fn t() -> i64 => o([])\n"
+        )
+    };
+    let repeated = "X, tuple<...Xs>, tuple<...Xs>";
+    admitted(&source("T, tuple<U, i64>, tuple<T, i64>", repeated));
+    admitted(&source("T, tuple<T, i64>, tuple<U, i64>", repeated));
+    refused(&source("T, tuple<U, i64>", "X, tuple<...Xs>"), NO_CANDIDATE);
+}
+
+/// GEN-2b: an expression of an open size is as open as the size, so it
+/// neither decides a type nor keeps another occurrence from deciding it.
+#[test]
+fn an_expression_of_an_open_public_size_decides_no_type() {
+    for order in [
+        "list<i64, N + 1>, list<T, 2>",
+        "list<T, 2>, list<i64, N + 1>",
+    ] {
+        let operator = format!(
+            "operator o<T, const N: i64>(x: i64) -> list<tuple<{order}>> requires T == i64\n\
+             impl const fn o<X>(x: i64) -> list<tuple<X, X>> => []\n"
+        );
+        for (size, codes) in [(2, 0), (3, 1)] {
+            let checked = module(&format!(
+                "{operator}const fn t() -> list<tuple<list<i64, {size}>, list<i64, {size}>>> {{\n    \
+                 let made = o(1)\n    return made\n}}\n"
+            ));
+            assert_eq!(checked.findings.len(), codes, "{order}\n{}", checked.report);
+        }
+    }
+    refused(
+        "operator o<T, const N: i64>(x: i64) -> list<tuple<list<i64, N + 1>, T>> requires T == i64\n\
+         impl const fn o<X, Y>(x: i64) -> list<tuple<Y, X>> => []\n\
+         const fn t() -> i64 {\n    let made = o(1)\n    return 1\n}\n",
+        NO_CANDIDATE,
+    );
+}
+
 /// GEN-31, GEN-10c: the projected sequence must meet the candidate's bounds.
 #[test]
 fn public_tuple_capture_respects_candidate_cardinality() {

@@ -421,3 +421,14 @@ fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample
 test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
+
+/** No running totals yet, for readings that come in pairs. */
+operator opening_totals<Pair, Reading>(pair: Pair) -> list<Reading>
+    requires Pair == list<Reading, 2>
+impl const fn opening_totals<Pair, Reading>(pair: Pair) -> list<Reading> => []
+
+test a_pair_fixes_the_type_of_its_totals {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let totals = opening_totals(pair)
+    assert batch_total(totals) == 0.0
+}

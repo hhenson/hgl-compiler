@@ -337,58 +337,40 @@ impl Typer<'_> {
         let close = |state: &mut [Option<Argument>]| {
             self.close_equalities(declaration, generics, packs, held, state);
         };
-        loop {
-            close(found);
-            if !found
-                .iter()
-                .enumerate()
-                .any(|(i, value)| value.is_none() && !packs.iter().any(|pack| pack.parameter == i))
-            {
-                return false;
-            }
-            let target =
-                std::cell::LazyCell::new(|| super::declaration_index(program, declaration));
-            let search = quantifiers::Witnesses {
-                program,
-                declaration,
-                generics,
-                packs,
-                held,
-                typer: Some(self),
-            };
-            let fitted = quantifiers::Witnesses {
-                packs: known,
-                ..search
-            };
-            let rejected = search.settle(&condition, found, &close, &|term, state| {
-                let Some(callee) = *target else { return false };
-                let holds = |trial: &[Option<Argument>]| {
-                    let sequences = quantifiers::trial_packs(generics, known, trial);
-                    self.condition_holds_for_binding(callee, term, generics, &sequences, trial)
-                };
-                match holds(state) {
-                    Some(verdict) => !verdict,
-                    None => self
-                        .trial_defaults(&fitted, state, &close)
-                        .is_some_and(|trial| holds(&trial) == Some(false)),
-                }
-            });
-            if rejected {
-                return true;
-            }
-            let sequences = quantifiers::trial_packs(generics, known, found);
-            if !super::alternatives::bind(
-                self,
-                declaration,
-                &condition,
-                generics,
-                &sequences,
-                held,
-                found,
-            ) {
-                return false;
-            }
+        close(found);
+        if !found
+            .iter()
+            .enumerate()
+            .any(|(i, value)| value.is_none() && !packs.iter().any(|pack| pack.parameter == i))
+        {
+            return false;
         }
+        let target = std::cell::LazyCell::new(|| super::declaration_index(program, declaration));
+        let search = quantifiers::Witnesses {
+            program,
+            declaration,
+            generics,
+            packs,
+            held,
+            typer: Some(self),
+        };
+        let fitted = quantifiers::Witnesses {
+            packs: known,
+            ..search
+        };
+        search.settle(&condition, found, &close, &|term, state| {
+            let Some(callee) = *target else { return false };
+            let holds = |trial: &[Option<Argument>]| {
+                let sequences = quantifiers::trial_packs(generics, known, trial);
+                self.condition_holds_for_binding(callee, term, generics, &sequences, trial)
+            };
+            match holds(state) {
+                Some(verdict) => !verdict,
+                None => self
+                    .trial_defaults(&fitted, state, &close)
+                    .is_some_and(|trial| holds(&trial) == Some(false)),
+            }
+        })
     }
 
     /// GEN-2d.2–4, GEN-3c.3: an otherwise open sibling can rule out

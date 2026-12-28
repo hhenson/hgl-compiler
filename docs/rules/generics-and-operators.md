@@ -674,11 +674,9 @@ analyser: partial
 
 ## GEN-34
 
-analyser: partial
+analyser: planned
 
-- A positive membership or the body of a positive `each` can supply an omitted type in a function or candidate. Given `list<i64, 2>`, `A in {P, list<P, 2>}` gives `P` as `i64`. Each choice must satisfy the other conjuncts, including equalities it resolves. The most specific compatible choice wins. A winning alternative must supply the type somewhere in the call. For example, `A in {P, i64}` with an `i64` supplies no `P` on its own. A tie leaves the parameter unresolved and the report names the alternatives, including those in an operator’s public condition.
-- An open size in `list<P, N>` does not prevent inferring `P`. Only a separate binding such as `A == list<P, N>` supplies `N`.
-- Left: a second unresolved type delays the membership even when its alternative cannot fit (#2440). Types that mention the caller’s own parameters still wait (#2398).
+- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
 
 ## GEN-35
 

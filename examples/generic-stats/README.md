@@ -335,6 +335,23 @@ const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
 ```
 
+The equality in `opening_totals` gives the type of one reading, which no
+argument states by itself. The operator alone states it, and its
+candidate takes `Reading` from there ([GEN-3c][generics]):
+
+```hgl
+/** No running totals yet, for readings that come in pairs. */
+operator opening_totals<Pair, Reading>(pair: Pair) -> list<Reading>
+    requires Pair == list<Reading, 2>
+impl const fn opening_totals<Pair, Reading>(pair: Pair) -> list<Reading> => []
+
+test a_pair_fixes_the_type_of_its_totals {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let totals = opening_totals(pair)
+    assert batch_total(totals) == 0.0
+}
+```
+
 `batch_total` sums the readings in order ([CTRL-12][control]). The
 list written in the first call selects the `list<f64>` candidate.
 The `list<f64>?` candidate would widen it ([GEN-5][generics]).
@@ -747,8 +764,9 @@ passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 passed   executable  examples.generic_stats::publishes_the_named_field
+passed   executable  examples.generic_stats::a_pair_fixes_the_type_of_its_totals
 rejection cases: 1 passed, 0 failed
-executable cases: 19 passed, 0 failed, 0 not run
+executable cases: 20 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
