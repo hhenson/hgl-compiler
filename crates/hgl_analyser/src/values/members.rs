@@ -628,9 +628,7 @@ impl<'a> Typer<'a> {
                 Type::Result { .. } => {
                     let read = self.received(base, |_| false);
                     if matches!(read.ty, Type::Result { .. }) {
-                        if let Some(report) =
-                            super::places::missing_member(&read.ty, name, at)
-                        {
+                        if let Some(report) = super::places::missing_member(&read.ty, name, at) {
                             self.results.diagnostics.emit(report);
                         }
                         return (ExprKind::Unread, Type::Unknown);
