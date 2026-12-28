@@ -1101,6 +1101,26 @@ fn public_and_candidate_equalities_share_only_resolved_arguments() {
     ));
 }
 
+/// GEN-2d, GEN-3c, GEN-4: an omitted public value whose type spreads a
+/// tuple's pack takes its default in the types the call gives the pack,
+/// and takes what an equality states before that default.
+#[test]
+fn a_public_default_is_read_in_the_types_of_a_captured_pack() {
+    let source = |default: &str, condition: &str, given: &str| {
+        format!(
+            "operator o<...Ts, const d: tuple<...Ts> = {default}>(x: tuple<...Ts>) -> i64 requires {condition}\n\
+             impl const fn o<...Ts>(x: tuple<...Ts>) -> i64 => 1\n\
+             const fn t() -> i64 => o({given})\n"
+        )
+    };
+    admitted(&source("(1, 2)", "d[0] / 2 == 0.5", "(2.5, 3.5)"));
+    refused(
+        &source("(1, 2)", "d[0] / 2 != 0.5", "(2.5, 3.5)"),
+        NO_CANDIDATE,
+    );
+    admitted(&source("(1, \"a\")", "d == (1, \"b\")", "(2, \"b\")"));
+}
+
 /// GEN-2, GEN-31: a repeated pack takes the occurrence whose entries are
 /// all known, whichever comes first. An open entry alone completes no pack.
 #[test]
