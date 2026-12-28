@@ -23,7 +23,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::pieces::{Found, Used, blocked};
 use hgl_lower::services::BodyId;
 
-use crate::graphs::{Piece, Writer, refusal, unsupported};
+use crate::graphs::{Piece, Writer, refusal, uncarried, unsupported};
 use crate::names::{Names, ProgramNames};
 use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
@@ -249,6 +249,13 @@ fn declared(
     let phase = match (written.kind, unit.phases[declaration]) {
         (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
             phase
+        }
+        // TIME-9a: a struct is no Rust type here. Its connections name it.
+        (DeclarationKind::Struct, _) => {
+            return match uncarried(lowered.program, (module, declaration)) {
+                None => Piece::default(),
+                Some(what) => Piece::left_out(written.at, what),
+            };
         }
         (kind, _) => return named(&kind.describe()),
     };

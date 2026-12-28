@@ -11,6 +11,7 @@ use hgl_lower::runs::{
 };
 use hgl_lower::simple;
 
+use super::structs::struct_of;
 use super::{Piece, Writer, indent};
 use crate::names;
 use crate::program::place;
@@ -230,6 +231,9 @@ impl Writer<'_> {
     /// The engine's own `replay` of a trace written out (CEVAL-1, CEVAL-2). Core's
     /// is not needed for it.
     fn replay(&mut self, replayed: &Replayed, start: i64) -> String {
+        if struct_of(&replayed.ty).is_some() {
+            return self.struct_replay(replayed, start);
+        }
         let ty = self.scalar(&replayed.ty, replayed.at);
         let cells = match &replayed.trace {
             Trace::Cells(cells) => self.cells(cells, start),
@@ -249,23 +253,8 @@ impl Writer<'_> {
             let Some(published) = &cell.value else {
                 continue;
             };
-            let time = match &cell.time {
-                None => place,
-                Some(time) => match simple::micros(time, start) {
-                    Some(micros) if micros < 0 => {
-                        self.decline(time.at, "a time of a trace before the start");
-                        continue;
-                    }
-                    Some(micros) if micros <= LAST_TIME - start => micros,
-                    Some(_) => {
-                        self.decline(time.at, "a time of a trace past the year 9999");
-                        continue;
-                    }
-                    None => {
-                        self.decline(time.at, "a nonliteral time of a trace");
-                        continue;
-                    }
-                },
+            let Some(time) = self.cell_time(cell, place, start) else {
+                continue;
             };
             if cell.publication.is_delta() {
                 self.decline(published.at, "a delta in a trace");
@@ -280,6 +269,21 @@ impl Writer<'_> {
             written.push(format!("({time}, {value})"));
         }
         written.join(", ")
+    }
+
+    /// The time of `cell`, at `place` in its trace, in microseconds from the start.
+    pub(super) fn cell_time(&mut self, cell: &Cell, place: i64, start: i64) -> Option<i64> {
+        let Some(time) = &cell.time else {
+            return Some(place);
+        };
+        let what = match simple::micros(time, start) {
+            Some(micros) if micros < 0 => "a time of a trace before the start",
+            Some(micros) if micros <= LAST_TIME - start => return Some(micros),
+            Some(_) => "a time of a trace past the year 9999",
+            None => "a nonliteral time of a trace",
+        };
+        self.decline(time.at, what);
+        None
     }
 
     /// The Rust of the type of a result that is recorded, one whose text the test

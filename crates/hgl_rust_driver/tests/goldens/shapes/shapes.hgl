@@ -1,0 +1,112 @@
+# eval-run: golden, 7 tests: struct connections compiled by the hgl-rust target (TIME-9a, #3968)
+module bench.shapes
+
+# The graph cases of examples.shape_held (TIME-9a), with i64 results.
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+struct Round : Shape { radius: i64 }
+
+struct Square : Flat { side: i64 }
+
+struct Pair {
+    left: Round
+    right: Square
+}
+
+fn by_graph(shape: Shape) -> Shape => shape
+
+export fn radius(shape: Shape) -> i64 {
+    let round: Round? = shape as Round
+    if round != null { return round.radius }
+    return 0
+}
+
+fn passed(round: Round) -> i64 => radius(by_graph(round))
+
+fn other(square: Square) -> i64 => radius(square)
+
+fn tested(shape: Shape, const on: bool = true) -> i64 {
+    if on && shape is Square { return shape.side }
+    if !(shape is Round) || !on { return -1 }
+    return 1
+}
+
+fn round_tested(round: Round) -> i64 => tested(round)
+
+fn round_untested(round: Round) -> i64 => tested(round, on: false)
+
+fn square_tested(square: Square) -> i64 => tested(square)
+
+fn sides(square: Square) -> i64 {
+    let shape: Shape = square
+    if shape is Flat { return shape.sides }
+    return 0
+}
+
+fn made(size: i64, title: Round) -> i64 {
+    var round = Round(name: title.name, radius: size)
+    round.radius = size * 2
+    return radius(round)
+}
+
+fn nested(pair: Pair, size: i64) -> i64 {
+    var next = pair
+    next.left.radius = size
+    return radius(next.left) + radius(next.right) + next.right.side
+}
+
+fn chosen(round: Round, square: Square, const first: bool) -> i64 {
+    var shape: Shape = round
+    if !first { shape = square }
+    return radius(shape)
+}
+
+test passed {
+    assert eval passed(round: [Round(name: "a", radius: 2), delta<Round>(radius: 5)]) == [2, 5]
+    assert eval passed(round: [delta<Round>(name: "a"), delta<Round>(radius: 5)]) == [_, 5]
+}
+
+test other { assert eval other(square: [Square(name: "b", sides: 4, side: 3)]) == [0] }
+
+test tested {
+    assert eval round_tested(round: [Round(name: "a", radius: 2)]) == [1]
+    assert eval square_tested(square: [Square(name: "b", sides: 4, side: 3)]) == [3]
+    assert eval round_untested(round: [Round(name: "a", radius: 2)]) == [-1]
+    assert eval sides(square: [Square(name: "b", sides: 4, side: 3)]) == [4]
+}
+
+test made {
+    assert eval made(size: [3, _, 4], title: [Round(name: "a", radius: 2)]) == [6, _, 8]
+}
+
+test nested {
+    assert eval nested(
+        pair: [
+            Pair(
+                left: Round(name: "a", radius: 2), right: Square(name: "b", sides: 4, side: 3)
+            )
+        ],
+        size: [7, 8]
+    ) == [10, 11]
+}
+
+test chosen {
+    assert eval chosen(
+        round: [Round(name: "a", radius: 2)],
+        square: [Square(name: "b", sides: 4, side: 3)],
+        first: true
+    ) == [2]
+    assert eval chosen(
+        round: [Round(name: "a", radius: 2)],
+        square: [Square(name: "b", sides: 4, side: 3)],
+        first: false
+    ) == [0]
+}
+
+# An eval's trace has the declared type, which is abstract here (TIME-9a.1).
+test unknown {
+    assert raises("struct.unknown") { eval radius(shape: [Round(name: "a", radius: 2)]) }
+    assert raises("struct.unknown") { eval radius(shape: [delta<Shape>(name: "a")]) }
+}

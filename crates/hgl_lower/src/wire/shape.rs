@@ -82,7 +82,8 @@ impl<'a> Shape<'a> {
     }
 }
 
-fn abstract_type(program: &Program, ty: &Type) -> bool {
+/// TYPE-3: whether `ty` is an `abstract struct`.
+pub fn abstract_type(program: &Program, ty: &Type) -> bool {
     matches!(ty, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
         if program.modules[*module].declarations[*declaration].written(program).abstract_struct)
 }

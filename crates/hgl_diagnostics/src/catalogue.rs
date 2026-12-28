@@ -265,7 +265,7 @@ pub const EXECUTION_CODES: &[&str] = &[
     "value.write_after_invalidate", // TIME-7
     "value.no_field",               // TYPE-16i
     "enum.no_member",
-    "struct.unknown", // TIME-9a, target emission pending #3967, #3968
+    "struct.unknown", // TIME-9a, hgraph emission pending #3967
     "switch.unmatched",
     "impl.unmatched", // GEN-42
     "mesh.circle",    // MESH-10, pending #3903 and #3905

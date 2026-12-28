@@ -200,7 +200,15 @@ fn ordinary(statements: &[Stmt], value: Option<&Expr>, inside: &[Inside]) -> boo
                 || returning(Some(value))
                 || value_statements(value).is_none());
         connection |= value.is_connection() && !apart;
-        !apart && !matches!(value.kind, ExprKind::ListComprehension { .. })
+        // EXPR-34.8–9: a test of a struct asks its connection as the graph is
+        // built, and takes no value from it.
+        !apart
+            && !matches!(
+                value.kind,
+                ExprKind::ListComprehension { .. }
+                    | ExprKind::StructTest { .. }
+                    | ExprKind::CastPresence { .. }
+            )
     });
     !connection
 }

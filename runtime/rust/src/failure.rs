@@ -15,6 +15,8 @@ compile_error!("the engine needs `panic = \"unwind\"`: it stops every node after
 /// What a node was doing when it failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// Building its graph, before there is a node (TIME-9a).
+    Build,
     /// Making its state.
     Init,
     /// Its `start`.
@@ -108,6 +110,7 @@ impl Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let phase = match self.phase {
+            Phase::Build => "build",
             Phase::Init => "init",
             Phase::Start => "start",
             Phase::Run => "run",

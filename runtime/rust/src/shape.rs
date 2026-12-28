@@ -1,0 +1,284 @@
+//! The struct that a connection carries while a graph is built (TIME-9a).
+//!
+//! A graph passes on the connection it is given, so a leaf keeps all its
+//! fields under a parameter of its abstract parent. [`StructWire`] is such a
+//! connection: a name for each field and the wire that gives it. It makes no
+//! node, and nothing of it is left once the graph has its [`Plan`](crate::Plan).
+//!
+//! The answers of [`StructWire::is`] are those of `Shape::is` in the
+//! compiler's lowering (`crates/hgl_lower/src/wire/shape.rs`). They are given
+//! here because one graph function takes connections of several structs.
+
+use std::any::TypeId;
+use std::rc::Rc;
+
+use crate::memory::Stored;
+use crate::piece::{Fault, NodeDesc, Place};
+use crate::wiring::{NodeId, Wire, Wiring};
+use crate::{Failure, Path, Phase};
+
+/// A struct type as graph construction asks of it (TYPE-3).
+#[derive(Debug, PartialEq, Eq)]
+pub struct StructType {
+    /// Its identity in the program, generic arguments included.
+    pub name: &'static str,
+    /// Whether it is an `abstract struct`.
+    pub open: bool,
+    /// The identities of all it inherits from, at any depth.
+    pub parents: &'static [&'static str],
+}
+
+/// TIME-9a.2: the struct of the connection leaves the answer open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownStruct;
+
+/// One field of a [`StructWire`].
+#[derive(Clone)]
+pub enum StructPart {
+    /// The wire of a node, with the type that the node gives.
+    Wire(NodeId, TypeId),
+    /// A field that is a struct itself.
+    Struct(StructWire),
+}
+
+impl<T: Stored> From<Wire<T>> for StructPart {
+    fn from(wire: Wire<T>) -> Self {
+        Self::Wire(wire.node(), TypeId::of::<T>())
+    }
+}
+
+impl From<StructWire> for StructPart {
+    fn from(part: StructWire) -> Self {
+        Self::Struct(part)
+    }
+}
+
+/// A connection of a struct or of its nullable. A copy names the same
+/// endpoints. The default is the null of a cast that failed (EXPR-34.9).
+#[derive(Clone, Default)]
+pub struct StructWire(Option<Held>);
+
+#[derive(Clone)]
+struct Held {
+    ty: &'static StructType,
+    parts: Rc<[(&'static str, StructPart)]>,
+}
+
+impl StructWire {
+    /// A connection of the struct `ty`, put together from its fields (TYPE-5).
+    pub fn new(
+        ty: &'static StructType,
+        parts: impl IntoIterator<Item = (&'static str, StructPart)>,
+    ) -> Self {
+        Self(Some(Held {
+            ty,
+            parts: parts.into_iter().collect(),
+        }))
+    }
+
+    /// EXPR-34.9: whether there is a struct, asked once as the graph is built.
+    pub fn present(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// EXPR-34.8: whether the struct is `target` or inherits from it. An
+    /// abstract one can still prove its own parents.
+    pub fn is(&self, target: &StructType) -> Result<bool, UnknownStruct> {
+        let Some(Held { ty, .. }) = self.0 else {
+            return Ok(false);
+        };
+        if ty.name == target.name || ty.parents.contains(&target.name) {
+            return Ok(true);
+        }
+        // A leaf below `ty` may inherit from another abstract struct too.
+        if ty.open && (target.open || target.parents.contains(&ty.name)) {
+            return Err(UnknownStruct);
+        }
+        Ok(false)
+    }
+
+    /// `self is target` at `at` (EXPR-34.8). An open answer fails the build of
+    /// the graph (`struct.unknown`), and is false.
+    pub fn holds(&self, wiring: &mut Wiring, target: &StructType, at: Place) -> bool {
+        self.is(target).unwrap_or_else(|UnknownStruct| {
+            wiring.fail(Fault::new("struct.unknown", at));
+            false
+        })
+    }
+
+    /// `self as target` at `at` (EXPR-34.9): the same connection, or null.
+    #[must_use]
+    pub fn cast(self, wiring: &mut Wiring, target: &StructType, at: Place) -> Self {
+        if self.holds(wiring, target, at) {
+            self
+        } else {
+            Self::default()
+        }
+    }
+
+    /// The field `name`, which gives a `T`. Panics if there is none: the
+    /// compiler proves the struct before it reads a field.
+    pub fn field<T: Stored>(&self, name: &str) -> Wire<T> {
+        match self.part(name) {
+            Some(StructPart::Wire(node, ty)) if *ty == TypeId::of::<T>() => Wire::of_node(*node),
+            _ => panic!("the connection has no field `{name}` of this type"),
+        }
+    }
+
+    /// The field `name`, a struct itself. Panics as [`field`](Self::field).
+    #[must_use]
+    pub fn struct_field(&self, name: &str) -> Self {
+        match self.part(name) {
+            Some(StructPart::Struct(part)) => part.clone(),
+            _ => panic!("the connection has no struct field `{name}`"),
+        }
+    }
+
+    /// GEN-21c, GEN-21e.2: this struct with the field that `path` leads to
+    /// replaced. The other fields and every leaf on the way stay as they
+    /// were. Panics as [`field`](Self::field).
+    #[must_use]
+    pub fn with(self, path: &[&str], part: impl Into<StructPart>) -> Self {
+        let (name, inner) = path.split_first().expect("a write names a field");
+        let part = if inner.is_empty() {
+            part.into()
+        } else {
+            self.struct_field(name).with(inner, part).into()
+        };
+        let mut held = self.0.expect("a write of a struct that is there");
+        let mut parts = held.parts.to_vec();
+        let place = parts.iter_mut().find(|(field, _)| field == name);
+        place.expect("the struct has the field").1 = part;
+        held.parts = parts.into();
+        Self(Some(held))
+    }
+
+    fn part(&self, name: &str) -> Option<&StructPart> {
+        let held = self.0.as_ref()?;
+        let named = held.parts.iter().find(|(field, _)| *field == name);
+        named.map(|(_, part)| part)
+    }
+}
+
+/// The node that a failure of graph construction names: there is none yet.
+const GRAPH: &NodeDesc = &NodeDesc {
+    name: "graph",
+    at: Place {
+        file: file!(),
+        line: line!(),
+    },
+};
+
+impl Wiring {
+    /// Keeps the first failure of the graph's construction (TIME-9a.2). The
+    /// wiring goes on to its end, and then [`failure`](Self::failure) must be
+    /// asked: [`plan`](Self::plan) panics for a graph that failed.
+    pub fn fail(&mut self, fault: Fault) {
+        self.fault.get_or_insert(fault);
+    }
+
+    /// The first failure of the graph's construction.
+    pub fn failure(&self) -> Option<Failure> {
+        self.fault.map(|Fault { code, at }| Failure {
+            code,
+            at,
+            node: GRAPH,
+            phase: Phase::Build,
+            path: Path::default(),
+            panic: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHAPE: StructType = StructType {
+        name: "Shape",
+        open: true,
+        parents: &[],
+    };
+    const FLAT: StructType = StructType {
+        name: "Flat",
+        open: true,
+        parents: &["Shape"],
+    };
+    const ROUND: StructType = StructType {
+        name: "Round",
+        open: false,
+        parents: &["Shape"],
+    };
+    const SQUARE: StructType = StructType {
+        name: "Square",
+        open: false,
+        parents: &["Flat", "Shape"],
+    };
+    const AT: Place = Place {
+        file: "m.hgl",
+        line: 7,
+    };
+
+    /// EXPR-34.8, TIME-9a.2: rows are the struct held, columns the one asked.
+    #[test]
+    fn an_abstract_struct_answers_only_for_its_parents() {
+        let (yes, no, open) = (Ok(true), Ok(false), Err(UnknownStruct));
+        let asked = [&SHAPE, &FLAT, &ROUND, &SQUARE];
+        let held: [(&'static StructType, _); 4] = [
+            (&SHAPE, [yes, open, open, open]),
+            (&FLAT, [yes, yes, no, open]),
+            (&ROUND, [yes, no, yes, no]),
+            (&SQUARE, [yes, yes, no, yes]),
+        ];
+        for (ty, answers) in held {
+            let wire = StructWire::new(ty, []);
+            assert_eq!(asked.map(|target| wire.is(target)), answers, "{}", ty.name);
+        }
+        assert_eq!(
+            asked.map(|target| StructWire::default().is(target)),
+            [no; 4]
+        );
+    }
+
+    /// EXPR-34.9, GEN-21c, GEN-21e.2: a cast and a write keep the leaf and
+    /// the nodes, also of a struct within.
+    #[test]
+    fn a_cast_and_a_write_keep_every_other_field() {
+        const PAIR: StructType = StructType {
+            name: "Pair",
+            open: false,
+            parents: &[],
+        };
+        let mut wiring = Wiring::new();
+        let radius = wiring.replay::<f64>(vec![(0, 2.0)]);
+        let other = wiring.replay::<f64>(vec![(0, 3.0)]);
+        let round = StructWire::new(&ROUND, [("radius", radius.into())]);
+        let cast = round.clone().cast(&mut wiring, &ROUND, AT);
+        assert!(cast.field::<f64>("radius").node() == radius.node());
+        let pair = StructWire::new(
+            &PAIR,
+            [("one", round.clone().into()), ("two", round.clone().into())],
+        );
+        let changed = pair.with(&["two", "radius"], other);
+        let read = |field| changed.struct_field(field).field::<f64>("radius").node();
+        assert!(read("one") == radius.node() && read("two") == other.node());
+        assert_eq!(changed.struct_field("two").is(&ROUND), Ok(true));
+        assert!(!round.cast(&mut wiring, &SQUARE, AT).present());
+        assert_eq!(wiring.failure(), None);
+    }
+
+    /// TIME-9a.2: the first open answer is the graph's failure.
+    #[test]
+    fn an_open_answer_fails_the_build_at_its_place() {
+        let mut wiring = Wiring::new();
+        let shape = StructWire::new(&SHAPE, []);
+        assert!(!shape.clone().cast(&mut wiring, &ROUND, AT).present());
+        assert!(!shape.holds(&mut wiring, &ROUND, Place { line: 9, ..AT }));
+        let failure = wiring.failure().unwrap();
+        assert_eq!((failure.code, failure.at), ("struct.unknown", AT));
+        assert_eq!(
+            failure.to_string(),
+            "m.hgl:7: struct.unknown, in build of `graph`"
+        );
+    }
+}

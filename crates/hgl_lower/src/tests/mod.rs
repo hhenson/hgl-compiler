@@ -11,6 +11,7 @@ use crate::selection::Site;
 use crate::wire::{Builder, Run, Unwritten};
 
 mod check;
+mod conditions;
 mod copies;
 mod flow;
 mod golden;

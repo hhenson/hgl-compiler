@@ -11,8 +11,10 @@
 //! the node IR and takes this module away.
 
 use hgl_analyser::hir::{Expr, ExprKind, Form, LocalId, UnaryOperator, Value};
+use hgl_analyser::{NamedKind, Program, Type};
 
 use crate::statement::Ordinary;
+use crate::types::fields_of;
 use crate::wire::Operand;
 
 /// An ordinary value that is evaluated by naming it: it cannot fail, and it
@@ -34,11 +36,72 @@ pub enum Simple {
 impl Ordinary {
     /// This value, where it is simple.
     pub fn simple(&self) -> Option<Simple> {
-        match self.value.kind {
-            ExprKind::Local(local) if !self.value.widened => Some(Simple::Local(local)),
-            _ => literal(&self.value),
-        }
+        simple(&self.value)
     }
+}
+
+/// `value`, where it is a literal or a local.
+pub(crate) fn simple(value: &Expr) -> Option<Simple> {
+    match value.kind {
+        ExprKind::Local(local) if !value.widened => Some(Simple::Local(local)),
+        _ => literal(value),
+    }
+}
+
+/// A leaf of a struct that is written out: a field of a scalar type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Leaf<'a> {
+    /// A number or a truth value, fitted to the field's type (EXPR-5).
+    Simple(Simple),
+    /// A `str` literal, escapes decoded (LEX-8).
+    Text(&'a str),
+}
+
+/// The leaves of one cell, each with the names of the fields that lead to it,
+/// the outermost first.
+pub type Leaves<'a> = Vec<(Vec<String>, Leaf<'a>)>;
+
+/// The leaves that `value`, a cell of a struct's trace, publishes. `of`
+/// is the type of the trace. A whole value gives every leaf of `of`, and the fields
+/// of its own struct beside them (TIME-9a.1, TYPE-5), and a delta those that
+/// it names (TYPE-16). `None` where a part of it is not written out.
+pub fn struct_leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leaves<'a>> {
+    let (arguments, own, whole) = match &value.kind {
+        ExprKind::Construct { arguments, .. } => (arguments, &value.ty, true),
+        ExprKind::Delta { arguments } => (arguments, of, false),
+        _ => return None,
+    };
+    let fields = fields_of(program, own)?;
+    let mut leaves = Vec::new();
+    for argument in arguments {
+        let (field, ty) = fields.get(argument.parameter?)?;
+        let given = &argument.value;
+        if let Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        {
+            for (mut path, leaf) in struct_leaves(program, ty, given)? {
+                path.insert(0, field.name.clone());
+                leaves.push((path, leaf));
+            }
+            continue;
+        }
+        let leaf = match &given.kind {
+            ExprKind::Literal(Value::Str(text)) => Leaf::Text(text),
+            _ => {
+                // TYPE-16i: a delta takes a field's value as a nullable.
+                let given = Expr {
+                    widened: false,
+                    ..given.clone()
+                };
+                Leaf::Simple(fitted_literal(&given).filter(|value| *value != Simple::Null)?)
+            }
+        };
+        leaves.push((vec![field.name.clone()], leaf));
+    }
+    // TYPE-5: a default that a whole value takes is evaluated, not written.
+    (!whole || arguments.len() == fields.len()).then_some(leaves)
 }
 
 impl Operand {

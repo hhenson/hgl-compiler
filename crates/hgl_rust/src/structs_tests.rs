@@ -1,0 +1,147 @@
+//! Struct connections in graphs as text (`graphs::structs`). The driver's
+//! `generated::shapes` compiles and runs a program of them.
+
+use crate::tests::module;
+
+const TYPES: &str = "module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+struct Square : Shape { side: i64 }
+";
+
+/// What is written for `source` after [`TYPES`], which has four lines.
+fn written(source: &str) -> (String, Vec<String>) {
+    module(&format!("{TYPES}{source}"))
+}
+
+/// TIME-9a, EXPR-34.9: a parameter of the parent has the type of every struct
+/// connection, and the cast and its presence are asked in Rust. A binding is
+/// still there after a use.
+#[test]
+fn a_cast_is_asked_as_the_graph_is_built() {
+    let (text, said) = written(
+        "fn radius(shape: Shape) -> i64 {
+    let round: Round? = shape as Round
+    if round != null { return round.radius }
+    return 0
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let expected = "fn radius(wiring: &mut Wiring, shape: ::hgl_engine::StructWire) -> Wire<i64> {
+    let round = shape.clone().cast(wiring, &::hgl_engine::StructType { \
+                    name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, crate::at(6));
+    if round.present() {
+        let temp0 = round.clone();
+        return temp0.field::<i64>(\"radius\");
+    }
+    wiring.replay::<i64>(vec![(0, 0)])
+}
+";
+    assert!(text.contains(expected), "{text}");
+}
+
+/// EXPR-6, EXPR-34.8, CTRL-13: tests join as Rust's conditions do, and a
+/// missing `else` of a struct is a null.
+#[test]
+fn a_struct_test_is_a_rust_condition() {
+    let (text, said) = written(
+        "fn side(shape: Shape, const on: bool) -> i64 {
+    if on && !(shape is Round) { return 1 }
+    let kept = if on { shape }
+    return 0
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let holds = "if (on && !shape.holds(wiring, &::hgl_engine::StructType { \
+                 name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, crate::at(6))) {";
+    assert!(text.contains(holds), "{text}");
+    let chosen = "    let temp0 = if on {
+        shape.clone()
+    } else {
+        let temp0 = ::hgl_engine::StructWire::default();
+        temp0
+    };
+    let kept = temp0;
+";
+    assert!(text.contains(chosen), "{text}");
+}
+
+/// TYPE-5, GEN-21c: a struct is made of its fields in the order written, and a
+/// write keeps the others.
+#[test]
+fn a_struct_is_made_and_written_by_its_fields() {
+    let (text, said) = written(
+        "fn made(size: i64, title: Round) -> Shape {
+    var round = Round(radius: size, name: title.name)
+    round.radius = size
+    return round
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let made = "[(\"radius\", size.into()), (\"name\", temp0.into()), ]);";
+    assert!(text.contains(made), "{text}");
+    let name = "title.clone().field::<::hgl_engine::types::Str>(\"name\");";
+    assert!(text.contains(name), "{text}");
+    let write = "round = round.clone().with(&[\"radius\"], size);";
+    assert!(text.contains(write), "{text}");
+}
+
+/// CEVAL-1, TIME-9a.1: a trace of a struct is one of each declared field.
+#[test]
+fn a_trace_of_a_struct_is_split_by_its_declared_fields() {
+    let (text, said) = written(
+        "fn seen(shape: Shape) -> i64 => 1
+test t { eval seen(shape: [Round(name: \"a\\\"\", radius: 2), _, delta<Shape>(name: \"b\")]) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let trace = "open: true, parents: &[] }, [(\"name\", wiring.replay::<::hgl_engine::types::Str>\
+                 (vec![(0, \"a\\\"\".into()), (2, \"b\".into())]).into()), ]);";
+    assert!(text.contains(trace), "{text}");
+    assert!(!text.contains("radius"), "{text}");
+}
+
+/// Each struct form that is not written is named where it stands: what a node or a
+/// value function takes, a test of each value, and what holds other types.
+#[test]
+fn every_other_struct_form_is_named() {
+    let (_, said) = written(
+        "struct Prices { last: rolling_window<i64, 2> }
+struct Box<T> { value: T }
+struct Row { note: str? }
+fn node(shape: Shape) -> Shape { when { return shape } }
+const fn area(shape: Shape) -> i64 => 1
+fn lifted(round: Round) -> i64 => area(round)
+fn each(shape: atomic<Shape>) -> bool => shape is Round
+fn boxed(value: Box<i64>) -> i64 => 1
+fn whole() -> Shape => Round(name: \"a\", radius: 1)
+fn mixed(on: bool, round: Round, square: Square) -> Shape =>
+    if on { round } else { square }
+fn first(rounds: list<Round>) -> Round => rounds[0]
+fn joined(shape: Shape) -> Shape => shape
+test traced { eval joined(shape: [Round(name: \"a\", radius: 1)]) }
+test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "5: the field `last: rolling_window<i64, 2>` of the struct `Prices`",
+            "6: the generic struct `Box`",
+            "7: the field `note: str?` of the struct `Row`",
+            "8: the type `Shape` of the input `shape`",
+            "9: the value function `area`",
+            "10: the lifted call of `area`",
+            "11: the type `atomic<Shape>`",
+            "12: the generic struct `Box`",
+            "13: an ordinary value as a connection",
+            "15: an `if` over a connection",
+            "16: the type `list<Round>`",
+            "18: the record of a result of type `Shape`",
+            "19: a cell of a trace that is no literal",
+        ]
+    );
+}
