@@ -55,7 +55,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 
 | Declare | Call | Adaptor reads; assigns | Rule |
 | --- | --- | --- | --- |
-| `export feed fee() -> i64` | `fee()` | nothing; `fee = 5` | [SVC-4][svc] |
+| `export feed`<br>`fee() -> i64` | `fee()` (a file-level declaration can continue across one line break after `feed`) | nothing; `fee = 5` | [SVC-4][svc] |
 | `export subscribe price(symbol: str) -> i64` | `price(symbol)` | `price.keys`; by key | [SVC-5][svc] |
 | `export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>` | `approve(cost)`: a `response`, its `.request` and its `.outcome`, a `result` | `approve.requests`; a dictionary of results | [SVC-6][svc], [SVC-7][svc] |
 | `export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>` | `place(order)`: a struct is sent whole, as an `atomic` | `place.requests`; a dictionary of results | [SVC-42][svc], [TYPE-9][types] |
@@ -64,12 +64,12 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 
 | Write | Get | Rule |
 | --- | --- | --- |
-| `adaptor desk{rate: i64} serves fee { fee = rate }` | An adaptor: its options, what it serves, and one graph that assigns it | [SVC-10][svc] |
+| `adaptor`<br>`desk{rate: i64} serves fee { fee = rate }` | An adaptor with options and a graph that assigns the feed. At file scope its name may follow one line break | [SVC-10][svc] |
 | `serves fee, price, approve` | Several, served by that one graph, which assigns each | [SVC-10][svc] |
 | `channel maybe<T>(send: atomic<T>?)`, `adaptor numbers serves maybe<i64> { }` | `maybe<i64>` sends an `i64?`. For a struct, `?` marks an omittable argument. The compiler rejects that instance | [SVC-41][svc], [TYPE-9][types], [TYPE-14][types] |
-| `channel venue(symbols: atomic<set<str>>) -> f64`, `native adaptor socket{host: str} serves venue` | A channel served in C++: no body here. It is sent a scalar, or a collection, a tuple or a struct of them, each as a C++ value. A token with an offer tells the C++ when the program is done with it ([example](../examples/venue-link/README.md)) | [SVC-30][svc] |
+| `channel venue(symbols: atomic<set<str>>) -> f64`, `native`<br>`adaptor`<br>`socket{host: str} serves venue` | At file scope one line break may follow each of `native` and `adaptor`. A channel served in C++ has no body here. It is sent a scalar, or a collection, a tuple or a struct of them, each as a C++ value. A token with an offer tells the C++ when the program is done with it ([example](../examples/venue-link/README.md)) | [SVC-30][svc] |
 | `channel book(symbols: atomic<set<str>>) -> dict<str, f64>` | Of a dictionary, a set, a list, a struct or a nullable, the C++ offers what changed. Offers that wait and change different keys, members, positions or fields arrive as one | [SVC-16][svc], [SVC-30][svc] |
-| `bind office{prices: ["VOD.L": 71]} at "venue.b"` | The adaptor for that `path`; without `at`, for calls with none | [SVC-11][svc] |
+| `bind`<br>`services::office{prices: ["VOD.L": 71]} at "venue.b"` | At file scope the target may follow one line break. In a named test keep a bare `bind` and its target on the same line, as in `bind office{prices: ["VOD.L": 71]} at "venue.b"`. The path selects which calls use the adaptor | [SVC-11][svc] |
 | `wire("go")` | One arrival a cycle, in order: 1, then 2, then 3 | [SVC-16][svc] |
 | `burst(wire("go"))` | All that wait, as one list of deltas: 1, 2, 3 | [SVC-16][svc] |
 | `conflate(wire("go"))` | All that wait, merged; of a scalar the newest: 3 | [SVC-16][svc] |
@@ -78,6 +78,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 
 | Write | Get | Rule |
 | --- | --- | --- |
+| `const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}` | Construct the expected struct by its field names. A field name may be a reserved word | [TYPE-5][types], [LEX-9][lex] |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
@@ -90,6 +91,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
 | `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
 | `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
+| `let adjusted = transform(fn(n) => n + 1, lots)` | The body supplies the callback's result type when its template leaves the result open. A part that still needs a type, such as `[]` in `fn(n) => ([], n)`, is rejected where written | [FN-17c][fn], [GEN-2b][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
@@ -130,6 +132,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `@2026-07-24T12:00Z`, `@2026-07-24T12:00+04:00` | `datetime`, an instant | [LEX-11][lex] |
 | `@2026-07-24T12:00` | `civil_datetime`: no zone, no instant | [LEX-11][lex] |
 | `@2026-07-24T12:00[Europe/London]`, `@1883-11-02T00:03:58[America/New_York]` | `zoned_datetime`: a repeated hour's first, a skipped one moved on. A historical offset can print seconds (such as `-04:56:02`) | [LEX-12][lex], [TYPE-2][types] |
+| `@2026-07-24T12:00 + 100s` | Add a duration. A sign immediately after an offsetless date-time begins an offset if at least two digits follow it | [LEX-18][lex] |
 | `@2026-07-24T12:00+01:00[Europe/London]` | The same, its offset checked; a written offset stays whole minutes (`±HH:MM`) | [LEX-12][lex], [LEX-19][lex] |
 | `1h30m`, `500ms` | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
@@ -175,6 +178,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `for size in sizes { total += size }` | In value code, each member of a list or a set | [CTRL-12][ctrl] |
 | `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
 | `for name in row { if T is i64 && name == "bid" { return row.bid } }` | The field name is constant in each pass. The instance checks only the branch selected for that field. | [CTRL-15][ctrl], [CTRL-16][ctrl], [GEN-7j][gen] |
+| `for name in row { if name == Key { return row.bid } }` | Where `Key` is a generic value parameter of type `str`, the instance compares it with each field name and checks the selected branch. | [CTRL-16][ctrl], [GEN-7j][gen] |
+| `for k in arg_keys(Ps) { total += position<k>() }` | Each positional pack key is a constant `i64` that can supply a generic value argument. | [CTRL-16][ctrl], [GEN-8][gen], [GEN-17][gen] |
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
 | `flag: bool, const route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | The case of the ordinary switch binds `saved` for the comprehension entry tail | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
 | `flag: bool, route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | Reading a temporal switch's case binding in the entry tail is **not yet** supported ([#1042][i1042]). The target reports `build/target.unsupported` at the switch | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
@@ -331,7 +336,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `module sheet.nodes.test`, `application sheet.backtest.test`, `module sheet..nodes` | A reserved word or an empty segment gives a syntax error. The file joins no module and claims no application path | none | [UNIT-1][unit], [UNIT-14][unit] |
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `application sheet.backtest` | Before the final run, use `bind`, `inject run_config`, `inject global_state` and `put` on the store. A `let`, an assignment or a call such as `bind<i64>{limit: 2}(1)` reports `application.statement`. | `evaluate_graph` | [UNIT-14][unit] |
-| `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. The selector alone ranks candidates. Execution is pending ([#3848][i3848]) | `dispatch_` | [GEN-39][gen] |
+| `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. The selector alone ranks candidates. On a round, pass a part such as `label(not_null(what.on))` from the candidate or default. Execution is pending ([#3848][i3848]) | `dispatch_` | [GEN-39][gen] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
 | `kind(Square(name: "b", sides: 4))`, with candidates for `Flat` and `Shape` | When `Square` inherits from `Flat` and `Flat` inherits from `Shape`, the call takes the `Flat` candidate | The selected candidate | [GEN-41][gen] |
 | `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
@@ -344,7 +349,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `const fn none<P>() -> P requires P == i64? => null` | `none()` returns a null `i64?`. For a membership, every remaining type must admit `null` and at least one must remain | none | [GEN-3b][gen], [GEN-7d][gen], [TYPE-14][types] |
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
-| `instantiate same<i64>` | That instance is made, though nothing calls it | none | [GEN-8][gen] |
+| `instantiate same<i64>`, `instantiate same<_>` | The concrete instance is made without a call. `_` keeps its slot open. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
 | `tuple_keys((10,), 20)` | An unnamed entry to a named pack whose types come from a tuple has a positional key | `*args` | [GEN-17a][gen], [GEN-32][gen] |

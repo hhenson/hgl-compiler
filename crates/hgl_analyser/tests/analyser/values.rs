@@ -491,6 +491,16 @@ fn a_null_return_makes_an_inferred_anonymous_result_nullable() {
         ),
         ("return null", "str", Some("null.context_type TYPE-14")),
         ("null", "str", Some("null.context_type TYPE-14")),
+        (
+            "if v > 0 { return null } else { return null }",
+            "str",
+            Some("null.context_type TYPE-14"),
+        ),
+        (
+            "if v > 0 { return null }\nreturn null",
+            "str",
+            Some("null.context_type TYPE-14"),
+        ),
         ("if v > 0 { return v } else { null }", "i64?", None),
         (
             "if v > 0 { return v } else { null }",
@@ -558,6 +568,84 @@ fn a_null_return_makes_an_inferred_anonymous_result_nullable() {
         "{}",
         checked.report
     );
+}
+
+/// FN-17c, GEN-2b, GEN-2c: an incomplete result reports the expression
+/// that needs a type. A non-nullable result place can supply that type.
+#[test]
+fn an_incomplete_anonymous_result_reports_its_missing_context() {
+    let source = concat!(
+        "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
+        "const fn required<T>(value: T?) -> T => value\n",
+    );
+    for (value, primary, code, rule) in [
+        ("[]", "[]", "type/sequence.context_type", "EXPR-9"),
+        ("([], 1)", "[]", "type/sequence.context_type", "EXPR-9"),
+        ("(null, 1)", "null", "type/null.context_type", "TYPE-14"),
+        (
+            "required(null)",
+            "required",
+            "type/generic.unresolved",
+            "GEN-8",
+        ),
+    ] {
+        for callback in [
+            format!("fn(v) => {value}"),
+            format!("fn(v) {{ return {value} }}"),
+        ] {
+            for (place, result) in [("", "str"), (": list<i64>?", "list<i64>?")] {
+                let checked = module(&format!(
+                    "{source}const fn sample(x: i64) -> {result} {{\n\
+                     let y{place} = apply({callback}, x)\nreturn y\n}}"
+                ));
+                assert_eq!(
+                    checked.findings.len(),
+                    1,
+                    "{callback}{place}: {}",
+                    checked.report,
+                );
+                let finding = &checked.findings[0];
+                assert_eq!(finding.primary, primary, "{}", checked.report);
+                assert_eq!(finding.code, code, "{}", checked.report);
+                assert_eq!(finding.rule, rule, "{}", checked.report);
+            }
+        }
+    }
+    let checked = module(&format!(
+        "{source}{}",
+        concat!(
+            "const fn list_value(x: i64) -> list<i64> {\n",
+            "    let y = apply(fn(v) => [v], x)\n    return y\n}\n",
+            "const fn pair(x: i64) -> tuple<i64, i64> {\n",
+            "    let y = apply(fn(v) => (v, 1), x)\n    return y\n}\n",
+            "const fn placed(x: i64) -> list<i64> {\n",
+            "    let y: list<i64> = apply(fn(v) => [], x)\n    return y\n}\n",
+            "const fn placed_pair(x: i64) -> tuple<i64?, i64> {\n",
+            "    let y: tuple<i64?, i64> = apply(fn(v) => (null, 1), x)\n",
+            "    return y\n}\n",
+        )
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// FN-17c, ERR-9: a fault in one tuple entry leaves its siblings to check.
+#[test]
+fn an_incomplete_callback_tuple_reports_independent_entry_faults() {
+    let checked = module(concat!(
+        "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
+        "const fn sample(x: i64) -> str {\n",
+        "    let y = apply(fn(v) => (missing_name, []), x)\n",
+        "    return y\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    let name = &checked.findings[0];
+    let sequence = &checked.findings[1];
+    assert_eq!(name.primary, "missing_name", "{}", checked.report);
+    assert_eq!(name.code, "name/name.unknown", "{}", checked.report);
+    assert_eq!(sequence.primary, "[]", "{}", checked.report);
+    let code = &sequence.code;
+    assert_eq!(code, "type/sequence.context_type", "{}", checked.report);
 }
 
 /// FN-7, FN-17c: a body that gives a value on one path gives one on every

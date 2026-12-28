@@ -22,7 +22,8 @@ function compares two values of any struct field by field.
 
 - `magnitude` dispatches on a whole `Reading`. A `Count` has its own
   candidate. A `Temperature` takes the candidate for its parent
-  `Measurement` ([GEN-39][generics]). Executing a dispatch is still pending.
+  `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of
+  the reading it contains ([GEN-39][generics]). Executing a dispatch is still pending.
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
@@ -54,6 +55,8 @@ function compares two values of any struct field by field.
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
+- A generic value argument selects the amount field to compare
+  ([GEN-8][generics], [CTRL-16][control]).
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
   it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
   through a call that hands its pack on, `audit_names<...Ts>`, sliced to its
@@ -243,6 +246,20 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 }
 ```
 
+To audit one part of an amount, `amount_field_changed` compares the
+field named by its generic argument. For `"minor"`, only the pass for
+the minor-unit field compares values ([CTRL-16][control]).
+
+```hgl
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+```
+
 The same constant-name read can select an endpoint in a temporal hook.
 `observed_minor` fits the name to `"minor"` on `Money`. The hook publishes
 that amount once the selected field is valid ([GEN-19][generics]).
@@ -361,9 +378,7 @@ export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 ```
 
 The example leaves out column headings read from a forwarded writer's
-parameter names ([GEN-17][generics]). When a tuple supplies the cell
-types, the compiler can still give `arg_keys` positions instead of those
-names (hgl-compiler#1976).
+parameter names ([GEN-17][generics]).
 
 `AuditRow` holds the same cells in a struct. Its pack takes the types a
 use writes, `AuditRow<str, i64>`, so `row.cells` is a
@@ -745,7 +760,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:254 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:258 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -765,9 +780,10 @@ passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 passed   executable  examples.generic_stats::publishes_the_named_field
+passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 20 passed, 0 failed, 0 not run
+executable cases: 21 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

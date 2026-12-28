@@ -7,6 +7,17 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+struct LimitsByRule {
+    if: i64
+    max: i64
+}
+
+const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}
+
+test a_reserved_field {
+    assert limits_by_rule().if == 1
+}
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
