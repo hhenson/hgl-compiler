@@ -44,6 +44,8 @@ pub struct CaptureInput {
     pub at: Location,
     /// How the enclosing graph supplies the child.
     pub source: CaptureSource,
+    /// ERR-8: a written argument of a non-`ref` parameter restarts on value ticks.
+    pub restart_on_value: bool,
 }
 
 /// What supplies a capture input (FN-3, ERR-7).
@@ -148,7 +150,7 @@ impl Builder<'_, '_> {
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
-            let (input, ty, configuration) = if let Some(map) = &mapping {
+            let (input, ty, configuration, restart_on_value) = if let Some(map) = &mapping {
                 let configured = map.join == Some(position)
                     || map.inputs.iter().any(
                         |input| matches!(input, KeyedMapInput::Configuration(i) if *i == position),
@@ -162,6 +164,7 @@ impl Builder<'_, '_> {
                     arg,
                     arg.ty.clone(),
                     configured.then(|| format!("option_{position}")),
+                    true,
                 )
             } else {
                 let index = concrete.map_or_else(
@@ -172,7 +175,7 @@ impl Builder<'_, '_> {
                     .and_then(|i| signature.parameters.get(i))
                     .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
                 if !arg.is_connection() && (lifted || parameter.constant) {
-                    (arg, arg.ty.clone(), Some(parameter.name.clone()))
+                    (arg, arg.ty.clone(), Some(parameter.name.clone()), false)
                 } else {
                     // FN-3, TYPE-14: form constants and widened connections
                     // outside the child. A reader, however, fails inside it.
@@ -192,7 +195,7 @@ impl Builder<'_, '_> {
                     } else {
                         &arg.ty
                     };
-                    (source, ty.clone(), None)
+                    (source, ty.clone(), None, !parameter.reference)
                 }
             };
             let (from, source) = if let Some(name) = configuration {
@@ -217,6 +220,7 @@ impl Builder<'_, '_> {
                 ty,
                 at: input.at,
                 source,
+                restart_on_value,
             });
         }
         let mut child = Builder::new(site);
@@ -256,6 +260,7 @@ impl Builder<'_, '_> {
                         ty: input.ty.clone(),
                         at: input.at,
                         source,
+                        restart_on_value: false,
                     });
                 }
             }

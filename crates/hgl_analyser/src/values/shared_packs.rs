@@ -954,9 +954,10 @@ impl Typer<'_> {
         }
         let read = self.typed_value(node.view(), None).ok();
         // Literals take types from the concrete destination (EXPR-5).
-        // Only a forwarded parameter already has a type to compare here.
+        // A forwarded parameter or module constant keeps its own type.
         if let Some(binding) = &read
-            && matches!(binding.value, ConstantValue::Parameter { .. })
+            && (matches!(binding.value, ConstantValue::Parameter { .. })
+                || self.module_constant(&node.ungrouped()).is_some())
             && let Some(actual) = binding.ty()
             && self.symbolic_tuple_differs(actual, expected, &symbolic)
         {

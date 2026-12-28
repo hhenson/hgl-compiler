@@ -658,10 +658,14 @@ const fn good<const N: tuple<i64, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => t
 const fn bad<const N: tuple<str, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
 const fn short<const N: tuple<...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
 const fn scalar<const N: str, ...Us>(tag: tuple<...Us>) -> bool => take<N>(tag)
+const MATCHING: tuple<i64, str> = (1, \"x\")
+const SAVED: tuple<str, str> = (\"a\", \"x\")
+const fn matching<...Us{1}>(tag: tuple<...Us>) -> bool => take<MATCHING, ...Us>(tag)
+const fn mismatched<...Us{1}>(tag: tuple<...Us>) -> bool => take<SAVED, ...Us>(tag)
 ",
     );
-    assert_eq!(checked.len(), 3, "{checked:?}");
-    for (diagnostic, line) in checked.iter().zip(3..=5) {
+    assert_eq!(checked.len(), 4, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([3, 4, 5, 9]) {
         assert!(
             diagnostic.starts_with(&format!("{line}:"))
                 && diagnostic.ends_with(" type/type.mismatch"),

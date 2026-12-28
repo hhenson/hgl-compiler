@@ -853,7 +853,10 @@ impl Emitter<'_> {
             return self.settled(scope, value, held, depth, text);
         };
         self.code_block(scope, statements, depth, text);
-        if let Some(last) = last {
+        // CTRL-5: an unreachable tail supplies no result to the held place.
+        if let Some(last) = last
+            && !(held.is_some() && statements.leaves())
+        {
             self.settled(scope, last, held, depth, text);
         }
     }
