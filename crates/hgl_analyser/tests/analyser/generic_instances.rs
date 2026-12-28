@@ -6,14 +6,13 @@ mod declaration_checks;
 mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
+mod pass_selection;
 mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
 
-use crate::common;
-
-use common::{Checked, body, module};
+use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
 use hgl_analyser::{Argument, ConstantValue, Detail};
 

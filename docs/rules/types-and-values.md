@@ -126,7 +126,7 @@ analyser: partial
 - Constructors in value functions, graph composition and node hooks name the
   supplied fields. A graph also rejects a positional constructor argument.
 - Constructors and keyed literals take an ordinary value of `V` for a field of `atomic<V>` (and `null` for `atomic<W?>` or `atomic<V>?`), in value code, hooks and graphs (TYPE-4, TYPE-6, TYPE-9, FN-3). A non-optional `atomic<V>` field rejects `null` (TYPE-14), and in a graph a structural connection given to an `atomic<...>` field rejects with `type.mismatch` (EXPR-5).
-- A known concrete struct type admits a nonempty keyed literal with bare field names. Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
+- A known concrete struct type admits a nonempty keyed literal with bare field names, including reserved words (LEX-9). Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
 - A comparison's other whole operand supplies a keyed literal's struct when every admitted candidate that determines its place agrees. A candidate whose place still contains an unbound generic supplies no schema, including under core's OPS-12 defaults; a differing concrete struct still leaves the literal untyped (EXPR-10).
 - Once an inferred graph construction has concrete field types, its implied enum members, empty collections and null literals use those types, including in block tails (GEN-2, CTRL-10, TYPE-7, TYPE-14, EXPR-9).
 - A connection of `signal` or `signal?` given to a field of `T` or `T?` whose parameter it would decide, `Box(value: tick)`, rejects at that connection with `signal.position` (TYPE-12), in a keyed literal too; the parameter is then not known, and no other field is judged against it. Where the written generic arguments, the expected type or an earlier field decide the parameter, the signal is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. An instance that binds the parameter to `signal` rejects at the call that makes it (GEN-7, I11).
@@ -200,7 +200,8 @@ parser: done
 
 analyser: done
 
-- Numbering from zero or the number written; numbers are integers no two members share; overflow rejected
+- Numbering starts at zero or the written number. No two members share a number. A non-integer, including `null`, a bare member or an ill-typed operation, gets `enum.value`. A failed evaluation gets `constant.failure` (ERR-9). An unnumbered member after the largest `i64` gets `enum.overflow`.
+- The constant reader checks the operand of `!` (EXPR-6). Integer `//` and `%` fold with `.fail` or `ZeroPolicy.fail` as with the default policy. A floating-only policy gives `operator.no_candidate` at the symbol (NUM-12). Only an operator can await operator selection. A set literal gets `enum.value`.
 - A member is of its enum, and `.member` is given its enum by the type its place expects
 - A call of the enum's name constructs a member from an `i64` or a `str`, one argument by position; a constant that is no member's number or name is `member.unknown`
 - A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
