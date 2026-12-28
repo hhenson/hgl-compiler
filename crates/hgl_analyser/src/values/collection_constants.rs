@@ -5,8 +5,13 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use super::Written;
+use super::constants::FieldDefaults;
+use super::written::OperandUses;
+use crate::declared::MemberTypes;
 use crate::hir::{Expr, ExprKind};
+use crate::types::{Argument, FieldRef};
 use hgl_diagnostics::{Category, Location};
+use std::rc::Rc;
 
 use super::Typer;
 use crate::types::{ConstantValue, Detail, Type};
@@ -18,13 +23,32 @@ use crate::{codes, error};
 /// also be constant for the literal duplicate rules to apply.
 enum KeyValue {
     Leaf(ConstantValue),
-    Record(String, Vec<(String, KeyValue)>),
-    Tuple(Vec<KeyValue>),
-    List(Vec<KeyValue>),
+    Record(String, Vec<(String, Rc<KeyValue>)>),
+    Tuple(Vec<Rc<KeyValue>>),
+    Sequence(Type, Vec<Rc<KeyValue>>),
+    Pairs(Type, Vec<(Rc<KeyValue>, Rc<KeyValue>)>),
+    Tagged(bool, Rc<KeyValue>),
+}
+
+// A declaration may be referenced twice at every level. Keep the graph
+// shared, mark active declarations with None, and bound both reading
+// and materializing a projected key (which may itself be a whole tree).
+struct KeyRead {
+    remaining: usize,
+    // A composite initializer can itself contain generic scalar operands.
+    initializer: Option<(FieldRef, Vec<Argument>)>,
+    constants: HashMap<(usize, usize), Option<Rc<KeyValue>>>,
+}
+
+impl KeyRead {
+    fn visit(&mut self) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        Some(())
+    }
 }
 
 impl KeyValue {
-    fn select(&self, path: &str) -> Option<ConstantValue> {
+    fn select(&self, path: &str, read: &mut KeyRead) -> Option<ConstantValue> {
         if path == "type" {
             let Self::Record(name, _) = self else {
                 return None;
@@ -33,6 +57,7 @@ impl KeyValue {
         }
         let mut value = self;
         for name in path.split('.').skip(1) {
+            read.visit()?;
             match value {
                 Self::Leaf(ConstantValue::Null) => return Some(ConstantValue::Null),
                 Self::Record(_, fields) => {
@@ -41,12 +66,13 @@ impl KeyValue {
                 _ => return None,
             }
         }
-        value.project(None)
+        value.project(None, read)
     }
 
-    fn project(&self, ty: Option<&Type>) -> Option<ConstantValue> {
+    fn project(&self, ty: Option<&Type>, read: &mut KeyRead) -> Option<ConstantValue> {
+        read.visit()?;
         if let Some(Type::Nullable(inner)) = ty {
-            return self.project(Some(inner));
+            return self.project(Some(inner), read);
         }
         if let Self::Leaf(value) = self {
             return Some(value.clone());
@@ -55,7 +81,7 @@ impl KeyValue {
             return Some(ConstantValue::Tuple(
                 parts
                     .iter()
-                    .map(|path| self.select(path))
+                    .map(|path| self.select(path, read))
                     .collect::<Option<_>>()?,
             ));
         }
@@ -63,7 +89,7 @@ impl KeyValue {
             Self::Record(name, fields) => {
                 let mut all = vec![ConstantValue::Str(name.clone())];
                 for (_, field) in fields {
-                    all.push(field.project(None)?);
+                    all.push(field.project(None, read)?);
                 }
                 Some(ConstantValue::Tuple(all))
             }
@@ -76,21 +102,53 @@ impl KeyValue {
                     items
                         .iter()
                         .enumerate()
-                        .map(|(i, item)| item.project(parts.get(i)))
+                        .map(|(i, item)| item.project(parts.get(i), read))
                         .collect::<Option<_>>()?,
                 ))
             }
-            Self::List(items) => {
-                let element = match ty {
-                    Some(Type::List { element, .. }) => Some(element.as_ref()),
+            Self::Sequence(actual, items) => {
+                let (element, unordered) = match ty.unwrap_or(actual) {
+                    Type::List { element, .. } => (element, false),
+                    Type::Set(element) => (element, true),
+                    _ => return None,
+                };
+                let mut values = items
+                    .iter()
+                    .map(|item| item.project(Some(element), read))
+                    .collect::<Option<Vec<_>>>()?;
+                if unordered {
+                    values.sort_by_cached_key(ConstantValue::key);
+                    values.dedup_by(|a, b| a.equals(b) == Some(true));
+                }
+                Some(ConstantValue::List(values))
+            }
+            Self::Pairs(actual, items) => {
+                let Type::Dict { key, value } = ty.unwrap_or(actual) else {
+                    return None;
+                };
+                let mut ordered = std::collections::BTreeMap::new();
+                for (k, v) in items {
+                    let k = k.project(Some(key), read)?;
+                    ordered.insert(
+                        k.key()?,
+                        ConstantValue::Tuple(vec![k, v.project(Some(value), read)?]),
+                    );
+                }
+                Some(ConstantValue::List(ordered.into_values().collect()))
+            }
+            Self::Tagged(success, payload) => {
+                let arm = match ty {
+                    Some(Type::Result { value, error }) => Some(if *success {
+                        value.as_ref()
+                    } else {
+                        error.as_ref()
+                    }),
                     _ => None,
                 };
-                Some(ConstantValue::List(
-                    items
-                        .iter()
-                        .map(|item| item.project(element))
-                        .collect::<Option<_>>()?,
-                ))
+                Some(ConstantValue::Tuple(vec![
+                    ConstantValue::Bool(*success),
+                    payload.project(arm, read)?,
+                ]))
             }
             Self::Leaf(_) => unreachable!(),
         }
@@ -105,7 +163,9 @@ impl Typer<'_> {
         expr: &Expr,
         source: Option<Written<'_>>,
         depth: usize,
-    ) -> Option<KeyValue> {
+        state: &mut KeyRead,
+    ) -> Option<Rc<KeyValue>> {
+        state.visit()?;
         let next = depth.checked_sub(1)?;
         let program = self.env.program;
         match &expr.kind {
@@ -119,7 +179,8 @@ impl Typer<'_> {
                 else {
                     return None;
                 };
-                let name = crate::canonical::canonical(program, &expr.ty)?;
+                let applied = self.key_operand_type(&expr.ty, state)?;
+                let name = crate::canonical::canonical(program, &applied)?;
                 let operands = source
                     .map(|node| super::operands::arguments_of(&node.ungrouped().retain()))
                     .unwrap_or_default();
@@ -134,33 +195,24 @@ impl Typer<'_> {
                             &arg.value,
                             operands.get(i).map(|(_, node)| node.view()),
                             next,
+                            state,
                         )?
                     } else {
-                        let default = field.default?;
-                        let module = &program.modules[default.module];
-                        let Detail::Struct(origin) = module.details.get(default.declaration)?
-                        else {
+                        let Type::Named { arguments, .. } = &applied else {
                             return None;
                         };
-                        let node = super::constants::field_initializer(
-                            program,
-                            &module.declarations[default.declaration],
-                            origin.fields.get(default.field)?,
-                        )?;
-                        if let Some(Some(value)) = module
-                            .defaults
-                            .get(default.declaration)
-                            .and_then(|fields| fields.get(default.field))
-                        {
-                            self.key_value(&value.value, Some(node), next)?
+                        let expected = program.specialized_member(read, arguments, index)?;
+                        if let Some(default) = field.default {
+                            self.key_default(default, &applied, &expected, next, state)?
+                        } else if matches!(expected, Type::Nullable(_)) {
+                            Rc::new(KeyValue::Leaf(ConstantValue::Null))
                         } else {
-                            let value = self.read_value(node, Some(&field.ty)).ok()?;
-                            crate::constant::worked_out(&value).then_some(KeyValue::Leaf(value))?
+                            return None;
                         }
                     };
                     fields.push((field.name.clone(), value));
                 }
-                Some(KeyValue::Record(name, fields))
+                Some(Rc::new(KeyValue::Record(name, fields)))
             }
             ExprKind::Tuple(items) | ExprKind::Sequence(items) => {
                 let mut entries = source
@@ -168,33 +220,147 @@ impl Typer<'_> {
                     .flat_map(|node| node.ungrouped().entries());
                 let values = items
                     .iter()
-                    .map(|item| self.key_value(item, entries.next(), next))
+                    .map(|item| self.key_value(item, entries.next(), next, state))
                     .collect::<Option<_>>()?;
-                Some(if matches!(expr.kind, ExprKind::Tuple(_)) {
+                Some(Rc::new(if matches!(expr.kind, ExprKind::Tuple(_)) {
                     KeyValue::Tuple(values)
                 } else {
-                    KeyValue::List(values)
-                })
+                    KeyValue::Sequence(self.key_operand_type(&expr.ty, state)?, values)
+                }))
+            }
+            ExprKind::Pairs(items) => {
+                let mut entries = source
+                    .into_iter()
+                    .flat_map(|node| node.ungrouped().entries());
+                let mut values = Vec::new();
+                for (key, value) in items {
+                    let mut pair = entries.next().into_iter().flat_map(|entry| entry.entries());
+                    values.push((
+                        self.key_value(key, pair.next(), next, state)?,
+                        self.key_value(value, pair.next(), next, state)?,
+                    ));
+                }
+                Some(Rc::new(KeyValue::Pairs(
+                    self.key_operand_type(&expr.ty, state)?,
+                    values,
+                )))
+            }
+            ExprKind::Tagged { success, payload } => {
+                let args = source
+                    .map(|node| super::operands::arguments_of(&node.ungrouped().retain()))
+                    .unwrap_or_default();
+                let value = self.key_value(
+                    payload,
+                    args.first().map(|(_, node)| node.view()),
+                    next,
+                    state,
+                )?;
+                Some(Rc::new(KeyValue::Tagged(*success, value)))
             }
             ExprKind::NullableValue(inner) | ExprKind::ParentList(inner) => {
-                self.key_value(inner, source, next)
+                self.key_value(inner, source, next, state)
             }
             ExprKind::Constant {
                 module,
                 declaration,
-            } => {
-                if let Some(Some(value)) = program.modules[*module].constants.get(*declaration) {
-                    return self.key_value(&value.value, None, next);
+            } if let Some(Some(value)) = program.modules[*module].constants.get(*declaration) => {
+                let id = (*module, *declaration);
+                if let Some(cached) = state.constants.get(&id) {
+                    return cached.clone();
                 }
-                let value = self.read_value(source?, Some(&expr.ty)).ok()?;
-                crate::constant::worked_out(&value).then_some(KeyValue::Leaf(value))
+                state.constants.insert(id, None);
+                let owner = program.modules[*module].declarations[*declaration].owner?;
+                let used = program
+                    .body_tree
+                    .owner(owner)
+                    .root(crate::body::Slot::Value)?;
+                let previous = state.initializer.take();
+                let value = self.key_value(
+                    &value.value,
+                    Some(program.operand_use(owner, used)),
+                    next,
+                    state,
+                );
+                state.initializer = previous;
+                state.constants.insert(id, value.clone());
+                value
             }
-            ExprKind::Literal(value) => Some(KeyValue::Leaf(value.clone().into())),
+            ExprKind::Literal(value) => Some(Rc::new(KeyValue::Leaf(value.clone().into()))),
             _ => {
-                let value = self.read_value(source?, Some(&expr.ty)).ok()?;
-                crate::constant::worked_out(&value).then_some(KeyValue::Leaf(value))
+                let value = self.key_scalar(source?, &expr.ty, state)?;
+                crate::constant::worked_out(&value).then(|| Rc::new(KeyValue::Leaf(value)))
             }
         }
+    }
+
+    fn key_operand_type(&self, ty: &Type, state: &KeyRead) -> Option<Type> {
+        let Some((field, applied)) = &state.initializer else {
+            return Some(ty.clone());
+        };
+        let Detail::Struct(origin) = self.env.program.modules[field.module]
+            .details
+            .get(field.declaration)?
+        else {
+            return None;
+        };
+        Some(crate::declared::substitute_within(
+            ty,
+            &origin.single_arguments(applied),
+        ))
+    }
+
+    fn key_scalar(&self, source: Written<'_>, ty: &Type, state: &KeyRead) -> Option<ConstantValue> {
+        let Some((field, applied)) = &state.initializer else {
+            return self.read_value(source, Some(ty)).ok();
+        };
+        let program = self.env.program;
+        let Detail::Struct(origin) = program.modules[field.module]
+            .details
+            .get(field.declaration)?
+        else {
+            return None;
+        };
+        let map = origin.single_arguments(applied);
+        let expected = crate::declared::substitute_within(ty, &map);
+        let typed = self
+            .typed_field_initializer(source, &expected, &origin.generics, &map)
+            .ok()?;
+        crate::constant::fit(typed, Some(&expected), program).ok()
+    }
+
+    /// TYPE-5, UNIT-8: evaluate the initializer in the declaring parent's
+    /// scope with its applied arguments, as for a field default read.
+    fn key_default(
+        &self,
+        default: FieldRef,
+        structure: &Type,
+        expected: &Type,
+        depth: usize,
+        state: &mut KeyRead,
+    ) -> Option<Rc<KeyValue>> {
+        let program = self.env.program;
+        let applied = program.field_arguments(default, structure)?;
+        let module = &program.modules[default.module];
+        let Detail::Struct(origin) = module.details.get(default.declaration)? else {
+            return None;
+        };
+        let node = super::constants::field_initializer(
+            program,
+            &module.declarations[default.declaration],
+            origin.fields.get(default.field)?,
+        )?;
+        let map = origin.single_arguments(&applied);
+        if let Ok(typed) = self.typed_field_initializer(node, expected, &origin.generics, &map)
+            && let Ok(value) = crate::constant::fit(typed, Some(expected), program)
+            && crate::constant::worked_out(&value)
+        {
+            return Some(Rc::new(KeyValue::Leaf(value)));
+        }
+        let value = program.declared_field_default(default)?;
+        let previous = state.initializer.replace((default, applied));
+        let result = self.key_value(&value.value, Some(node), depth, state);
+        state.initializer = previous;
+        result
     }
 
     pub(super) fn constant_key(
@@ -206,7 +372,13 @@ impl Typer<'_> {
         if !ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             return self.read_value(node, Some(ty)).ok();
         }
-        self.key_value(expr?, Some(node), 128)?.project(Some(ty))
+        let mut state = KeyRead {
+            remaining: crate::substitution::WEIGHT,
+            initializer: None,
+            constants: HashMap::new(),
+        };
+        self.key_value(expr?, Some(node), 128, &mut state)?
+            .project(Some(ty), &mut state)
     }
 
     pub(super) fn check_collection_constants<'a, 'e>(

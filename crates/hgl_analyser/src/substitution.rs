@@ -128,9 +128,10 @@ fn substitute_in(
         // walk keeps the wrapper and substitutes inside it.
         Type::StripNull(inner) => Type::StripNull(part(inner)),
         // TYPE-25.8: the explicit parts replace any that T brought.
-        Type::Keyed(inner, parts) => {
-            Type::Keyed(Box::new(part(inner).without_key_parts()), parts.clone())
-        }
+        Type::Keyed(inner, parts) => match part(inner).without_key_parts() {
+            Type::Nullable(base) => Type::Nullable(Box::new(Type::Keyed(base, parts.clone()))),
+            base => Type::Keyed(Box::new(base), parts.clone()),
+        },
         // GEN-30: an expansion outside a list it can be spread into keeps
         // its pack; what else its pattern names takes its argument.
         Type::Expansion { pack: at, pattern } => Type::Expansion {

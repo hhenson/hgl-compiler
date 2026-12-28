@@ -33,7 +33,7 @@ use crate::hir::{
 };
 use crate::program::{Module, Program};
 use crate::program_tables::{Entry, Obligation};
-use crate::types::{Argument, Detail, FieldRef, GenericKind, Parameter, Signature, Type};
+use crate::types::{Argument, Detail, FieldRef, Parameter, Signature, Type};
 use crate::{codes, error};
 
 /// Visit the selected calls once the declaration pass has read every default.
@@ -1134,18 +1134,11 @@ impl Program {
             let value = typer.expression_use(initialized, Some(published));
             let place = format!("the field `{}`", member.name);
             let value = typer.fit_default(value, expected, published, &place);
-            let parameter = |at| {
-                let generic = signature.generics.iter().find(|generic| generic.at == at)?;
-                match &generic.kind {
-                    GenericKind::Value(ty) => Some(ty.clone()),
-                    _ => None,
-                }
-            };
             // UNIT-8 and ERR-9: an argument can make evaluation of the cold
             // default fail when the generic declaration alone could not tell.
             if !typer.results.diagnostics.has_errors()
                 && typer
-                    .typed_in_scope(initialized, Some(published), &parameter, &map)
+                    .typed_field_initializer(initialized, published, &signature.generics, &map)
                     .is_ok_and(|constant| constant.evaluation_failed())
             {
                 typer.report_failed_default(value.at, &member.name);

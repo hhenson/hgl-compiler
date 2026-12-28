@@ -1182,6 +1182,8 @@ pub struct DeltaInput {
 /// A `set<E>` or `dict<K, V>` key position written in source (TYPE-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyTypeInput {
+    /// A generic argument may be nullable until used as a collection key.
+    pub generic: bool,
     /// TYPE-1: the operand in its enclosing declaration.
     pub key: crate::body::TermKey,
     /// Where the element or key type is written.

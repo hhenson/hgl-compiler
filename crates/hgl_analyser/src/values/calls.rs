@@ -1271,17 +1271,24 @@ impl<'a> Typer<'a> {
         let generics = &signature.generics;
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        let resolved: Vec<Argument> = read
+        let mut resolved: Vec<Argument> = read
             .read
             .found
             .into_iter()
             .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let arguments = read.read.arguments;
+        let mut type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
+        if crate::services::kind_of(self.env.program, (module, declaration)).is_some() {
+            self.env.program.normalize_service_arguments(
+                (module, declaration),
+                &mut resolved,
+                &mut type_packs,
+            );
+        }
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
         // TYPE-10, TYPE-11, SVC-42: the sizes and the keys the callee's
         // parameters and result have with what was resolved.
-        let type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
         self.instance_parts(
             (at, name.text.as_ref()),
             (module, declaration),

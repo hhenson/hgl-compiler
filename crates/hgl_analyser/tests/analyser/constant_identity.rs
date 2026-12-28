@@ -445,3 +445,50 @@ fn projected_deltas_and_generic_discriminators_use_collection_identity() {
         &["7 delta.overlap", "8 delta.overlap"],
     );
 }
+
+#[test]
+fn projected_keys_use_implicit_null_and_applied_defaults() {
+    expect(
+        concat!(
+            "struct Bond { id: str }\n",
+            "struct Leg { what: Bond?\n side: i64 }\n",
+            "const fn legs() -> set<Leg with key {.what.id}> => {Leg(side: 1), Leg(what: null, side: 2)}\n",
+            "struct Tag<const N: i64> { id: i64 = N }\n",
+            "const fn tags() -> set<Tag<1> with key {.id}> => {Tag<1>(), Tag<1>(id: 1)}\n",
+        ),
+        &["5 set.duplicate_member", "7 set.duplicate_member"],
+    );
+}
+
+#[test]
+fn projected_keys_preserve_unordered_collections_and_result_arms() {
+    expect(
+        concat!(
+            "struct Bond { id: i64\n rate: i64 }\n",
+            "struct Group { ids: set<i64> }\n",
+            "const fn groups() -> set<Group with key {.ids}> => {Group(ids: [1, 2]), Group(ids: [2, 1])}\n",
+            "const fn books() -> set<dict<str, Bond with key {.id}>> => {[\"a\": Bond(id: 1, rate: 2)], [\"a\": Bond(id: 1, rate: 3)]}\n",
+            "const fn outcomes() -> set<result<Bond with key {.id}, str>> => {ok(Bond(id: 1, rate: 2)), ok(Bond(id: 1, rate: 3))}\n",
+        ),
+        &[
+            "5 set.duplicate_member",
+            "6 set.duplicate_member",
+            "7 set.duplicate_member",
+        ],
+    );
+}
+
+#[test]
+fn named_keys_share_repeated_children_and_keep_the_initializer_source() {
+    let mut source = String::from(
+        "struct Node { id: i64\n left: Node?\n right: Node? }\nconst N0: Node = Node(id: 1 + 1, left: null, right: null)\n",
+    );
+    for i in 1..=30 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "const N{i}: Node = Node(id: 1 + 1, left: N{prior}, right: N{prior})\n"
+        ));
+    }
+    source.push_str("const fn roots() -> set<Node with key {.id}> => {N30, N0}\n");
+    expect(&source, &["36 set.duplicate_member"]);
+}

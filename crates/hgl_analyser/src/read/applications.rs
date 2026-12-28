@@ -1394,6 +1394,7 @@ impl Reader<'_> {
                     && ty != ty.without_key_parts()
                 {
                     self.key_type_inputs.push(crate::types::KeyTypeInput {
+                        generic: true,
                         key: crate::body::TermKey::new(self.owner, argument.term),
                         at: self.location(argument),
                         ty: ty.clone(),

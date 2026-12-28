@@ -258,6 +258,7 @@ impl Reader<'_> {
                     let element = self.inner(used, Position::value("a set's element", "TYPE-9"));
                     if let Some(element_node) = element_node {
                         self.key_type_inputs.push(KeyTypeInput {
+                            generic: false,
                             key: crate::body::TermKey::new(self.owner, element_node.term),
                             at: self.location(element_node),
                             ty: element.clone(),
@@ -785,6 +786,7 @@ impl Reader<'_> {
             self.key(key_node, "a dictionary's key");
             let ty = self.type_(key_node, Position::value("a dictionary's key", "TYPE-9"));
             self.key_type_inputs.push(KeyTypeInput {
+                generic: false,
                 key: crate::body::TermKey::new(self.owner, key_node.term),
                 at: self.location(key_node),
                 ty: ty.clone(),

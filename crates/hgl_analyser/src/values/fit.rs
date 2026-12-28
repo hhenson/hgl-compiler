@@ -592,11 +592,13 @@ impl<'a> Typer<'a> {
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
         // SVC-42: the subscription declares its key parts. A client
         // supplies the ordinary atomic payload, without those parts.
-        if let (Type::Atomic(key), Type::Atomic(payload)) = (expected, ty)
+        if let Type::Atomic(key) = expected
             && key.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
-            && agree(&key.without_key_parts(), payload)
         {
-            return true;
+            let plain = key.without_key_parts();
+            if plain != **key {
+                return self.admits(&Type::atomic(plain), ty);
+            }
         }
         if open(expected) || open(ty) || agree(expected, ty) {
             return true;
@@ -1335,9 +1337,9 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
 /// and an optional `atomic<V>?` field holds `V?`.
 pub(super) fn field_value_type(ty: &Type) -> Type {
     match ty {
-        Type::Atomic(payload) => payload.as_ref().clone(),
+        Type::Atomic(payload) => payload.without_key_parts(),
         Type::Nullable(inner) => match inner.as_ref() {
-            Type::Atomic(payload) => nullable(payload.as_ref().clone()),
+            Type::Atomic(payload) => nullable(payload.without_key_parts()),
             _ => ty.clone(),
         },
         _ => ty.clone(),

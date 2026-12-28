@@ -288,6 +288,25 @@ impl<'a> Typer<'a> {
         crate::constant::typed((node.owner, node.used), expected, &scope)
     }
 
+    /// UNIT-8: a field initializer uses the declaring struct's value
+    /// parameters, including arguments forwarded through a base type.
+    pub(super) fn typed_field_initializer(
+        &self,
+        node: Written<'_>,
+        expected: &Type,
+        generics: &[GenericParameter],
+        arguments: &[(Location, &Argument)],
+    ) -> Result<Typed, Fault> {
+        let parameter = |at| {
+            let generic = generics.iter().find(|generic| generic.at == at)?;
+            match &generic.kind {
+                GenericKind::Value(ty) => Some(ty.clone()),
+                _ => None,
+            }
+        };
+        self.typed_in_scope(node, Some(expected), &parameter, arguments)
+    }
+
     /// UNIT-8: a generic argument can make an omitted default's evaluation
     /// fail, including an operand that a short-circuiting guard now reaches.
     pub(super) fn check_default_evaluation(

@@ -1999,7 +1999,13 @@ fn rejected_collection_keys_are_reported_at_their_origin() {
 #[test]
 fn selectors_are_checked_before_a_plain_generic_use() {
     for (ty, code, token) in [
-        ("str with key {type}", "type/key.form", "type"),
+        ("str with key {type}", "type/key.form", "str"),
+        (
+            "Bond? with key {.missing}",
+            "name/member.unknown",
+            "missing",
+        ),
+        ("Bond with key {.id.length}", "type/key.form", "length"),
         ("Bond with key {.id, .id}", "type/key.form", ".id"),
         ("Bond with key {.absent}", "name/member.unknown", "absent"),
         ("Bond with key {.rate}", "type/key.unstable", ".rate"),
@@ -2007,7 +2013,9 @@ fn selectors_are_checked_before_a_plain_generic_use() {
         let line = format!(
             "const fn bad() -> {base} => identity<{ty}>({value})",
             base = ty.split_whitespace().next().unwrap(),
-            value = if ty.starts_with("str") {
+            value = if ty.starts_with("Bond?") {
+                "null"
+            } else if ty.starts_with("str") {
                 "\"a\""
             } else {
                 "Bond(id: \"a\", rate: 1.0)"
@@ -2093,14 +2101,86 @@ fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
 fn subscription_parts_belong_to_the_service_and_not_its_clients() {
     let checked = module(concat!(
         "struct Bond { id: str }\n",
+        "abstract struct Instrument { id: str }\n",
+        "struct Share : Instrument { size: i64 }\n",
+        "subscribe by_id(x: atomic<Instrument> with key {.id}) -> i64\n",
+        "fn derived(x: atomic<Share>) -> i64 => by_id(x)\n",
         "subscribe prices(x: atomic<Bond> with key {.id}) -> i64\n",
         "subscribe actual<T>(x: atomic<T> with key {.id}) -> i64\n",
         "fn callback(f: fn(x: atomic<Bond>) -> i64, b: atomic<Bond>) -> i64 => f(x: b)\n",
         "fn passed(b: atomic<Bond>) -> i64 => callback(prices, b)\n",
         "fn inferred(b: atomic<Bond>) -> i64 => actual(b)\n",
+        "fn wired() -> i64 => prices(Bond(id: \"a\"))\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let checked = module("subscribe bad(x: str with key {type}) -> i64\n");
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/key.form");
+}
+
+#[test]
+fn overridden_key_parts_leave_other_positions_free_to_infer() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "const fn keep<T>(x: set<tuple<T with key {.id}, T>>) -> set<tuple<T with key {.id}, T>> => x\n",
+        "const fn use_both(x: set<tuple<Bond with key {.id}, Bond with key {type}>>) -> i64 {\n",
+        "    let kept = keep(x)\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+#[test]
+fn explicit_parts_do_not_hide_a_nullable_argument() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Bag<T> { items: set<T with key {.id}> }\n",
+        "fn bad(x: Bag<Bond?>) {}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/nullable.key"),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn subscription_selector_reports_the_failed_step() {
+    let line = "subscribe prices(x: atomic<Bond> with key {.id.length}) -> i64";
+    let checked = module(&format!("struct Bond {{ id: str }}\n{line}\n"));
+    let column = line.find("length").unwrap() + 1;
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/key.form" && f.at == format!("m.hgl:3:{column}")),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn service_calls_erase_parts_unused_by_the_interface() {
+    use hgl_analyser::Argument;
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "subscribe seen<K>(x: atomic<K>) -> i64\n",
+        "fn client(b: atomic<Bond>) -> i64 => seen<Bond with key {.id}>(b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let mut seen = false;
+    walk_statements(&common::body(&checked, "client").statements, &mut |expr| {
+        if let ExprKind::Call { callee, .. } = &expr.kind
+            && let [Argument::Type(ty)] = callee.generics()
+        {
+            assert_eq!(ty.to_string(), "Bond");
+            seen = true;
+        }
+    });
+    assert!(seen);
 }

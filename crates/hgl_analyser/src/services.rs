@@ -594,6 +594,27 @@ impl<'a> Shape<'a> {
         };
         let at = self.sent_type_at(parameter);
         if !reported(self.diagnostics, at) {
+            let at = if self.kind == InterfaceKind::Subscribe
+                && matches!(
+                    fault.code,
+                    Some(codes::KEY_FORM | codes::KEY_UNSTABLE | codes::MEMBER_UNKNOWN)
+                )
+                && let Some(annotation) = self
+                    .body
+                    .declaration
+                    .parameters
+                    .first()
+                    .and_then(|binder| binder.annotation)
+            {
+                key_types::subscription_location(
+                    self.program,
+                    crate::body::TermKey::new(self.owner, annotation.term),
+                    at,
+                    value_type(&parameter.ty),
+                )
+            } else {
+                at
+            };
             let what = format!("the parameter of `{}`", self.declaration.name);
             self.diagnostics.emit(fault.report(at, &what));
         }

@@ -148,6 +148,29 @@ impl Program {
         }
     }
 
+    /// TYPE-25.8: a service instance uses the same binder rule for a
+    /// separately stored type pack as for its fixed arguments.
+    pub fn normalize_service_arguments(
+        &self,
+        (module, declaration): (usize, usize),
+        arguments: &mut [Argument],
+        packs: &mut [crate::hir::TypePackArgument],
+    ) {
+        self.normalize_key_arguments(module, declaration, arguments);
+        for pack in packs {
+            if pack
+                .types
+                .iter()
+                .any(|ty| ty.any_part(&|part| matches!(part, crate::Type::Keyed(..)), &|_| false))
+                && !self.parameter_in_key(module, declaration, pack.parameter, arguments.len())
+            {
+                for ty in &mut pack.types {
+                    *ty = ty.without_key_parts();
+                }
+            }
+        }
+    }
+
     /// TYPE-25.8: follow a binder through field and base types until it
     /// reaches a key position. An explicit selector overrides the binder.
     /// Use the resolved body because field tables may still be incomplete.

@@ -501,7 +501,8 @@ fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProbl
             return None;
         };
         let mut seen: Vec<&str> = Vec::new();
-        for part in nodes.next()? {
+        let inputs = nodes.next()?;
+        for part in inputs {
             let Term::Atom(Literal::KeyPart(path, spans)) = body.term(part.value.term) else {
                 continue;
             };
@@ -530,7 +531,13 @@ fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProbl
                     span = *spans.get(2 * order.len() + 1)?;
                     return Some(span);
                 }
-                (KeyProblem::Form, Err(crate::canonical::KeyPathError::Form)) => return Some(span),
+                (KeyProblem::Form, Err(crate::canonical::KeyPathError::Form)) => {
+                    return if order.is_empty() {
+                        Some(body.origin(inputs.first()?.value.at).span)
+                    } else {
+                        spans.get(2 * order.len() + 1).copied()
+                    };
+                }
                 (KeyProblem::Unstable, Ok(Some(leaf)))
                     if matches!(program.holds_unstable_float(&leaf), Ok(true)) =>
                 {
@@ -550,6 +557,27 @@ fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProbl
         parts.extend(self::parts(ty).into_iter().rev());
     }
     location
+}
+
+/// SVC-42 uses the same source selectors as a collection key.
+pub(crate) fn subscription_location(
+    program: &Program,
+    key: TermKey,
+    at: Location,
+    ty: &Type,
+) -> Location {
+    let problem = form_problem(program, ty).unwrap_or(KeyProblem::Unstable);
+    selector_location(
+        program,
+        &KeyTypeInput {
+            key,
+            at,
+            ty: ty.clone(),
+            generic: false,
+            dict: false,
+        },
+        &problem,
+    )
 }
 
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
@@ -584,7 +612,8 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
             {
                 continue;
             }
-            if matches!(&input.ty, Type::Nullable(_))
+            if !input.generic
+                && matches!(&input.ty, Type::Nullable(_))
                 && input
                     .ty
                     .any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false)
