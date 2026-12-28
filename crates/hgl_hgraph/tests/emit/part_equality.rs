@@ -58,3 +58,21 @@ fn a_tuple_beside_a_nullable_delta_is_compared_as_that_delta() {
     )]);
     assert_eq!(emitted.reported, [] as [&str; 0]);
 }
+
+/// OPS-2, TYPE-9: the comparison of a struct calls the payload's
+/// declared equality for an atomic field, just as a field read would.
+#[test]
+fn an_atomic_field_uses_the_equality_of_its_held_value() {
+    let unit = super::module(
+        r#"module m
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+struct Record { grade: atomic<Grade> }
+const fn equal_records(a: Record, b: Record) -> bool => a == b
+"#,
+    );
+    assert!(unit.contains("(lhs.grade_hgl, rhs.grade_hgl)"), "{unit}");
+}

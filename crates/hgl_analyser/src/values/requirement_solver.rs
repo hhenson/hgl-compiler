@@ -974,10 +974,20 @@ impl Solver {
         candidate: (usize, usize),
     ) -> Option<bool> {
         let (current, outer) = self.requirements_testing.split_last()?;
-        if frame? != self.admission_frame()?
-            || !outer
+        if frame? != self.admission_frame()? {
+            return None;
+        }
+        let earlier = outer
+            .iter()
+            .rposition(|test| test.candidate == Some(candidate) && test.same_inputs(current))?;
+        // GEN-10g: a field path can return from a test or graph call
+        // through a value-only lookup. These are distinct requirements.
+        // Let the narrower lookup check the fields until repeat() sees
+        // the same requirement, instead of losing the struct candidate.
+        if !outer[earlier].same_requirement(current)
+            && self.requirements_testing[earlier + 1..]
                 .iter()
-                .any(|test| test.candidate == Some(candidate) && test.same_inputs(current))
+                .any(|step| step.through_fields)
         {
             return None;
         }

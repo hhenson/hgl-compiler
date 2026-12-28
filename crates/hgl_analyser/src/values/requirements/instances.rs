@@ -881,7 +881,7 @@ pub(in crate::values) fn instances_hold(
                     None => {
                         let Some(generics) = call_arguments(
                             program,
-                            &call.generics,
+                            call,
                             &map,
                             &declared,
                             &enclosing_packs,
@@ -2332,7 +2332,7 @@ pub(super) fn packs_pass_on(packs: &[hir::TypePackArgument], declared: &[Locatio
 /// It cannot serve as a stable instance key for a growing argument.
 fn call_arguments(
     program: &Program,
-    arguments: &[Argument],
+    call: &Made,
     map: &[(Location, &Argument)],
     declared: &[Location],
     packs: &PackTypes<'_>,
@@ -2340,7 +2340,8 @@ fn call_arguments(
     diagnostics: &mut Diagnostics,
 ) -> Option<Vec<Argument>> {
     let failures = crate::declared::size_failures();
-    let generics = arguments
+    let generics = call
+        .generics
         .iter()
         .map(|argument| {
             if let Argument::Type(ty) = argument
@@ -2351,7 +2352,15 @@ fn call_arguments(
             given_in(program, argument, map, declared)
         })
         .collect();
-    if crate::declared::size_failures() != failures {
+    // Struct expansion has its own bounds and diagnostics for recursive
+    // fields and inherited types (TYPE-4, TYPE-6). A truncated type there
+    // does not establish an unbounded chain of function instances.
+    if crate::declared::size_failures() != failures
+        && matches!(
+            &program.modules[call.callee.0].details[call.callee.1],
+            Detail::Callable(_)
+        )
+    {
         instance_limit(
             from,
             "the generic arguments this call makes exceed the type-size bound".to_string(),
@@ -2628,7 +2637,19 @@ pub(crate) fn instance_name(
     let mut arguments = generics.iter().map(Argument::to_string).collect::<Vec<_>>();
     for pack in packs {
         if let Some(argument) = arguments.get_mut(pack.parameter) {
-            let types = pack.types.iter().map(Type::to_string).collect::<Vec<_>>();
+            let types = pack
+                .types
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    // GEN-17, GEN-39d.2: named keys can change admission even
+                    // when every entry has the same type.
+                    match pack.keys.get(index) {
+                        Some(hir::PackKey::Name(name)) => format!("{name}: {ty}"),
+                        _ => ty.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>();
             *argument = format!("[{}]", types.join(", "));
         }
     }

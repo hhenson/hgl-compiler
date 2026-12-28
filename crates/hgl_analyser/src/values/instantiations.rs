@@ -33,7 +33,7 @@ use super::fit::{placed, whole};
 use super::inference::{
     defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
 };
-use super::operands::generic_default;
+use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
 use super::unification::infer;
@@ -480,7 +480,7 @@ fn materialize_operator(
             }
 
             let implementation = ((candidate, cand_sig), (operator_declaration, public));
-            let Some(bound) = bind_candidate_generics(typer, implementation, &request) else {
+            let Some(bound) = bind_candidate_generics(typer, implementation, &request, &[]) else {
                 continue;
             };
             let cand_generics = bound.generics;
@@ -551,6 +551,7 @@ struct Requested<'r> {
 
 /// A candidate as a request takes it.
 struct Bound {
+    type_packs: Vec<hir::TypePackArgument>,
     /// Its generic arguments.
     generics: Vec<Argument>,
     /// The operator's generic arguments with it, its defaults included.
@@ -765,6 +766,172 @@ fn infer_requested(
     }
 }
 
+/// GEN-39c.1: match the fully supplied public signature with one
+/// application of the selector's struct. The ordinary GEN-6 binder also
+/// checks result-only arguments and options shared by name.
+pub(super) fn dispatch_arguments(
+    typer: &mut Typer<'_>,
+    implementation: Implementation<'_>,
+    target: (usize, usize),
+    call: &crate::DispatchTarget,
+    selector: usize,
+    applied: &Type,
+) -> Option<crate::DispatchTarget> {
+    let ((candidate, signature), (dispatch, public)) = implementation;
+    let mut request =
+        Requested::new(typer, (dispatch, public), &call.generics, dispatch.at).ok()?;
+    if !call.type_packs.is_empty() {
+        let packs = PackTypes::new(&public.generics, &call.type_packs);
+        let map = public
+            .generics
+            .iter()
+            .map(|p| p.at)
+            .zip(&call.generics)
+            .collect::<Vec<_>>();
+        for (ty, parameter) in request.parameters.iter_mut().zip(&public.parameters) {
+            *ty = if let Some(slot) = parameter.type_pack(&public.generics) {
+                let pack = call.type_packs.iter().find(|p| p.parameter == slot)?;
+                Type::Tuple(pack.types.clone())
+            } else {
+                packs.project(&parameter.ty, &map).ok()?
+            };
+        }
+        if let Some(result) = &public.result {
+            request.result = Some(packs.project(result, &map).ok()?);
+        }
+    }
+    request.parameters[selector] = Type::Atomic(Box::new(applied.clone()));
+    let bound = bind_candidate_generics(typer, implementation, &request, &call.type_packs)?;
+    if bound.failed.is_some() {
+        return None;
+    }
+    // GEN-39b.7: each law the candidate asks for is already guaranteed
+    // by the declaration. It cannot depend on the particular callback.
+    if let Some(condition) = candidate.requirement(typer.env.program) {
+        let laws = super::law_calls::wanted(&condition)
+            .into_iter()
+            .filter_map(|(call, wanted)| {
+                typer
+                    .law_answer(target, signature, &call, &|_, _, _| Some(wanted))
+                    .map(|answer| (call.site(), answer))
+            })
+            .collect::<Vec<_>>();
+        if !matches!(
+            typer.requires_told_with_options(
+                target,
+                (&bound.generics, &bound.type_packs),
+                (&laws, &[]),
+                &[]
+            ),
+            Some((_, Some(true), _))
+        ) {
+            return None;
+        }
+    }
+    Some(crate::DispatchTarget {
+        declaration: target,
+        generics: bound.generics,
+        type_packs: bound.type_packs,
+    })
+}
+
+// GEN-10, GEN-17: retain the keys of a direct or reflected pack when
+// its candidate gives it another name or generic position. A tuple
+// pattern instead captures the entries between its fixed elements.
+fn candidate_packs(
+    program: &Program,
+    public: &Signature,
+    candidate: &Signature,
+    supplied: &[hir::TypePackArgument],
+    found: &mut [Option<Argument>],
+) -> Option<Vec<hir::TypePackArgument>> {
+    let mut packs = super::unification::tuple_pack_bindings(&candidate.generics, found, &[]);
+    let slot = |signature: &Signature, index: usize| {
+        let parameter = &signature.parameters[index];
+        if let Type::Function(function) = &parameter.ty {
+            let at = function.named_pack.as_ref()?.at;
+            signature.generics.iter().position(|p| p.at == at)
+        } else {
+            parameter.type_pack(&signature.generics)
+        }
+    };
+    for (i, j) in public.candidate_parameters(candidate).enumerate() {
+        let (Some(from), Some(to)) = (slot(public, i), slot(candidate, j?)) else {
+            continue;
+        };
+        let mut given = supplied.iter().find(|pack| pack.parameter == from)?.clone();
+        given.parameter = to;
+        if let Some(previous) = packs.iter_mut().find(|pack| pack.parameter == to) {
+            if previous.types != given.types {
+                return None;
+            }
+            *previous = given;
+        } else {
+            packs.push(given);
+        }
+        found[to] = Some(Argument::Type(Type::Unknown));
+    }
+    // GEN-10c: selector captures need the same cardinality check as a
+    // tuple at a direct call. An incompatible width drops this candidate.
+    for pack in &packs {
+        if !super::unification::tuple_pack_fits(
+            pack,
+            &candidate.generics[pack.parameter],
+            &[],
+            program,
+        ) {
+            return None;
+        }
+    }
+    packs.sort_by_key(|p| p.parameter);
+    Some(packs)
+}
+
+/// GEN-6a/b: pair each requested input with its candidate slot. A
+/// homogeneous pack repeats one pattern for every supplied entry, both
+/// when inferring a variable and when verifying the resulting binding.
+fn candidate_pairs<'a>(
+    kind: DeclarationKind,
+    public: &Signature,
+    candidate: &Signature,
+    request: &'a Requested<'_>,
+) -> Option<Vec<(&'a Type, usize)>> {
+    let mut pairs = Vec::new();
+    let mut dispatch_slots = public.candidate_parameters(candidate);
+    for (index, parameter) in public.parameters.iter().enumerate() {
+        let requested = &request.parameters[index];
+        let slot = if kind == DeclarationKind::Dispatch {
+            let slot = dispatch_slots.next()??;
+            let given = &candidate.parameters[slot];
+            if parameter.pack == Some(crate::types::Pack::Positional)
+                && parameter.type_pack(&public.generics).is_some()
+                && given.type_pack(&candidate.generics).is_none()
+            {
+                let repeated = super::candidates::homogeneous_candidate_pack(
+                    public, candidate, parameter, given,
+                )?;
+                let Type::Tuple(entries) = requested else {
+                    return None;
+                };
+                if entries.len() != repeated.count {
+                    return None;
+                }
+                pairs.extend(entries.iter().map(|entry| (entry, slot)));
+                continue;
+            }
+            slot
+        } else {
+            candidate
+                .parameters
+                .iter()
+                .position(|given| given.name == parameter.name)
+                .or_else(|| (index < candidate.parameters.len()).then_some(index))?
+        };
+        pairs.push((requested, slot));
+    }
+    Some(pairs)
+}
+
 /// Binds every generic parameter of the candidate from the operator's requested
 /// parameter/result types and named value generics, returning `None` if any
 /// candidate parameter stays open or if the candidate's signature does not
@@ -774,6 +941,7 @@ fn bind_candidate_generics(
     typer: &Typer<'_>,
     implementation: Implementation<'_>,
     request: &Requested<'_>,
+    supplied: &[hir::TypePackArgument],
 ) -> Option<Bound> {
     let ((candidate, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
@@ -810,24 +978,8 @@ fn bind_candidate_generics(
     }
 
     // 3. Infer candidate generic parameters from matching public parameters.
-    let pairs: Vec<(usize, usize)> = public
-        .parameters
-        .iter()
-        .enumerate()
-        .filter_map(|(pub_index, pub_param)| {
-            let cand_index = cand_sig
-                .parameters
-                .iter()
-                .position(|cand_param| cand_param.name == pub_param.name)
-                .or_else(|| (pub_index < cand_sig.parameters.len()).then_some(pub_index))?;
-            Some((pub_index, cand_index))
-        })
-        .collect();
-    if pairs.len() != public.parameters.len() {
-        return None;
-    }
-    for &(pub_index, cand_index) in &pairs {
-        let requested = &request.parameters[pub_index];
+    let pairs = candidate_pairs(operator.kind, public, cand_sig, request)?;
+    for &(requested, cand_index) in &pairs {
         let pattern = &cand_sig.parameters[cand_index].ty;
         infer_requested(pattern, requested, &cand_sig.generics, open, &mut found);
     }
@@ -843,6 +995,11 @@ fn bind_candidate_generics(
             slot.take_if(|argument| mentions_any(argument, open));
         }
     }
+    let type_packs = if operator.kind == DeclarationKind::Dispatch {
+        candidate_packs(typer.env.program, public, cand_sig, supplied, &mut found)?
+    } else {
+        Vec::new()
+    };
     let (completed, defaulted) = complete_candidate(typer, implementation, request, &mut found);
     // Every generic parameter of the candidate must now be concretely bound
     // and free of open operator parameters.
@@ -862,9 +1019,10 @@ fn bind_candidate_generics(
     };
     let failed = TakenDefault::new(judged, named, &required).required_failure();
     if failed.is_none()
-        && !generics
-            .iter()
-            .all(|argument| is_concrete_argument(argument) && !mentions_any(argument, open))
+        && !generics.iter().enumerate().all(|(index, argument)| {
+            type_packs.iter().any(|p| p.parameter == index)
+                || is_concrete_argument(argument) && !mentions_any(argument, open)
+        })
     {
         return None;
     }
@@ -873,20 +1031,42 @@ fn bind_candidate_generics(
     // checking parameters and results in their respective directions.
     let own = cand_sig.generics.iter().map(|generic| generic.at);
     let cand_map: Vec<(Location, &Argument)> = own.zip(&generics).collect();
-    for &(pub_index, cand_index) in &pairs {
-        let cand_ty = substitute_within(&cand_sig.parameters[cand_index].ty, &cand_map);
-        if !matches_requested_parameter(typer, &cand_ty, &request.parameters[pub_index], open) {
+    let packs = PackTypes::new(&cand_sig.generics, &type_packs);
+    let project = |ty: &Type| {
+        if type_packs.is_empty() {
+            Some(substitute_within(ty, &cand_map))
+        } else {
+            packs.project(ty, &cand_map).ok()
+        }
+    };
+    for &(requested, cand_index) in &pairs {
+        let parameter = &cand_sig.parameters[cand_index];
+        let mut cand_ty = project(&parameter.ty)?;
+        if let Some(index) = parameter.type_pack(&cand_sig.generics)
+            && let Some(pack) = type_packs.iter().find(|p| p.parameter == index)
+        {
+            cand_ty = Type::Tuple(pack.types.clone());
+        }
+        if let (Type::Function(given), Type::Function(expected)) = (&mut cand_ty, requested)
+            && given.named_pack.is_some()
+            && !type_packs.is_empty()
+        {
+            // GEN-39b already checked the reflected width.
+            given.named_pack.clone_from(&expected.named_pack);
+        }
+        if !matches_requested_parameter(typer, &cand_ty, requested, open) {
             return None;
         }
     }
     if let Some((cand_res, req_res)) = result {
-        let cand_res_ty = substitute_within(cand_res, &cand_map);
+        let cand_res_ty = project(cand_res)?;
         if !matches_requested_result(&cand_res_ty, req_res, open) {
             return None;
         }
     }
 
     Some(Bound {
+        type_packs,
         generics,
         public: completed,
         failed,

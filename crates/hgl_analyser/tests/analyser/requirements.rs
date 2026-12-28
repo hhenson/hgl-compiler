@@ -125,7 +125,7 @@ fn tuple_growth_in_a_requirement_reports_the_instance_limit() {
     let checked = module(concat!(
         "operator grow<T>(v: T) -> i64\n",
         "impl const fn grow<T>(v: T) -> i64 requires grow(tuple<T, T>) -> i64 => 1\n",
-        "const fn start() -> i64 => grow(1)\n",
+        "const fn call_grow() -> i64 => grow(1)\n",
     ));
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/generic.instance_limit");
@@ -1748,7 +1748,7 @@ test check_chain {{ assert chain(num, 3) == 0 }}
             checked.report.contains("no `i64` and `str`")
                 && checked
                     .report
-                    .contains("this call makes the instance `chain<[i64]>`"),
+                    .contains("this call makes the instance `chain<[item: i64]>`"),
             "{body}\n{}",
             checked.report
         );
@@ -4782,6 +4782,24 @@ fn a_repeat_that_flips_the_other_way_stays() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-10g, GEN-16d: a test call can reach the same value candidate
+/// through two nullable fields. Its value-only lookup must still see
+/// the struct candidate, and must still check the other field.
+#[test]
+fn a_mutual_field_repeat_from_a_test_call_holds() {
+    let checked = module(concat!(
+        "struct Link {\n    turn: Knot?\n    strand: str\n}\n",
+        "struct Knot { loopback: Link? }\n",
+        "operator weave<T>(v: T) -> i64\n",
+        "impl const fn weave(v: str) -> i64 => 4\n",
+        "impl const fn weave<U>(v: U?) -> i64 requires weave(U) -> i64 => 7\n",
+        "impl const fn weave<S>(v: S) -> i64\n",
+        "    requires S in struct && each F in field_types(S) { weave(F) -> i64 } => 19\n",
+        "test woven { assert weave(Link(turn: Knot(loopback: null), strand: \"k\")) == 19 }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-16: a repeat left out that fails nothing on the way keeps its
 /// verdict, and the report names the candidate left out and the
 /// requirement that came back to it: `same` and `differ` are each
@@ -7679,4 +7697,45 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         "{}",
         deferred.report,
     );
+}
+
+/// GEN-16b.2, GEN-1a, TYPE-12: a node asks for a value candidate
+/// with the stated types, even when its hook never calls that candidate.
+#[test]
+fn a_value_requirement_checks_the_instantiated_positions() {
+    let declarations = r#"operator same<A, B>(value: A) -> B
+impl const fn same<T>(value: T) -> T => value
+operator taken<V>(value: V) -> bool
+impl fn taken<V>(value: V) -> bool
+    requires same(V) -> V
+{ when valid([]) { return true } }
+struct Recent { prices: rolling_window<i64, 2> }
+struct History { recent: Recent }
+struct Saved { change: delta<Recent> }
+"#;
+    for ty in [
+        "rolling_window<i64, 3, 2>",
+        "tuple<rolling_window<i64, 3, 2>, i64>",
+        "Recent",
+        "History",
+        "atomic<list<i64>>",
+        "tuple<atomic<list<i64>>, i64>",
+    ] {
+        let checked = module(&format!(
+            "{declarations}fn rejected(x: {ty}) -> bool =>\n    taken(x)\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:5 operator/operator.no_candidate GEN-5"],
+            "{ty}: {}",
+            checked.report
+        );
+    }
+    // TYPE-16: the operand of a delta is not an ordinary position.
+    let checked = module(&format!(
+        "{declarations}fn plain(x: list<i64>) -> bool => taken(x)\n\
+         fn saved(x: Saved) -> bool => taken(x)\n\
+         fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
