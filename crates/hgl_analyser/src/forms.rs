@@ -501,25 +501,26 @@ fn hooks(
 
     let has_when = hooks.iter().any(|(kind, _)| *kind == Hook::When);
     for statement in written(body, Some(contract)) {
-        if !matches!(
-            body.term(statement.term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Capability),
-                ..
-            }
-        ) {
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Capability),
+            inputs,
+        } = body.term(statement.term)
+        else {
             continue;
-        }
-        let mut tokens = body
-            .origin(statement.site)
-            .tokens
-            .iter()
-            .map(|(_, token)| token);
-        let Some(inject) = tokens.next() else {
+        };
+        let Some((_, inject)) = body.origin(statement.site).tokens.first() else {
             continue;
         };
         let mut needs_when = false;
-        for capability in tokens.filter(|token| token.is_identifier()) {
+        // The lowering gives each injected name its own binder. Other
+        // inputs are configuration and do not name injected capabilities.
+        let capabilities = inputs
+            .iter()
+            .filter_map(|input| match body.term(input.value.term) {
+                Term::Bind { binder } if binder.policy == Policy::Inject => binder.name.as_ref(),
+                _ => None,
+            });
+        for capability in capabilities {
             // TIME-7: a native node has the same result contract as an HGL node.
             if &*capability.text == "out" && body.root(Slot::Result).is_none() {
                 crate::phases::out_without_result(at(capability), name, diagnostics);

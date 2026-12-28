@@ -9,7 +9,7 @@ use crate::body::terms::{Head, Predicate, Primitive};
 use crate::body::walk::own;
 use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
 use crate::declared::{names_parameter, same_type, substitute_within};
-use crate::program::{Declaration, DeclarationKind, Program, Served};
+use crate::program::{Declaration, DeclarationKind, Module, Program, Served};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 use crate::{codes, error};
 
@@ -21,39 +21,8 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let Detail::Callable(written) = detail else {
                 continue;
             };
-            if let DeclarationKind::NativeCandidate(role, operator) = part.kind {
-                // NATIVE-2: repeated candidate declarations are errors.
-                // Compare only signatures known to be equal.
-                let first = module.declarations[..own]
-                    .iter()
-                    .zip(&module.details[..own])
-                    .find_map(|(earlier, detail)| {
-                        let Detail::Callable(contract) = detail else {
-                            return None;
-                        };
-                        (earlier.name == part.name
-                            && earlier.kind == DeclarationKind::NativeCandidate(role, operator)
-                            && difference(contract, written, true).is_none()
-                            && known_same_constraints(
-                                store,
-                                program,
-                                (earlier, contract),
-                                (part, written),
-                            ))
-                        .then_some(earlier.at)
-                    });
-                if let Some(first) = first {
-                    diagnostics.emit(
-                        error(
-                            Category::Name,
-                            codes::NAME_DUPLICATE,
-                            part.at,
-                            format!("native candidate `{}` is declared twice", part.name),
-                            "NATIVE-2",
-                        )
-                        .with_related(first, "first declared here"),
-                    );
-                }
+            if matches!(part.kind, DeclarationKind::NativeCandidate(..)) {
+                check_duplicate_candidate(program, store, module, own, written, diagnostics);
                 continue;
             }
             if !matches!(
@@ -167,6 +136,43 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 );
             }
         }
+    }
+}
+
+/// NATIVE-2: report repeated candidate declarations with known equal signatures.
+fn check_duplicate_candidate(
+    program: &Program,
+    store: &BodyStore,
+    module: &Module,
+    own: usize,
+    written: &Signature,
+    diagnostics: &mut Diagnostics,
+) {
+    let part = &module.declarations[own];
+    let first = module.declarations[..own]
+        .iter()
+        .zip(&module.details[..own])
+        .find_map(|(earlier, detail)| {
+            let Detail::Callable(contract) = detail else {
+                return None;
+            };
+            (earlier.name == part.name
+                && earlier.kind == part.kind
+                && difference(contract, written, true).is_none()
+                && known_same_constraints(store, program, (earlier, contract), (part, written)))
+            .then_some(earlier.at)
+        });
+    if let Some(first) = first {
+        diagnostics.emit(
+            error(
+                Category::Name,
+                codes::NAME_DUPLICATE,
+                part.at,
+                format!("native candidate `{}` is declared twice", part.name),
+                "NATIVE-2",
+            )
+            .with_related(first, "first declared here"),
+        );
     }
 }
 
