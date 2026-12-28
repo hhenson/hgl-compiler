@@ -211,7 +211,7 @@ adaptor whole_late serves told { let open = later()
     told = if open { wholes_of(burst(book_whole())) } }
 adaptor whole_plain serves held { held = book_whole() }
 
-# Published whole as `["a": 1]` and then as `["b": 2]`: the removal crosses.
+# Published whole as `{"a": 1}` and then as `{"b": 2}`: the removal crosses.
 test a_removal_crosses {
     bind books
     bind book_plain

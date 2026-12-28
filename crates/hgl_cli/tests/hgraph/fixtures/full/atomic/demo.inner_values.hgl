@@ -67,7 +67,7 @@ fn first(v: i64) -> i64 => qty_a(orders(v))
 fn tagged(v: i64) -> tuple<i64, atomic<Order>> { when { return (10, Order(q: v)) } }
 fn tag_total(v: i64) -> i64 => qty_pair(tagged(v))
 fn warming(v: i64) -> dict<str, rolling_window<i64, 2>> {
-    when { return delta<dict<str, rolling_window<i64, 2>>>(updated: ["a": v]) } }
+    when { return delta<dict<str, rolling_window<i64, 2>>>(updated: {"a": v}) } }
 fn warmed(v: i64) -> i64 => sum(total_a(warming(v)))
 test lifting_reads_whole {
     assert eval first(v: [5, 7]) == [5, 7]

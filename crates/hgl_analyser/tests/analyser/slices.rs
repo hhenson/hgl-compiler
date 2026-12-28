@@ -1057,10 +1057,10 @@ const fn names_always(xs: list<i64, 3>, c: bool) -> i64 {
 }
 const fn names_branch(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
-    return names(["a": ({
+    return names({"a": ({
         if c { y = 7 }
         xs
-    })[:2]], y) #! name/binding.unassigned EXPR-3
+    })[:2]}, y) #! name/binding.unassigned EXPR-3
 }
 const fn loops_branch(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64

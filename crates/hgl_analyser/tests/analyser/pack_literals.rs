@@ -106,7 +106,6 @@ fn sequence_pack_literals_preserve_any_splits_and_ambiguity() {
         r#"fn map_list() -> list<any> => map(id_any, [1, 2])
 fn map_fixed() -> list<any, 2> => map(id_any, [1, 2])
 fn map_dict() -> dict<str, any> => map(id_any, {"a": 1})
-fn map_pairs() -> dict<str, any> => map(id_any, {"a": 1})
 "#,
     );
     let checked = check(&[(
@@ -773,7 +772,7 @@ fn a_list_reading_outranks_a_set_a_requirement_supplies() {
         let source = picking("pick", &conditions, "fn ranked() -> i64 => pick(id, [3])\n");
         assert_eq!(
             codes(&source),
-            ["warning/operator.sequence_reading"],
+            ["local:warning/operator.sequence_reading"],
             "{source}"
         );
     }

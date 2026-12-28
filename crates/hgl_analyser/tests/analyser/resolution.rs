@@ -2576,8 +2576,6 @@ fn angle_reading_guard_uses_the_selected_arrow_scope() {
 fn angle_reading_pairs_admit_a_nested_generic_comma() {
     for (expr, ty) in [
         ("{1:a<b<1,2>(e)>(f)}", "dict<i64,bool>"),
-        ("{1:a<b<1,2>(e)>(f)}", "dict<i64,bool>"),
-        ("{a<b<1,2>(e)>(f):1}", "dict<bool,i64>"),
         ("{a<b<1,2>(e)>(f):1}", "dict<bool,i64>"),
     ] {
         let checked = module(&format!(

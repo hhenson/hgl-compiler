@@ -49,10 +49,20 @@ fn newest_left_out(price: f64) -> f64 => newest_of()
 # TYPE-11, TYPE-14, FN-12: len lifts over an omissible window.
 fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
 
+# TYPE-11: a null arrives as any price does, and a set arrives whole.
+fn maybe_prices(price: f64?) -> rolling_window<f64?, 3, 1> {
+    when { return price }
+}
+fn count_maybe(price: f64?) -> i64 => len(maybe_prices(price))
+fn last_sets(sizes: atomic<set<i64>>) -> rolling_window<set<i64>, 3, 1> {
+    when { return sizes }
+}
+fn count_sets(sizes: atomic<set<i64>>) -> i64 => len(last_sets(sizes))
+
 # TYPE-11, FN-12: read each window as a list.
 const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])
 fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
-    when { return delta<dict<str, rolling_window<f64, 2>>>(updated: ["a": price]) }
+    when { return delta<dict<str, rolling_window<f64, 2>>>(updated: {"a": price}) }
 }
 fn sum_prices(price: f64) -> f64 => sum_a(prices_by_key(price))
 
@@ -66,6 +76,8 @@ test windows {
     assert eval newest_given(price: [1.0, 2.0, 3.0]) == [_, 2.0, 3.0]
     assert eval newest_left_out(price: [1.0, 2.0]) == [_, _]
     assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+    assert eval count_maybe(price: [1.0, null, 2.0]) == [1, 2, 3]
+    assert eval count_sets(sizes: [{1, 2}, {1, 2}]) == [1, 2]
 }
 
 /** The value before this one: what other libraries call `lag`. */

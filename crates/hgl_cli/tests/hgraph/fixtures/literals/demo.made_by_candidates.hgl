@@ -7,7 +7,6 @@ impl const fn make_set_(members: ...i64) -> set<i64> => {7,}
 impl const fn make_dict_(entries: ...tuple<i64, i64>) -> dict<i64, i64> => {1: 2}
 
 fn numbers(bid: i64, ask: i64) -> set<i64> => {bid, ask}
-fn bracketed(bid: i64, ask: i64) -> set<i64> => {bid, ask}
 fn unplaced(bid: i64, ask: i64) -> set<i64> {
     let both = {bid, ask}
     return both
@@ -18,7 +17,6 @@ fn texts(key: str, value: i64) -> dict<str, i64> => {key: value}
 
 test the_programs_candidate {
     assert eval numbers(bid: [1], ask: [2]) == [{7,}]
-    assert eval bracketed(bid: [1], ask: [2]) == [{7,}]
     assert eval unplaced(bid: [1], ask: [2]) == [{7,}]
     assert eval pairs(key: [5], value: [6]) == [{1: 2}]
 }

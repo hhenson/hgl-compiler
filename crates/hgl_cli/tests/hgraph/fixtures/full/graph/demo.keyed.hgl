@@ -85,8 +85,8 @@ test a_set_of_texts {
 }
 
 # 0 a delta that names no change, 1 A updated to 7, 2 A to 9, 3 the removal
-# of B, which the dictionary does not hold, 4 an invalidation, 5 [] whole,
-# 6 ["A": 7] whole.
+# of B, which the dictionary does not hold, 4 an invalidation, 5 {:} whole,
+# 6 {"A": 7} whole.
 fn write_book(step: i64) -> dict<str, i64> {
     inject out
     when {

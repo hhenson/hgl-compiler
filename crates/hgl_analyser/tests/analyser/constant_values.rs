@@ -716,7 +716,7 @@ fn a_string_set_rejects_repeated_constant_members() {
     let checked = module(concat!(
         "operator choose<const N: set<str> = {\"default\",}>() -> i64\n",
         "impl const fn choose<const N: set<str>>() -> i64 => 11\n",
-        "const fn duplicate_override() -> i64 => choose{N: [\"key\", \"\\u{6b}ey\"]}()\n",
+        "const fn duplicate_override() -> i64 => choose{N: {\"key\", \"\\u{6b}ey\"}}()\n",
         "const fn duplicate_fallback<const N: set<str> = {\"key\", \"key\"}>() -> i64 => 0\n",
         "const repeated: set<str> = {\"key\", \"key\"}\n",
         "const fn literal_with_runtime(name: str) -> set<str> => {\"key\", name, \"key\"}\n",
@@ -724,6 +724,8 @@ fn a_string_set_rejects_repeated_constant_members() {
     assert_eq!(
         checked.summary(),
         [
+            // The literal of an option is reported by both of its readers (#4077).
+            "m.hgl:4:59 type/set.duplicate_member EXPR-9",
             "m.hgl:4:59 type/set.duplicate_member EXPR-9",
             "m.hgl:5:57 type/set.duplicate_member EXPR-9",
             "m.hgl:6:36 type/set.duplicate_member EXPR-9",

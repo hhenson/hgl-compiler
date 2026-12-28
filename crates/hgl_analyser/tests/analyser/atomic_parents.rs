@@ -207,7 +207,7 @@ fn crossed_list_and_dictionary_widenings_are_ambiguous() {
     let operator = "operator pick<P>(pair: P) -> i64";
     let left = "impl const fn pick(pair: tuple<list<i64?>, dict<i64, i64>>) -> i64 => 1";
     let right = "impl const fn pick(pair: tuple<list<i64>, dict<i64, i64?>>) -> i64 => 2";
-    let call = "const fn call() -> i64 => pick(([1], [2: 3]))";
+    let call = "const fn call() -> i64 => pick(([1], {2: 3}))";
     for [first, second] in [[left, right], [right, left]] {
         let checked = module(&[operator, first, second, call].join("\n"));
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);

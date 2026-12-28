@@ -1017,9 +1017,8 @@ fn partial_pack_reports_where_it_is_declared() {
             &[MISMATCH],
         ),
         (set, "f({(chosen, null),})", &[NULL]),
-        (set, "f([(chosen, [])])", &[EMPTY]),
+        (set, "f({(chosen, []),})", &[EMPTY]),
         (set, "f({(chosen, 1),})", &[]),
-        (dict, "f({1: (chosen, null)})", &[NULL]),
         (dict, "f({1: (chosen, null)})", &[NULL]),
         (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
         (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
@@ -1057,6 +1056,7 @@ fn partial_pack_reads_a_field_as_an_argument() {
         ("[null]", "1", MISMATCH),
         // TYPE-7: the decided type names the member's enum.
         ("{1: .bad}", "{1: Side.buy}", "name/member.unknown"),
+        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
         // ERR-2: so does it say what an `ok` or an `err` is.
         ("ok(1)", "1", "type/result.context_type"),
         ("err(1)", "1", "type/result.context_type"),
@@ -1073,7 +1073,8 @@ fn partial_pack_reads_a_field_as_an_argument() {
     }
     for (first, second) in [
         ("{1: .buy}", "{1: Side.buy}"),
-        ("{.buy,}", "{Side.buy,}"),
+        ("[1: .buy]", "{1: Side.buy}"),
+        ("[.buy]", "{Side.buy,}"),
         ("null", "if true { 1 }"),
     ] {
         for first in [first.to_owned(), left_if(first)] {
@@ -1083,7 +1084,7 @@ fn partial_pack_reads_a_field_as_an_argument() {
             check_both_codes(function, &[("1", &call, &[])]);
         }
     }
-    let kept = "a: (chosen, if true { {1: .buy} }), b: (chosen, {1: Side.buy})";
+    let kept = "a: (chosen, if true { [1: .buy] }), b: (chosen, {1: Side.buy})";
     check_both_codes(TWO_FIELDS, &[("1", &constructed(kept), &[])]);
 }
 
@@ -1103,11 +1104,11 @@ fn a_waiting_part_is_a_place_for_later_arguments() {
         ("{chosen,}", "null", &[MISMATCH]),
         ("({chosen,}, 1)", "null", &[MISMATCH]),
         ("{chosen,}", "{1: chosen}", &[MISMATCH]),
-        ("{1: chosen}", "{1: chosen}", &[]),
-        ("{1: chosen}", "{1: 1}", &[]),
-        ("{chosen,}", "{chosen,}", &[]),
-        ("{chosen,}", "{1,}", &[]),
-        ("{1: chosen}", "{:}", &[]),
+        ("{1: chosen}", "[1: chosen]", &[]),
+        ("{1: chosen}", "[1: 1]", &[]),
+        ("{chosen,}", "[chosen]", &[]),
+        ("{chosen,}", "[1]", &[]),
+        ("{1: chosen}", "[]", &[]),
         ("(chosen, 1.5)", "(1, id(1))", &[]),
         ("{1: (chosen, 1.5)}", "{1: (1, id(1))}", &[]),
     ] {
@@ -1135,10 +1136,10 @@ fn a_partial_tuple_decides_nothing_once_the_graph_settles() {
         ("1.5", "(1, [])", "(chosen, [1])", &[][..]),
         ("1.5", "(1, [])", "({ chosen }, [1])", &[]),
         ("1.5", "(1, .buy)", "(chosen, Side.buy)", &[]),
-        ("1", "({1: 1}, {,})", "(if true { {1: chosen} }, {1,})", &[]),
+        ("1", "([1: 1], [])", "(if true { {1: chosen} }, {1,})", &[]),
         ("1.5", "(\"x\", [])", "(chosen, [1])", &[MISMATCH]),
         ("1.5", "({1: chosen}, 1)", "({1: 1}, 1)", &[]),
-        ("1.5", "({1: [chosen]}, 1)", "({1: [1]}, 1)", &[]),
+        ("1.5", "({1: [chosen]}, 1)", "([1: [1]], 1)", &[]),
         ("({1: 1.5}, 1)", "chosen", "({1: 1}, 1)", &[]),
         ("({1: 1}, 1)", "chosen", "({1: if true { 1 }}, 1)", &[]),
         (
@@ -1161,7 +1162,8 @@ fn a_partial_tuple_decides_nothing_once_the_graph_settles() {
 #[test]
 fn a_late_collection_is_held_to_every_entry() {
     for (chosen, first, second, codes) in [
-        ("1", "{chosen,}", "{chosen, true}", &[MISMATCH][..]),
+        ("1", "{chosen,}", "[chosen, true]", &[MISMATCH][..]),
+        ("1", "{chosen,}", "{chosen, true}", &[MISMATCH]),
         ("1", "{chosen, true}", "{chosen,}", &[MISMATCH]),
         ("1", "[chosen]", "[chosen, true]", &[MISMATCH]),
         ("1", "{1: chosen}", "{1: chosen, true: 1}", &[MISMATCH]),
@@ -1171,7 +1173,7 @@ fn a_late_collection_is_held_to_every_entry() {
             "{1: [chosen], 2: [\"x\"]}",
             &[MISMATCH],
         ),
-        ("1", "{chosen,}", "{chosen, 1}", &[]),
+        ("1", "{chosen,}", "[chosen, 1]", &[]),
         ("1", "{1: chosen}", "{1: chosen, 2: 1}", &[]),
         ("1.5", "{1: [chosen]}", "{1: [chosen], 2: [1]}", &[]),
     ] {

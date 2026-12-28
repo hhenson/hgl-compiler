@@ -409,11 +409,18 @@ impl FnDecl {
             .is_some_and(|token| token.text() == "dispatch")
     }
 
-    /// The function's name after `fn` or `dispatch`.
+    /// MESH-1, LEX-10: `mesh` introduces a named computation by key.
+    pub fn is_mesh(&self) -> bool {
+        tokens(&self.syntax)
+            .find(|token| token.kind() != SyntaxKind::KwExport)
+            .is_some_and(|token| token.text() == "mesh")
+    }
+
+    /// The function's name after `fn`, `dispatch` or `mesh`.
     pub fn name(&self) -> Option<SyntaxToken> {
         name_after(
             &self.syntax,
-            if self.is_dispatch() {
+            if self.is_dispatch() || self.is_mesh() {
                 SyntaxKind::Ident
             } else {
                 SyntaxKind::KwFn

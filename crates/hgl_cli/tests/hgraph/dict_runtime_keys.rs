@@ -5,7 +5,7 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// EXPR-9: the literal is written, and where the compiler does not see
 /// that two keys are one, the value written last is the one held. The
-/// issue's program: `[key: 1, "a": 2]`, whose `key` may be `"a"`, reads 2
+/// issue's program: `{key: 1, "a": 2}`, whose `key` may be `"a"`, reads 2
 /// under `"a"` for every call.
 const SOURCE: &str =
     include_str!("../../../hgl_hgraph/tests/fixtures/audit.dict_dynamic_collision.hgl");
