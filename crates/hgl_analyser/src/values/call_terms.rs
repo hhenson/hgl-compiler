@@ -52,6 +52,17 @@ pub(super) struct Wanted<'w> {
     pub(super) callback: Option<CallbackRequest<'w>>,
 }
 
+impl Wanted<'_> {
+    /// What the place says of the call's own result. GEN-5c condition 6: one
+    /// that lifting serves says only what it binds of the connection.
+    pub(super) fn place_of_result(&self) -> Option<&Type> {
+        match &self.lifted {
+            Some(lifted) => Some(&lifted.known),
+            None => self.place,
+        }
+    }
+}
+
 /// A callback must have the template's actual types before ranking (FN-17).
 pub(super) struct CallbackRequest<'w> {
     /// The operator's compile-time options taken by a candidate that uses them.

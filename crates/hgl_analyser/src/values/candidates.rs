@@ -13,7 +13,6 @@ use crate::declared::{
 };
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
-use crate::program_tables::LiftedPlace;
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
 use crate::substitution::Specialization;
@@ -3585,10 +3584,7 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .map(|among| among.iter().map(in_place).collect()),
             explicit_result: selecting.explicit_result,
-            lifted: selecting.lifted.as_ref().map(|lifted| LiftedPlace {
-                place: in_place(&lifted.place),
-                known: in_place(&lifted.known),
-            }),
+            lifted: (selecting.lifted.as_ref()).map(|lifted| lifted.project(in_place)),
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();

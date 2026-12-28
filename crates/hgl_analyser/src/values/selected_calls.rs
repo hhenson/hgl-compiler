@@ -1399,13 +1399,8 @@ impl<'a> Typer<'a> {
         let gives = requested
             .filter(|requested| known(requested))
             .cloned()
-            // GEN-5c condition 6: a place that lifting serves says only what
-            // it binds of the connection.
             .or_else(|| {
-                let place = match &wanted.lifted {
-                    Some(lifted) => Some(&lifted.known),
-                    None => wanted.place,
-                };
+                let place = wanted.place_of_result();
                 place.filter(|place| known(place)).cloned()
             })
             .or_else(|| {

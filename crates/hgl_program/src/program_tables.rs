@@ -681,6 +681,17 @@ pub struct LiftedPlace {
     pub known: Type,
 }
 
+impl LiftedPlace {
+    /// The place with each of its types as `project` has it, as an instance
+    /// puts its generic arguments in them (GEN-7).
+    pub fn project(&self, project: impl Fn(&Type) -> Type) -> Self {
+        Self {
+            place: project(&self.place),
+            known: project(&self.known),
+        }
+    }
+}
+
 /// A call of an operator, in the body of a generic declaration, that
 /// an applicable generic candidate or a stated membership authorises.
 /// Each instance selects its own with its types (`values::Typer::select_per_instance`;

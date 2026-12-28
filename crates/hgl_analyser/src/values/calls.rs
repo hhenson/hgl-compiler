@@ -443,17 +443,7 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
-        // GEN-11a, condition 2: the type the call writes, and not the value
-        // that lifting passes of it, is what the `requires` lists. The place
-        // then binds nothing, and takes the result as an argument (FN-12).
-        let named = crate::program::OperatorRef {
-            module,
-            declaration,
-        };
-        let left_open = expected
-            .filter(|_| self.modes.lifts_call(list.at()))
-            .is_some_and(|place| self.leaves_result_open(named, signature, &found, place));
-        let expected = expected.filter(|_| !left_open);
+        let expected = self.binding_place(call, &found);
         let call = FunctionCall { expected, ..call };
 
         // The requested output: `let names: list<str> = repeat(3)` says
@@ -535,6 +525,26 @@ impl<'a> Typer<'a> {
             return self.rejected_function_call(call, read, computed, rejected_generics);
         }
         self.judge_function_call(call, read)
+    }
+
+    /// The place of `call`, where it can bind the result. GEN-11a, condition
+    /// 2: where the `requires` lists the type the call writes, one of `found`,
+    /// and not the value that lifting passes of it, the place binds nothing
+    /// and takes the result as an argument (FN-12).
+    fn binding_place<'c>(
+        &self,
+        call: FunctionCall<'c, 'a>,
+        found: &[Option<Argument>],
+    ) -> Option<&'c Type> {
+        let (module, declaration) = call.callee;
+        let callee = crate::program::OperatorRef {
+            module,
+            declaration,
+        };
+        call.expected.filter(|place| {
+            !self.modes.lifts_call(call.list.at())
+                || !self.leaves_result_open(callee, call.signature, found, place)
+        })
     }
 
     /// FN-4, GEN-29: whether the selected member of a pair, `callee`,
