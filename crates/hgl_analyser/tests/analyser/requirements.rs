@@ -5132,6 +5132,71 @@ fn a_pack_view_rejects_an_operand_that_is_no_pack() {
     }
 }
 
+/// GEN-17b.5: each resolves a key from the first pack against the second.
+#[test]
+fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
+    let source = |condition: &str, second: &str| {
+        format!(
+            "operator marked<T>(t: T) -> bool\n\
+             impl const fn marked(t: i64) -> bool => true\n\
+             operator via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n    \
+                 requires {condition}\n\
+             impl const fn via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n\
+             const fn use_it(u: tuple<i64, bool>, t: {second}) -> bool => via(u, t)\n"
+        )
+    };
+    let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(each, "tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    assert!(
+        finding.at.starts_with("m.hgl:7:") && checked.report.contains("pack `Ts` has no member"),
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&source(each, "tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let outer = concat!(
+        "operator outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n",
+        "    requires via(tuple<...Us>, tuple<...Ts>)\n",
+        "impl const fn outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n",
+        "const fn use_it",
+    );
+    let nested = |second| {
+        source(each, second)
+            .replace("const fn use_it", outer)
+            .replace("=> via(u, t)", "=> outer(u, t)")
+    };
+    let checked = module(&nested("tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    let checked = module(&nested("tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-15: the successful disjunct settles the left subtree. The
+    // unworked constant on the right cannot revive the pack fault.
+    let guard = "(via(tuple<...Us>, tuple<...Ts>) || marked(i64)) && FLAG == true";
+    let guarded = nested("tuple<i64>").replace("via(tuple<...Us>, tuple<...Ts>)", guard);
+    let checked = module(&format!(
+        "const fn flag() -> bool => true\nconst FLAG: bool = flag()\n{guarded}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/pack.name"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not
 /// an operand of a relation, a member of a set or a requirement's argument.
 #[test]
