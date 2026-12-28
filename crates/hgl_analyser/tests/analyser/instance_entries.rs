@@ -589,8 +589,8 @@ const fn bare<N>() -> i64 => take<N>()
             "10:54 type/type.mismatch",
             "11:76 type/type.mismatch",
             "12:70 type/type.mismatch",
-            "13:24 type/type.mismatch",
-            "14:50 type/type.mismatch",
+            "13:29 type/type.mismatch",
+            "14:55 type/type.mismatch",
             "15:48 type/type.mismatch",
             "16:35 type/generic.argument_kind",
         ]
@@ -763,13 +763,76 @@ const fn stated<T, const N: Box<T>>(x: Only<N>) -> bool requires T == i64 => tru
 "
         ),
         [
-            "3:42 type/type.mismatch",
-            "4:38 type/type.mismatch",
-            "5:42 type/type.mismatch",
-            "7:12 type/type.mismatch",
-            "10:46 type/type.mismatch",
-            "12:54 type/type.mismatch",
+            "3:47 type/type.mismatch",
+            "4:43 type/type.mismatch",
+            "5:47 type/type.mismatch",
+            "7:17 type/type.mismatch",
+            "10:51 type/type.mismatch",
+            "12:64 type/type.mismatch",
         ]
+    );
+}
+
+/// GEN-8, TYPE-3, TYPE-14: standalone requests use the same signature
+/// as calls. A nullable alias retains its declared type.
+#[test]
+fn a_struct_constant_is_checked_at_the_written_argument() {
+    let shared = "\
+abstract struct Base { id: i64 }
+struct S: Base { w: i64 }
+struct Other { w: i64 }
+const F: S = S(id: 1, w: 2)
+const G: Other = Other(w: 1)
+const M: S? = F
+const fn take<const V: S>() -> i64 => 1
+const fn parent<const V: Base>() -> i64 => V.id
+instantiate parent<F>
+";
+    assert!(findings(shared).is_empty());
+    assert_eq!(
+        findings(&format!("{shared}instantiate take<G>\n")),
+        ["10:18 type/type.mismatch"]
+    );
+    assert_eq!(
+        findings(&format!("{shared}const fn bad() -> i64 => take<M>()\n")),
+        ["10:31 type/type.mismatch"]
+    );
+}
+
+/// GEN-8, GEN-10c: fixed values after a pack and repeated arguments
+/// each have their own type check and diagnostic span.
+#[test]
+fn fixed_struct_arguments_keep_their_own_locations() {
+    let shared = "\
+struct S { w: i64 }
+struct Other { w: i64 }
+const F: S = S(w: 1)
+const G: Other = Other(w: 1)
+";
+    assert_eq!(
+        findings(&format!(
+            "{shared}struct Hold<...Ts, const V: S> {{ x: i64 }}
+struct Good {{ x: Hold<i64, str, F> }}
+struct Bad {{ x: Hold<i64, G> }}
+"
+        )),
+        ["7:27 type/type.mismatch"]
+    );
+    assert_eq!(
+        findings(&format!(
+            "{shared}struct Hold<const A: S, const B: S> {{ x: i64 }}
+struct Bad {{ x: Hold<G, G> }}
+"
+        )),
+        ["6:22 type/type.mismatch", "6:25 type/type.mismatch"]
+    );
+    assert_eq!(
+        findings(&format!(
+            "{shared}struct Hold<const V: S> {{ x: i64 }}
+struct Bad {{ x: tuple<Hold<G>, Hold<G>> }}
+"
+        )),
+        ["6:28 type/type.mismatch", "6:37 type/type.mismatch"]
     );
 }
 
@@ -789,7 +852,7 @@ struct GoodOpt<T, const N: Box<T>> requires T == i64 { inner: OnlyOpt<N> }
 struct GoodList<T, const N: list<T, 2>> requires T == i64 { inner: OnlyList<N> }
 "
         ),
-        ["3:44 type/type.mismatch", "5:49 type/type.mismatch"]
+        ["3:52 type/type.mismatch", "5:58 type/type.mismatch"]
     );
 }
 
@@ -797,6 +860,26 @@ struct GoodList<T, const N: list<T, 2>> requires T == i64 { inner: OnlyList<N> }
 /// can establish it before the set is passed on (#3007).
 #[test]
 fn a_forwarded_set_uses_the_callers_element_type_equality() {
+    assert_eq!(
+        findings(
+            "\
+const fn take<const M: list<tuple<set<i64>, str>>>() -> bool => true
+const fn relay<T, const N: list<tuple<set<T>, str>>>() -> bool requires T == i64 => take<N>()
+"
+        ),
+        [] as [&str; 0]
+    );
+    assert_eq!(
+        findings(
+            "\
+const fn take<const M: set<i64>?>() -> bool => true
+const fn relay<T, const N: set<T>>() -> bool requires T == i64 => take<N>()
+const fn bad<T, const N: set<T>>() -> bool => take<N>()
+const fn wrong<const N: set<str>>() -> bool => take<N>()
+"
+        ),
+        ["3:52 type/type.mismatch", "4:53 type/type.mismatch"]
+    );
     assert_eq!(
         findings(
             "\

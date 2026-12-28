@@ -103,6 +103,8 @@ fn materialize_module(
         let before = faults.len();
         let selected = typer.with_witness_limit(check.at, |typer| {
             let mut selected = Vec::new();
+            let mut rejected = Vec::new();
+            let mut admitted = false;
             for check in checks {
                 let callee_module = &program.modules[check.callee.0];
                 let callee_decl = &callee_module.declarations[check.callee.1];
@@ -111,6 +113,27 @@ fn materialize_module(
                     continue;
                 };
                 let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
+                // GEN-8, TYPE-3: the early reader leaves inheritance and
+                // applied struct types to the completed signature. FN-4
+                // accepts a paired request if either role admits it.
+                let given = signature.written_generics().into_iter().zip(&arguments);
+                let reported = typer.results.diagnostics.len();
+                if typer.misforwarded(
+                    &callee_decl.name,
+                    &signature.generics,
+                    given.enumerate().map(|(index, (slot, argument))| {
+                        (slot, argument, move || {
+                            crate::read::generic_location(body, check.request, index, check.at)
+                        })
+                    }),
+                ) {
+                    let new = &typer.results.diagnostics.as_slice()[reported..];
+                    if rejected.is_empty() {
+                        rejected.extend(new.iter().cloned());
+                    }
+                    continue;
+                }
+                admitted = true;
                 match callee_decl.kind {
                     DeclarationKind::Function(_) | DeclarationKind::Dispatch => {
                         selected.extend(materialize_function(
@@ -135,6 +158,9 @@ fn materialize_module(
                     )),
                     _ => {}
                 }
+            }
+            if !admitted {
+                faults.extend(rejected);
             }
             selected
         });

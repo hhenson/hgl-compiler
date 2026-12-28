@@ -305,7 +305,7 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
-        for (struct_, arguments) in &found {
+        for (position, (struct_, arguments)) in found.iter().enumerate() {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -313,7 +313,14 @@ impl<'a> Typer<'a> {
                 }
                 Argument::NoResult => false,
             });
-            self.struct_forwards_fit(at, *struct_, arguments);
+            // Two identical applications in one annotation have distinct
+            // written entries. Count earlier occurrences only on failure.
+            self.struct_forwards_fit(at, *struct_, arguments, || {
+                found[..position]
+                    .iter()
+                    .filter(|prior| **prior == found[position])
+                    .count()
+            });
             if !deferred && required(self.env.program, *struct_).is_some() {
                 self.requires_met(at, *struct_, arguments);
             }

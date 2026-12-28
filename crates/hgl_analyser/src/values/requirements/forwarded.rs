@@ -7,6 +7,50 @@ use super::*;
 use crate::constant::Fault;
 use crate::declared::{forward_match, mentions};
 
+/// GEN-8: recover the generic entry even inside a larger annotation.
+/// A constructor's recorded type ends at `>`, before its field values.
+fn struct_entry(
+    program: &Program,
+    owner: OwnerId,
+    at: Location,
+    target: (usize, usize),
+    arguments: &[Argument],
+    index: usize,
+    mut occurrence: usize,
+) -> Option<Location> {
+    let body = program.body_tree.owner(owner);
+    for (key, written) in &program.module_of(owner)?.struct_applications {
+        if key.owner() != owner
+            || written.at.file != at.file
+            || !(at.span.start..at.span.end).contains(&written.at.span.start)
+        {
+            continue;
+        }
+        let Type::Named {
+            module,
+            declaration,
+            arguments: given,
+            ..
+        } = &written.ty
+        else {
+            continue;
+        };
+        if (*module, *declaration) == target && given.as_slice() == arguments {
+            if occurrence != 0 {
+                occurrence -= 1;
+                continue;
+            }
+            let term = key.term();
+            let used = Use {
+                term,
+                at: body.term_site(term),
+            };
+            return Some(crate::read::generic_location(body, used, index, at));
+        }
+    }
+    None
+}
+
 impl Typer<'_> {
     /// Holds the arguments `ty` gives the struct it applies, written at
     /// `at`: a field, a signature, a local or a construction (#1699).
@@ -15,45 +59,59 @@ impl Typer<'_> {
         at: Location,
         (module, declaration): (usize, usize),
         arguments: &[Argument],
+        occurrence: impl Fn() -> usize,
     ) {
         let unit = &self.env.program.modules[module];
         let Some(Detail::Struct(read)) = unit.details.get(declaration) else {
             return;
         };
-        let given: Vec<_> = arguments
-            .iter()
-            .map(|argument| (at, argument.clone()))
-            .collect();
         let name = &unit.declarations[declaration].name;
-        // The arguments of a struct with a pack are not one for each
-        // parameter from the pack on.
-        let fixed = |(index, _): &(usize, _)| {
-            read.generics[..=*index]
-                .iter()
-                .all(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-        };
-        let slots = (0..read.generics.len()).zip(&given).take_while(fixed);
+        let program = self.env.program;
+        let owner = self.env.declaration.typing_owner();
+        let occurrence = &occurrence;
+        // GEN-10c: fixed slots on either side of a pack take one entry.
+        // Look up the original generic inputs only for a diagnostic.
+        let fixed = read.generics.iter().enumerate();
+        let slots = fixed.filter_map(|(slot, generic)| {
+            if matches!(generic.kind, GenericKind::Pack { .. }) {
+                return None;
+            }
+            let index = read.taken(slot, arguments.len()).next()?;
+            let location = move || {
+                struct_entry(
+                    program,
+                    owner,
+                    at,
+                    (module, declaration),
+                    arguments,
+                    index,
+                    occurrence(),
+                )
+                .unwrap_or(at)
+            };
+            Some((slot, &arguments[index], location))
+        });
         self.misforwarded(name, &read.generics, slots);
     }
 
     /// Whether a forwarded parameter or a concrete struct argument fails
     /// to fit a marked slot of `callee`. Reported at the argument.
-    /// `given` has the slot of each argument.
-    pub(in crate::values) fn misforwarded<'g>(
+    /// `given` pairs each argument with its slot and diagnostic location.
+    pub(in crate::values) fn misforwarded<'g, F: Fn() -> Location>(
         &mut self,
         callee: &str,
         generics: &[GenericParameter],
-        given: impl Iterator<Item = (usize, &'g (Location, Argument))>,
+        given: impl Iterator<Item = (usize, &'g Argument, F)>,
     ) -> bool {
         let given: Vec<_> = given
-            .take_while(|(slot, _)| !matches!(generics[*slot].kind, GenericKind::Pack { .. }))
+            .take_while(|(slot, _, _)| !matches!(generics[*slot].kind, GenericKind::Pack { .. }))
             .collect();
         let map: Vec<_> = given
             .iter()
-            .map(|(slot, (_, argument))| (generics[*slot].at, argument))
+            .map(|(slot, argument, _)| (generics[*slot].at, *argument))
             .collect();
         let mut found = false;
-        for (slot, (at, argument)) in &given {
+        for (slot, argument, at) in &given {
             let slot = &generics[*slot];
             let (GenericKind::Value(ty), Argument::Constant(value)) = (&slot.kind, argument) else {
                 continue;
@@ -79,7 +137,7 @@ impl Typer<'_> {
             };
             found = true;
             let place = format!("`{}` of `{callee}`", slot.name);
-            if let Some(report) = refused.report(*at, &place, &expected)
+            if let Some(report) = refused.report(at(), &place, &expected)
                 && !self.results.diagnostics.as_slice().contains(&report)
             {
                 self.results.diagnostics.emit(report);

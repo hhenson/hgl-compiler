@@ -2363,9 +2363,14 @@ fn a_concrete_struct_argument_keeps_its_type_arguments() {
     );
     expect(shared, &[]);
     for argument in ["3", "TEXT", "null"] {
-        expect(
-            &format!("{shared}const fn bad(x: Hold<{argument}>) -> i64 => 1\n"),
-            &["8 type.mismatch"],
+        let checked = module(&format!(
+            "{shared}const fn bad(x: Hold<{argument}>) -> i64 => 1\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:22 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
         );
         expect(
             &format!("{shared}const fn bad() -> i64 => take<{argument}>()\n"),

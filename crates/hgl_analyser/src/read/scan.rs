@@ -35,6 +35,20 @@ pub(crate) fn generic_entries(body: &OwnerBody, used: Use) -> Vec<Use> {
     })
 }
 
+/// GEN-8: report a rejected entry where it was written. An implicit
+/// argument has only the location of the application.
+pub(crate) fn generic_location(
+    body: &OwnerBody,
+    used: Use,
+    index: usize,
+    application: Location,
+) -> Location {
+    generic_entries(body, used)
+        .get(index)
+        .map(|&entry| Location::new(application.file, body.origin(walk::own(body, entry).at).span))
+        .unwrap_or(application)
+}
+
 /// TYPE-16/18, #1649: the preorder range a written type's nesting is
 /// judged in, in the owner of `used`. Where `used` writes a generic
 /// list, the list's written node: a construction's configuration and
