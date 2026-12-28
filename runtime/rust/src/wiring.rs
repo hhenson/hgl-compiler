@@ -28,6 +28,7 @@ mod branch;
 mod capture;
 mod lifted;
 mod map;
+mod mesh;
 mod reduce;
 mod refs;
 
@@ -420,6 +421,37 @@ impl<V: Stored, S: Stored> HostPlace<V, S> {
     }
 }
 
+/// Each host kind supplies its own record and the place in which
+/// the enclosing graph sees its result.
+trait PendingHost: 'static {
+    type Output: Stored;
+    type State: Stored;
+    type Record: Called;
+    fn place(&mut self) -> &mut HostPlace<Self::Output, Self::State>;
+    fn placed(&self) -> &HostPlace<Self::Output, Self::State>;
+    fn record(&self, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
+}
+
+struct Hosts<H>(Vec<H>);
+impl<H> Default for Hosts<H> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+impl<H: PendingHost> Kind for Hosts<H> {
+    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
+        self.0[node as usize]
+            .place()
+            .reserve::<H::Record>(readers, layout, room)
+    }
+    fn link(&self, node: u32, into: &mut dyn Any) {
+        self.0[node as usize].placed().link(into);
+    }
+    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
+        self.0[node as usize].record(from, readers, to);
+    }
+}
+
 /// The nodes of one type, for code that does not know the type.
 trait Kind: Any {
     /// A piece reads its resolver's stamp. A port has no body to read it.
@@ -563,6 +595,8 @@ pub struct Wiring {
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
+    /// Only these nodes can supply a direct forwarding result (MESH-5).
+    pub(crate) mesh_aliases: Vec<u32>,
     pub(crate) storage: Storage,
     /// The nodes that are called as the graph ends. A `map` whose members use one of them
     /// is too.
@@ -597,6 +631,7 @@ impl Wiring {
             written: HashMap::new(),
             sinks: Vec::new(),
             result: None,
+            mesh_aliases: Vec::new(),
             storage: Storage::default(),
             stops: Vec::new(),
             clocked: Vec::new(),
