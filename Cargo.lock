@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "hgl_release_notes"
-version = "2026.12.17"
+version = "2026.12.18"
 dependencies = [
  "serde",
  "toml",
