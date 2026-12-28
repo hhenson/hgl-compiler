@@ -338,7 +338,7 @@ fn activity_is_an_observation_of_a_direct_input() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:25 phase/input.lifecycle TIME-5",
+            "m.hgl:5:35 phase/input.lifecycle TIME-5",
             "m.hgl:6:55 phase/payload.unguarded TIME-4",
             "m.hgl:9:32 phase/endpoint.argument TIME-9",
             "m.hgl:10:34 phase/endpoint.argument TIME-9",
@@ -619,4 +619,42 @@ fn call(a: i64) -> i64 => read(a)"#,
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         assert_eq!(checked.findings[0].code, error, "{}", checked.report);
     }
+}
+
+/// TIME-5, TIME-7, TIME-9: native endpoint borrows observe the same
+/// lifecycle as core endpoint operations.
+#[test]
+fn start_cannot_lend_an_endpoint_to_a_native_call() {
+    let checked = module(
+        "native const fn seen(input: endpoint<i64>) -> bool
+native const fn many(inputs: ...endpoint<i64>) -> bool
+fn observe(ref a: i64, b: i64) -> i64 {
+    inject out
+    start {
+        let reference = seen(a)
+        let input = seen(b)
+        let output = seen(out)
+        let packed = many(b)
+    }
+    when { return b }
+    stop { let final_seen = many(b) }
+}
+",
+    );
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("a", "phase/input.lifecycle"),
+            ("b", "phase/input.lifecycle"),
+            ("out", "phase/out.lifecycle"),
+            ("b", "phase/input.lifecycle"),
+        ],
+        "{}",
+        checked.report
+    );
 }

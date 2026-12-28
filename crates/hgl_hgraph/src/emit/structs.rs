@@ -41,8 +41,8 @@
 //!
 //! Not this family's, and reported: a plain (non-atomic) abstract struct, a
 //! struct with an unsupported generic value argument kind (such as `str`,
-//! non-finite `f64`, or a pack beside a generic value), a tuple with an atomic
-//! position, a tuple as a list's or a window's element in a struct's bundle, a
+//! non-finite `f64`, or a pack beside a generic value), a tuple field with an
+//! atomic position, a tuple as a list's or a window's element in a struct's bundle, a
 //! struct or a tuple with a part whose form is not a scalar's, an enum's, a
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
 //! this family's, and a read of a part of `out`.
@@ -364,7 +364,7 @@ fn bundle_field(
         }
         // TYPE-9: a tuple field is held as the value of its temporal form,
         // hgraph's structural bundle of its positions (`hglrt::tuple_value`).
-        // Its form refuses an atomic position.
+        // A tuple embedded in a struct bundle cannot hold an atomic position.
         Type::Tuple(positions)
             if !positions
                 .iter()
@@ -694,12 +694,9 @@ impl Family for Structs {
                 let Type::Tuple(positions) = ty else {
                     return None;
                 };
-                // An atomic position's C++ value is its payload's, whose
-                // delta the library's tuple delta would take for the
-                // position's, which is the payload itself (TYPE-16).
-                if positions.iter().any(|part| matches!(part, Type::Atomic(_))) {
-                    return None;
-                }
+                // TYPE-9, TYPE-16: endpoint_read<UnNamedTSB> takes each
+                // delta from its child schema. A TS<Order> position thus
+                // publishes the whole Order even beside a structural one.
                 let mut parts = Vec::new();
                 for (position, part) in positions.iter().enumerate() {
                     let schema = part_schema(emitter, part)?;

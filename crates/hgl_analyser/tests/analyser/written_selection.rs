@@ -559,28 +559,175 @@ fn an_argument_keeps_the_second_listed_result() {
     }
 }
 
-/// GEN-2b, conditions 2 and 3: the listed result decides before the
-/// argument, which is then an `f64` literal or a struct that inherits.
+/// GEN-5c, condition 5: a result that is a type parameter alone is what the
+/// arguments make it, an `i64` or the struct that inherits, and neither is
+/// a type listed for what the call writes.
 #[test]
-fn a_listed_result_decides_what_the_argument_is_taken_as() {
-    let checked = accepted(&format!(
+fn arguments_decide_a_bare_result_before_the_listed_types() {
+    let declarations = format!(
         "{}{}",
         TURNED.replace("impl fn", "impl const fn"),
-        concat!(
-            "abstract struct Shape { name: str }\n",
-            "struct Round : Shape { radius: f64 }\n",
-            "const fn literal() -> f64 {\n",
-            "    let kept = turned<f64>(1)\n",
-            "    return kept\n",
-            "}\n",
-            "const fn widened(round: Round) -> str {\n",
-            "    let kept = turned<Shape>(round)\n",
-            "    return kept.name\n",
-            "}\n",
-        )
+        "abstract struct Shape { name: str }\nstruct Round : Shape { radius: f64 }\n",
+    );
+    for function in [
+        "const fn literal() -> bool {\n    let kept = turned<f64>(1)\n    return true\n}\n",
+        "const fn widened(round: Round) -> bool {\n    let kept = turned<Shape>(round)\n    return true\n}\n",
+    ] {
+        assert_eq!(
+            codes(&declarations, function),
+            ["operator/operator.no_candidate"],
+            "{function}"
+        );
+    }
+}
+
+/// GEN-5c, condition 5: the same for an enum, of a temporal and of a value
+/// candidate, bound and in its place.
+#[test]
+fn an_argument_keeps_the_second_listed_result_of_an_enum() {
+    for phase in ["", "const "] {
+        let candidate = TURNED.replace("impl fn", &format!("impl {phase}fn"));
+        let checked = accepted(&format!(
+            "{candidate}{}",
+            concat!(
+                "enum Grade { low, high }\n",
+                "fn second(outcome: result<Grade, error>) -> result<Grade, error> {\n",
+                "    let kept = turned<Grade>(outcome)\n",
+                "    return kept\n",
+                "}\n",
+                "fn direct(outcome: result<Grade, error>) -> result<Grade, error> => ",
+                "turned<Grade>(outcome)\n",
+            )
+        ));
+        assert_eq!(
+            locals(&checked, "second"),
+            [
+                "outcome: result<Grade, error>",
+                "kept: result<Grade, error>"
+            ]
+        );
+    }
+}
+
+/// An operator whose result only what the call writes says.
+const READ: &str = "operator read<T, O>(text: str) -> O requires O in {T, result<T, error>}\n";
+
+/// GEN-5c, condition 5: a result with a structure of its own is matched with
+/// the listed types in order, and the first that it can be, that type
+/// itself, binds its parameters: `result<X, error>` is no `i64?`, so X is
+/// `i64?` and not `i64`.
+#[test]
+fn a_structured_result_is_the_first_listed_type_it_can_be() {
+    for (candidate, written, place, held) in [
+        ("list<X> => []", "list<i64>", "list<i64>", "list<i64>"),
+        (
+            "result<X, error> => err(error(message: text))",
+            "i64",
+            "result<i64, error>",
+            "result<i64, error>",
+        ),
+        (
+            "result<X, error> => err(error(message: text))",
+            "i64?",
+            "result<i64?, error>",
+            "result<i64?, error>",
+        ),
+    ] {
+        let checked = accepted(&format!(
+            "{READ}impl const fn read<X>(text: str) -> {candidate}\n\
+             const fn bound(text: str) -> bool {{\n    let kept = read<{written}>(text)\n    return true\n}}\n\
+             const fn placed(text: str) -> {place} => read<{written}>(text)\n"
+        ));
+        assert_eq!(
+            locals(&checked, "bound"),
+            ["text: str".to_string(), format!("kept: {held}")]
+        );
+    }
+}
+
+/// GEN-5c, condition 5: where the arguments say nothing of a result that is
+/// a parameter alone, it is the first listed type with which the
+/// candidate's `requires` holds. A nullable place takes it too.
+#[test]
+fn an_open_bare_result_is_the_first_listed_type_its_candidate_admits() {
+    for (requires, held) in [
+        ("", "i64"),
+        (" requires E in {i64, str}", "i64"),
+        (" requires E == result<i64, error>", "result<i64, error>"),
+        (
+            " requires E == result<i64, error> || E == result<str, error>",
+            "result<i64, error>",
+        ),
+        (
+            " requires E in {result<i64, error>, result<str, error>}",
+            "result<i64, error>",
+        ),
+    ] {
+        let checked = accepted(&format!(
+            "{READ}native const fn blank_of<E>(text: str) -> E\n\
+             impl const fn read<E>(text: str) -> E{requires} => blank_of<E>(text)\n\
+             const fn bound(text: str) -> bool {{\n    let kept = read<i64>(text)\n    return true\n}}\n"
+        ));
+        assert_eq!(
+            locals(&checked, "bound"),
+            ["text: str".to_string(), format!("kept: {held}")],
+            "{requires}"
+        );
+    }
+    accepted(&format!(
+        "{READ}native const fn blank_of<E>(text: str) -> E\n\
+         impl const fn read<E>(text: str) -> E => blank_of<E>(text)\n\
+         const fn placed(text: str) -> i64? => read<i64>(text)\n"
     ));
-    assert_eq!(locals(&checked, "literal"), ["kept: f64"]);
-    assert_eq!(locals(&checked, "widened"), ["round: Round", "kept: Shape"]);
+}
+
+/// GEN-5c, condition 5: a candidate's own equality still says the result
+/// from what its arguments decide.
+#[test]
+fn a_candidates_equality_says_its_listed_result() {
+    let checked = accepted(concat!(
+        "operator made<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+        "native const fn made_of<V, E>(value: V) -> E\n",
+        "impl const fn made<V, E>(value: V) -> E requires E == result<V, error> => ",
+        "made_of<V, E>(value)\n",
+        "const fn bound(count: i64) -> bool {\n",
+        "    let kept = made<i64>(count)\n",
+        "    return is_ok(kept)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        locals(&checked, "bound"),
+        ["count: i64", "kept: result<i64, error>"]
+    );
+}
+
+/// GEN-5c, condition 5: a list of types that the call does not write asks
+/// for none of them, and what the call leaves open stays so.
+#[test]
+fn a_listed_type_the_call_does_not_write_binds_no_result() {
+    let declarations = concat!(
+        "operator pick<O>(text: str) -> O requires O in {i64, f64}\n",
+        "native const fn blank_of<E>(text: str) -> E\n",
+        "impl const fn pick<E>(text: str) -> E => blank_of<E>(text)\n",
+    );
+    let function =
+        "const fn bound(text: str) -> bool {\n    let kept = pick(text)\n    return true\n}\n";
+    assert_ne!(codes(declarations, function), Vec::<String>::new());
+}
+
+/// GEN-1a, condition 3, TYPE-13: `result<T, error>` is no type where T is a
+/// window, so no candidate gives it.
+#[test]
+fn a_result_of_a_window_is_no_listed_type() {
+    let declarations = concat!(
+        "native fn window_of<X>(price: f64) -> result<X, error>\n",
+        "impl fn convert<X>(value: f64) -> result<X, error> => window_of<X>(value)\n",
+    );
+    let function = "fn bound(price: f64) -> bool {\n    let kept = convert<rolling_window<f64, 3>>(price)\n    return true\n}\n";
+    assert_eq!(
+        codes(declarations, function),
+        ["operator/operator.no_candidate"]
+    );
 }
 
 /// GEN-5c, ERR-15: a conversion that can fail gives its `result`, in a
