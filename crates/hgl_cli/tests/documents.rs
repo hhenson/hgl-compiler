@@ -11,8 +11,8 @@ mod common;
 use common::checked::{
     Checked, Document, architecture_stage_links, cheat_sheet, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, run_commands, shown_code, sources_accepted, table_code,
-    unregistered,
+    examples_index, index, links, run_commands, shown_code, shown_places, sources_accepted,
+    table_code, unregistered,
 };
 use common::{scratch, workspace, write};
 
@@ -40,6 +40,11 @@ fn the_workspace_has_checked_documents() {
 #[test]
 fn shown_code_is_in_the_sources() {
     assert_none(every_document(shown_code));
+}
+
+#[test]
+fn listed_rejection_cases_stand_where_shown() {
+    assert_none(every_document(shown_places));
 }
 
 #[test]
@@ -135,6 +140,8 @@ module old
 ```console
 $ hgl test .
 ? 2
+passed   rejection   ./demo.hgl:2 module demo
+passed   rejection   ./demo.hgl:1 module demo
 ```
 ",
     );
@@ -144,6 +151,9 @@ $ hgl test .
         &shown_code(&document),
         "is not consecutive lines of a source",
     );
+    let places = shown_places(&document);
+    rejects(&places, "`module demo` does not stand at demo.hgl:2");
+    assert_eq!(places.len(), 1, "{places:?}");
     let citations = links(&document);
     rejects(&citations, "TST-3 is cited with no link");
     rejects(&citations, "TST-99999 is not a rule");

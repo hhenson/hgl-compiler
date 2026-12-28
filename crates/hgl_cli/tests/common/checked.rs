@@ -9,7 +9,8 @@
 //! * a `console` fence holds `$ hgl ARGS` lines, each followed by the
 //!   standard output it prints, after a `? N` line where its exit status
 //!   is N and not 0. It is run in a copy of the source directory
-//!   ([`run_commands`]);
+//!   ([`run_commands`]), and the place of each rejection case it lists is
+//!   compared with the source ([`shown_places`]);
 //! * an `hgl` fence is consecutive lines of one of the sources
 //!   ([`shown_code`]);
 //! * a fence marked `no-run` is shown only;
@@ -467,6 +468,41 @@ pub fn shown_code(document: &Document) -> Vec<String> {
                     relative_name(&document.sources)
                 ),
             ));
+        }
+    }
+    problems
+}
+
+/// Item 1, places: each rejection case that a `console` fence lists as
+/// `./FILE:LINE NAME` stands at that line of the document's own source.
+/// Running the command shows it too, but only on the SDK.
+pub fn shown_places(document: &Document) -> Vec<String> {
+    let mut problems = Vec::new();
+    for fence in document.checked_fences(Language::Console) {
+        for (offset, shown) in fence.text.lines().enumerate() {
+            let Some((place, name)) = shown
+                .strip_prefix("passed   rejection   ./")
+                .and_then(|shown| shown.split_once(' '))
+            else {
+                continue;
+            };
+            let stands = place.rsplit_once(':').is_some_and(|(file, line)| {
+                let text = fs::read_to_string(document.sources.join(file)).unwrap_or_default();
+                let line = line
+                    .parse()
+                    .ok()
+                    .and_then(|line: usize| line.checked_sub(1));
+                line.and_then(|line| text.lines().nth(line)?.strip_prefix(name))
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+            });
+            if !stands {
+                problems.push(document.at(
+                    fence.line + offset,
+                    format!("`{name}` does not stand at {place}: correct the line number"),
+                ));
+            }
         }
     }
     problems
