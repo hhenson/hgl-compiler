@@ -11,7 +11,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
-use crate::values::operands::DeclarationOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
