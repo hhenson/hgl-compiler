@@ -309,6 +309,13 @@ impl<'a> Typer<'a> {
 
     /// Report a failed lookup after resolving a pack member's key (GEN-17).
     pub(super) fn pack_member_fault(&mut self, at: Location, fault: &MemberFault) {
+        self.results
+            .diagnostics
+            .emit(Self::pack_member_report(at, fault));
+    }
+
+    /// Build the GEN-17 diagnostic for a lookup kept by candidate admission.
+    pub(super) fn pack_member_report(at: Location, fault: &MemberFault) -> Diagnostic {
         let (code, message) = match fault {
             MemberFault::Missing { pack, key } => (
                 crate::codes::PACK_NAME,
@@ -319,13 +326,7 @@ impl<'a> Typer<'a> {
                 format!("`{key}` must be a compile-time `str` or `i64` pack key"),
             ),
         };
-        self.results.diagnostics.emit(crate::error(
-            hgl_diagnostics::Category::Type,
-            code,
-            at,
-            message,
-            "GEN-17",
-        ));
+        crate::error(hgl_diagnostics::Category::Type, code, at, message, "GEN-17")
     }
 
     /// The current function's result, which is the anonymous function's

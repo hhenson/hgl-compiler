@@ -84,7 +84,7 @@ pub(in crate::values) type Implementation<'c> = (
     (&'c Declaration, &'c Signature),
 );
 
-impl<'a> Typer<'a> {
+impl Typer<'_> {
     /// FN-8, GEN-17: apply only defaults that decide which arguments
     /// reflection excludes. The remaining generics may depend on the pack.
     pub(in crate::values) fn arguments_for_reflection(
@@ -122,13 +122,81 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// GEN-13: a generic value parameter has an ordinary
+    /// type, and the default it takes is of that type as
+    /// this call resolves it: the `2` of
+    /// `<T, const fallback: T = 2>` is no `str`. A default
+    /// that is not of the type as it is declared is reported
+    /// there, and a call that takes it is not judged
+    /// (ERR-9): `true` for one. `None` where each default taken fits.
+    pub(in crate::values) fn unfit_default_taken(
+        &self,
+        trial: &CandidateTrial<'_>,
+        written: Option<&[Option<Argument>]>,
+    ) -> Option<bool> {
+        let program = self.env.program;
+        let (module, index) = trial.candidate;
+        let candidate = &program.modules[module].declarations[index];
+        let operator =
+            &program.modules[trial.operator.module].declarations[trial.operator.declaration];
+        let signature = trial.declared;
+        let implementation = ((candidate, signature), (operator, trial.public));
+        trial.defaulted.iter().find_map(|&index| {
+            let generic = &signature.generics[index];
+            let default = self.candidate_default(implementation, generic)?;
+            let law = crate::laws::default_parameter(signature, default.body(), default.used);
+            if law.is_some() {
+                return None;
+            }
+            let GenericKind::Value(resolved) = &trial.taken.generics[index].kind else {
+                return None;
+            };
+            let GenericKind::Value(declared) = &generic.kind else {
+                return None;
+            };
+            if !whole(resolved) {
+                return None;
+            }
+            let fits = |ty: &Type| {
+                self.typed_value(default.view(), Some(ty))
+                    .and_then(|read| crate::constant::fit(read, Some(ty), program))
+            };
+            match fits(resolved) {
+                Ok(_) => None,
+                // GEN-13: a call that cannot be folded still has a type.
+                // Check the complete expression in its defining module.
+                Err(Fault::NotConstant)
+                    if default.operations().any(|node| {
+                        matches!(
+                            node.term(),
+                            Term::Apply {
+                                head: Head::Callable(_),
+                                ..
+                            }
+                        )
+                    }) =>
+                {
+                    if candidate.requirement(program).is_some_and(|condition| {
+                        condition
+                            .generic_reads(program)
+                            .any(|at| at == signature.generics[index].at)
+                    }) {
+                        return Some(true);
+                    }
+                    (!self.default_expression_fits(trial, written, &default, resolved))
+                        .then_some(false)
+                }
+                Err(_) => Some(fits(declared).is_err()),
+            }
+        })
+    }
+
     /// GEN-13, UNIT-8: check a non-foldable default without publishing
     /// trial diagnostics. A repeated omission is for the cycle walk.
-    pub(super) fn default_expression_fits(
+    fn default_expression_fits(
         &self,
-        reading: &AdmissionReading<'_, 'a>,
-        tried: &BoundCandidate<'_, 'a>,
-        taken: &TakenCandidate<'a>,
+        trial: &CandidateTrial<'_>,
+        written: Option<&[Option<Argument>]>,
         default: &SourceUse,
         expected: &Type,
     ) -> bool {
@@ -140,41 +208,47 @@ impl<'a> Typer<'a> {
         let _apart = program.read_apart();
         // GEN-6g: the source refers to siblings by their declaration
         // locations. Match inherited options by name before projection.
+        let (module, index) = trial.candidate;
+        let candidate = &program.modules[module].declarations[index];
         let public;
-        let (module, owner, signature, arguments) = if tried.candidate.owner == Some(default.owner)
-        {
+        let (module, owner, signature, arguments) = if candidate.owner == Some(default.owner) {
             (
-                tried.declared_in,
-                tried.candidate,
-                tried.signature,
-                &taken.generics,
+                &program.modules[module],
+                candidate,
+                trial.declared,
+                trial.generics,
             )
         } else {
-            let asked = reading
-                .asked_arguments(self, &taken.signature, &tried.given)
-                .0;
-            public = reading
+            let (asked, _) = self.public_arguments(
+                trial.operator,
+                trial.public,
+                trial.taken,
+                (trial.place, written),
+                trial.given,
+            );
+            public = trial
                 .public
                 .generics
                 .iter()
                 .enumerate()
                 .map(|(slot, parameter)| {
-                    tried
-                        .signature
+                    trial
+                        .declared
                         .generics
                         .iter()
                         .position(|own| own.name == parameter.name)
-                        .and_then(|i| taken.generics.get(i))
+                        .and_then(|i| trial.generics.get(i))
                         .or_else(|| asked.get(slot))
                         .cloned()
                         .unwrap_or(Argument::Type(Type::Unknown))
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let unit = &program.modules[trial.operator.module];
             (
-                &program.modules[reading.operator.module],
-                reading.operator_declaration,
-                reading.public,
-                &public,
+                unit,
+                &unit.declarations[trial.operator.declaration],
+                trial.public,
+                public.as_slice(),
             )
         };
         let map: Vec<_> = signature
@@ -184,19 +258,24 @@ impl<'a> Typer<'a> {
             .zip(arguments)
             .collect();
         let signature = in_instance(signature, &map);
-        let (annotations, applications) = crate::values::tables::tables(module);
-        let tables = crate::values::tables::Tables {
-            annotations: &annotations,
-            applications: &applications,
-            selecting: &std::cell::RefCell::new(Vec::new()),
-        };
-        let env = crate::values::Env::new(program, module, owner, &signature, tables)
-            .with_arguments(map.into_iter().map(|(at, arg)| (at, arg.clone())).collect());
-        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
-        reader.checking_defaults.clone_from(&self.checking_defaults);
-        reader.checking_defaults.push(at);
-        reader.fits_place(default, expected, true)
+        // GEN-8: explicit arguments inside the initializer use the same
+        // substitution as references to the surrounding generic parameters.
+        crate::values::tables::project_operand(
+            module,
+            &[default.view()],
+            !map.is_empty(),
+            |arg| crate::substitution::placed(arg, &map),
+            |ty| program.specialize_type(ty, &map),
+            |tables| {
+                let env = crate::values::Env::new(program, module, owner, &signature, tables)
+                    .with_arguments(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect());
+                let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+                let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
+                reader.checking_defaults.clone_from(&self.checking_defaults);
+                reader.checking_defaults.push(at);
+                reader.fits_place(default, expected, true)
+            },
+        )
     }
 
     /// GEN-6g: the default the candidate's `generic` takes, as written:

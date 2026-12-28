@@ -1282,3 +1282,49 @@ fn unfolded_defaults_read_sibling_types() {
         );
     }
 }
+
+/// GEN-7, GEN-16, UNIT-8: both omitted initializers lie on the path
+/// back to the implementation of the forwarded requirement.
+#[test]
+fn nested_stated_defaults_report_both_initializers() {
+    let findings = |outer: &str, inner: &str| {
+        let text = format!(
+            "module m\noperator make<T>() -> T\n\
+            impl const fn make() -> i64 => outer<i64>({outer})\n\
+            const fn inner<T>(x: T = make<T>()) -> T requires make() -> T => x\n\
+            const fn outer<T>(y: T = inner<T>({inner})) -> T requires make() -> T => y\n"
+        );
+        check(&[("m.hgl", &text)]).judged()
+    };
+    assert_eq!(
+        findings("", ""),
+        [
+            "m.hgl:4:26 name/default.cycle UNIT-8",
+            "m.hgl:5:26 name/default.cycle UNIT-8"
+        ]
+    );
+    assert_eq!(findings("1", ""), NONE);
+    assert_eq!(
+        findings("", "make<T>()"),
+        ["m.hgl:5:26 name/default.cycle UNIT-8"]
+    );
+}
+
+/// GEN-8, GEN-13: the explicit argument in a generic default is read
+/// with the inferred type of the selected candidate.
+#[test]
+fn projected_default_calls_use_the_inferred_type() {
+    let text = "module m\n\
+        const fn identity<T>(x: T) -> T => x\n\
+        operator hold<V>(value: V) -> i64\n\
+        impl const fn hold<T, const n: i64 = identity<T>(1)>(value: T) -> i64 => n\n\
+        const fn fits() -> i64 => hold(1)\n\
+        const fn bad() -> i64 => hold(\"a\")\n";
+    let checked = check(&[("m.hgl", text)]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:26 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}

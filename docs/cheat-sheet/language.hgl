@@ -11,16 +11,26 @@ impl const fn combined(a: str, b: str) -> str => a + b
 # GEN-39a–d. A new descendant needs a candidate or a default.
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
+struct Option : Instrument { on: atomic<Instrument?> = null }
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
+# GEN-39g. The underlying instrument is a part of the option.
+impl fn label(what: atomic<Option>) -> str => label(not_null(what.on))
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
     assert eval label(what: [Share(id: "a")]) == ["a"]
 }
 
-const fn same<T>(value: T) -> T => value
+const fn same<T>(value: T) -> T requires T == i64 => value
 instantiate same<i64>
+instantiate same<_>
+# expect-error(constraint, "requires.unmet")
+instantiate same<str>
+
+operator without_candidate<T>(value: T) -> i64
+# expect-error(operator, "operator.no_candidate")
+instantiate without_candidate<i64>
 
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)

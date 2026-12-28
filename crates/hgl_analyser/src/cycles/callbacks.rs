@@ -50,11 +50,22 @@ pub(super) struct Required {
     at: Location,
     pub(super) slot: usize,
     pub(super) supplied: Vec<usize>,
-    pub(super) origin: Option<(Declared, usize)>,
+    /// UNIT-8: selected initializers, from the requirement out to its caller.
+    pub(super) origins: Vec<(Declared, usize)>,
     public: Vec<Generic>,
 }
 
 impl Required {
+    fn new(at: Location, slot: usize, public: &[Generic], supplied: Vec<usize>) -> Self {
+        Self {
+            at,
+            slot,
+            public: public.to_vec(),
+            supplied,
+            origins: Vec::new(),
+        }
+    }
+
     /// Place the operator's arguments in the calling instance (GEN-7).
     pub(super) fn placed(
         &self,
@@ -190,13 +201,20 @@ impl CallbackUses {
     ) -> bool {
         let known = self.required.entry(declaration).or_default();
         let before = known.len();
-        for used in uses {
+        for mut used in uses {
+            // Keep every enclosing initializer once, even if a recursive
+            // relay passes the same requirement back to it.
+            if let Some(slot) = slot
+                && !used.origins.contains(&(declaration, slot))
+            {
+                used.origins.push((declaration, slot));
+            }
             // Count written uses, so a recursive relay cannot grow the
             // summary indefinitely by nesting its generic arguments.
             if !known.iter().any(|(local, old)| {
                 *local == slot
                     && old.at == used.at
-                    && old.origin == used.origin
+                    && old.origins == used.origins
                     && old.slot == used.slot
                     && old.supplied == used.supplied
             }) {
@@ -250,19 +268,13 @@ impl CallbackUses {
         called: Declared,
         answers: &'a [Answer],
         supplied: &'a [usize],
-    ) -> impl Iterator<Item = (Option<(Declared, usize)>, &'a Answer, &'a Required)> + 'a {
+    ) -> impl Iterator<Item = (&'a Answer, &'a Required)> + 'a {
         self.required
             .get(&called)
             .into_iter()
             .flatten()
             .filter(move |(slot, _)| slot.is_none_or(|slot| !supplied.contains(&slot)))
-            .filter_map(move |(origin, used)| {
-                Some((
-                    used.origin.or_else(|| origin.map(|slot| (called, slot))),
-                    answers.get(used.slot)?,
-                    used,
-                ))
-            })
+            .filter_map(move |(_, used)| Some((answers.get(used.slot)?, used)))
     }
 
     /// GEN-16: only requirements used by this public initializer need
@@ -291,12 +303,11 @@ impl CallbackUses {
         given: &[usize],
         gathered: &mut Gathered,
     ) {
-        for (origin, answer, used) in self.of_answers(called, answers, given) {
+        for (answer, used) in self.of_answers(called, answers, given) {
             match answer {
                 Answer::Stated(position) => {
                     gathered.required.push(Required {
                         slot: *position,
-                        origin,
                         public: used.placed(program, called, arguments),
                         ..used.clone()
                     });
@@ -346,13 +357,12 @@ impl CallbackUses {
                 operator_generics,
                 ..
             } => {
-                gathered.required.push(Required {
-                    at: expression.at,
-                    origin: None,
-                    public: operator_generics.clone(),
-                    slot: *requirement,
-                    supplied: supplied_slots(arguments),
-                });
+                gathered.required.push(Required::new(
+                    expression.at,
+                    *requirement,
+                    operator_generics,
+                    supplied_slots(arguments),
+                ));
             }
             Callee::Anonymous(callback) => {
                 self.gather(program, &callback.body.statements, gathered)
@@ -396,13 +406,12 @@ impl CallbackUses {
                             operator_generics,
                             ..
                         } => {
-                            gathered.required.push(Required {
-                                at: expression.at,
-                                origin: None,
-                                public: operator_generics.clone(),
-                                slot: *requirement,
-                                supplied: supplied.to_vec(),
-                            });
+                            gathered.required.push(Required::new(
+                                expression.at,
+                                *requirement,
+                                operator_generics,
+                                supplied.to_vec(),
+                            ));
                         }
                         Callee::Anonymous(callback) => {
                             self.gather(program, &callback.body.statements, gathered)

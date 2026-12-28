@@ -88,6 +88,7 @@ pub(crate) struct InstanceArguments<'a> {
     unwalked: bool,
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
+    parameter_sites: RefCell<Vec<Location>>,
 }
 
 impl InstanceArguments<'_> {
@@ -292,6 +293,7 @@ impl Program {
             unwalked: true,
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         // UNIT-7: a default has no formal parameters in scope. Run the
         // same membership-based selection here as in a specialized body.
@@ -413,6 +415,7 @@ impl Program {
             unwalked: false,
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
         let mut reread_sources = None;
@@ -449,6 +452,7 @@ impl Program {
             )
         {
             body = reread.body;
+            arguments.parameter_sites.replace(reread.parameter_sites);
             reread_sources = Some(reread.sources);
             dropped = reread.dropped;
             selected_pack_branches = reread.branches;
@@ -503,6 +507,7 @@ impl Program {
                 branch_types = reread.branch_types;
                 reread_body = true;
                 destinations = pending(&body, reread_sources);
+                arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
             result_uses = Some(ResultUseChecks {
@@ -592,6 +597,7 @@ impl Program {
                         .map_or(&[], Vec::as_slice),
                     pack_inputs: inputs.pack_inputs.unwrap_or_default(),
                     changed_results: RefCell::new(Vec::new()),
+                    parameter_sites: RefCell::new(Vec::new()),
                     ..arguments
                 };
                 self.placed_expectations(&lines, &placing, &functions)
@@ -599,6 +605,7 @@ impl Program {
         Some(CheckedInstance {
             signature: taken,
             body,
+            parameter_sites: arguments.parameter_sites.into_inner(),
             expectations,
             reread_body,
             dropped,
@@ -762,6 +769,14 @@ impl Program {
             };
         }
         let (at, placed_type) = (expression.at, expression.ty.clone());
+        // GEN-39g.2–3: a deferred branch may first expose a callback here.
+        // Preserve its origin before replacing the parameter in either form.
+        if matches!(
+            crate::instance_set::called_or_referenced(expression),
+            Some(Callee::Parameter { .. })
+        ) {
+            instance.parameter_sites.borrow_mut().push(at);
+        }
         match &mut expression.kind {
             // GEN-13: a generic value parameter read as a value is the
             // constant the call gives it.

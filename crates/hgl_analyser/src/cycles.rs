@@ -535,17 +535,38 @@ impl AnswerReads<'_> {
         reads: &mut Vec<Part>,
     ) {
         let callbacks = self.callbacks;
-        for (origin, answer, used) in callbacks.of_answers(called, answers, supplied) {
-            let placed = used.placed(self.program, called, arguments);
-            if let Some((owner, slot)) = origin {
-                let mut dependencies = Vec::new();
-                self.answer(answer, &used.supplied, &placed, &mut dependencies);
-                self.bind_default(owner, slot, dependencies, reads);
-            } else {
-                self.answer(answer, &used.supplied, &placed, reads);
-            }
+        for (answer, used) in callbacks.of_answers(called, answers, supplied) {
+            self.invocation(called, arguments, answer, used, reads);
         }
         self.parameters(called, supplied, public, reads);
+    }
+
+    // UNIT-8: wrap the selected answer in each initializer that needs it.
+    fn invocation(
+        &mut self,
+        called: Declared,
+        arguments: &[crate::types::Argument],
+        answer: &Answer,
+        used: &callbacks::Required,
+        reads: &mut Vec<Part>,
+    ) {
+        let placed = used.placed(self.program, called, arguments);
+        if used.origins.is_empty() {
+            self.answer(answer, &used.supplied, &placed, reads);
+            return;
+        }
+        let mut dependencies = Vec::new();
+        self.answer(answer, &used.supplied, &placed, &mut dependencies);
+        if dependencies.is_empty() {
+            return;
+        }
+        let bound = &mut self.packs.bound_defaults;
+        for &(owner, slot) in &used.origins {
+            let part = Part::BoundDefault(owner, slot, bound.len());
+            bound.push((part, dependencies));
+            dependencies = vec![part];
+        }
+        reads.extend(dependencies);
     }
 
     fn answer(
@@ -574,24 +595,6 @@ impl AnswerReads<'_> {
         read_generics(*operator, operator_defaulted, reads);
         let slots = answer_slots(self.program, *operator, target, given);
         self.read(target, generics, requirements, &slots, Some(public), reads);
-    }
-
-    // UNIT-8: keep evidence local to the omission. Attaching it to the
-    // shared initializer would mix answers from different calls.
-    fn bind_default(
-        &mut self,
-        owner: Declared,
-        slot: usize,
-        dependencies: Vec<Part>,
-        reads: &mut Vec<Part>,
-    ) {
-        if dependencies.is_empty() {
-            return;
-        }
-        let bound = &mut self.packs.bound_defaults;
-        let part = Part::BoundDefault(owner, slot, bound.len());
-        bound.push((part, dependencies));
-        reads.push(part);
     }
 
     /// UNIT-8: follow omitted parameters to the declaration writing the default.
@@ -657,14 +660,11 @@ impl AnswerReads<'_> {
             &uses,
             &mut Diagnostics::new(),
         );
-        let mut dependencies = Vec::new();
         for used in callbacks.default_uses(operator, slot) {
             if let Some(answer) = answers.get(used.slot) {
-                let placed = used.placed(self.program, operator, arguments);
-                self.answer(answer, &used.supplied, &placed, &mut dependencies);
+                self.invocation(operator, arguments, answer, used, reads);
             }
         }
-        self.bind_default(operator, slot, dependencies, reads);
     }
 }
 

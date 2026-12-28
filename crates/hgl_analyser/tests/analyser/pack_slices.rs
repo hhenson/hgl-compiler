@@ -772,3 +772,51 @@ fn rejects(row: tuple<str, list<list<i64, 4>, 4>>) -> i64 => same(row, row) #! p
 "#,
     );
 }
+
+/// FN-19 and TIME-4: an alias names the same input and guard, with its
+/// original key and child path.
+#[test]
+fn aliases_preserve_direct_pack_entry_guards() {
+    check(
+        r#"module m
+fn scalar(parts: ...i64) -> i64 {
+    when valid([]) {
+        let first = parts
+        let copy = first
+        if valid(copy[0]) { return parts[0] }
+    }
+}
+fn wrong_entry(parts: ...i64) -> i64 {
+    when valid([]) {
+        let copy = parts
+        if valid(copy[0]) { return parts[1] } #! phase/payload.unguarded TIME-4
+    }
+}
+fn wrong_child(parts: ...list<i64, 2>) -> i64 {
+    when valid([]) {
+        let copy = parts
+        if valid(copy[0][1]) { return parts[0][0] } #! phase/payload.unguarded TIME-1
+    }
+}
+fn relay(parts: ...i64) -> i64 => scalar(...parts)
+fn used(a: i64) -> i64 => scalar(a) + relay(a)
+"#,
+    );
+}
+
+/// TIME-4 and END-3: a different entry's tick does not admit this delta.
+#[test]
+fn a_pack_delta_needs_its_own_entry_guard() {
+    check(
+        r#"module m
+fn wrong(items: ...i64) -> i64 {
+    when valid([]) {
+        if modified(items[1]) { return delta_value(items[0]) } #! phase/payload.unguarded TIME-4
+    }
+}
+fn unguarded(items: ...i64) -> i64 {
+    when valid([]) { return delta_value(items[0]) } #! phase/payload.unguarded TIME-4
+}
+"#,
+    );
+}

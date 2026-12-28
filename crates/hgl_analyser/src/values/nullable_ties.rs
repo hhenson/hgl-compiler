@@ -507,6 +507,14 @@ fn bound_at_read(
     // A value pack's parameter stays its pack's, as the trial's does: the
     // entries it takes are the pack's types (GEN-10).
     let mut taken = trial.taken.clone();
+    for &index in trial.defaulted {
+        let GenericKind::Value(written) = &generics[index].kind else {
+            continue;
+        };
+        if mentions(written, &changed) {
+            taken.generics[index].kind = GenericKind::Value(project(written));
+        }
+    }
     for (parameter, written) in taken.parameters.iter_mut().zip(&declared.parameters) {
         if mentions(&written.ty, &changed) && type_pack(written, generics).is_none() {
             parameter.ty = project(&written.ty);
@@ -880,6 +888,8 @@ pub(super) struct CandidateTrial<'t> {
     pub(super) taken: &'t Signature,
     /// What the trial binds the candidate's generic parameters to.
     pub(super) generics: &'t [Argument],
+    /// Generic value parameters supplied by defaults in this trial (GEN-2d).
+    pub(super) defaulted: &'t [usize],
     pub(super) type_packs: &'t [hir::TypePackArgument],
     pub(super) given: &'t [Given],
     pub(super) bound: &'t [Place],
@@ -1980,6 +1990,19 @@ impl Typer<'_> {
         ) {
             return false;
         }
+        let read = CandidateTrial {
+            generics: &at_read.generics,
+            type_packs: &at_read.type_packs,
+            taken: &at_read.taken,
+            given: &given,
+            place: place.as_ref(),
+            ..*trial
+        };
+        // GEN-13: check each omitted generic value against its type as
+        // resolved by the replay, just as ordinary admission does.
+        if self.unfit_default_taken(&read, wanted.said).is_some() {
+            return false;
+        }
         // GEN-6: one tried for the success of a `result<T, error>` must
         // guarantee it at the read too.
         if let Some(result) = &at_read.success
@@ -1989,14 +2012,6 @@ impl Typer<'_> {
         {
             return false;
         }
-        let read = CandidateTrial {
-            generics: &at_read.generics,
-            type_packs: &at_read.type_packs,
-            taken: &at_read.taken,
-            given: &given,
-            place: place.as_ref(),
-            ..*trial
-        };
         let readings: Vec<Binding> = (at_read.generics.iter())
             .map(|argument| Binding::fixed(argument, None))
             .collect();
