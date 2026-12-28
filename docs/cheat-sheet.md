@@ -396,6 +396,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
+| `shape as Round` | Gives a `Round?`, null for another shape. Running the cast is **not yet** supported ([3967][i3967]) | [EXPR-34][expr] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
@@ -447,6 +448,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
+[i3967]: https://github.com/hhenson/hgl-compiler/issues/3967
 [i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
 [i3905]: https://github.com/hhenson/hgl-compiler/issues/3905
 [i3848]: https://github.com/hhenson/hgl-compiler/issues/3848

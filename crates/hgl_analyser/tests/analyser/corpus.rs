@@ -133,11 +133,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "EXPR-6, EXPR-20: configured Boolean links give no guard facts (#3886)",
     ),
     (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.is_test",
-        "EXPR-34: the `as` cast (#3868)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.options",
         "TYPE-6: dispatch through cross-module recursive fields (#3865)",
@@ -303,16 +298,25 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-14, TIME-9: `all_valid` of a nullable struct input (hgl_spec#610)",
     ),
     (
-        "hgl_spec/spec/language/temporal-model.md",
-        "examples.shape_held",
-        "EXPR-34, TIME-9a: the `as` cast and leaf rule, including `moved_end` and `fixed_end` (#3868, hgl_spec#617)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_operator_or",
         "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     ),
 ];
+
+/// EXPR-34, TIME-9a: check both complete modules in the release suite,
+/// including the moving and fixed end examples in the pinned text.
+#[test]
+fn struct_casts_and_graph_shapes_match_the_pinned_examples() {
+    let samples = example_modules();
+    for name in ["examples.is_test", "examples.shape_held"] {
+        let sample = samples
+            .iter()
+            .find(|sample| header(&sample.text).0 == name)
+            .unwrap_or_else(|| panic!("missing example {name}"));
+        common::as_annotated(&format!("{name}.hgl"), &sample.text);
+    }
+}
 
 /// Removes the part from the first named line to just before the next.
 fn without_section(text: &str, start: &str, end: &str) -> String {

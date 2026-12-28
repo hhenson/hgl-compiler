@@ -340,6 +340,7 @@ impl<'a> Writer<'a> {
             Wired::Capture { .. } | Wired::Captured { .. } => "a `capture`",
             Wired::Constant { .. } => "an ordinary value as a connection",
             Wired::Silent { .. } => "a connection that never ticks",
+            Wired::Struct { .. } => "a struct test or cast on a connection",
             Wired::View { .. } => "a connection taken as another type",
         };
         self.decline(wire.at, what);
