@@ -628,6 +628,26 @@ fn an_incomplete_anonymous_result_reports_its_missing_context() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FN-17c, ERR-9: a fault in one tuple entry leaves its siblings to check.
+#[test]
+fn an_incomplete_callback_tuple_reports_independent_entry_faults() {
+    let checked = module(concat!(
+        "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
+        "const fn sample(x: i64) -> str {\n",
+        "    let y = apply(fn(v) => (missing_name, []), x)\n",
+        "    return y\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    let name = &checked.findings[0];
+    let sequence = &checked.findings[1];
+    assert_eq!(name.primary, "missing_name", "{}", checked.report);
+    assert_eq!(name.code, "name/name.unknown", "{}", checked.report);
+    assert_eq!(sequence.primary, "[]", "{}", checked.report);
+    let code = &sequence.code;
+    assert_eq!(code, "type/sequence.context_type", "{}", checked.report);
+}
+
 /// FN-7, FN-17c: a body that gives a value on one path gives one on every
 /// path, also where only the body says what its result is. One that gives
 /// none on any path has no result.

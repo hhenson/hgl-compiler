@@ -668,7 +668,6 @@ impl<'a> Typer<'a> {
             && !whole(result)
             && !whole(&value.ty)
             && !null_alone(value)
-            && !self.explained(node.at(), reported)
             && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
         {
             self.report_missing_context(node, result, (&[], &[]), (reported, false));
