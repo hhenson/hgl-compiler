@@ -210,6 +210,8 @@ pub struct OwnerBody {
     pub key: SourceOwner,
     /// What the owner declares.
     pub declaration: Descriptor,
+    /// Callable header tokens, without trivia or the body.
+    pub(crate) callable_header: String,
     /// The owner's own origin.
     pub at: OriginId,
     /// The roots, in slot order (written order).

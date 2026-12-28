@@ -22,6 +22,80 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use hgl_diagnostics::Diagnostic;
 
+/// The declaration whose formal callback laws are visible at a call.
+pub(super) struct LexicalLaws<'a> {
+    /// The module that resolves the written law predicates.
+    pub(super) module: &'a crate::Module,
+    /// The declaration that states the lexical laws.
+    pub(super) declaration: &'a crate::program::Declaration,
+    /// The formal slots the lexical laws refer to.
+    pub(super) signature: &'a Signature,
+}
+
+impl LexicalLaws<'_> {
+    fn stated(&self, program: &crate::Program, slot: usize, law: Law) -> Option<bool> {
+        let owner = self.declaration.typing_owner();
+        crate::laws::stated(
+            self.module,
+            (owner, program.body_tree.owner(owner)),
+            self.signature,
+            slot,
+            law,
+        )
+    }
+}
+
+/// GEN-18: read the laws asked by a function's requires at its written call.
+pub(super) fn function_laws(
+    program: &crate::Program,
+    (module, declaration): (usize, usize),
+    arguments: &[crate::hir::Argument],
+    read: impl Fn(Law, &Expr) -> Option<bool>,
+) -> Vec<(Site, Option<bool>)> {
+    let unit = &program.modules[module];
+    let Some(condition) = unit.declarations[declaration].requirement(program) else {
+        return Vec::new();
+    };
+    let crate::types::Detail::Callable(signature) = &unit.details[declaration] else {
+        return Vec::new();
+    };
+    verdicts(&condition, &|node| {
+        let (slot, law) = law_query(unit, signature, node)?;
+        Some(
+            arguments
+                .iter()
+                .find(|argument| argument.parameter == Some(slot))
+                .and_then(|argument| read(law, &argument.value)),
+        )
+    })
+}
+
+/// Resolve a law predicate and its formal slot for any caller context.
+fn law_query(
+    unit: &crate::Module,
+    signature: &Signature,
+    node: &SourceUse,
+) -> Option<(usize, Law)> {
+    let (law, name) = crate::laws::query(unit, (node.owner, node.body()), node.used)?;
+    Some((crate::laws::parameter(signature, &name)?, law))
+}
+
+/// A formal takes only the laws of its lexical declaration. Read a concrete
+/// function's law from its metadata.
+pub(super) fn callback_law(
+    program: &crate::Program,
+    caller: Option<&LexicalLaws<'_>>,
+    law: Law,
+    expression: &Expr,
+) -> Option<bool> {
+    if let ExprKind::StaticCallable(callback) = &expression.kind
+        && let Callee::Parameter { parameter, .. } = callback.as_ref()
+    {
+        return caller?.stated(program, *parameter, law);
+    }
+    crate::laws::value(program, law, expression)
+}
+
 impl CallbackLawInput {
     /// Answer a law of this receiver's static argument, if the slot matches.
     pub(super) fn answer(
@@ -217,20 +291,20 @@ impl Typer<'_> {
         argument: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
     ) -> Option<Option<bool>> {
         let module = &self.env.program.modules[callee.0];
-        let (law, name) = crate::laws::query(module, (node.owner, node.body()), node.used)?;
-        let parameter = crate::laws::parameter(signature, &name)?;
+        let (parameter, law) = law_query(module, signature, node)?;
         Some(argument(self, parameter, law))
     }
 
     /// A formal function's law is known only under this declaration's
     /// stated requirements; a concrete callback reads its metadata.
     pub(super) fn law_value(&self, law: Law, expression: &Expr) -> Option<bool> {
-        if let ExprKind::StaticCallable(callback) = &expression.kind
-            && let Callee::Parameter { parameter, .. } = callback.as_ref()
-        {
-            return self.stated_law(law, *parameter);
-        }
-        crate::laws::value(self.env.program, law, expression).or_else(|| {
+        callback_law(
+            self.env.program,
+            Some(&self.lexical_laws()),
+            law,
+            expression,
+        )
+        .or_else(|| {
             let (Type::Function(template), ExprKind::StaticCallable(callback)) =
                 (&expression.ty, &expression.kind)
             else {
@@ -425,15 +499,16 @@ impl Typer<'_> {
 
     /// What this declaration's `requires` states of its function `parameter`.
     fn stated_law(&self, law: Law, parameter: usize) -> Option<bool> {
-        let tree = self.env.tree();
-        let owner = self.env.declaration.typing_owner();
-        crate::laws::stated(
-            self.env.module,
-            (owner, tree.owner(owner)),
-            self.env.signature,
-            parameter,
-            law,
-        )
+        self.lexical_laws().stated(self.env.program, parameter, law)
+    }
+
+    /// GEN-18: the formal callback laws visible in this reading.
+    pub(super) fn lexical_laws(&self) -> LexicalLaws<'_> {
+        LexicalLaws {
+            module: self.env.module,
+            declaration: self.env.declaration,
+            signature: self.env.signature,
+        }
     }
 }
 

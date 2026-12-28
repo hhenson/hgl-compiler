@@ -687,7 +687,7 @@ pub enum FunctionKey {
 impl FunctionKey {
     /// The key of the function `target`.
     pub fn of(program: &Program, target: &Callee) -> FunctionKey {
-        anonymous_key(program, target).unwrap_or_else(|| declared_key(program, target))
+        anonymous_key(program, target, None).unwrap_or_else(|| declared_key(program, target))
     }
 
     /// Whether every part of it is whole.
@@ -803,17 +803,37 @@ fn stable_declaration(program: &Program, (module, declaration): (usize, usize)) 
     let declared = module.declarations.get(declaration)?;
     let file = module.files.get(declared.file)?;
     let file = program.file_name(file.file)?;
+    let header = |declaration: &crate::Declaration| {
+        declaration
+            .owner
+            .map(|owner| program.body_tree.owner(owner).callable_header.as_str())
+            .unwrap_or_default()
+    };
+    let signature = header(declared);
     let ordinal = module.declarations[..declaration]
         .iter()
-        .filter(|other| other.file == declared.file && other.name == declared.name)
+        .filter(|other| {
+            other.file == declared.file
+                && other.name == declared.name
+                && other.test_owner == declared.test_owner
+                && header(other) == signature
+        })
         .count();
-    Some(format!("{file}::{}:{ordinal}", declared.name))
+    let name = match declared.test_owner {
+        Some(test) => format!("{}::{}", module.tests[test].name, declared.name),
+        None => declared.name.clone(),
+    };
+    Some(format!("{file}::{name}:{signature}:{ordinal}"))
 }
 
 /// An anonymous function's written-out key, and whether it holds a
 /// const input. `None` for a callee that is no anonymous function, or
 /// one with a part that is not whole.
-fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
+fn anonymous_key(
+    program: &Program,
+    target: &Callee,
+    nested_call: Option<usize>,
+) -> Option<FunctionKey> {
     let Callee::Anonymous(function) = target else {
         return None;
     };
@@ -869,7 +889,9 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
             if let Some(target) = called
                 && !matches!(target, Callee::Unread | Callee::UnreadWithConnection)
             {
-                targets.push(FunctionKey::of(program, target).text_with(Some(program)));
+                let key = anonymous_key(program, target, Some(targets.len()))
+                    .unwrap_or_else(|| declared_key(program, target));
+                targets.push(key.text_with(Some(program)));
             }
         });
         // A nested key is already encoded. Quoting it again would escape
@@ -897,8 +919,21 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
             .find(|header| header.file == at.file)?;
         let site = match header.anonymous_starts.binary_search(&at.span.start) {
             Ok(ordinal) => ordinal.to_string(),
-            // Compiler-created adapters have no written FnExpr.
-            Err(_) => format!("synthetic-{}", at.span.start),
+            // A nested adapter's call order is local to the enclosing
+            // callback. An adapter keyed on its own uses its syntax site.
+            Err(_) if let Some(call) = nested_call => format!("synthetic-{call}"),
+            Err(_) => {
+                let (owner, site) =
+                    header
+                        .items
+                        .iter()
+                        .chain(&header.examples)
+                        .find_map(|&owner| {
+                            let body = program.body_tree.owner(owner);
+                            Some((body, program.body_tree.origin(body.sites.at(at)?)))
+                        })?;
+                format!("synthetic-{}-{}", owner.key.example, site.source_order)
+            }
         };
         let key = format!(
             "anonymous:{}:{}:{}:{types:?}:{result:?}:{generic_arguments:?}:{type_packs:?}:{pack_inputs:?}:{encoded}",

@@ -474,6 +474,7 @@ impl Builder {
                 omitted: omit.contains(&node.span()),
                 ..Descriptor::default()
             },
+            callable_header: String::new(),
             at: OriginId(0),
             roots: Vec::new(),
             primary: 0,
@@ -503,6 +504,35 @@ impl Builder {
         let body =
             Arc::get_mut(&mut self.owners[owner.index()]).expect("owner still under construction");
         body.primary = nodes.len();
+        let root = &nodes[0];
+        if matches!(
+            body.declaration.role,
+            OwnerRole::Function
+                | OwnerRole::NativeFunction
+                | OwnerRole::Operator
+                | OwnerRole::Interface
+        ) {
+            let end = root
+                .children()
+                .find(|node| {
+                    matches!(
+                        node.kind(),
+                        SyntaxKind::ArrowBody | SyntaxKind::Block | SyntaxKind::NativeContractBody
+                    )
+                })
+                .map_or(root.span().end, |node| node.span().start);
+            for token in root
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .take_while(|token| token.span().start < end)
+                .filter(|token| !token.kind().is_trivia())
+            {
+                if !body.callable_header.is_empty() {
+                    body.callable_header.push(' ');
+                }
+                body.callable_header.push_str(token.text());
+            }
+        }
         let mut lower = Lower {
             body,
             index: nodes
@@ -515,8 +545,7 @@ impl Builder {
             uses: vec![None; nodes.len()],
             angles: angles::Angles::new(&nodes, comparisons),
         };
-        let root = nodes[0].clone();
-        declarations::owner(&mut lower, &root);
+        declarations::owner(&mut lower, root);
         let uses = lower.uses;
         body.parents = super::walk::Parents::of(body);
         body.uses = uses;
