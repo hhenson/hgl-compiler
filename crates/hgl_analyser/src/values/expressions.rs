@@ -62,12 +62,14 @@ impl ExpressionFit {
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
             Self::Value | Self::NullTest => None,
-            Self::ListParameter
+            Self::ListParameter | Self::LiftedParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {
                 None
             }
-            Self::InputPattern | Self::ListParameter => fitted_input_pattern(supplied, expected),
+            Self::InputPattern | Self::ListParameter | Self::LiftedParameter => {
+                fitted_input_pattern(supplied, expected)
+            }
         }
     }
 }
@@ -109,7 +111,10 @@ impl<'a> Typer<'a> {
     ) -> (Expr, Use) {
         // EXPR-1, TYPE-10: a block or conditional passes its own
         // place through to the tail. Literal entries get ordinary places.
-        let fit = if fit == ExpressionFit::ListParameter {
+        let fit = if matches!(
+            fit,
+            ExpressionFit::ListParameter | ExpressionFit::LiftedParameter
+        ) {
             let inner = node.ungrouped();
             if inner.block() || inner.conditional() {
                 fit
@@ -2108,7 +2113,7 @@ impl<'a> Typer<'a> {
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
         // EXPR-9: defer an empty collection when another entry can supply a
-        // type. Otherwise read them now so the missing type is reported
+        // type. Otherwise read it now so the missing type is reported
         // at the empty collection, including in `[[]]`.
         let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items

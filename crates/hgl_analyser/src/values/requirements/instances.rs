@@ -811,12 +811,7 @@ pub(in crate::values) fn instances_hold(
                 }
             }
             if recheck_endpoints {
-                lifting::report_instance_checks(
-                    &body_reports,
-                    &from,
-                    diagnostics,
-                    "this endpoint read in the generic hook is checked for this instance",
-                );
+                chain.report_endpoint_reads(program, &body_reports, diagnostics);
             }
             // TIME-12: an instance not read, or read for its keys alone and
             // not typed, still gives the declared body's uses their types.
@@ -1407,6 +1402,31 @@ impl InstanceChain<'_> {
             }
         }
         reports.has_errors()
+    }
+
+    /// GEN-7p: name the instance path from each outside call to an
+    /// endpoint read that rejects in the generic hook.
+    fn report_endpoint_reads(
+        &self,
+        program: &Program,
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) {
+        if reports.as_slice().is_empty() {
+            return;
+        }
+        let paths = self.paths(program, self.from);
+        let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+        for report in reports.as_slice() {
+            if !diagnostics.as_slice().contains(report) {
+                emit_labeled_instance_report(
+                    report.clone(),
+                    &paths,
+                    diagnostics,
+                    "this endpoint read in the generic hook is checked for this instance",
+                );
+            }
+        }
     }
 
     /// One path per supplying call, starting at the innermost instance.
