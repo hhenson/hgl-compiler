@@ -197,6 +197,7 @@ impl<'a> Typer<'a> {
         let held;
         let actual = if self.lifted_atomic(expected, true, &argument.value, Takes::Parameters)
             || self.lifted_window(expected, true, &argument.value, Takes::Parameters)
+            || self.lifted_fixed_list(expected, &argument.value)
         {
             held = crate::held_type(self.env.program, argument.ty().omission_removed());
             &held

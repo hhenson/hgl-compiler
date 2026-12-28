@@ -17,7 +17,7 @@ use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
 };
-use super::fit::{field_value_type, fixed_list_for_parameter, not_null, open, whole};
+use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{atomic_payload, index_collection, indexed_payload, iterates, tagged_side};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
@@ -1201,7 +1201,7 @@ impl GraphDestinations {
                 // FN-12, FN-17: a value callback reads the same held input
                 // when the connection becomes known in this instance.
                 let ty = input.ty();
-                if !fixed_list_for_parameter(ty, &argument.value.ty)
+                if !typer.fixed_list_input(ty, template.value, &argument.value)
                     && !typer.lifted_window(ty, template.value, &argument.value, Takes::Parameters)
                     && !typer.lifted_atomic(ty, template.value, &argument.value, Takes::Parameters)
                 {
@@ -1249,7 +1249,7 @@ impl GraphDestinations {
             };
             if self.known(&argument.value)
                 && !matches!(ty, Type::Function(_))
-                && !fixed_list_for_parameter(&ty, &argument.value.ty)
+                && !typer.fixed_list_input(&ty, listed, &argument.value)
                 && !typer.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
                 && !typer.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
             {

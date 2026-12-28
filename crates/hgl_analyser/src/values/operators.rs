@@ -2446,6 +2446,7 @@ impl<'a> Typer<'a> {
                 // (`lifted_atomic`).
                 if !self.lifted_window(&ty, true, &value, Takes::Parameters)
                     && !self.lifted_atomic(&ty, true, &value, Takes::Parameters)
+                    && !self.lifted_fixed_list(&ty, &value)
                 {
                     let ty = fitted_input_pattern(&value, &ty).unwrap_or(ty);
                     let place = format!("the parameter `{}`", parameter.name);

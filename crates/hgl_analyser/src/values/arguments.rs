@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use hgl_source::Span;
 
 use super::Typer;
-use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
+use super::fit::{field_value_type, is_atomic_field, whole};
 use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
@@ -1277,7 +1277,7 @@ impl<'a> Typer<'a> {
             } else {
                 slot.listed || slot.constant
             }
-            && fixed_list_for_parameter(&slot.ty, &value.ty);
+            && self.fixed_list_input(&slot.ty, slot.listed, &value);
         if lifted || fixed_list || (!traced && holds_trace(&value.ty)) {
             value
         } else {

@@ -423,6 +423,31 @@ impl<'a> Typer<'a> {
         self.fit(value, expected, what)
     }
 
+    /// TYPE-10, GEN-5d: check size against the connection itself or,
+    /// for a value function, the ordinary value that lifting passes.
+    /// The caller decides whether the parameter accepts any size (GEN-2b).
+    /// Keep the original connection for FN-12 admission.
+    pub(super) fn fixed_list_input(&self, expected: &Type, listed: bool, value: &Expr) -> bool {
+        fixed_list_for_parameter(expected, &value.ty)
+            || listed && self.lifted_fixed_list(expected, value)
+    }
+
+    /// The additional size match available only after reading a connection.
+    pub(super) fn lifted_fixed_list(&self, expected: &Type, value: &Expr) -> bool {
+        if !unsized_list(expected) {
+            return false;
+        }
+        let given = self.omission_removed(&value.ty);
+        if !matches!(given, Type::Atomic(_) | Type::List { .. }) {
+            return false;
+        }
+        if !(self.composes(value) || is_callback_operand(value)) {
+            return false;
+        }
+        let read = super::held::held_type(self.env.program, given);
+        read != *given && fixed_list_for_parameter(expected, &read)
+    }
+
     /// True where `value`, given to a parameter of type `ty`, is a
     /// window's connection given in composition to a value function's
     /// `list<V>` (`listed`), which the function is lifted over. FN-12: "A

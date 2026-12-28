@@ -99,9 +99,26 @@ fn chosen(flag: bool, x: atomic<Order>, y: atomic<Order>) -> i64 =>
 fn batch(v: i64) -> atomic<list<i64>> { when { return [v, 9] } }
 const fn head<T>(xs: list<T>) -> T => xs[0]
 fn leading(v: i64) -> i64 => head(batch(v))
+
+# TYPE-10, FN-12, GEN-5d: the fixed list is read whole before its
+# entries are passed to the unsized parameter.
+fn fixed_head(xs: atomic<list<i64, 2>>) -> i64 => head(xs)
+fn paired_windows(v: i64) -> list<rolling_window<i64, 2>, 2> {
+    inject out
+    when {
+        out[0] = v
+        out[1] = v + 10
+    }
+}
+operator oldest_pair<T>(xs: T) -> i64
+impl const fn oldest_pair(xs: list<list<i64>>) -> i64 => xs[0][0] + xs[1][0]
+fn paired_sum(v: i64) -> i64 => oldest_pair(paired_windows(v))
+
 test lifted_arguments {
     assert eval grouped(v: [5, 7]) == [5, 7]
     assert eval chosen(flag: [true, false], x: [Order(q: 5)], y: [Order(q: 7)]) == [5, 7]
     assert eval leading(v: [5, 7]) == [5, 7]
+    assert eval fixed_head(xs: [[5, 9], [7, 9]]) == [5, 7]
+    assert eval paired_sum(v: [5, 7, 9]) == [_, 20, 24]
 }
 # eval-run: compiler, 10 tests: Hgraph reads of an atomic or a window inside a value read whole #2402

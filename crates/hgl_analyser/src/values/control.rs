@@ -304,7 +304,8 @@ impl<'a> Typer<'a> {
         use super::slots::Takes;
         self.composes(value)
             && (self.lifted_atomic(expected, true, value, Takes::Parameters)
-                || self.lifted_window(expected, true, value, Takes::Parameters))
+                || self.lifted_window(expected, true, value, Takes::Parameters)
+                || self.lifted_fixed_list(expected, value))
     }
 
     /// The block `node`, read: see [`Typer::block`].

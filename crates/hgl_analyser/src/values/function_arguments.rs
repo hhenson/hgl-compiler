@@ -1001,13 +1001,20 @@ impl<'a> Typer<'a> {
 
     /// FN-17a, GEN-5d: a lifted callback receives the held values of
     /// its inputs. The result is still the requested result.
-    fn lifted_template(&self, template: &FunctionType) -> FunctionType {
+    pub(super) fn lifted_template(
+        &self,
+        template: &FunctionType,
+        role: Option<Role>,
+    ) -> Option<FunctionType> {
+        if template.value || role != Some(Role::Value) {
+            return None;
+        }
         let mut lifted = template.clone();
         for input in &mut lifted.parameters {
             let given = input.ty().omission_removed();
             *input.ty_mut() = super::held::held_type(self.env.program, given);
         }
-        lifted
+        Some(lifted)
     }
 
     /// Resolve the generic arguments shared by function and operator
@@ -1023,8 +1030,7 @@ impl<'a> Typer<'a> {
         // GEN-3, GEN-10: a later input can settle a pack that an earlier
         // tuple could not split, so the equations are read to a fixed
         // point. A split nothing decides stays open.
-        let lifted = (!template.value && declared.kind.role() == Some(Role::Value))
-            .then(|| self.lifted_template(template));
+        let lifted = self.lifted_template(template, declared.kind.role());
         let mut equations = reference_equations(signature, lifted.as_ref().unwrap_or(template));
         equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
             let index = callback_parameter(signature, &given.key)?;

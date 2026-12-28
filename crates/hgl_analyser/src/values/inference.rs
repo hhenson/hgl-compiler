@@ -3694,7 +3694,10 @@ impl<'a> Typer<'a> {
         };
         // FN-17d: one set of bindings must satisfy every fixed input
         // and result. Only the open parts wait for the graph instance.
-        let equations = reference_equations(signature, template);
+        // FN-17a, GEN-5d: the fixed inputs give the same evidence as
+        // they will when the remaining inputs settle in the instance.
+        let lifted = self.lifted_template(template, kind.role());
+        let equations = reference_equations(signature, lifted.as_ref().unwrap_or(template));
         let mut found = bindings.explicit.fixed;
         let generics = &signature.generics;
         let conflict = !infer_callback_parts(&equations, generics, &mut found);
