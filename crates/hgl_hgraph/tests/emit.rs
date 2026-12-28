@@ -4565,8 +4565,9 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
 /// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
-/// tuple non-ordinary. Its `?` marks omission and the tuple has a schema
-/// of its own (TYPE-9, TYPE-14).
+/// tuple non-ordinary. Its `?` marks omission, so the input has a tuple
+/// schema (TYPE-9, TYPE-14). The comparison still requires a nullable
+/// schema and is reported at `x != null` (OPS-2).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     let emitted = emit_with(
@@ -4629,6 +4630,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
+            "m.hgl:9:54 the hgraph target does not write this connection yet",
         ]
     );
 }

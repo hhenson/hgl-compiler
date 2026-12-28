@@ -103,6 +103,8 @@ hgl-rust: partial
 - Left: other node kinds, non-scalar configuration and ordinary values wired
   as constant connections.
 
+The pinned `examples.invoice` uses Core's `null_sink`, pending in hgl_core#840.
+
 ## FN-4
 
 analyser: partial

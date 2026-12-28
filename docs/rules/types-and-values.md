@@ -381,8 +381,8 @@ hgraph: partial
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's or window's element,
-  bundles with unsupported field or type argument schemas, atomic children of
-  tuples, a nullable list, set or
+  bundles with unsupported field or type argument schemas, atomic positions
+  in tuple fields of structs, a nullable list, set or
   dictionary (#2351, #2587), nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
@@ -647,7 +647,9 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected. A nullable of a tuple with a collection or an atomic
+  `T?` is expected. A tuple input with an atomic struct position can be
+  omitted. Its `?` marks omission, and hgraph still declines a comparison
+  of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, a delta published to a nonempty nullable tuple or to a value that
   holds one, or written as a trace cell, even one that leaves the nonempty
   nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
