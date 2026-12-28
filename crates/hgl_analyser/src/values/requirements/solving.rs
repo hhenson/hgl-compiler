@@ -259,7 +259,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
-        member_fault: Option<&RefCell<Option<crate::pack_types::MemberFault>>>,
+        member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         // GEN-3d, TYPE-9: an argument is read as the types written in the
         // condition are, so that a relation compares its two sides alike:
@@ -1823,12 +1823,14 @@ pub(in crate::values) fn unjudged_candidate(
     Unjudged {
         candidate: (module, declaration),
         unvalued,
-        member_fault,
+        member_report,
     }: Unjudged,
     at: Location,
 ) -> Diagnostic {
-    if let Some(fault) = member_fault {
-        return Typer::pack_member_report(at, &fault);
+    if let Some(report) = member_report {
+        let mut report = Rc::unwrap_or_clone(report);
+        report.primary = at;
+        return report;
     }
     let condition = program.modules[module].declarations[declaration].requirement(program);
     // ERR-9: an option can fail before the candidate's guard is tested,

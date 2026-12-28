@@ -4,7 +4,7 @@
 use std::{num::NonZeroUsize, rc::Rc};
 
 use super::SourceUse;
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::FileId;
 
 use crate::hir;
@@ -153,7 +153,7 @@ pub(in crate::values) struct Unjudged {
     /// The value that prevented judgment, including an evaluated failure.
     pub(in crate::values) unvalued: Option<Unvalued>,
     /// The lookup reached in a public requirement (GEN-17b.5).
-    pub(in crate::values) member_fault: Option<Rc<crate::pack_types::MemberFault>>,
+    pub(in crate::values) member_report: Option<Rc<Diagnostic>>,
 }
 
 /// Observations a speculative read can leave behind. Replay roots and repeat
@@ -1838,7 +1838,7 @@ mod tests {
         solver.note_misdeclared();
         solver.count_cycle();
         solver.note_unjudged(Unjudged {
-            member_fault: None,
+            member_report: None,
             candidate: (0, 2),
             unvalued: None,
         });

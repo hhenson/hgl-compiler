@@ -879,7 +879,7 @@ impl<'a> Typer<'a> {
                 selected,
                 untold || typer.solver.cycles() > cycles_before,
                 unjudged.filter(|why| {
-                    why.member_fault.is_some() || why.unvalued == Some(Unvalued::FailedOption)
+                    why.member_report.is_some() || why.unvalued == Some(Unvalued::FailedOption)
                 }),
             )
         })

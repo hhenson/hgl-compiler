@@ -1824,6 +1824,7 @@ impl<'a> Typer<'a> {
         if declaration.requirement(self.env.program).is_none() {
             return (Some(true), None);
         }
+        let declared_at = declaration.at;
         let asked = (wanted.place, wanted.said);
         let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
         let mark = self.mark();
@@ -1840,13 +1841,15 @@ impl<'a> Typer<'a> {
             )
             .map_or((None, None), |(_, holds, why)| (holds, why));
         self.take_back(mark, false);
-        let member_fault = member_fault.into_inner().map(std::rc::Rc::new);
-        let held = held.filter(|_| member_fault.is_none());
-        let failure = (member_fault.is_some() || unvalued == Some(Unvalued::FailedOption))
+        let member_report = member_fault
+            .into_inner()
+            .map(|fault| std::rc::Rc::new(Self::pack_member_report(declared_at, &fault)));
+        let held = held.filter(|_| member_report.is_none());
+        let failure = (member_report.is_some() || unvalued == Some(Unvalued::FailedOption))
             .then_some(Unjudged {
                 candidate: (operator.module, operator.declaration),
                 unvalued,
-                member_fault,
+                member_report,
             });
         (held, failure)
     }
@@ -2656,7 +2659,7 @@ impl<'a> Typer<'a> {
             return Admits::Unknown(Some(Unjudged {
                 candidate: (module, declaration),
                 unvalued: Some(Unvalued::FailedOption),
-                member_fault: None,
+                member_report: None,
             }));
         }
         let mut declared = vec![None; signature.parameters.len()];
@@ -2840,7 +2843,7 @@ impl<'a> Typer<'a> {
                     .then_some(Unjudged {
                         candidate: (module, declaration),
                         unvalued: constant,
-                        member_fault: None,
+                        member_report: None,
                     });
                 Admits::Unknown(own.or(below))
             }
