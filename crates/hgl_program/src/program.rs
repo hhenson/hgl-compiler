@@ -270,6 +270,8 @@ pub struct DispatchTable {
     pub default: Option<DispatchTarget>,
 }
 
+type KeyOrders = HashMap<(String, String), Vec<usize>>;
+
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
@@ -299,7 +301,7 @@ pub struct Program {
     pub type_value_storage: crate::program_tables::Summary<crate::program_tables::TypeStorage>,
     /// TYPE-25.6: member indices resolved by the analyser for a concrete
     /// struct application and selector. Shared across speculative reads.
-    pub(crate) key_orders: std::cell::RefCell<crate::canonical::KeyOrders>,
+    pub(crate) key_orders: std::cell::RefCell<KeyOrders>,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
@@ -470,6 +472,23 @@ pub struct RejectedInstance {
 }
 
 impl Program {
+    /// TYPE-25.6: retain the field indices of a fully resolved selector.
+    pub fn record_key_order(&self, base: &Type, path: &str, order: Vec<usize>) {
+        if let Some(identity) = base.identity() {
+            self.key_orders
+                .borrow_mut()
+                .insert((identity, path.to_owned()), order);
+        }
+    }
+
+    /// The specialized order, when the analyser has resolved this path.
+    pub(crate) fn key_order(&self, identity: &str, path: &str) -> Option<Vec<usize>> {
+        self.key_orders
+            .borrow()
+            .get(&(identity.to_owned(), path.to_owned()))
+            .cloned()
+    }
+
     /// GEN-7, CTRL-16: record even the first fitting call. A later
     /// reading of a selected branch can discover a rejected caller of
     /// the same instance. Either order gives the same verdict.

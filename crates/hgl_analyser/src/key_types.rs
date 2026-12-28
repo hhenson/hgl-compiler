@@ -62,17 +62,18 @@ fn stored_parts(ty: &Type, usage: FloatUse, mut visit: impl FnMut(&Type, FloatUs
 /// type participates in the stability check.
 fn selected_part(program: &Program, base: &Type, path: &str) -> Result<Option<Type>, KeyProblem> {
     use crate::canonical::{KeyPathError, key_path};
-    key_path(
-        program,
-        base,
-        path,
-        &mut Vec::new(),
-        |read, arguments, index| program.specialized_member(read, arguments, index),
-    )
+    let mut order = Vec::new();
+    let selected = key_path(program, base, path, &mut order, |read, arguments, index| {
+        program.specialized_member(read, arguments, index)
+    })
     .map_err(|error| match error {
         KeyPathError::Form => KeyProblem::Form,
         KeyPathError::Missing(name) => KeyProblem::Missing(name),
-    })
+    })?;
+    if selected.is_some() {
+        program.record_key_order(base, path, order);
+    }
+    Ok(selected)
 }
 
 /// TYPE-25: check parts only after inheritance has supplied all fields.

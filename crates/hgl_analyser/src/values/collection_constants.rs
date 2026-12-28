@@ -120,7 +120,7 @@ impl Typer<'_> {
                     return None;
                 };
                 let name = crate::canonical::canonical(program, &expr.ty)?;
-                let written = source
+                let operands = source
                     .map(|node| super::operands::arguments_of(&node.ungrouped().retain()))
                     .unwrap_or_default();
                 let mut fields = Vec::new();
@@ -132,7 +132,7 @@ impl Typer<'_> {
                     {
                         self.key_value(
                             &arg.value,
-                            written.get(i).map(|(_, node)| node.view()),
+                            operands.get(i).map(|(_, node)| node.view()),
                             next,
                         )?
                     } else {

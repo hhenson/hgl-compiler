@@ -222,8 +222,6 @@ fn canonical_constant(constant: &Constant) -> Option<String> {
     constant.value.key()
 }
 
-pub(crate) type KeyOrders = std::collections::HashMap<(String, String), Vec<usize>>;
-
 /// What prevents a selector from reaching a field.
 pub enum KeyPathError {
     /// A selector traversed a non-struct.
@@ -277,12 +275,6 @@ pub fn key_path(
             return Ok(None);
         };
         if names.peek().is_none() {
-            if let Some(identity) = base.identity() {
-                program
-                    .key_orders
-                    .borrow_mut()
-                    .insert((identity, path.to_owned()), order.clone());
-            }
             return Ok(Some(field));
         }
         current = field;
@@ -297,12 +289,9 @@ fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
     let identity = base.identity();
     ordered.sort_by_cached_key(|path| {
         if let Some(identity) = &identity
-            && let Some(order) = program
-                .key_orders
-                .borrow()
-                .get(&(identity.clone(), path.clone()))
+            && let Some(order) = program.key_order(identity, path)
         {
-            return order.clone();
+            return order;
         }
         let mut order = Vec::new();
         let _ = key_path(program, base, path, &mut order, |read, _, index| {
