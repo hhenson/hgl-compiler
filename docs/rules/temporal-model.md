@@ -417,6 +417,10 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- An executed return or assignment of an ordinary input to a `ref` result
+  publishes a valid empty designation if the source holds no reference.
+  The selected path also publishes an empty designation on loss and follows
+  rebinding without another handler invocation (FN-16, TIME-7, MAP-8, #2166).
 - A dictionary entry or list position that is removed is not valid in that cycle for an ordinary reader
   that a saved reference gave it to, and the reader is woken, including on loss
   of a valid empty collection or zero-child composite (END-10, #2342, #3196).

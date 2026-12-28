@@ -387,18 +387,18 @@ test returned_tuple_leaf_under_explicit_keys {
         [{"a": 20}, _, _, {"a": 21}]
 }
 
-# MAP-8, END-4: a separate pulse sees the withdrawal immediately.
+# MAP-8, TIME-10: a separate pulse sees a valid reference throughout loss.
 test returned_tuple_presence_under_explicit_keys {
     assert eval fixed_returned_presence(flag: [false, true, _, false],
         a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}], tick: [0], pulse: [0, 1, 2, 3]) ==
-        [{"a": true}, {"a": false}, {"a": false}, {"a": true}]
+        [{"a": true}, {"a": true}, {"a": true}, {"a": true}]
 }
 
-# FN-16, TIME-10: reattaching to the same held endpoint counts once.
+# FN-16, TIME-10: loss and reattachment each publish once.
 test returned_tuple_count_under_explicit_keys {
     assert eval fixed_returned_count(flag: [false, true, _, false],
         a: [{"a": ((10, 20), 0)}], b: [{:}], tick: [0]) ==
-        [{"a": 1}, _, _, {"a": 2}]
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
 }
 
 test returned_tuple_leaf_under_outer_join {
@@ -411,13 +411,13 @@ test returned_tuple_presence_under_outer_join {
     assert eval outer_returned_presence(flag: [false, true, _, false],
         a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}],
         tick: [{"a": 0}], pulse: [0, 1, 2, 3]) ==
-        [{"a": true}, {"a": false}, {"a": false}, {"a": true}]
+        [{"a": true}, {"a": true}, {"a": true}, {"a": true}]
 }
 
 test returned_tuple_count_under_outer_join {
     assert eval outer_returned_count(flag: [false, true, _, false],
         a: [{"a": ((10, 20), 0)}], b: [{:}], tick: [{"a": 0}]) ==
-        [{"a": 1}, _, _, {"a": 2}]
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
 }
 
 # MAP-5, MAP-7, MAP-8: check membership after both switches in the same cycle.
@@ -596,3 +596,103 @@ test a_tuple_that_moves_keeps_no_position_of_the_one_before {
         [{"k": true}, {"k": false}]
 }
 # eval-run: compiler, 29 tests: Hgraph deferred map lifecycle slots, split designations and sampling across switched ports, and the slots of a tuple entry whose source moves #2061 #2012
+
+# FN-16, TIME-7, TIME-10, END-10: a write follows the selected input
+# even when it starts empty or the source later withdraws.
+fn later(x: i64) -> ref i64 {
+    when modified(x) {
+        if x > 0 { return x }
+    }
+}
+
+fn gated(x: i64) -> ref i64 {
+    inject out
+    when modified(x) {
+        if x > 0 { return x }
+        invalidate(out)
+    }
+}
+
+fn hold(flag: bool, v: i64) -> ref i64 {
+    when modified(flag) && valid([]) { return v }
+}
+
+fn probe(tick: i64, ref v: i64) -> bool {
+    when modified(tick) && valid([]) { return valid(v) }
+}
+
+fn chain(x: i64, flag: bool, tick: i64) -> bool => probe(tick, hold(flag, later(x)))
+fn chain_woken(x: i64, flag: bool) -> i64 => designations(hold(flag, later(x)))
+fn withdrawn(x: i64, flag: bool, tick: i64) -> bool => probe(tick, hold(flag, gated(x)))
+fn source_presence(x: i64, tick: i64) -> bool => probe(tick, gated(x))
+
+test a_returned_input_gives_a_designation {
+    assert eval chain(x: [0, 0, 5, 6], flag: [true, _, _, _], tick: [1, 2, 3, 4]) ==
+        [true, true, true, true]
+}
+
+test the_first_designation_wakes_a_ref_reader {
+    assert eval chain_woken(x: [0, 0, 5, 6], flag: [true, _, _, _]) == [1, _, 2, _]
+}
+
+test a_source_that_withdraws_leaves_the_designation {
+    assert eval withdrawn(x: [5, 0, 6], flag: [true, _, _], tick: [1, 2, 3]) ==
+        [true, true, true]
+    assert eval source_presence(x: [0, 5, 0], tick: [1, 2, 3]) == [false, true, false]
+}
+
+fn see(v: i64) -> i64 {
+    when { return v }
+}
+
+fn checked(flag: bool, v: i64, spare: i64) -> ref i64 {
+    inject out
+    when modified(flag) && valid([]) {
+        out = v
+        if !valid(out) { return spare }
+    }
+}
+
+fn seen(x: i64, flag: bool) -> i64 => see(hold(flag, gated(x)))
+fn immediate(x: i64, flag: bool, spare: i64) -> i64 => see(checked(flag, later(x), spare))
+
+test a_withdrawn_source_cannot_supply_the_old_path {
+    assert eval seen(x: [5, 0, 6], flag: [true]) == [5, _, 6]
+}
+
+test assigning_the_input_gives_out_a_reference_immediately {
+    assert eval immediate(x: [0, 5], flag: [true], spare: [99]) == [_, 5]
+}
+
+test repeating_the_empty_choice_is_quiet {
+    assert eval chain_woken(x: [0, 0, 5, 6], flag: [true, true]) == [1, _, 2, _]
+}
+
+test the_repeated_empty_choice_remains_a_reference {
+    assert eval chain(x: [0, 0, 5, 6], flag: [true, true], tick: [1, 2, 3, 4]) ==
+        [true, true, true, true]
+}
+
+# MAP-8, FN-16, TIME-7, TIME-10: execute the return while the split is
+# absent, then repeat it before the first entry binds.
+fn count_choice(v: i64, flag: bool) -> i64 => designations(hold(flag, v))
+
+fn counted_entries(x: dict<i64, i64>, choose: dict<i64, bool>) -> dict<i64, i64> =>
+    map{join: .outer}(count_choice, x, choose)
+
+fn check_choice(v: i64, flag: bool, pulse: i64) -> bool =>
+    probe(pulse, hold(flag, v))
+
+fn chosen_entries(x: dict<i64, i64>, choose: dict<i64, bool>, pulse: i64) -> dict<i64, bool> =>
+    map{join: .outer}(check_choice, x, choose, pulse)
+
+test choose_an_absent_entry_twice_then_attach {
+    assert eval counted_entries(x: [{:}, _, {1: 7}, {1: 8}], choose: [{1: true}, {1: true}]) ==
+        [{1: 1}, _, {1: 2}, _]
+}
+
+test a_repeated_return_keeps_the_empty_reference {
+    assert eval chosen_entries(x: [{:}, _, _, {1: 7}],
+        choose: [{1: true}, {1: true}], pulse: [0, 1, 2, 3]) ==
+        [{1: true}, {1: true}, {1: true}, {1: true}]
+}
