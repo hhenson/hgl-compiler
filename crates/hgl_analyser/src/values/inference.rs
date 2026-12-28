@@ -3,6 +3,9 @@
 //! of the rest (GEN-2, GEN-8, GEN-12, GEN-13). Part of the typing pass
 //! ([`super`]).
 
+mod packs;
+
+use self::packs::pack_bindings;
 use super::unification::{
     bare_parameter, expanded_pack, infer, infer_callback_parts, infer_whole_packs,
     tuple_pack_cardinality, type_pack, value_position,
@@ -1780,7 +1783,7 @@ impl<'a> Typer<'a> {
                     })
                     .collect();
                 // GEN-2b, EXPR-9: keep bindings that do not depend on late inputs.
-                let mut reserved = quantifiers::pack_bindings(
+                let mut reserved = pack_bindings(
                     program,
                     &program.modules[module].declarations[declaration],
                     &missing,
@@ -4873,7 +4876,7 @@ impl Placing<'_, '_> {
         }
         mentions(
             pattern,
-            &quantifiers::pack_bindings(
+            &pack_bindings(
                 program,
                 &program.modules[module].declarations[declaration],
                 &self.unfound,
