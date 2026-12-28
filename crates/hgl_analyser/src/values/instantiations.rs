@@ -581,7 +581,7 @@ fn materialize_operator(
             {
                 continue;
             }
-            let test = candidate_test(operator, public, &request, at, candidate_target);
+            let test = candidate_test(operator, public, &bound.public, at, candidate_target);
             let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
@@ -600,24 +600,30 @@ fn materialize_operator(
 }
 
 /// GEN-16d: materializing a candidate needs the same evidence
-/// as calling it with the requested operand types.
+/// as calling it with the public types completed by that candidate.
+/// GEN-8: the original request may still have open slots.
 fn candidate_test(
     operator: OperatorRef,
     public: &Signature,
-    request: &Requested<'_>,
+    arguments: &[Argument],
     at: Location,
     candidate_target: (usize, usize),
 ) -> Testing {
+    let map: Vec<_> = public
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
     Testing {
         operator,
         operands: public
             .parameters
             .iter()
-            .zip(&request.parameters)
-            .filter(|(parameter, _)| !parameter.configuration)
-            .map(|(_, ty)| ty.clone())
+            .filter(|parameter| !parameter.configuration)
+            .map(|parameter| substitute_within(&parameter.ty, &map))
             .collect(),
-        result: request.result.clone(),
+        result: public.result.as_ref().map(|ty| substitute_within(ty, &map)),
         asking: Default::default(),
         site: at,
         through_fields: false,
@@ -978,7 +984,8 @@ pub(super) fn dispatch_arguments(
                 target,
                 (&bound.generics, &bound.type_packs),
                 (&laws, &[]),
-                &[]
+                &[],
+                None,
             ),
             Some((_, Some(true), _))
         ) {

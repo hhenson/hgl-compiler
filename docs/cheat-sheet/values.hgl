@@ -21,6 +21,8 @@ test a_reserved_field {
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
+    assert eq_(order, {lots: 3})
+    assert order == ({lots: 3})
 }
 
 const GREETING: bytes = convert<bytes>("hello")

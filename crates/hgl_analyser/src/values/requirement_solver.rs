@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, num::NonZeroUsize, rc::Rc};
 
 use super::SourceUse;
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::FileId;
 
 use crate::hir;
@@ -170,12 +170,14 @@ pub(super) enum Unvalued {
 
 /// A candidate whose `requires` this compiler cannot tell at a call that
 /// leaves nothing in it open (GEN-3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::values) struct Unjudged {
     /// Its module, and its position in that module's `declarations`.
     pub(in crate::values) candidate: (usize, usize),
     /// The value that prevented judgment, including an evaluated failure.
     pub(in crate::values) unvalued: Option<Unvalued>,
+    /// The lookup reached in a public requirement (GEN-17b.5).
+    pub(in crate::values) member_report: Option<Rc<Diagnostic>>,
 }
 
 /// Observations a speculative read can leave behind. Replay roots and repeat
@@ -343,6 +345,9 @@ pub(in crate::values) struct Observed {
 struct RepeatReads {
     depends_on_outer: bool,
     replay_start: usize,
+    /// GEN-16f: an untold answer caused by a cycle, reusable only
+    /// while the same whole test still reports that cycle.
+    cycles: BTreeMap<Vec<(usize, usize)>, Option<Unjudged>>,
     #[cfg(test)]
     admissions: usize,
     answers: BTreeMap<Vec<(usize, usize)>, RepeatAnswer>,
@@ -630,7 +635,7 @@ impl Solver {
             misdeclared: progress.misdeclared,
             cycles: progress.cycles,
             flips: progress.flips,
-            unjudged: progress.unjudged,
+            unjudged: progress.unjudged.clone(),
             spec_root: progress
                 .spec_root
                 .as_ref()
@@ -947,8 +952,22 @@ impl Solver {
             .then(|| Box::new(test.clone()))
     }
 
-    /// GEN-16f: remember a successful direct repeat on the candidate
-    /// that needed it. Only a tie including that reading can reverse it.
+    /// GEN-15b: which direct repeat to withhold when checking whether
+    /// this candidate depends on it.
+    pub(super) fn held_by(&self, owner: (usize, usize)) -> Option<Tested> {
+        let test = self.requirements_testing.last()?;
+        (test.candidate == Some(owner) && test.held.is_some()).then(|| test.key())
+    }
+
+    /// An independent guard alternative justified the candidate.
+    pub(super) fn clear_held_repeat(&mut self) {
+        if let Some(test) = self.requirements_testing.last_mut() {
+            test.held = None;
+        }
+    }
+
+    /// GEN-16f: remember a successful direct repeat until the guard
+    /// settles. Only a tie including that reading can reverse it.
     pub(super) fn note_held_repeat(&mut self) {
         if self.answering || self.speculating {
             return;
@@ -1411,10 +1430,10 @@ impl Solver {
         );
         let fresh = key.is_some() && (!repeated || self.admission_answered.is_none());
         // Count actual admissions, after the cache lookup, on the
-        // uninterrupted self-repeat paths of each replay (#2422).
+        // uninterrupted self-repeat paths of admission and replay (#2422).
         #[cfg(test)]
         if repeated
-            && self.speculating
+            && !self.answering
             && let Some((current, outer)) = self.requirements_testing.split_last()
         {
             let first = outer
@@ -1423,7 +1442,12 @@ impl Solver {
                 .map_or(0, |index| index + 1);
             let root = &mut self.observers.repeats[first];
             root.admissions += 1;
-            tests::REPLAY_WORK.set(tests::REPLAY_WORK.get().max(root.admissions));
+            let work = if self.speculating {
+                &tests::REPLAY_WORK
+            } else {
+                &tests::ADMISSION_WORK
+            };
+            work.set(work.get().max(root.admissions));
         }
         if let Some(key) = key {
             self.push_key(key.clone());
@@ -1506,6 +1530,39 @@ impl Solver {
                 .repeats
                 .last()
                 .is_some_and(|reads| reads.depends_on_outer)
+    }
+
+    /// GEN-16f: a tie can leave the next larger set untold as well.
+    /// Keep both outcomes when the cycle was the only change. The
+    /// diagnostic itself belongs to the root, never to this cache.
+    pub(super) fn cache_cycle(&mut self, mut before: SolverFootprint, why: Option<Unjudged>) {
+        if self.speculating || self.answering || self.cycles() <= before.cycles {
+            return;
+        }
+        before.cycles = self.cycles();
+        if before == self.footprint()
+            && let Some((root, excluded)) = self.repeat_set()
+        {
+            self.observers.repeats[root].cycles.insert(excluded, why);
+        }
+    }
+
+    /// Reuse a cycle only if its report survived condition rollback.
+    pub(super) fn reuse_cycle(&mut self, reported: impl FnOnce(Location) -> bool) -> bool {
+        if self.cycles() == 0 || self.answering || self.speculating {
+            return false;
+        }
+        if let Some((root, excluded)) = self.repeat_set()
+            && let Some(why) = self.observers.repeats[root].cycles.get(&excluded)
+            && self.root().is_some_and(reported)
+        {
+            if let Some(why) = why.clone() {
+                self.note_unjudged(why);
+            }
+            self.count_cycle(false);
+            return true;
+        }
+        false
     }
 
     /// Saves an answer for the other candidates of this admission.
@@ -1816,6 +1873,8 @@ mod tests {
     use hgl_source::{SourceMap, Span};
 
     thread_local! {
+        /// Most repeated admissions in one ordinary positive run.
+        pub(super) static ADMISSION_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Most repeated admissions in one uninterrupted replay path group.
         pub(super) static REPLAY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
@@ -1844,6 +1903,18 @@ mod tests {
         let measure = || REPLAY_WORK.get();
         let (diagnostics, work) = crate::tests::analyse_with_core(source, reset, measure);
         assert_eq!(work, 15, "{diagnostics:?}");
+
+        // With an unconditional fallback, the last two guards tie.
+        // Ordinary admission must share that cycle and the larger
+        // sets it leaves untold, just as it shares a definite answer.
+        let tied = source.replace("\n    requires q(A) -> i64 => 5", " => 5");
+        let reset = || ADMISSION_WORK.set(0);
+        let measure = || ADMISSION_WORK.get();
+        let (diagnostics, work) = crate::tests::analyse_with_core(&tied, reset, measure);
+        assert_eq!(work, 15, "{diagnostics:?}");
+        let cycle = hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE);
+        let reports = diagnostics.as_slice().iter().filter(|d| d.code == cycle);
+        assert_eq!(reports.count(), 1, "{diagnostics:?}");
     }
 
     fn site() -> Location {
@@ -2227,6 +2298,7 @@ mod tests {
         solver.note_misdeclared();
         solver.count_cycle(true);
         solver.note_unjudged(Unjudged {
+            member_report: None,
             candidate: (0, 2),
             unvalued: None,
         });

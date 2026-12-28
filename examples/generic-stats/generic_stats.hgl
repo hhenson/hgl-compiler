@@ -418,6 +418,19 @@ test a_ratio_check_runs_alongside_raw_fills {
     }
 }
 
+# FN-19, TIME-4 and END-3. Only the primary reading's update is published.
+fn primary_update(readings: ...i64) -> i64 {
+    when valid([]) {
+        if modified(readings[0]) { return delta_value(readings[0]) }
+    }
+}
+
+fn updates(primary: i64, backup: i64) -> i64 => primary_update(primary, backup)
+
+test an_update_to_the_backup_does_not_publish_the_primary {
+    assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
+}
+
 /** Publish a named field as soon as it becomes valid. */
 fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
     when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }

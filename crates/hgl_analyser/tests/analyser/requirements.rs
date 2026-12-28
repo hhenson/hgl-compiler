@@ -22,7 +22,11 @@ const NONE: [&str; 0] = [];
 fn a_stated_requirement_keeps_the_candidate_justified_by_a_fallback() {
     let fallback = "impl const fn p<A, B>(a: A, b: B) -> i64 => 1\n";
     let specific = "impl const fn p<B>(a: i64, b: B) -> i64 requires p(i64, B) -> i64 => 2\n";
-    for candidates in [[fallback, specific], [specific, fallback]] {
+    for (candidates, first) in [
+        ([fallback, specific], "i64"),
+        ([specific, fallback], "i64"),
+        ([fallback, specific], "_"),
+    ] {
         let checked = module(&format!(
             "operator p<A, B>(a: A, b: B) -> i64\n{}\
              const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
@@ -30,7 +34,7 @@ fn a_stated_requirement_keeps_the_candidate_justified_by_a_fallback() {
              const fn value() -> i64 => via(1, \"x\")\n\
              const fn immediate() -> i64 => p(1, \"x\")\n\
              fn graph(a: i64, b: str) -> i64 => wired(a, b)\n\
-             instantiate p<i64, str>\n\
+             instantiate p<{first}, str>\n\
              test direct {{ assert p(1, \"x\") == 2 }}\n\
              test forwarded {{ assert via(1, \"x\") == 2 }}\n",
             candidates.concat()
@@ -121,6 +125,26 @@ fn an_independent_alternative_settles_a_tied_repeat() {
         "const fn both() -> i64 => before(1, 2) + after(1, 2)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-15b, GEN-16f: a candidate that holds independently of its
+/// repeat participates in an ordinary tie in either order.
+#[test]
+fn an_independent_candidate_guard_does_not_turn_a_tie_into_a_cycle() {
+    for guard in [
+        "(p(i64, i64) -> i64) || A == i64",
+        "A == i64 || (p(i64, i64) -> i64)",
+    ] {
+        let checked = module(&format!(
+            "operator p<A, B>(a: A, b: B) -> i64\n\
+             impl const fn p<B>(a: i64, b: B) -> i64 => 1\n\
+             impl const fn p<A>(a: A, b: i64) -> i64 requires {guard} => 2\n\
+             const fn direct() -> i64 => p(1, 2)\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert!(codes.contains(&"operator/operator.ambiguous"), "{codes:?}");
+        assert!(!codes.contains(&"constraint/requires.cycle"), "{codes:?}");
+    }
 }
 
 /// OPS-2, GEN-16d: equality of a recursive field is a separate lookup.
@@ -6481,6 +6505,71 @@ fn a_pack_view_rejects_an_operand_that_is_no_pack() {
         ));
         assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
     }
+}
+
+/// GEN-17b.5: each resolves a key from the first pack against the second.
+#[test]
+fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
+    let source = |condition: &str, second: &str| {
+        format!(
+            "operator marked<T>(t: T) -> bool\n\
+             impl const fn marked(t: i64) -> bool => true\n\
+             operator via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n    \
+                 requires {condition}\n\
+             impl const fn via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n\
+             const fn use_it(u: tuple<i64, bool>, t: {second}) -> bool => via(u, t)\n"
+        )
+    };
+    let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(each, "tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    assert!(
+        finding.at.starts_with("m.hgl:7:") && checked.report.contains("pack `Ts` has no member"),
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&source(each, "tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let outer = concat!(
+        "operator outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n",
+        "    requires via(tuple<...Us>, tuple<...Ts>)\n",
+        "impl const fn outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n",
+        "const fn use_it",
+    );
+    let nested = |second| {
+        source(each, second)
+            .replace("const fn use_it", outer)
+            .replace("=> via(u, t)", "=> outer(u, t)")
+    };
+    let checked = module(&nested("tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    let checked = module(&nested("tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-15: the successful disjunct settles the left subtree. The
+    // unworked constant on the right cannot revive the pack fault.
+    let guard = "(via(tuple<...Us>, tuple<...Ts>) || marked(i64)) && FLAG == true";
+    let guarded = nested("tuple<i64>").replace("via(tuple<...Us>, tuple<...Ts>)", guard);
+    let checked = module(&format!(
+        "const fn flag() -> bool => true\nconst FLAG: bool = flag()\n{guarded}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/pack.name"),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not
