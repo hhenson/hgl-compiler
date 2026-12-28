@@ -1601,12 +1601,20 @@ fn only_a_pack_that_grows_is_bounded() {
             ["5 type/generic.instance_limit"]
         );
     }
-    // Seventy instances of one width, each making the next.
+    // Seventy instances of one width, each making the next: the one `bool`
+    // among the fixed parameters is in another place in each. A recursive
+    // field may turn its parameters, and may build nothing from them (TYPE-6).
+    let turned = |by: usize| -> String {
+        let names: Vec<String> = (0..70).map(|at| format!("A{}", (at + by) % 70)).collect();
+        names.join(", ")
+    };
+    let (fixed, next) = (turned(0), turned(1));
+    let given = vec!["i64"; 69].join(", ");
     let chain = format!(
-        "struct Chain<const N: i64, ...Ts>\n    \
-         requires N != 100 && each T in types(Ts) {{ T != str }} {{\n    \
-         next: Chain<((N + 1) % 70), ...Ts>?\n}}\n\
-         const fn read(value: Chain<0, {types}>) -> i64 => 1\n"
+        "struct Turn<{fixed}, ...Ts> requires each T in types(Ts) {{ T != str }} {{\n    \
+         all: tuple<{fixed}>\n    \
+         next: Turn<{next}, ...Ts>?\n}}\n\
+         const fn read(value: Turn<bool, {given}, {types}>) -> i64 => 1\n"
     );
     assert_eq!(codes_by_line(&chain), NONE);
 }
