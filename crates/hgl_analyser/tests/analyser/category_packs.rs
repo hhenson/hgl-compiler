@@ -67,8 +67,8 @@ fn bare_map_callback_uses_declared_native_collection_members() {
 const fn identity<T>(x: T) -> T => x
 # GEN-34.5: the callback still selects the element types without a result place.
 fn totals(prices: list<i64, 2>, costs: list<i64, 2>) -> list<i64, 2> {
-    let result = map(add_, prices, costs)
-    return result
+    let sums = map(add_, prices, costs)
+    return sums
 }
 fn growing(values: list<i64>) -> list<i64> => map(add_, values, 2)
 fn keyed(values: dict<str, i64>) -> dict<str, i64> => map(identity, values)

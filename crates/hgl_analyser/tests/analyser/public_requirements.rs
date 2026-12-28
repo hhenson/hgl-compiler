@@ -1002,6 +1002,8 @@ fn an_operators_equality_decides_no_more_than_it_says() {
     assert_eq!(
         checked.summary(),
         [
+            // GEN-16i: asks deliberately tests availability without calling o.
+            "m.hgl:4:40 warning/requires.unused GEN-16i",
             "m.hgl:6:34 operator/operator.no_candidate GEN-5",
             "m.hgl:16:17 operator/operator.no_candidate GEN-5",
         ],
@@ -1009,6 +1011,7 @@ fn an_operators_equality_decides_no_more_than_it_says() {
         checked.report
     );
 }
+
 /// GEN-3c, GEN-4: an equality of the operator's `requires` takes a type or
 /// a length out of an argument's type, and binds what only the result
 /// names, as the same equality on the candidate does (#2435).

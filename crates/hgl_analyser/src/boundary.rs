@@ -116,6 +116,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/law_calls.rs",
     "values/type_queries.rs",
     "values/instantiations.rs",
+    "values/dispatch.rs",
     "values/call_checks.rs",
     "values/operands.rs",
     // Slice 5 (#1441), C3: operators.
@@ -126,6 +127,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
     "values/requirements/deferred.rs",
+    "values/requirements/alternatives.rs",
     "values/requirements/branch_types.rs",
     "values/requirements/categories.rs",
     "values/requirements/constants.rs",
@@ -332,6 +334,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/type_queries.rs", 0),
     ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
+    ("values/dispatch.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 4),
     // Slice 5 (#1441), C3: operators.
@@ -342,6 +345,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 0),
     ("values/requirements/deferred.rs", 0),
+    ("values/requirements/alternatives.rs", 0),
     ("values/requirements/branch_types.rs", 0),
     ("values/requirements/categories.rs", 0),
     ("values/requirements/constants.rs", 0),

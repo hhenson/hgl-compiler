@@ -1213,3 +1213,173 @@ fn keys_and_types_can_rank_witnesses_differently() {
         &["m.hgl:9:65 type/generic.unresolved GEN-8"],
     );
 }
+
+/// GEN-34 (proposed): a membership that gives alternatives supplies the
+/// type nothing else has resolved, the most specific one that fits first,
+/// whatever the order written.
+#[test]
+fn a_membership_of_alternatives_supplies_an_unresolved_type() {
+    let ap = |set: &str| format!("const fn ap<A, P>(a: A) -> list<P> requires A in {set} => []\n");
+    let either = [ap("{P, list<P, 2>}"), ap("{list<P, 2>, P}")];
+    let mut cases = Vec::new();
+    for ap in &either {
+        // Condition 2: a structure before the bare variable, which alone
+        // fits an `i64`.
+        cases.push((ap.clone(), "ap(pair)", "list<i64>"));
+        cases.push((ap.clone(), "ap(1)", "list<i64>"));
+    }
+    cases.extend([
+        (
+            "const fn ap<A, P, const N: i64>(a: A) -> list<P> requires A in {P, list<P, N>} && A == list<P, N> => []\n".into(),
+            "ap(pair)",
+            "list<i64>",
+        ),
+        (ap("{list<P, 2>}"), "ap(pair)", "list<i64>"),
+        (ap("{dict<P, str>, dict<i64, P>}"), "ap(words)", "list<str>"),
+        // GEN-3c: the equality binds `Q`, whichever is written first, and
+        // the alternative then names one unresolved generic.
+        (
+            "const fn ap<A, P, Q>(a: A) -> list<P> requires A in {P, dict<P, Q>} && Q == str => []\n".into(),
+            "ap(words)",
+            "list<str>",
+        ),
+        (
+            "const fn ap<A, P, Q>(a: A) -> list<P> requires Q == str && A in {P, dict<P, Q>} => []\n".into(),
+            "ap(words)",
+            "list<str>",
+        ),
+        // Condition 4: a stated `P` excludes the more specific choice.
+        (
+            ap("{P, list<P, 2>} && P == list<i64, 2>"),
+            "ap(pair)",
+            "list<list<i64, 2>>",
+        ),
+        // Conditions 1 and 3: the body of an `each`, with one `P` for
+        // every entry of the pack.
+        (
+            "const fn ap<...As, P>(a: ...As) -> list<P> requires each T in types(As) { T in {list<P, 2>, P} } => []\n".into(),
+            "ap(pair, 1)",
+            "list<i64>",
+        ),
+        (
+            "const fn ap<...As, P>(a: ...{As}) -> list<P> requires each k in arg_keys(As) { As[k] in {list<P, 2>, P} } => []\n".into(),
+            "ap(x: pair, y: 1)",
+            "list<i64>",
+        ),
+        // The more specific choice for `a` contradicts `b`.
+        (
+            "const fn ap<A, B, P>(a: A, b: B) -> list<P> requires A in {P, list<P, 2>} && B in {P, list<P, 3>} => []\n".into(),
+            "ap(pair, pair)",
+            "list<list<i64, 2>>",
+        ),
+        (
+            "operator ap<A, R>(a: A) -> R\nimpl const fn ap<A, P>(a: A) -> list<P> requires A in {P, list<P, 2>} => []\n".into(),
+            "ap(pair)",
+            "list<i64>",
+        ),
+    ]);
+    for (declaration, call, result) in &cases {
+        let source = format!(
+            "{declaration}const fn t(pair: list<i64, 2>, words: dict<str, str>) -> i64 {{\n    let made = {call}\n    let typed: {result} = made\n    return 1\n}}\n"
+        );
+        let checked = module(&source);
+        assert!(checked.summary().is_empty(), "{source}\n{}", checked.report);
+    }
+    // The place decides before an alternative does.
+    let checked = module(&format!(
+        "{}const fn t(pair: list<i64, 2>) -> i64 {{\n    let whole: list<list<i64, 2>> = ap(pair)\n    return 1\n}}\n",
+        either[0]
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let checked = module(
+        "fn ap<A, P>(a: A) -> list<P> requires A in {P, list<P, 2>} { return [] }\nfn t(pair: list<i64, 2>) -> list<i64> {\n    let made = ap(pair)\n    return made\n}\n",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-34 (proposed), conditions 1, 5 and 7: alternatives that differ and
+/// are not one more specific than the other, a negated or disjoined
+/// membership, and one no `P` satisfies supply no type.
+#[test]
+fn a_membership_without_one_best_alternative_supplies_no_type() {
+    for (declaration, call) in [
+        (
+            "const fn ap<A, P, const N: i64>(a: A) -> list<P> requires A in {P, list<P, N>} => []",
+            "ap(pair)",
+        ),
+        (
+            "const fn ap<A, P>(a: A) -> list<P> requires A in {dict<P, str>, dict<i64, P>} => []",
+            "ap(words)",
+        ),
+        (
+            "const fn ap<A, P>(a: A) -> list<P> requires A in {dict<i64, P>, dict<P, str>} => []",
+            "ap(words)",
+        ),
+        (
+            "const fn ap<A, P>(a: A) -> list<P> requires !(A in {P, list<P, 2>}) => []",
+            "ap(1)",
+        ),
+        (
+            "const fn ap<A, P>(a: A) -> list<P> requires A in {P, list<P, 2>} || A == i64 => []",
+            "ap(1)",
+        ),
+        (
+            "const fn ap<...As, P>(a: ...As) -> list<P> requires each T in types(As) { T in {list<P, 2>, P} } => []",
+            "ap(1, \"a\")",
+        ),
+        // GEN-3c: nor does an alternative that names two unresolved.
+        (
+            "const fn ap<A, P, Q>(a: A) -> list<P> requires A in {dict<P, Q>} => []",
+            "ap(words)",
+        ),
+    ] {
+        let source = format!(
+            "{declaration}\nconst fn t(pair: list<i64, 2>, words: dict<i64, str>) -> i64 {{\n    let made = {call}\n    return 1\n}}\n"
+        );
+        let checked = module(&source);
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-34 (proposed), condition 7: the report of such a call names the
+/// generic and the alternatives that fit equally, of a function and of a
+/// candidate.
+#[test]
+fn a_tie_of_alternatives_is_named_in_the_report() {
+    let ap = "const fn ap<A, P>(a: A) -> list<P> requires A in {dict<P, str>, dict<i64, P>} => []";
+    let pack = "const fn ap<...As, P>(a: ...As) -> list<P> requires each T in types(As) { T in {dict<P, str>, dict<i64, P>} } => []";
+    let operator = format!("operator ap<A, R>(a: A) -> R\nimpl {ap}");
+    for (declaration, code) in [
+        (ap, "type/generic.unresolved"),
+        (pack, "type/generic.unresolved"),
+        (operator.as_str(), "operator/operator.no_candidate"),
+    ] {
+        let checked = module(&format!(
+            "{declaration}\nconst fn t(words: dict<i64, str>) -> i64 {{\n    let made = ap(words)\n    return 1\n}}\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, [code], "{declaration}\n{}", checked.report);
+        assert!(
+            checked.report.contains(
+                "alternatives for `P`, and `dict<P, str>` and `dict<i64, P>` fit equally"
+            ),
+            "{}",
+            checked.report
+        );
+    }
+    // Nothing ties where no alternative fits.
+    let checked = module(&format!(
+        "{ap}\nconst fn t() -> i64 {{\n    let made = ap(1)\n    return 1\n}}\n"
+    ));
+    assert!(
+        !checked.report.contains("fit equally"),
+        "{}",
+        checked.report
+    );
+}
