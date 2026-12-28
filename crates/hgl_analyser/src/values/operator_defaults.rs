@@ -177,7 +177,7 @@ pub(super) fn checks_callback_defaults(program: &Program, callee: &Callee) -> bo
     let Some(defaults) = unit.defaults.get(*declaration) else {
         return false;
     };
-    let own: Vec<_> = signature.generics.iter().map(|generic| generic.at).collect();
+    let own = generic_locations(program, (*module, *declaration));
     let mut parameters = signature.parameters.iter().zip(defaults);
     parameters.any(|(parameter, default)| {
         let Some(default) = default else {
