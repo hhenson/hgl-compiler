@@ -254,19 +254,16 @@ impl<'a> Typer<'a> {
             })
     }
 
-    /// TYPE-11: check written and inferred arguments using the parameter
-    /// types declared in the signature, before applying caller requirements.
-    pub(super) fn value_type_from_signature(&self, value: &ConstantValue) -> Option<Type> {
-        self.inferred_value_type(value, &|at| {
-            self.env
-                .signature
-                .generics
-                .iter()
-                .find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
-                    _ => None,
-                })
-        })
+    /// TYPE-11: the value parameter's declared type before applying requirements.
+    pub(super) fn declared_parameter_type(&self, at: Location) -> Option<Type> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .find_map(|generic| match &generic.kind {
+                GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
+                _ => None,
+            })
     }
 
     /// The type of a generic value parameter or pending field name,

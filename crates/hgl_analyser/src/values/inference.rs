@@ -727,6 +727,11 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TYPE-11: use declared parameter types for both written and inferred arguments.
+    pub(super) fn value_type_from_signature(&self, value: &ConstantValue) -> Option<Type> {
+        self.inferred_value_type(value, &|at| self.declared_parameter_type(at))
+    }
+
     /// The type of `value`, a constant an argument's type gives: of one
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
