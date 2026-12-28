@@ -118,6 +118,10 @@ the pinned chapters' productions with a fixture, so raising the pin
 shows which ones moved. Pending syntax is listed by rule below and by
 sample in the parser corpus test.
 
+The `run_target` production covers the calls of `eval` and `run`. The
+allowed targets are listed under [TST-5 and TST-17](rules/tests-and-eval.md)
+for tests and [RUN-1](rules/program-execution.md) for applications.
+
 | Productions | Stage | State |
 | --- | --- | --- |
 | Tokens: `source-text.md`, less `literal`, `NL` and `EOF` | lexer | done |

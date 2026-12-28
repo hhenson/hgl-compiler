@@ -10,7 +10,7 @@ use crate::body::TokenSite;
 use crate::values::operands::SourceOperands;
 
 use super::Typer;
-use super::forms::index_collection;
+use super::forms::{index_collection, read_source};
 use super::held::held_type;
 use super::member_calls::MemberName;
 use crate::body::terms::CoreName;
@@ -618,13 +618,8 @@ pub(super) fn pending_tuple_entry(kind: &ExprKind) -> bool {
 /// ERR-12/15: a settled read can already carry the implicit reads
 /// introduced by the projection. Its written owner constrains the operand
 /// before those reads, just as it did at the original call.
-fn original_operand(mut base: &Expr) -> &Expr {
-    while let ExprKind::Raised { result: inner, .. } | ExprKind::NullRead { value: inner, .. } =
-        &base.kind
-    {
-        base = inner;
-    }
-    base
+fn original_operand(base: &Expr) -> &Expr {
+    read_source(base).unwrap_or(base)
 }
 
 /// True when brackets of a value of `ty` are the language's own (GEN-19,

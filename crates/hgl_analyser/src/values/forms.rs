@@ -43,12 +43,13 @@ pub(super) fn received_type(ty: &Type, reads: impl Fn(&Type) -> bool) -> &Type {
 
 /// The container at the base of an implicit payload read.
 pub(super) fn read_source(value: &Expr) -> Option<&Expr> {
-    let (ExprKind::Raised { result: inner, .. } | ExprKind::NullRead { value: inner, .. }) =
-        &value.kind
-    else {
-        return None;
-    };
-    Some(read_source(inner).unwrap_or(inner))
+    let mut source = value;
+    while let ExprKind::Raised { result: inner, .. } | ExprKind::NullRead { value: inner, .. } =
+        &source.kind
+    {
+        source = inner;
+    }
+    (!std::ptr::eq(source, value)).then_some(source)
 }
 
 /// What a place that expects another type takes of a value given to it

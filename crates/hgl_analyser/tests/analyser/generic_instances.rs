@@ -1973,6 +1973,43 @@ fn graph_instances_check_settled_switch_selectors_and_labels() {
     );
 }
 
+/// GEN-7, ERR-12, CTRL-15, TYPE-7 (#2390): an instance can select either
+/// an ordinary nullable payload or a connection of the same type.
+#[test]
+fn wrapped_selector_and_enum_argument_wait_for_the_instance_category() {
+    let source = r#"
+enum Side { buy, sell }
+operator pick<T>(v: T) -> i64?
+impl const fn pick<T>(v: T) -> i64? => 1
+impl fn pick(v: i64) -> i64? { when { return v } }
+fn selected<T>(x: i64, const v: T) -> i64 {
+    switch pick(v) {
+        case 1: return x
+        default: return 2
+    }
+}
+fn constructed<T>(const v: T) -> Side => Side(pick(v))
+fn ordinary_switch(x: i64) -> i64 => selected(x, "a")
+fn ordinary_enum() -> Side => constructed("a")
+"#;
+    let ordinary = module(source);
+    assert_eq!(ordinary.summary(), NONE, "{}", ordinary.report);
+
+    for (call, rule) in [("selected(x, 1)", "CTRL-15"), ("constructed(1)", "TYPE-7")] {
+        let result = if rule == "CTRL-15" { "i64" } else { "Side" };
+        let connected = module(&format!(
+            "{source}fn connected(x: i64) -> {result} => {call}\n"
+        ));
+        let summary = connected.summary();
+        assert_eq!(summary.len(), 1, "{}", connected.report);
+        assert!(
+            summary[0].ends_with(&format!("type/type.mismatch {rule}")),
+            "{}",
+            connected.report
+        );
+    }
+}
+
 /// TYPE-7, CTRL-6 and GEN-7: an implied label uses the settled selector
 /// and can repeat an explicit spelling of the same enum member.
 #[test]

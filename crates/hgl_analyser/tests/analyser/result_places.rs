@@ -702,3 +702,29 @@ fn construct(v: result<i64, error>) -> Side => Side(v)
         checked.report
     );
 }
+
+/// TYPE-7, CTRL-12, ERR-12 (#2390): a wrapped ordinal still names a
+/// compile-time enum member when it appears in a switch label.
+#[test]
+fn a_nullable_enum_ordinal_resolves_in_a_switch_label() {
+    let checked = module(
+        r#"
+enum Side { buy, sell }
+const ORDINAL: i64? = 1
+const fn selected(side: Side) -> i64 {
+    switch side {
+        case Side(ORDINAL): return 1
+        default: return 0
+    }
+}
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let Some(Stmt::Switch { cases, .. }) = body(&checked, "selected").statements.first() else {
+        panic!("expected a switch");
+    };
+    assert_eq!(
+        cases[0].value,
+        Some(hgl_analyser::hir::LabelValue::Member(1))
+    );
+}

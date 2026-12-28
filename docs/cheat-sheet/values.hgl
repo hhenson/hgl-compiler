@@ -309,6 +309,14 @@ fn entry_listed(prices: dict<str, i64>) -> bool {
         return is_ok(r)
     }
 }
+fn entry_in_nullable_result(prices: dict<str, i64>) -> str {
+    when all_valid(prices) {
+        let r: result<i64, error>? = prices["b"]
+        if r == null { return "null" }
+        if is_err(r) { return r.error.code }
+        return "held"
+    }
+}
 fn listed_or_null(prices: dict<str, i64>) -> i64? {
     when all_valid(prices) { return prices["b"] }
 }
@@ -318,6 +326,7 @@ fn listed_price(prices: dict<str, i64>) -> i64 {
 
 test an_entry_in_a_hook {
     assert eval entry_listed(prices: [["a": 1], ["b": 2]]) == [false, true]
+    assert eval entry_in_nullable_result(prices: [["a": 1], ["b": 2]]) == ["value.unset_read", "held"]
     assert eval listed_or_null(prices: [["a": 1], ["b": 2]]) == [null, 2]
     assert raises("value.unset_read") { eval listed_price(prices: [["a": 1]]) }
 }

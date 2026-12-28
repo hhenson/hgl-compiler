@@ -203,7 +203,7 @@ analyser: done
 - A member is of its enum, and `.member` is given its enum by the type its place expects
 - A call of the enum's name constructs a member from an `i64` or a `str`, one argument by position; a constant that is no member's number or name is `member.unknown`
 - An ordinary nullable or result argument reads its payload (ERR-12, ERR-15). Wrapped connections require an adaptor.
-- A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
+- A construction from a constant that names a member, including a present nullable number or name, is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
 - Core's `convert` candidates select explicit conversions to a member's name or number and from its number (OPS-4, OPS-7).
 
 lowering: done

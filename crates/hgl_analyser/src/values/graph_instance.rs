@@ -1402,9 +1402,6 @@ fn looped_over<'h>(node: &Node<'h>) -> Option<(&'h Expr, usize)> {
     }
 }
 
-/// CTRL-14: a deferred selector can move writes or returns into a
-/// runtime branch. Recheck whole and nested assignments, including
-/// ordinary values written by FN-15 calls.
 /// CTRL-15, TYPE-7: a payload read in these places requires an ordinary value.
 fn connection_payload_error(node: &Node<'_>) -> Option<hgl_diagnostics::Diagnostic> {
     fn connection(value: &Expr) -> Option<&Expr> {
@@ -1427,6 +1424,9 @@ fn connection_payload_error(node: &Node<'_>) -> Option<hgl_diagnostics::Diagnost
     }
 }
 
+/// CTRL-14: a deferred selector can move writes or returns into a
+/// runtime branch. Recheck whole and nested assignments, including
+/// ordinary values written by FN-15 calls.
 fn check_control(
     typer: &mut Typer<'_>,
     statements: &[Stmt],

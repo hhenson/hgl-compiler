@@ -2069,14 +2069,22 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         return Err(Fault::Reported);
     }
     let given = value(given, None, scope)?;
-    // "that is an `i64` or a `str`": one known to be of another type, a
-    // `const A: i64? = 0` among them (TYPE-14), constructs no member
-    // here.
-    let input = |scalar: Scalar| Some(Type::Scalar(scalar));
-    if given.ty.as_ref().is_some_and(|known| {
-        !unknown(known) && given.ty != input(Scalar::I64) && given.ty != input(Scalar::Str)
-    }) {
-        return Ok(Typed::unevaluated(Some(ty)));
+    // TYPE-7, ERR-12: a nullable number or name constructs the same
+    // member as its payload. A known null fails the read.
+    let input = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::Str));
+    if let Some(known) = &given.ty
+        && !unknown(known)
+        && !input(known)
+    {
+        if !matches!(known, Type::Nullable(payload) if input(payload)) {
+            return Ok(Typed::unevaluated(Some(ty)));
+        }
+        if matches!(given.value, ConstantValue::Null) {
+            return Ok(Typed {
+                failed: true,
+                ..Typed::unevaluated(Some(ty))
+            });
+        }
     }
     let given = given.value;
     let Some(members) = members(scope.program, of) else {
