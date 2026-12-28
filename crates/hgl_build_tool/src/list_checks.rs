@@ -115,6 +115,7 @@ const STATIC: &[Check] = &[
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "list_checks::long_steps_need_the_list_checks",
+            "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
@@ -616,6 +617,28 @@ fn long_steps_need_the_list_checks() {
     assert!(long > 0, "no long step");
     for filter in ["on", "paths", "platforms"] {
         assert!(lists.get(filter).is_none(), "check-lists has `{filter}`");
+    }
+}
+
+/// #4046: the builder checks the release notes of a change to any path that
+/// makes a release run.
+#[test]
+fn release_paths_select_the_release_note_check() {
+    let build: toml::Value = toml::from_str(include_str!("../../../recipe.toml")).unwrap();
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let steps = build["step"].as_array().unwrap();
+    let step = steps
+        .iter()
+        .find(|s| s["name"].as_str() == Some("check-release-notes"));
+    let selected = step.expect("the step check-release-notes")["paths"]
+        .as_array()
+        .unwrap();
+    for path in tests["release"]["paths"].as_array().unwrap() {
+        let wanted = format!("{}/**", path.as_str().unwrap());
+        assert!(
+            selected.iter().any(|p| p.as_str() == Some(&wanted)),
+            "check-release-notes does not run for {wanted}"
+        );
     }
 }
 

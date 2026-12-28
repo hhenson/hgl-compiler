@@ -145,6 +145,63 @@ fn release_notes_follow_the_version_and_corrections_need_a_new_reason() -> Resul
     Ok(())
 }
 
+/// A repository at version 2026.12.17 with that version's note, tagged `base`.
+fn published() -> Result<tempfile::TempDir> {
+    let tree = repository()?;
+    let root = tree.path();
+    fs::create_dir_all(root.join("docs/releases"))?;
+    fs::write(root.join("docs/releases/2026.12.17.md"), "Published\n")?;
+    set_version(root, "2026.12.17")?;
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["tag", "base"]);
+    Ok(tree)
+}
+
+fn set_version(root: &Path, version: &str) -> Result<()> {
+    let manifest = format!("[workspace.package]\nversion = '{version}'\n");
+    Ok(fs::write(root.join("Cargo.toml"), manifest)?)
+}
+
+#[test]
+fn a_release_cut_passes() -> Result<()> {
+    let tree = published()?;
+    let root = tree.path();
+    set_version(root, "2026.12.18")?;
+    fs::write(root.join("docs/releases/2026.12.18.md"), "New\n")?;
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "cut"]);
+    assert!(hgl_release_notes::check(root, "base")?);
+    Ok(())
+}
+
+#[test]
+fn a_stray_release_note_change_fails_and_says_where_the_text_belongs() -> Result<()> {
+    let tree = published()?;
+    let root = tree.path();
+    let note = "docs/releases/2026.12.17.md";
+    fs::write(root.join(note), "Published\nOne more paragraph\n")?;
+    git(root, &["commit", "-qam", "stray"]);
+    assert!(!hgl_release_notes::check(root, "base")?);
+    let advice = hgl_release_notes::advice(note);
+    assert!(advice.starts_with(note), "{advice}");
+    assert!(advice.contains("the page of the rule or guide"), "{advice}");
+    Ok(())
+}
+
+#[test]
+fn a_change_without_release_notes_passes() -> Result<()> {
+    let tree = published()?;
+    let root = tree.path();
+    assert!(hgl_release_notes::check(root, "base")?);
+    fs::write(root.join("docs/guide.md"), "A guide\n")?;
+    fs::write(root.join("Cargo.lock"), "# changed\n")?;
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "guide"]);
+    assert!(hgl_release_notes::check(root, "base")?);
+    Ok(())
+}
+
 mod sources {
     //! Run the real tool in a source tree. Only Cargo and Git are stand-ins.
 
