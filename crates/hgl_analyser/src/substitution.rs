@@ -17,6 +17,7 @@ use crate::hir::BinaryOperator;
 use crate::values::InstanceQueries;
 use easy_ext::ext;
 use hgl_diagnostics::Location;
+use std::borrow::Cow;
 
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
@@ -1039,6 +1040,15 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
     (length(value), format!("{value:?}"))
 }
 
+/// The simpler constant that one of `rules` puts in the place of `value`.
+fn equal_to<'r>(
+    value: &ConstantValue,
+    rules: &'r [(ConstantValue, ConstantValue)],
+) -> Option<&'r ConstantValue> {
+    let rule = rules.iter().find(|(from, _)| known_same(from, value));
+    rule.map(|(_, to)| to)
+}
+
 /// What equal constants would make weighs more than a type may (GEN-10).
 struct TooHeavy;
 
@@ -1060,52 +1070,59 @@ fn simplest(
     simplest_within(value, rules, &mut room).ok().flatten()
 }
 
-/// [`simplest`] as a part of something larger. The whole result is charged to
-/// `room`, what no rule changes too, and each constant before it is copied:
-/// `[xs, xs, ...]` holds the value of `xs` as often as it names it.
+/// [`simplest`] as a part of something larger. What it comes to is charged to
+/// `room`, also where no rule applies, and a rule's constant before it is
+/// copied: `[xs, xs, ...]` holds the value of `xs` as often as it names it.
+/// What is made on the way has a room of its own, so that `xs[0]` costs its
+/// entry alone, whatever stands beside it.
 fn simplest_within(
     value: &ConstantValue,
     rules: &[(ConstantValue, ConstantValue)],
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
-    let equal = |value: &ConstantValue| {
-        let rule = rules.iter().find(|(from, _)| known_same(from, value));
-        rule.map(|(_, to)| to)
-    };
-    let before = *room;
-    // A rule for `value` as it is written needs none of its parts placed.
-    let (to, placed) = match equal(value) {
-        Some(to) => (Some(to), None),
-        None => {
-            let placed = with_simplest_parts(value, rules, room)?;
-            (placed.as_ref().and_then(equal), placed)
-        }
-    };
-    let Some(to) = to else {
-        return Ok(placed);
-    };
-    *room = before;
-    charge(room, constant_weight(to))?;
-    Ok(Some(to.clone()))
+    let mut placed = None;
+    let mut equal = equal_to(value, rules);
+    if equal.is_none() {
+        let mut own_room = WEIGHT;
+        placed = with_simplest_parts(value, rules, &mut own_room)?;
+        equal = placed.as_ref().and_then(|placed| equal_to(placed, rules));
+    }
+    if let Some(to) = equal {
+        charge(room, constant_weight(to))?;
+        return Ok(Some(to.clone()));
+    }
+    charge(room, constant_weight(placed.as_ref().unwrap_or(value)))?;
+    Ok(placed)
 }
 
-/// `first` and `second`, each the [`simplest`]. `None` where no rule applies
-/// to either.
-fn simplest_pair(
-    first: &ConstantValue,
-    second: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
+/// The [`simplest`] operand in the place of `value`, and whether a rule
+/// applied. A rule's constant is not copied: an operation may need one entry
+/// of a long list.
+fn simplest_operand<'v>(
+    value: &'v ConstantValue,
+    rules: &'v [(ConstantValue, ConstantValue)],
     room: &mut usize,
-) -> Result<Option<(ConstantValue, ConstantValue)>, TooHeavy> {
-    let one = simplest_within(first, rules, room)?;
-    let other = simplest_within(second, rules, room)?;
-    if one.is_none() && other.is_none() {
-        return Ok(None);
+) -> Result<(Cow<'v, ConstantValue>, bool), TooHeavy> {
+    if let Some(to) = equal_to(value, rules) {
+        return Ok((Cow::Borrowed(to), true));
     }
-    Ok(Some((
-        one.unwrap_or_else(|| first.clone()),
-        other.unwrap_or_else(|| second.clone()),
-    )))
+    Ok(match simplest_within(value, rules, room)? {
+        Some(placed) => (Cow::Owned(placed), true),
+        None => (Cow::Borrowed(value), false),
+    })
+}
+
+/// The two operands of an operation, each the [`simplest_operand`]. `None`
+/// where no rule applies to either.
+fn simplest_pair<'v>(
+    first: &'v ConstantValue,
+    second: &'v ConstantValue,
+    rules: &'v [(ConstantValue, ConstantValue)],
+    room: &mut usize,
+) -> Result<Option<[Cow<'v, ConstantValue>; 2]>, TooHeavy> {
+    let (first, one) = simplest_operand(first, rules, room)?;
+    let (second, other) = simplest_operand(second, rules, room)?;
+    Ok((one || other).then_some([first, second]))
 }
 
 /// `values`, each the [`simplest`]. `None` where no rule applies to any.
@@ -1129,53 +1146,64 @@ fn simplest_each(
 
 /// `value` with each of its parts the [`simplest`], and worked out where it
 /// can be. An operation whose evaluation fails stays as it is written. `None`
-/// where no rule applies to a part. The result is charged to `room`.
+/// where no rule applies to a part. The parts are charged to `room`.
 fn with_simplest_parts(
     value: &ConstantValue,
     rules: &[(ConstantValue, ConstantValue)],
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
-    let before = *room;
-    // One for `value` itself, as `constant_weight` counts it.
-    charge(room, 1)?;
-    let (written, folded) = match value {
+    fn failed(folded: &ConstantValue) -> bool {
+        matches!(folded, ConstantValue::Unevaluated | ConstantValue::Unknown)
+    }
+    let boxed = |operand: Cow<'_, ConstantValue>| Box::new(operand.into_owned());
+    Ok(match value {
         ConstantValue::Unary(operator, operand) => {
-            let Some(operand) = simplest_within(operand, rules, room)? else {
+            let (operand, true) = simplest_operand(operand, rules, room)? else {
                 return Ok(None);
             };
             let folded = negated_or_not(*operator, &operand);
-            (ConstantValue::Unary(*operator, Box::new(operand)), folded)
+            Some(if failed(&folded) {
+                ConstantValue::Unary(*operator, boxed(operand))
+            } else {
+                folded
+            })
         }
         ConstantValue::Binary(operator, left, right) => {
-            let Some((left, right)) = simplest_pair(left, right, rules, room)? else {
+            let Some([left, right]) = simplest_pair(left, right, rules, room)? else {
                 return Ok(None);
             };
             let folded = folded_within_bound(*operator, &left, &right);
-            (
-                ConstantValue::Binary(*operator, Box::new(left), Box::new(right)),
-                folded,
-            )
+            Some(if failed(&folded) {
+                ConstantValue::Binary(*operator, boxed(left), boxed(right))
+            } else {
+                folded
+            })
         }
         ConstantValue::Entry(of, key) => {
-            let Some((of, key)) = simplest_pair(of, key, rules, room)? else {
+            let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
             };
             let folded = ConstantValue::entry_of(&of, &key);
-            (ConstantValue::Entry(Box::new(of), Box::new(key)), folded)
+            Some(if failed(&folded) {
+                ConstantValue::Entry(boxed(of), boxed(key))
+            } else {
+                folded
+            })
         }
         ConstantValue::RangeLength(lower, upper) => {
-            let Some((lower, upper)) = simplest_pair(lower, upper, rules, room)? else {
+            let Some([lower, upper]) = simplest_pair(lower, upper, rules, room)? else {
                 return Ok(None);
             };
-            let folded = ConstantValue::range_length(lower.clone(), upper.clone());
-            (
-                ConstantValue::RangeLength(Box::new(lower), Box::new(upper)),
-                folded,
-            )
+            let folded = ConstantValue::range_length((*lower).clone(), (*upper).clone());
+            Some(if failed(&folded) {
+                ConstantValue::RangeLength(boxed(lower), boxed(upper))
+            } else {
+                folded
+            })
         }
         ConstantValue::Field(of, name) => {
             let of = simplest_within(of, rules, room)?;
-            return Ok(of.map(|of| ConstantValue::Field(Box::new(of), name.clone())));
+            of.map(|of| ConstantValue::Field(Box::new(of), name.clone()))
         }
         ConstantValue::Constructed { of, members, from } => {
             let Some(from) = simplest_within(from, rules, room)? else {
@@ -1192,18 +1220,19 @@ fn with_simplest_parts(
             }
             // TYPE-7: the member that a known number or name says.
             let folded = written.substituted(&|_| None);
-            (written, folded)
+            Some(if failed(&folded) { written } else { folded })
         }
         ConstantValue::List(values) => {
-            return Ok(simplest_each(values, rules, room)?.map(ConstantValue::List));
+            let values = simplest_each(values, rules, room)?;
+            values.map(ConstantValue::List)
         }
         ConstantValue::Tuple(values) => {
-            return Ok(simplest_each(values, rules, room)?.map(ConstantValue::Tuple));
+            let values = simplest_each(values, rules, room)?;
+            values.map(ConstantValue::Tuple)
         }
         // TYPE-18: a type held as a value names constants too.
         ConstantValue::Type(ty) => {
-            let placed = placed_type(ty, rules, room)?;
-            return Ok(placed.map(|ty| ConstantValue::Type(Box::new(ty))));
+            placed_type(ty, rules, room)?.map(|ty| ConstantValue::Type(Box::new(ty)))
         }
         ConstantValue::InstanceTypeQuery { at, bindings } => {
             let mut bindings = bindings.clone();
@@ -1225,23 +1254,10 @@ fn with_simplest_parts(
                     Argument::NoResult => charge(room, 1)?,
                 }
             }
-            let query = ConstantValue::InstanceTypeQuery { at: *at, bindings };
-            return Ok(changed.then_some(query));
+            changed.then_some(ConstantValue::InstanceTypeQuery { at: *at, bindings })
         }
-        _ => {
-            *room = before;
-            charge(room, constant_weight(value))?;
-            return Ok(None);
-        }
-    };
-    Ok(Some(match folded {
-        ConstantValue::Unevaluated | ConstantValue::Unknown => written,
-        folded => {
-            *room = before;
-            charge(room, constant_weight(&folded))?;
-            folded
-        }
-    }))
+        _ => None,
+    })
 }
 
 /// `left operator right` worked out, or [`ConstantValue::Unevaluated`] where
@@ -1286,6 +1302,29 @@ fn placed_type(
 
 /// [`placed_type`] in place: whether a rule applied.
 fn place_within(
+    ty: &mut Type,
+    rules: &[(ConstantValue, ConstantValue)],
+    room: &mut usize,
+) -> Result<bool, TooHeavy> {
+    // GEN-17: a pack member costs the type that its key selects, so the types
+    // it selects from have a room of their own.
+    if matches!(
+        ty,
+        Type::PackMember {
+            sequence: Some(_),
+            ..
+        }
+    ) {
+        let mut own_room = WEIGHT;
+        let changed = place_parts(ty, rules, &mut own_room)?;
+        charge(room, weight(ty))?;
+        return Ok(changed);
+    }
+    place_parts(ty, rules, room)
+}
+
+/// [`place_within`] with `ty` and each part of it charged to `room`.
+fn place_parts(
     ty: &mut Type,
     rules: &[(ConstantValue, ConstantValue)],
     room: &mut usize,
@@ -1584,24 +1623,62 @@ mod tests {
         assert_eq!(equated.placed_in(&holding(5_000, &xs)), None);
     }
 
+    /// `Ps[key]` of a pack that holds `sequence`.
+    fn member(key: &ConstantValue, sequence: Vec<Type>) -> Type {
+        let ConstantValue::Parameter { at: pack, .. } = parameter("Ps", 2) else {
+            unreachable!("`parameter` makes a parameter");
+        };
+        Type::PackMember {
+            pack,
+            name: "Ps".to_string(),
+            key: constant(key.clone()),
+            by_position: false,
+            sequence: Some(sequence),
+        }
+    }
+
+    /// GEN-7, D1 and GEN-10: an entry of a long list, and a member of a pack
+    /// of heavy types, cost what they come to, on either side of another
+    /// heavy type.
+    #[test]
+    fn a_selected_part_costs_what_it_comes_to_in_either_order() {
+        let (xs, k) = (parameter("xs", 0), parameter("k", 2));
+        let zero = ConstantValue::Int(0);
+        let entry = ConstantValue::Entry(Box::new(xs.clone()), Box::new(zero.clone()));
+        let listed = |count| ConstantValue::List(vec![ConstantValue::Int(1); count]);
+        let heavy = tag(xs.clone());
+        let selected = member(&k, vec![heavy.clone(), heavy.clone()]);
+        // 5,000 and as much again, or 3,000 four times, are past the limit.
+        for (count, written, placed) in [
+            (5_000, tag(entry), tag(ConstantValue::Int(1))),
+            (3_000, selected, tag(listed(3_000))),
+        ] {
+            let equal = vec![(xs.clone(), listed(count)), (k.clone(), zero.clone())];
+            let equated = EqualConstants::new(equal);
+            let known = tag(listed(count));
+            let copies = if count == 3_000 { 2 } else { 1 };
+            let beside = |heavy: &Type, other: &Type, first: bool| {
+                let mut parts = vec![heavy.clone(); copies];
+                parts.insert(if first { 0 } else { copies }, other.clone());
+                Type::Tuple(parts)
+            };
+            for first in [true, false] {
+                assert_eq!(
+                    equated.placed_in(&beside(&heavy, &written, first)),
+                    Some(beside(&known, &placed, first)),
+                    "{count} {first}"
+                );
+            }
+        }
+    }
+
     /// GEN-17: a pack member whose key comes to be known is its type, and
     /// what wraps it is formed again (TYPE-9, TYPE-14, TYPE-16).
     #[test]
     fn a_wrapped_pack_member_is_formed_again() {
         let key = parameter("k", 0);
-        let ConstantValue::Parameter { at: pack, .. } = parameter("Ps", 2) else {
-            unreachable!("`parameter` makes a parameter");
-        };
         let equated = EqualConstants::new(vec![(key.clone(), ConstantValue::Int(0))]);
-        let member = |of: &Type| {
-            Box::new(Type::PackMember {
-                pack,
-                name: "Ps".to_string(),
-                key: constant(key.clone()),
-                by_position: false,
-                sequence: Some(vec![of.clone()]),
-            })
-        };
+        let member = |of: &Type| Box::new(member(&key, vec![of.clone()]));
         let whole = Type::Scalar(Scalar::I64);
         let nullable = Type::nullable(whole.clone());
         for (written, formed) in [
