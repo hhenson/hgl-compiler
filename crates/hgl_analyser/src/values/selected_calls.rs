@@ -1097,7 +1097,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships = self.call_memberships(&domains, &relevant, &member_dependencies);
+        let memberships = self.call_memberships(&domains, &relevant, &member_dependencies, &[]);
         let mut ordinary_trials = self.admitted_trials(&domains, &memberships);
         // GEN-3b.5: an empty domain supplies no evidence. A candidate
         // already known to take the generic operands needs none.

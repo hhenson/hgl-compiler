@@ -304,6 +304,7 @@ impl Typer<'_> {
         domains: &FiniteDomains,
         relevant: &[Location],
         dependencies: &[Location],
+        forwarded_values: &[Location],
     ) -> Vec<(Location, Vec<Argument>)> {
         let seeds = relevant.iter().chain(dependencies).copied();
         let related = match self.env.declaration.written_condition(self.env.program) {
@@ -324,9 +325,13 @@ impl Typer<'_> {
             .collect();
         // GEN-13b: a connected type(N) can rule out an operand type
         // even when the call never reads N. A value already gives its type.
+        // GEN-7c: a callee receives a forwarded value symbolically.
+        // Its type-only evidence is checked by stated_type_trials, including
+        // the GEN-7 diagnostic when no stated type survives.
         for generic in &self.env.signature.generics {
             let at = generic.at;
             if !related.contains(&at)
+                || forwarded_values.contains(&at)
                 || generic.stated_types.is_none()
                 || memberships.iter().any(|(slot, _)| *slot == at)
             {

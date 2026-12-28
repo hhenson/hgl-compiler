@@ -72,6 +72,44 @@ fn membership_lookup_visits_only_the_requested_records() {
     }
 }
 
+/// GEN-7b: count record copies in the two assignment series of #2230.
+/// Use small doublings of the same inputs and subtract Core's fixed work.
+#[test]
+fn repeated_membership_trials_copy_only_nested_calls() {
+    use crate::values::read_results::TRIAL_RECORDS;
+    let measure = |body: &str| {
+        let (diagnostics, counts) = crate::tests::analyse_with_core(
+            body,
+            || TRIAL_RECORDS.set((0, 0)),
+            || TRIAL_RECORDS.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        counts
+    };
+    let base = measure("");
+    for width in [1, 21] {
+        let operand = vec!["x"; width].join(" + ");
+        let mut previous = None;
+        for count in [4, 8, 16] {
+            let assignments = format!("    x = pick({operand}, t)\n").repeat(count);
+            let (lookups, copies) = measure(&format!(
+                "operator pick<B>(a: i64, b: B) -> i64\n\
+                 impl const fn pick(a: i64, b: i64) -> i64 => a + b\n\
+                 impl const fn pick(a: i64, b: str) -> i64 => a\n\
+                 const fn w<T>(t: T) -> i64 requires T in {{i64, str}} {{\n\
+                     var x: i64 = 0\n{assignments}    return x\n}}\n"
+            ));
+            let work = (lookups - base.0, copies - base.1);
+            assert!(work.0 >= 2 * count);
+            assert_eq!(work.1, 0, "{count} calls with {width} terms");
+            if let Some(reads) = previous {
+                assert_eq!(work.0, 2 * reads);
+            }
+            previous = Some(work.0);
+        }
+    }
+}
+
 // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
 #[test]
 fn selection_result_read_overwrites_are_rolled_back_in_order() {

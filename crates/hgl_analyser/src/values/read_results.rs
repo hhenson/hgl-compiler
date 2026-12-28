@@ -16,6 +16,12 @@ use crate::program::{DirectAnonymous, WarningRead};
 use crate::selections::{Basis, Call, Case, Identity, Origin, Read, Selected};
 use crate::types::Type;
 
+#[cfg(test)]
+thread_local! {
+    /// GEN-7: lookups and copies of nested selection records across a whole analysis.
+    pub(super) static TRIAL_RECORDS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
 #[derive(Clone)]
 pub(super) enum Event {
     /// Open a written site even when checking exits before admission (ERR-9).
@@ -632,7 +638,13 @@ impl<'a> Results<'a> {
             }
             positions
         });
-        let index = *positions.get(&at)?;
+        let index = positions.get(&at);
+        #[cfg(test)]
+        {
+            let (lookups, copies) = TRIAL_RECORDS.get();
+            TRIAL_RECORDS.set((lookups + 1, copies + usize::from(index.is_some())));
+        }
+        let index = *index?;
         #[cfg(test)]
         {
             self.trial_visits += 1;

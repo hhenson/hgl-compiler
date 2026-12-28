@@ -1232,7 +1232,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships = self.call_memberships(&domains, &relevant, &dependencies);
+        let memberships = self.call_memberships(&domains, &relevant, &dependencies, &values);
         let mut combinations = self.admitted_trials(&domains, &memberships);
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
