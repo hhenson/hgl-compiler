@@ -874,24 +874,7 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        // GEN-10d: a struct's arguments hold every type of
-                        // a pack that is spread among them.
-                        let applied = matches!(
-                            program.modules[call.callee.0].details.get(call.callee.1),
-                            Some(Detail::Struct(_))
-                        );
-                        let mut arguments = Vec::new();
-                        for argument in &call.generics {
-                            let spread = applied
-                                .then(|| spread_types(argument, &map, &enclosing_packs))
-                                .flatten();
-                            match spread {
-                                Some(types) => {
-                                    arguments.extend(types.into_iter().map(Argument::Type));
-                                }
-                                None => arguments.push(argument.clone()),
-                            }
-                        }
+                        let arguments = spread_arguments(program, call, &map, &enclosing_packs);
                         let generics: Vec<Argument> = arguments
                             .iter()
                             .map(|argument| {
@@ -2396,6 +2379,29 @@ fn place_packs(
         });
         enclosing.place_forwarded(pack);
     }
+}
+
+/// The generic arguments that `call` gives in an instance's body. GEN-10d: a
+/// struct's hold every type of a pack that is spread among them.
+fn spread_arguments(
+    program: &Program,
+    call: &Made,
+    map: &[(Location, &Argument)],
+    enclosing: &PackTypes<'_>,
+) -> Vec<Argument> {
+    let (module, declaration) = call.callee;
+    let detail = program.modules[module].details.get(declaration);
+    if !matches!(detail, Some(Detail::Struct(_))) {
+        return call.generics.clone();
+    }
+    let mut arguments = Vec::new();
+    for argument in &call.generics {
+        match spread_types(argument, map, enclosing) {
+            Some(types) => arguments.extend(types.into_iter().map(Argument::Type)),
+            None => arguments.push(argument.clone()),
+        }
+    }
+    arguments
 }
 
 /// GEN-10d, GEN-30: the types that `argument`, one of a struct's arguments
