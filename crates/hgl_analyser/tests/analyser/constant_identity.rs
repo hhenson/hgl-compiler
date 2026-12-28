@@ -490,5 +490,32 @@ fn named_keys_share_repeated_children_and_keep_the_initializer_source() {
         ));
     }
     source.push_str("const fn roots() -> set<Node with key {.id}> => {N30, N0}\n");
-    expect(&source, &["36 set.duplicate_member"]);
+    source.push_str(concat!(
+        "const fn children() -> set<Node with key {.left}> => {N14, N14}\n",
+        "const fn distinct() -> set<Node with key {.left}> => {N14, N15}\n",
+        "const fn same_child() -> dict<Node with key {.left}, i64> => {N14: 1, Node(id: 3, left: N13, right: null): 2}\n",
+        "const fn change() -> delta<set<Node with key {.left}>> => delta<set<Node with key {.left}>>(added: [N14], removed: [N15, N14])\n",
+    ));
+    expect(
+        &source,
+        &[
+            "36 set.duplicate_member",
+            "37 set.duplicate_member",
+            "39 dict.duplicate_key",
+            "40 delta.overlap",
+        ],
+    );
+}
+
+#[test]
+fn folded_and_explicit_string_sets_have_one_key() {
+    expect(
+        concat!(
+            "struct Group { ids: set<str> = {\"a\", \"b\"} }\n",
+            "const fn groups() -> set<Group with key {.ids}> => {Group(), Group(ids: {\"b\", \"a\"})}\n",
+            "const fn distinct() -> set<Group with key {.ids}> => {Group(), Group(ids: {\"a\", \"c\"})}\n",
+            "const fn change() -> delta<set<Group with key {.ids}>> => delta<set<Group with key {.ids}>>(added: [Group()], removed: [Group(ids: {\"b\", \"a\"})])\n",
+        ),
+        &["3 set.duplicate_member", "5 delta.overlap"],
+    );
 }

@@ -1,6 +1,7 @@
 //! EXPR-9 and EXPR-22 reject a repeated constant dictionary key or set member
 //! at its second occurrence. Runtime expressions continue to use collection equality.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
@@ -23,34 +24,63 @@ use crate::{codes, error};
 /// also be constant for the literal duplicate rules to apply.
 enum KeyValue {
     Leaf(ConstantValue),
-    Record(String, Vec<(String, Rc<KeyValue>)>),
+    Record(String, Vec<(String, Rc<KeyValue>)>, OnceCell<i64>),
     Tuple(Vec<Rc<KeyValue>>),
     Sequence(Type, Vec<Rc<KeyValue>>),
     Pairs(Type, Vec<(Rc<KeyValue>, Rc<KeyValue>)>),
     Tagged(bool, Rc<KeyValue>),
 }
 
+/// One comparison domain per literal, shared by both sides of a delta.
+/// A record's identity contains only the IDs of its child records. Equal
+/// records get the same ID even if separately constructed or visited in
+/// a different order. Each read caches IDs only for this pool.
+#[derive(Default)]
+pub(super) struct KeyPool {
+    records: HashMap<String, i64>,
+}
+
 // A declaration may be referenced twice at every level. Keep the graph
 // shared, mark active declarations with None, and bound both reading
 // and materializing a projected key (which may itself be a whole tree).
-struct KeyRead {
+struct KeyRead<'a> {
+    pool: &'a mut KeyPool,
     remaining: usize,
     // A composite initializer can itself contain generic scalar operands.
     initializer: Option<(FieldRef, Vec<Argument>)>,
     constants: HashMap<(usize, usize), Option<Rc<KeyValue>>>,
 }
 
-impl KeyRead {
+impl KeyRead<'_> {
     fn visit(&mut self) -> Option<()> {
         self.remaining = self.remaining.checked_sub(1)?;
         Some(())
     }
 }
 
+/// Folded defaults and explicit sequences must sort by the same keys,
+/// including string sets nested inside folded tuples and lists.
+fn projected_leaf(value: &ConstantValue) -> ConstantValue {
+    match value {
+        ConstantValue::StringSet(names) => {
+            let mut values: Vec<_> = names.iter().cloned().map(ConstantValue::Str).collect();
+            values.sort_by_cached_key(ConstantValue::key);
+            ConstantValue::List(values)
+        }
+        ConstantValue::List(values) => {
+            ConstantValue::List(values.iter().map(projected_leaf).collect())
+        }
+        ConstantValue::Tuple(values) => {
+            ConstantValue::Tuple(values.iter().map(projected_leaf).collect())
+        }
+        _ => value.clone(),
+    }
+}
+
 impl KeyValue {
-    fn select(&self, path: &str, read: &mut KeyRead) -> Option<ConstantValue> {
+    fn select(&self, path: &str, read: &mut KeyRead<'_>) -> Option<ConstantValue> {
         if path == "type" {
-            let Self::Record(name, _) = self else {
+            let Self::Record(name, ..) = self else {
                 return None;
             };
             return Some(ConstantValue::Str(name.clone()));
@@ -60,7 +90,7 @@ impl KeyValue {
             read.visit()?;
             match value {
                 Self::Leaf(ConstantValue::Null) => return Some(ConstantValue::Null),
-                Self::Record(_, fields) => {
+                Self::Record(_, fields, _) => {
                     value = &fields.iter().find(|(field, _)| field == name)?.1
                 }
                 _ => return None,
@@ -69,13 +99,13 @@ impl KeyValue {
         value.project(None, read)
     }
 
-    fn project(&self, ty: Option<&Type>, read: &mut KeyRead) -> Option<ConstantValue> {
+    fn project(&self, ty: Option<&Type>, read: &mut KeyRead<'_>) -> Option<ConstantValue> {
         read.visit()?;
         if let Some(Type::Nullable(inner)) = ty {
             return self.project(Some(inner), read);
         }
         if let Self::Leaf(value) = self {
-            return Some(value.clone());
+            return Some(projected_leaf(value));
         }
         if let Some(Type::Keyed(_, parts)) = ty {
             return Some(ConstantValue::Tuple(
@@ -86,12 +116,24 @@ impl KeyValue {
             ));
         }
         match self {
-            Self::Record(name, fields) => {
+            Self::Record(name, fields, cached) => {
+                let reference = |id| ConstantValue::Tuple(vec![ConstantValue::Int(id)]);
+                if let Some(id) = cached.get() {
+                    return Some(reference(*id));
+                }
                 let mut all = vec![ConstantValue::Str(name.clone())];
                 for (_, field) in fields {
                     all.push(field.project(None, read)?);
                 }
-                Some(ConstantValue::Tuple(all))
+                let record = ConstantValue::Tuple(all);
+                // Keep symbolic arguments visible to defer_value_check.
+                let Some(key) = record.key() else {
+                    return Some(record);
+                };
+                let next = i64::try_from(read.pool.records.len()).ok()?;
+                let id = *read.pool.records.entry(key).or_insert(next);
+                cached.set(id).ok()?;
+                Some(reference(id))
             }
             Self::Tuple(items) => {
                 let parts = match ty {
@@ -163,10 +205,13 @@ impl Typer<'_> {
         expr: &Expr,
         source: Option<Written<'_>>,
         depth: usize,
-        state: &mut KeyRead,
+        state: &mut KeyRead<'_>,
     ) -> Option<Rc<KeyValue>> {
         state.visit()?;
-        let next = depth.checked_sub(1)?;
+        let Some(next) = depth.checked_sub(1) else {
+            state.remaining = 0;
+            return None;
+        };
         let program = self.env.program;
         match &expr.kind {
             ExprKind::Construct {
@@ -212,7 +257,7 @@ impl Typer<'_> {
                     };
                     fields.push((field.name.clone(), value));
                 }
-                Some(Rc::new(KeyValue::Record(name, fields)))
+                Some(Rc::new(KeyValue::Record(name, fields, OnceCell::new())))
             }
             ExprKind::Tuple(items) | ExprKind::Sequence(items) => {
                 let mut entries = source
@@ -293,7 +338,7 @@ impl Typer<'_> {
         }
     }
 
-    fn key_operand_type(&self, ty: &Type, state: &KeyRead) -> Option<Type> {
+    fn key_operand_type(&self, ty: &Type, state: &KeyRead<'_>) -> Option<Type> {
         let Some((field, applied)) = &state.initializer else {
             return Some(ty.clone());
         };
@@ -309,7 +354,12 @@ impl Typer<'_> {
         ))
     }
 
-    fn key_scalar(&self, source: Written<'_>, ty: &Type, state: &KeyRead) -> Option<ConstantValue> {
+    fn key_scalar(
+        &self,
+        source: Written<'_>,
+        ty: &Type,
+        state: &KeyRead<'_>,
+    ) -> Option<ConstantValue> {
         let Some((field, applied)) = &state.initializer else {
             return self.read_value(source, Some(ty)).ok();
         };
@@ -336,7 +386,7 @@ impl Typer<'_> {
         structure: &Type,
         expected: &Type,
         depth: usize,
-        state: &mut KeyRead,
+        state: &mut KeyRead<'_>,
     ) -> Option<Rc<KeyValue>> {
         let program = self.env.program;
         let applied = program.field_arguments(default, structure)?;
@@ -368,17 +418,34 @@ impl Typer<'_> {
         node: Written<'_>,
         ty: &Type,
         expr: Option<&Expr>,
+        pool: &mut KeyPool,
     ) -> Option<ConstantValue> {
         if !ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             return self.read_value(node, Some(ty)).ok();
         }
+        let expr = expr?;
         let mut state = KeyRead {
+            pool,
             remaining: crate::substitution::WEIGHT,
             initializer: None,
             constants: HashMap::new(),
         };
-        self.key_value(expr?, Some(node), 128, &mut state)?
-            .project(Some(ty), &mut state)
+        let projected = self
+            .key_value(expr, Some(node), 128, &mut state)
+            .and_then(|value| value.project(Some(ty), &mut state));
+        // Even past the work limit two uses of the same named constant
+        // denote one stable key. A projected composite never has a bare
+        // string as its root, so this fallback cannot alias a projection.
+        if projected.is_none()
+            && state.remaining == 0
+            && let ExprKind::Constant {
+                module,
+                declaration,
+            } = &expr.kind
+        {
+            return Some(ConstantValue::Str(format!("{module}:{declaration}")));
+        }
+        projected
     }
 
     pub(super) fn check_collection_constants<'a, 'e>(
@@ -400,10 +467,11 @@ impl Typer<'_> {
             ),
             _ => return,
         };
+        let mut pool = KeyPool::default();
         let mut known = HashMap::new();
         let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
         for (node, expr) in nodes.zip(expressions) {
-            let Some(value) = self.constant_key(node, ty, Some(expr)) else {
+            let Some(value) = self.constant_key(node, ty, Some(expr), &mut pool) else {
                 continue;
             };
             // EXPR-9, GEN-7l: a key or a member that a generic argument
