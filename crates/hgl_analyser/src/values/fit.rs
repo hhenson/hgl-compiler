@@ -495,7 +495,8 @@ impl<'a> Typer<'a> {
         }
     }
 
-    fn conformance_fault(
+    /// Reports a type that cannot stand in this place without conversion.
+    pub(super) fn conformance_fault(
         &self,
         ty: &Type,
         expected: &Type,
