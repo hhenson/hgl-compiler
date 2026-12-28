@@ -5,7 +5,7 @@
 use super::in_scope;
 use crate::body::Slot;
 use crate::body::terms::{Literal, Operand, Predicate, Term};
-use crate::constant::{self, Constants};
+use crate::constant::{self, Constants, Scope};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{
@@ -26,6 +26,7 @@ use crate::values::written::same_operand;
 use crate::values::{SourceUse, law_calls};
 use crate::{codes, error, laws};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use std::cell::Cell;
 
 /// FN-18: configuration slots precede the parameters in parentheses.
 fn selector(signature: &Signature) -> Option<&Parameter> {
@@ -473,19 +474,10 @@ pub(super) fn replaces_block(
     // To state what the mesh itself requires restricts nothing either, nor
     // does a condition that no argument fails.
     let added = added_conditions(program, candidate, mesh, public, &bindings, parameters);
-    if !added.is_empty() {
-        let owner = (module, position(program, module, declared)?);
-        let trials = trials(program, (mesh, public), signature, &given, constants)?;
-        let held = trials.iter().all(|arguments| {
-            in_scope(program, owner, signature, arguments, constants, |scope| {
-                let told = |node: &SourceUse| declared_condition(scope, owner, arguments, node);
-                (added.iter())
-                    .all(|part| fixed_answer(program, signature, &told, part) == Some(true))
-            })
-        });
-        if !held {
-            return None;
-        }
+    let own = (module, position(program, module, declared)?);
+    let sets = Sets::new(program, (mesh, public), (own, signature), &given, constants);
+    if !sets.all_meet(added) {
+        return None;
     }
     Some(error(
         Category::Operator,
@@ -548,88 +540,225 @@ fn position(program: &Program, module: usize, declared: &Declaration) -> Option<
     own.position(|other| std::ptr::eq(other, declared))
 }
 
-/// GEN-40.3: the candidate's generic arguments for each set that the mesh can
-/// be asked with, as far as those are finite: a `bool`, an enum, and what the
-/// mesh's `requires` lists. Any other argument is left open. `None` where
-/// there are too many to try, or none.
-fn trials(
-    program: &Program,
-    (mesh, public): (OperatorRef, &Signature),
-    signature: &Signature,
-    given: &[Option<Argument>],
-    constants: &Constants,
-) -> Option<Vec<Vec<Argument>>> {
-    let owner = (mesh.module, mesh.declaration);
-    let condition = program.modules[owner.0].declarations[owner.1].written_condition(program);
-    let open = |signature: &Signature| -> Vec<_> {
-        let unknown = |generic: &GenericParameter| match generic.kind {
-            GenericKind::Value(_) => Argument::Constant(unsaid()),
-            _ => Argument::Type(Type::Unknown),
-        };
-        signature.generics.iter().map(unknown).collect()
-    };
-    // The arguments of the mesh, and the candidate's that they are.
-    let mut sets = vec![(open(public), open(signature))];
-    for (slot, generic) in public.generics.iter().enumerate() {
-        let own = signature
-            .generics
-            .iter()
-            .position(|own| match &given[slot] {
+/// How many partial sets are tried before a condition is left undecided. To
+/// decide one is as hard as any Boolean formula, so there has to be an end.
+const TRIED: usize = 1 << 16;
+
+/// GEN-40.3: the sets of generic arguments that a mesh can be asked with, to
+/// tell whether a candidate leaves one of them to the block.
+struct Sets<'a> {
+    program: &'a Program,
+    constants: &'a Constants,
+    mesh: (usize, usize),
+    public: &'a Signature,
+    /// The `requires` of the mesh.
+    condition: Option<SourceUse>,
+    own: (usize, usize),
+    signature: &'a Signature,
+    /// The candidate's parameter for each of the mesh, where it has one.
+    pairs: Vec<Option<usize>>,
+    tried: Cell<usize>,
+}
+
+impl<'a> Sets<'a> {
+    fn new(
+        program: &'a Program,
+        (mesh, public): (OperatorRef, &'a Signature),
+        (own, signature): ((usize, usize), &'a Signature),
+        given: &[Option<Argument>],
+        constants: &'a Constants,
+    ) -> Self {
+        let value = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Value(_));
+        let pair = |(generic, given): (&GenericParameter, &Option<Argument>)| {
+            signature.generics.iter().position(|own| match given {
                 Some(Argument::Type(Type::Parameter { at, .. })) => own.at == *at,
-                _ => {
-                    own.name == generic.name
-                        && matches!(own.kind, GenericKind::Value(_))
-                        && matches!(generic.kind, GenericKind::Value(_))
-                }
-            });
-        let listed = condition.as_ref().and_then(|condition| {
-            in_scope(program, owner, public, &sets[0].0, constants, |scope| {
-                listed(scope, generic, condition)
+                _ => own.name == generic.name && value(own) && value(generic),
             })
-        });
-        let choices = listed.or_else(|| match &generic.kind {
-            GenericKind::Value(ty) => every_value(program, ty),
-            _ => None,
-        });
-        let (Some(own), Some(choices)) = (own, choices) else {
-            continue;
         };
-        if sets.len() * choices.len() > crate::INSTANCES {
-            return None;
+        let mesh = (mesh.module, mesh.declaration);
+        Self {
+            program,
+            constants,
+            mesh,
+            public,
+            condition: program.modules[mesh.0].declarations[mesh.1].written_condition(program),
+            own,
+            signature,
+            pairs: public.generics.iter().zip(given).map(pair).collect(),
+            tried: Cell::new(0),
         }
-        sets = sets
+    }
+
+    /// Whether each set meets every one of `parts`, conditions of the
+    /// candidate. A part that needs no argument is settled first, and only
+    /// what bears on the others is tried.
+    fn all_meet(&self, mut parts: Vec<SourceUse>) -> bool {
+        let (public, own) = (unknown(self.public), unknown(self.signature));
+        parts.retain(|part| self.answer(&own, part) != Some(true));
+        let slots = self.bearing_on(&parts);
+        self.each_meets(&parts, &slots, &public, &own)
+    }
+
+    /// The parameters of the mesh that `parts` name, and those that its own
+    /// `requires` ties to them.
+    fn bearing_on(&self, parts: &[SourceUse]) -> Vec<usize> {
+        let named: Vec<_> = parts
             .iter()
-            .flat_map(|(public, candidate)| {
-                choices.iter().map(move |choice| {
-                    let (mut public, mut candidate) = (public.clone(), candidate.clone());
-                    public[slot] = choice.clone();
-                    candidate[own] = choice.clone();
-                    (public, candidate)
-                })
-            })
+            .flat_map(|part| named_in(self.program, self.signature, part))
             .collect();
+        let mut slots: Vec<_> = (0..self.pairs.len())
+            .filter(|&slot| self.pairs[slot].is_some_and(|own| named.contains(&own)))
+            .collect();
+        let mut terms = Vec::new();
+        if let Some(condition) = &self.condition {
+            let conjunct = |node: &SourceUse| node.predicate() != Some(Predicate::And);
+            conjoined_terms(condition, &conjunct, &mut terms);
+        }
+        let mut ties: Vec<_> = terms
+            .iter()
+            .map(|term| named_in(self.program, self.public, term))
+            .collect();
+        while let Some(next) = ties
+            .iter()
+            .position(|tie| tie.iter().any(|slot| slots.contains(slot)))
+        {
+            for slot in ties.swap_remove(next) {
+                if !slots.contains(&slot) {
+                    slots.push(slot);
+                }
+            }
+        }
+        slots
     }
-    // A set that the mesh itself refuses is none that the candidate leaves.
-    if let Some(condition) = &condition {
-        sets.retain(|(arguments, _)| {
-            in_scope(program, owner, public, arguments, constants, |scope| {
-                declared_condition(scope, owner, arguments, condition)
-            }) != Some(false)
+
+    /// The same with some arguments given, and `slots` still open. Each is
+    /// tried with what the others already are, as `a == b` ties two.
+    fn each_meets(
+        &self,
+        parts: &[SourceUse],
+        slots: &[usize],
+        public: &[Argument],
+        own: &[Argument],
+    ) -> bool {
+        self.tried.set(self.tried.get() + 1);
+        if self.tried.get() > TRIED {
+            return false;
+        }
+        let admitted = self.condition.as_ref().map_or(Some(true), |condition| {
+            self.in_mesh(public, |scope| {
+                declared_condition(scope, self.mesh, public, condition)
+            })
         });
+        // A set that the mesh itself refuses is not one that is left.
+        if admitted == Some(false) {
+            return true;
+        }
+        let answers: Vec<_> = parts.iter().map(|part| self.answer(own, part)).collect();
+        if answers.iter().all(|answer| *answer == Some(true)) {
+            return true;
+        }
+        if admitted == Some(true) && answers.contains(&Some(false)) {
+            return false;
+        }
+        let next = slots.iter().find_map(|&slot| {
+            let generic = &self.public.generics[slot];
+            let choices = self.in_mesh(public, |scope| {
+                let listed = self.condition.as_ref();
+                listed
+                    .and_then(|condition| listed_choices(scope, generic, condition))
+                    .or_else(|| match &generic.kind {
+                        GenericKind::Value(ty) => {
+                            every_value(self.program, &substitute_within(ty, scope.arguments))
+                        }
+                        _ => None,
+                    })
+            })?;
+            Some((slot, choices))
+        });
+        let Some((slot, choices)) = next else {
+            return false;
+        };
+        let rest: Vec<_> = slots.iter().copied().filter(|&at| at != slot).collect();
+        let (mut public, mut own) = (public.to_vec(), own.to_vec());
+        choices.into_iter().all(|choice| {
+            if let Some(pair) = self.pairs[slot] {
+                own[pair] = choice.clone();
+            }
+            public[slot] = choice;
+            self.each_meets(parts, &rest, &public, &own)
+        })
     }
-    (!sets.is_empty()).then(|| sets.into_iter().map(|(_, own)| own).collect())
+
+    /// What `part` of the candidate's `requires` comes to with `arguments`.
+    fn answer(&self, arguments: &[Argument], part: &SourceUse) -> Option<bool> {
+        let (program, signature) = (self.program, self.signature);
+        in_scope(
+            program,
+            self.own,
+            signature,
+            arguments,
+            self.constants,
+            |scope| {
+                let told = |node: &SourceUse| declared_condition(scope, self.own, arguments, node);
+                fixed_answer(program, signature, &told, part)
+            },
+        )
+    }
+
+    fn in_mesh<T>(&self, arguments: &[Argument], read: impl FnOnce(&Scope<'_>) -> T) -> T {
+        in_scope(
+            self.program,
+            self.mesh,
+            self.public,
+            arguments,
+            self.constants,
+            read,
+        )
+    }
+}
+
+/// An argument that says nothing for each parameter of `signature`.
+fn unknown(signature: &Signature) -> Vec<Argument> {
+    let open = |generic: &GenericParameter| match generic.kind {
+        GenericKind::Value(_) => Argument::Constant(unsaid()),
+        _ => Argument::Type(Type::Unknown),
+    };
+    signature.generics.iter().map(open).collect()
+}
+
+/// The generic parameters of `signature` that `node` names, by position.
+fn named_in(program: &Program, signature: &Signature, node: &SourceUse) -> Vec<usize> {
+    let mut named = Vec::new();
+    for part in node.operations() {
+        let bound = program.binding_of(part.owner, part.used);
+        let written = program.written_of(part.owner, part.used);
+        for (slot, generic) in signature.generics.iter().enumerate() {
+            let at = generic.at;
+            let names = matches!(bound, Some(Binding::Local { at: other, .. }) if *other == at)
+                || written.is_some_and(|written| {
+                    written.ty.any_part(
+                        &|ty| matches!(ty, Type::Parameter { at: other, .. } if *other == at),
+                        &|constant| constant.value.names_one_of(&[at]),
+                    )
+                });
+            if names && !named.contains(&slot) {
+                named.push(slot);
+            }
+        }
+    }
+    named
 }
 
 /// Each type or constant that `node`, a condition of the mesh, leaves for its
 /// parameter `generic`. `None` where it lists none.
-fn listed(
-    scope: &constant::Scope<'_>,
+fn listed_choices(
+    scope: &Scope<'_>,
     generic: &GenericParameter,
     node: &SourceUse,
 ) -> Option<Vec<Argument>> {
     let program = scope.program;
     let node = node.condition_term();
-    let side = |slot| listed(scope, generic, &node.operand(slot)?);
+    let side = |slot| listed_choices(scope, generic, &node.operand(slot)?);
     let named = |node: &SourceUse| {
         let node = node.ungrouped();
         matches!(program.binding_of(node.owner, node.used),
@@ -638,7 +767,8 @@ fn listed(
     let choice = |node: &SourceUse| {
         let node = node.ungrouped();
         if let GenericKind::Value(ty) = &generic.kind {
-            let value = constant::read((node.owner, node.used), Some(ty), scope).ok()?;
+            let ty = substitute_within(ty, scope.arguments);
+            let value = constant::read((node.owner, node.used), Some(&ty), scope).ok()?;
             // NUM-5: `0.0` in a set lists two constants.
             let settled = matches!(
                 value,
@@ -651,7 +781,8 @@ fn listed(
             return settled.then_some(Argument::Constant(Constant { text, value }));
         }
         let ty = &program.written_of(node.owner, node.used)?.ty;
-        (whole(ty) && !names_parameter(ty)).then(|| Argument::Type(ty.clone()))
+        let ty = substitute_within(ty, scope.arguments);
+        (whole(&ty) && !names_parameter(&ty)).then_some(Argument::Type(ty))
     };
     match node.predicate()? {
         Predicate::And => side(Operand::Left).or_else(|| side(Operand::Right)),

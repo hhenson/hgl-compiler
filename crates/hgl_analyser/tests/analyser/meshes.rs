@@ -305,6 +305,49 @@ impl fn keyed<U>(k: U) -> result<U, error> requires U == str || U == bool => ok(
     )]);
 }
 
+/// GEN-40.3: an option that the mesh ties to another is read with each value
+/// of it, and an enum with no member has none to try.
+#[test]
+fn tied_and_empty_options_are_tried_together() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+enum Empty {}
+mesh tied<const a: bool, const b: bool>(id: str) -> result<f64, error> requires a == b => ok(0.0)
+impl fn tied<const a: bool, const b: bool>(id: str) -> result<f64, error> requires b == false => ok(1.0)
+impl fn tied<const a: bool, const b: bool>(id: str) -> result<f64, error> requires a == true => ok(1.0)
+impl fn tied<const a: bool, const b: bool>(id: str) -> result<f64, error> requires a == true || b == false => ok(1.0) #! operator/impl.default GEN-40
+mesh void<const e: Empty, const b: bool>(id: str) -> result<f64, error> requires b => ok(0.0)
+impl fn void<const e: Empty, const b: bool>(id: str) -> result<f64, error> requires b == true => ok(1.0) #! operator/impl.default GEN-40
+mesh bare<const e: Empty, const f: Empty>(id: str) -> result<f64, error> => ok(0.0)
+impl fn bare<const e: Empty, const f: Empty>(id: str) -> result<f64, error> requires e == f => ok(1.0) #! operator/impl.default GEN-40
+"#,
+    )]);
+}
+
+/// GEN-40.3: only the options that a condition names are tried, so others do
+/// not hide what it says, however many they are.
+#[test]
+fn options_that_no_condition_names_are_not_tried() {
+    let options: Vec<_> = (0..40).map(|n| format!("const o{n}: bool")).collect();
+    let options = options.join(", ");
+    let candidate = |condition: &str, mark: &str| {
+        format!(
+            "impl fn many<{options}>(id: str) -> result<f64, error> requires {condition} => ok(1.0){mark}\n"
+        )
+    };
+    let default = " #! operator/impl.default GEN-40";
+    marked(&[(
+        "m.hgl",
+        &format!(
+            "module m\nmesh many<{options}>(id: str) -> result<f64, error> => ok(0.0)\n{}{}{}",
+            candidate("o0 == o0", default),
+            candidate("o0 == true || o0 == false", default),
+            candidate("o0 == true", ""),
+        ),
+    )]);
+}
+
 /// GEN-16b.1–3, GEN-40.3: a graph's requirement may have a temporal
 /// candidate, which that of a node may not. So the node is for fewer sets.
 #[test]
