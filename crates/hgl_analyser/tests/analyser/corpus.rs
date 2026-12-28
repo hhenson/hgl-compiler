@@ -283,11 +283,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
     ),
     (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.proof_paths",
-        "ERR-3, ERR-7: a test of a result proved on each path (hgl_spec#573)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_in_pass",
         "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
