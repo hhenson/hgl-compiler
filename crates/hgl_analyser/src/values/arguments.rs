@@ -6,7 +6,7 @@ use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
-use crate::hir::{self, Expr, ExprKind, Value, ValueCategory};
+use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
 use crate::program::Program;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -1509,6 +1509,19 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
         };
+        // TIME-5, TIME-7: borrowing a direct endpoint in `start`
+        // observes an input or output before it can be read.
+        if self.modes.hook() == Some(Hook::Start) {
+            if Some(local) == self.flow.out() {
+                self.out_lifecycle(
+                    at,
+                    "`out` is neither read nor written in `start`".to_string(),
+                );
+            } else {
+                let name = self.flow.locals()[local].name.clone();
+                self.input_lifecycle(at, &name);
+            }
+        }
         Expr {
             kind: ExprKind::EndpointOf(local),
             ty: Type::Endpoint(Box::new(self.flow.locals()[local].ty.clone())),
