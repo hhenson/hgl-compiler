@@ -1051,6 +1051,7 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
+                self.check_constant_input(node, &value, slot, takes);
                 self.fit_argument(value, slot, traced, takes)
             }
         };
@@ -1058,6 +1059,27 @@ impl<'a> Typer<'a> {
             parameter,
             pack: None,
             value,
+        }
+    }
+
+    /// ERR-9, GEN-7l: a fixed argument can still fail. Revisit
+    /// a symbolic constant when the instance supplies its value.
+    pub(super) fn check_constant_input(
+        &mut self,
+        node: &SourceUse,
+        value: &Expr,
+        slot: &Slot,
+        takes: Takes,
+    ) {
+        if takes == Takes::Parameters
+            && slot.constant
+            && !self.modes.graph()
+            && !self.modes.value_code()
+            && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
+            && !self.defer_value_check(&read.value, node.view())
+            && read.evaluation_failed()
+        {
+            self.report_failed_constant(node.view(), &value.ty, value.at, "a constant argument");
         }
     }
 
@@ -1451,11 +1473,12 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
 }
 
 impl CheckedArguments {
-    /// Only native renderers, schedule and a service have a source-based
+    /// Native renderers, schedule, services and meshes have a source-based
     /// call check.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
         let declared = &program.modules[module].declarations[declaration];
         let checked = declared.kind.interface().is_some()
+            || declared.kind == crate::program::DeclarationKind::Mesh
             || Some(module) == program.core()
                 && matches!(
                     declared.name.as_str(),
