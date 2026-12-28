@@ -617,14 +617,10 @@ fn hold(flag: bool, v: i64) -> ref i64 {
     when modified(flag) && valid([]) { return v }
 }
 
-fn probe(tick: i64, ref v: i64) -> bool {
-    when modified(tick) && valid([]) { return valid(v) }
-}
-
-fn chain(x: i64, flag: bool, tick: i64) -> bool => probe(tick, hold(flag, later(x)))
+fn chain(x: i64, flag: bool, tick: i64) -> bool => present(hold(flag, later(x)), tick)
 fn chain_woken(x: i64, flag: bool) -> i64 => designations(hold(flag, later(x)))
-fn withdrawn(x: i64, flag: bool, tick: i64) -> bool => probe(tick, hold(flag, gated(x)))
-fn source_presence(x: i64, tick: i64) -> bool => probe(tick, gated(x))
+fn withdrawn(x: i64, flag: bool, tick: i64) -> bool => present(hold(flag, gated(x)), tick)
+fn source_presence(x: i64, tick: i64) -> bool => present(gated(x), tick)
 
 test a_returned_input_gives_a_designation {
     assert eval chain(x: [0, 0, 5, 6], flag: [true, _, _, _], tick: [1, 2, 3, 4]) ==
@@ -641,10 +637,6 @@ test a_source_that_withdraws_leaves_the_designation {
     assert eval source_presence(x: [0, 5, 0], tick: [1, 2, 3]) == [false, true, false]
 }
 
-fn see(v: i64) -> i64 {
-    when { return v }
-}
-
 fn checked(flag: bool, v: i64, spare: i64) -> ref i64 {
     inject out
     when modified(flag) && valid([]) {
@@ -653,8 +645,8 @@ fn checked(flag: bool, v: i64, spare: i64) -> ref i64 {
     }
 }
 
-fn seen(x: i64, flag: bool) -> i64 => see(hold(flag, gated(x)))
-fn immediate(x: i64, flag: bool, spare: i64) -> i64 => see(checked(flag, later(x), spare))
+fn seen(x: i64, flag: bool) -> i64 => read_entry(hold(flag, gated(x)))
+fn immediate(x: i64, flag: bool, spare: i64) -> i64 => read_entry(checked(flag, later(x), spare))
 
 test a_withdrawn_source_cannot_supply_the_old_path {
     assert eval seen(x: [5, 0, 6], flag: [true]) == [5, _, 6]
@@ -681,7 +673,7 @@ fn counted_entries(x: dict<i64, i64>, choose: dict<i64, bool>) -> dict<i64, i64>
     map{join: .outer}(count_choice, x, choose)
 
 fn check_choice(v: i64, flag: bool, pulse: i64) -> bool =>
-    probe(pulse, hold(flag, v))
+    present(hold(flag, v), pulse)
 
 fn chosen_entries(x: dict<i64, i64>, choose: dict<i64, bool>, pulse: i64) -> dict<i64, bool> =>
     map{join: .outer}(check_choice, x, choose, pulse)
