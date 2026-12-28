@@ -4666,13 +4666,16 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one with an atomic position or a
+/// whose delta the held value cannot take, one with a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
 /// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
-/// or null (TIME-7, ERR-7).
+/// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
+/// tuple non-ordinary. Its `?` marks omission, so the input has a tuple
+/// schema (TYPE-9, TYPE-14). The comparison still requires a nullable
+/// schema and is reported at `x != null` (OPS-2).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     let emitted = emit_with(
@@ -4735,7 +4738,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
+            "m.hgl:9:54 the hgraph target does not write this connection yet",
         ]
     );
 }
@@ -6095,8 +6098,8 @@ fn temporal_structs_and_nullables_are_written() {
 
 /// Report temporal shapes still beyond the target: a struct whose field
 /// has no form of its own (a set of sets), a struct with an
-/// unsupported generic value argument kind (`str`), and a tuple with an
-/// atomic position.
+/// unsupported generic value argument kind (`str`). A standalone tuple
+/// with an atomic struct position has a schema (TYPE-9, FN-12).
 #[test]
 fn temporal_structs_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -6128,7 +6131,6 @@ fn temporal_structs_not_written_yet_are_reported() {
         [
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
-            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
         ]
     );
 }

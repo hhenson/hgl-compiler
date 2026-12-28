@@ -40,9 +40,12 @@ integration_test live {
 native fn paced(price: f64) -> f64
 native const fn age<T>(input: endpoint<T>) -> duration
 
+# TIME-5, TIME-7: start cannot pass price or out to age.
 # FN-14, TIME-9, TIME-1: the callback can ask about an unticked input.
 fn price_age(price: f64, trigger: bool) -> duration {
+    inject out
     when modified(trigger) && valid([]) {
+        if valid(out) { return age(out) }
         return (fn() -> duration => age(price))()
     }
 }
