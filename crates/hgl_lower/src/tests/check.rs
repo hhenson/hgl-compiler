@@ -731,13 +731,13 @@ fn choose(x: i64, const enabled: any, const take: any) -> i64 {
     assert_eq!(choice.cond.ty, Type::Scalar(Scalar::Any));
 }
 
-/// TYPE-8, EXPR-3, CTRL-10. Joining two `any` arms currently gives
-/// Unknown (#2122). The inferred local stays open when used as a condition.
+/// TYPE-8, EXPR-3, CTRL-10. Joining two `any` arms preserves `any`
+/// through lowering, including when the inferred local is a condition.
 #[test]
-fn an_inferred_open_condition_survives_handler_checks() {
+fn an_inferred_any_condition_survives_handler_checks() {
     use crate::code::StatementKind;
     use crate::nodes::Work;
-    use hgl_analyser::Type;
+    use hgl_analyser::{Scalar, Type};
 
     let node = checked_node(
         "module m
@@ -759,8 +759,8 @@ fn choose(x: bool, const p: any, const q: any) -> i64 {
     let StatementKind::If(choice) = &statements[1].kind else {
         panic!("missing hook if")
     };
-    assert_eq!(value.ty, Type::Unknown);
-    assert_eq!(choice.cond.ty, Type::Unknown);
+    assert_eq!(value.ty, Type::Scalar(Scalar::Any));
+    assert_eq!(choice.cond.ty, Type::Scalar(Scalar::Any));
 }
 
 /// TIME-3, TIME-4, EXPR-3, CTRL-10, FN-7. Corrupt one lowered fact
