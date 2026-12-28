@@ -2172,7 +2172,13 @@ impl<'a> Typer<'a> {
         // names is a path that proves no more than its side does.
         // An enum or Boolean covered by the named cases never takes the
         // default, even though its body is checked (CTRL-6, ERR-3).
-        let covered = left_out == Some(0) || true_taken && false_taken;
+        // GEN-7 I8: pending labels must also be distinct in every valid
+        // instance. A default already made the switch exhaustive above.
+        let covered = left_out == Some(0)
+            || true_taken && false_taken
+            || default.is_some()
+                && declared
+                && covers_every_value(self.env.program, &selector, &cases, declared);
         let omitted = match (exhaustive, covered) {
             (true, _) | (_, true) => None,
             _ => Some(unmatched.unwrap_or_default()),

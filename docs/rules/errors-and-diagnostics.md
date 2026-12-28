@@ -58,7 +58,7 @@ analyser: done
 - An instance checks a direct tag test or a test of an inferred `let` against the operator's selected result. A written result place still guides selection (GEN-5, GEN-7).
 - A direct guard on an immutable result binding proves its tag: in the branch it holds for, across `!` and the Boolean connectives, and after a branch that returns
 - A block passes on proofs about outer bindings. After an `if` or `switch`, a tag, non-null fact or validity guard holds if every surviving path proves it (ERR-12, TIME-4). An omitted selector value contributes only its selector facts (CTRL-11).
-- When the named cases cover every enum member or both Boolean values, the `default` is unreachable and contributes no path to the merge (CTRL-6).
+- When the named cases cover every enum member or both Boolean values, the `default` is unreachable and contributes no path to the merge. This includes generic labels that must cover every value in each valid instance (CTRL-6, GEN-7 I8).
 - A `while` proves its condition false on exit. A loop body alone proves nothing after the loop.
 - `binding.value` and `binding.error` need the matching fact (`result.required_variant`), and have the T and the E
 - A tag proof for a child held by an inferred `let` applies to that binding. The read still has the child admission and validity checks (ERR-14, TIME-1).
