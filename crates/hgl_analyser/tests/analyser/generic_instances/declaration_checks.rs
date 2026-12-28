@@ -113,15 +113,26 @@ fn a_fixed_outer_form_must_fit_a_generic_default() {
     }
 }
 
-// GEN-7c
+// EXPR-9, UNIT-8
 #[test]
-fn a_callable_must_prove_the_struct_requirement() {
-    let price = "struct Price<T> requires T in {i64, f64} { value: T }";
-    // The result annotation and the constructor are distinct applications.
-    for use_site in ["", "const fn used() -> i64 => make(3).value"] {
-        let checked = module(&format!(
-            "{price}\nconst fn make<U>(u: U) -> Price<U> => Price<U>(value: u)\n{use_site}\n"
-        ));
+fn sequence_entries_must_fit_the_declared_collection() {
+    for (collection, invalid, valid) in [
+        ("dict<str, T>", "[1, 2]", r#"["a": 1]"#),
+        ("set<T>", r#"["a": 1]"#, "[1, 2]"),
+    ] {
+        let declaration = |literal: &str| format!("struct D<T> {{ v: {collection} = {literal} }}");
+        let call = "const fn used() -> D<i64> => D<i64>()";
+        once(&declaration(invalid), call, "type/type.mismatch", invalid);
+        for literal in [valid, "[]"] {
+            clean(&format!("{}\n{call}\n", declaration(literal)));
+        }
+    }
+}
+
+// GEN-7c: the result annotation and the constructor are distinct applications.
+fn two_applications(declaration: &str, call: &str, primary: &str) {
+    for site in ["", call] {
+        let checked = module(&format!("{declaration}\n{site}\n"));
         assert_eq!(checked.findings.len(), 2, "{}", checked.report);
         for fault in &checked.findings {
             assert_eq!(
@@ -129,9 +140,20 @@ fn a_callable_must_prove_the_struct_requirement() {
                 "{}",
                 checked.report
             );
-            assert_eq!(fault.primary, "Price<U>", "{}", checked.report);
+            assert_eq!(fault.primary, primary, "{}", checked.report);
         }
     }
+}
+
+// GEN-7c
+#[test]
+fn a_callable_must_prove_the_struct_requirement() {
+    let price = "struct Price<T> requires T in {i64, f64} { value: T }";
+    two_applications(
+        &format!("{price}\nconst fn make<U>(u: U) -> Price<U> => Price<U>(value: u)"),
+        "const fn used() -> i64 => make(3).value",
+        "Price<U>",
+    );
     for condition in ["", " requires U in {str, i64}"] {
         once(
             &format!(
@@ -162,18 +184,7 @@ struct Price<T> requires T in {i64, f64} { value: T }
 const fn make<...Ts{1}>(x: tuple<...Ts>) -> Price<Ts[ZERO]>";
     let body = "=> Price<Ts[ZERO]>(value: x[0])";
     let call = "const fn used() -> i64 => make((3,)).value";
-    for site in ["", call] {
-        let checked = module(&format!("{head} {body}\n{site}\n"));
-        assert_eq!(checked.findings.len(), 2, "{}", checked.report);
-        for fault in &checked.findings {
-            assert_eq!(
-                fault.code, "constraint/requires.unmet",
-                "{}",
-                checked.report
-            );
-            assert_eq!(fault.primary, "Price<Ts[ZERO]>", "{}", checked.report);
-        }
-    }
+    two_applications(&format!("{head} {body}"), call, "Price<Ts[ZERO]>");
     clean(&format!(
         "{head} requires each U in types(Ts) {{ U in {{i64, f64}} }} {body}\n{call}\n"
     ));

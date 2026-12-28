@@ -441,11 +441,17 @@ fn default_place<'a>(
         (Type::Set(_) | Type::Dict { .. }, Type::List { .. })
             | (Type::Named { .. }, Type::Dict { .. })
     );
-    if contextual && super::candidates::typed_by_place(&written.retain()) {
-        expected
-    } else {
-        declared
+    if contextual {
+        let node = written.retain();
+        if super::candidates::typed_by_place(&node)
+            && !super::operands::branch_has_tail(&node, |tail| {
+                !super::candidates::form_admits(tail, payload)
+            })
+        {
+            return expected;
+        }
     }
+    declared
 }
 
 /// Each `identity` the operator writes, once for each concrete domain of
