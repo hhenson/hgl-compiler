@@ -3825,11 +3825,12 @@ fn a_nullable_struct_is_taken_whole_as_its_ancestors_nullable() {
 #[test]
 fn a_mixed_role_tie_describes_both_as_candidates() {
     let checked = module(
-        r#"abstract struct Base { id: i64 }
-operator g<T>(v: T) -> str
-impl const fn g(v: Base) -> str => "value"
-impl fn g(v: atomic<Base>) -> str => "graph"
-export fn exact(v: atomic<Base>) -> str => g(v)"#,
+        r#"operator g<T>(value: T) -> str
+@suppress_warning("operator.candidates_tie")
+impl const fn g(value: tuple<i64?, i64>) -> str => "value"
+@suppress_warning("operator.candidates_tie")
+impl fn g(value: tuple<i64, i64?>) -> str => "graph"
+export fn exact() -> str => g((1, 2))"#,
     );
     let [finding] = checked.findings.as_slice() else {
         panic!("{}", checked.report);

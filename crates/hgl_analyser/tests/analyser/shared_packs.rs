@@ -1548,7 +1548,10 @@ fn a_public_requires_is_tested_on_the_pack_the_first_callback_settles() {
     };
     accepts(&program("sample(first, g)"));
     accepts(&program("sample(g, first)"));
-    rejects(&program("sample(second, g)"), "constraint/requires.unmet");
+    expect(
+        &program("sample(second, g)"),
+        &[("operator/operator.no_candidate", "sample")],
+    );
 }
 
 #[test]
@@ -1628,9 +1631,9 @@ fn a_public_requires_is_tested_on_the_values_that_settle_the_pack() {
         )
     };
     accepts(&program("many(g, 1, 2)"));
-    rejects(
+    expect(
         &program("many(g, \"bad\", \"worse\")"),
-        "constraint/requires.unmet",
+        &[("operator/operator.no_candidate", "many")],
     );
 }
 
@@ -2421,7 +2424,10 @@ impl const fn {MANY} => true
 export const fn probe<...Us>(g: const fn(a: {leading}, ...{{Us}}) -> bool, x: {leading}) -> bool => many(g, {literal}, {last})\n")
         };
         accepts(&program("x"));
-        rejects(&program("\"worse\""), "constraint/requires.unmet");
+        expect(
+            &program("\"worse\""),
+            &[("operator/operator.no_candidate", "many")],
+        );
     }
 }
 

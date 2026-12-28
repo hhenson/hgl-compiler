@@ -34,7 +34,7 @@ use super::unification::{infer, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, REQUEST_TIMEOUT, Role};
+use crate::program::{Declaration, OperatorRef, REQUEST_TIMEOUT, Role};
 use crate::types::{
     Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack,
     Parameter, Signature, Type,
@@ -1041,25 +1041,6 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-        // GEN-13: fit dependent public options once their type arguments
-        // are resolved. An option the read pass already rejected needs
-        // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(
-            bindings.specified,
-            signature,
-            &bindings.explicit.sources,
-        );
-        let reported = self.results.diagnostics.len();
-        self.generic_values(
-            name,
-            declared,
-            &signature.generics,
-            (&public_options, &[]),
-            &mut found,
-        );
-        if self.results.diagnostics.len() != reported {
-            return None;
-        }
         let mut type_packs = self.reference_packs(
             node.at(),
             &signature.generics,
@@ -1108,6 +1089,26 @@ impl<'a> Typer<'a> {
                 };
                 type_packs.push(pack);
             }
+        }
+        // GEN-13: fit dependent public options once their type arguments
+        // are resolved. An option the read pass already rejected needs
+        // no further diagnostic (ERR-9).
+        let public_options = self.dependent_written_values(
+            bindings.specified,
+            signature,
+            &bindings.explicit.sources,
+        );
+        let reported = self.results.diagnostics.len();
+        self.generic_values(
+            name,
+            declared,
+            &signature.generics,
+            (&public_options, &[]),
+            &type_packs,
+            &mut found,
+        );
+        if self.results.diagnostics.len() != reported {
+            return None;
         }
         type_packs.sort_by_key(|pack| pack.parameter);
         for pack in &type_packs {
@@ -1213,49 +1214,6 @@ impl<'a> Typer<'a> {
             format!("a fixed input of the function type takes a plain parameter, but `{signature}` has a marked parameter or pack there"),
             "FN-17",
         ));
-    }
-
-    /// GEN-8: a reflected operator call can leave part of its result
-    /// unresolved even after its callback and both packs have settled.
-    pub(super) fn unresolved_reflected_result(
-        &self,
-        at: Location,
-        (module, declaration): (usize, usize),
-        arguments: &[Argument],
-    ) -> Option<hgl_diagnostics::Diagnostic> {
-        let unit = &self.env.program.modules[module];
-        let declared = &unit.declarations[declaration];
-        if declared.kind != DeclarationKind::Operator {
-            return None;
-        }
-        let Detail::Callable(signature) = &unit.details[declaration] else {
-            return None;
-        };
-        let result = signature.result.as_ref()?;
-        let unresolved: Vec<_> = signature
-            .generics
-            .iter()
-            .zip(arguments)
-            .filter(|(generic, argument)| {
-                matches!(generic.kind, GenericKind::Type)
-                    && matches!(argument, Argument::Type(Type::Unknown))
-                    && mentions(result, &[generic.at])
-            })
-            .map(|(generic, _)| format!("`{}`", generic.name))
-            .collect();
-        (!unresolved.is_empty()).then(|| {
-            error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                at,
-                format!(
-                    "this call of `{}` leaves {} unresolved",
-                    declared.name,
-                    unresolved.join(", ")
-                ),
-                "GEN-8",
-            )
-        })
     }
 
     /// FN-17: call the statically known function through its template.

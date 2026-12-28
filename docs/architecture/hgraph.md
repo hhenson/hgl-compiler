@@ -986,8 +986,9 @@ The kind is `compiler` or `golden` and the number that of the file's tests.
 A behaviour or language test belongs in hgl_core's `tests/conformance`.
 
 Every check of a hand-kept count or list, this one among them, also runs
-alone, which the recipe does first and an author does before a change joins
-a train:
+alone. The tester does this in the step `check-lists` of `tests.toml`, which
+every step with a limit above 20 minutes needs, so a wrong list fails the run
+before a long program starts. An author does it before a change joins a train:
 
 ```sh
 cargo run -p hgl_build_tool -- check-lists

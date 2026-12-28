@@ -1628,10 +1628,10 @@ fn a_constructor_and_a_function_report_their_own_pack_bound_codes() {
     for bound in ["{2}", "{1:2}"] {
         assert_eq!(
             only(&format!(
-                "struct Row<...Ts{bound}> {{ c: tuple<...Ts> }}\n\
-                 const fn made() -> i64 {{\n let r = Row(c: (1, 2, 3))\n return 1\n}}",
+                "struct BoundedRow<...Ts{bound}> {{ c: tuple<...Ts> }}\n\
+                 const fn made() -> i64 {{\n let r = BoundedRow(c: (1, 2, 3))\n return 1\n}}",
             )),
-            ("type/generic.argument_count".into(), "Row".into())
+            ("type/generic.argument_count".into(), "BoundedRow".into())
         );
         assert_eq!(
             only(&format!(
