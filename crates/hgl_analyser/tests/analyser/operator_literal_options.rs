@@ -910,6 +910,7 @@ fn generic_body_concrete_calls_with_literals_do_not_fix_public_output() {
         let checked = module(&format!("{declared}{text}\n"));
         assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
     };
+    // GEN-5h, RED-3: both integer literals take the list's element type.
     for (callback, reduce_opts) in [
         ("add_", ""),
         ("plus", "{associative: true}"),

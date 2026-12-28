@@ -25,6 +25,11 @@ pub fn header(text: &str) -> (String, Option<String>) {
 const IMPORTS_BESIDE: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.options",
+        "examples.instruments",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.rooms",
         "examples.shapes",
     ),

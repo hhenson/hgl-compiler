@@ -436,6 +436,19 @@ test collections_in_value_code {
     assert next == {"b": 2}
 }
 
+const fn nullable_sum(a: i64?, b: i64?) -> i64? {
+    if a == null || b == null { return null }
+    return a + b
+}
+
+# RED-8: a nullable combiner in value code over a growing list.
+test growing_list_with_a_nullable_combiner {
+    let sizes: list<i64> = [1, 2]
+    let empty: list<i64> = []
+    assert reduce{associative: true}(nullable_sum, sizes, 10) == 3
+    assert reduce{associative: true}(nullable_sum, empty, 10) == 10
+}
+
 test tuples_part_by_part {
     let pair = (1, 2.5)
     assert pair + pair == (2, 5.0)
