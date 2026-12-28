@@ -79,6 +79,9 @@ enum Mode {
         target: CoreTarget,
         #[arg(long)]
         write_list: bool,
+        /// Check a single packed suite without regenerating the shared list.
+        #[arg(long, hide = true, conflicts_with = "write_list")]
+        only_suite: Option<String>,
         /// Keep what each run of a test published, a file for each suite.
         #[arg(long, value_name = "DIR")]
         record: Option<PathBuf>,
@@ -104,9 +107,9 @@ enum Mode {
         /// Not the checks of the lists that follow the spec pins.
         #[arg(long)]
         no_pins: bool,
-        /// Without either: the analyser's layer table is compared with this,
-        /// and the pins' checks run where `spec/` or a list that follows it
-        /// differs from where the change left this.
+        /// Without either: compare the analyser's layer table and release
+        /// notes with the merge base, and run the pins' checks when `spec/`
+        /// or a list that follows it differs from that base.
         #[arg(long, default_value = "origin/main")]
         base: String,
         /// Run the test programs built into this directory, without Cargo.
@@ -115,6 +118,15 @@ enum Mode {
         /// Further options of `cargo test`, after `--`.
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
+    },
+    /// Run list checks from sources without Git, skipping pins and base comparison.
+    CheckSourceLists {
+        /// Print the available check names and exit.
+        #[arg(long, conflicts_with = "names")]
+        list: bool,
+        /// Exact test names. Omit to run all source checks.
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
     },
     /// Verify every Rust file under `crates/` stays within its line limit: one for
     /// source files, one for files under a `tests` directory.
@@ -211,16 +223,24 @@ fn run(mode: Mode) -> Result<u8> {
         } => test_pack::create(&archive, &cargo_options)?,
         #[cfg(unix)]
         Mode::Packed { command } => return test_pack::run(command),
-        Mode::PackedSdk { suite } => return packed::sdk(suite).map(check_status),
+        Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
         Mode::CheckCore {
             hgl,
             core,
             target,
             write_list,
+            only_suite,
             record,
         } => {
-            return core_gate::check(&hgl, &core, target, write_list, record.as_deref())
-                .map(check_status);
+            return core_gate::check(
+                &hgl,
+                &core,
+                target,
+                write_list,
+                record.as_deref(),
+                only_suite.as_deref(),
+            )
+            .map(check_status);
         }
         Mode::CompareRecords {
             left,
@@ -244,6 +264,9 @@ fn run(mode: Mode) -> Result<u8> {
                 None => list_checks::Source::Cargo(cargo_options),
             };
             return list_checks::check(selection, &base, &source).map(check_status);
+        }
+        Mode::CheckSourceLists { list, names } => {
+            return list_checks::check_sources(list, &names).map(check_status);
         }
         Mode::CheckFileLength {
             root,
