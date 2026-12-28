@@ -599,8 +599,9 @@ impl<'a> Typer<'a> {
     /// to. `None` where neither names one. GEN-7, D1: the body is judged
     /// with "each generic parameter standing for what the `requires` says
     /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
-    /// are one type there, and under `requires n == m` so are a
-    /// `list<i64, n>` and a `list<i64, m>`.
+    /// are one type there, under `requires n == m` so are a
+    /// `list<i64, n>` and a `list<i64, m>`, and under
+    /// `requires n == m + 1` a `list<i64, n>` and a `list<i64, m + 1>`.
     fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
         let equated = self.flow.equated();
         if equated.is_empty() {
@@ -616,8 +617,14 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|(at, argument)| (*at, argument))
             .collect();
+        let refused = crate::substitution::size_failures();
         let mut expected = substitute_within(expected, &map);
         let mut ty = substitute_within(ty, &map);
+        // GEN-13d: a type past the size bound comes back unknown, which
+        // would fit anything.
+        if crate::substitution::size_failures() != refused {
+            return None;
+        }
         super::pack_lengths::normalize_pack_members(self.env.program, &mut expected);
         super::pack_lengths::normalize_pack_members(self.env.program, &mut ty);
         Some((expected, ty))

@@ -6553,6 +6553,79 @@ fn a_size_the_requires_equates_is_that_size_in_the_body() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-7, D1: a parameter the `requires` equates with an expression of
+/// others stands for that expression in the body, whatever order the
+/// conjuncts are written in (GEN-3c).
+#[test]
+fn a_size_the_requires_computes_is_that_size_in_the_body() {
+    let checked = module(concat!(
+        "struct Flag<const k: bool> { v: i64 }\n",
+        "const fn after<const n: i64, const m: i64>(v: list<i64, m + 1>) -> list<i64, n> requires n == m + 1 => v\n",
+        "const fn turned<const n: i64, const m: i64>(v: list<i64, n>) -> list<i64, m + 1> requires (m + 1) == n => v\n",
+        "const fn inner<const n: i64, const m: i64>(v: list<i64, m + 1 + 1>) -> list<i64, n + 1> requires n == m + 1 => v\n",
+        "const fn along<const n: i64, const m: i64, const k: i64>(v: list<i64, k * 2 + 1>) -> list<i64, n> requires n == m + 1 && m == k * 2 => v\n",
+        "const fn along_turned<const n: i64, const m: i64, const k: i64>(v: list<i64, k * 2 + 1>) -> list<i64, n> requires m == k * 2 && n == m + 1 => v\n",
+        "const fn shared<const n: i64, const m: i64, const k: i64>(v: list<i64, k>) -> list<i64, n> requires n == m + 1 && k == m + 1 => v\n",
+        "const fn known<const n: i64, const m: i64>(v: list<i64, 3>) -> list<i64, n> requires n == m + 1 && m == 2 => v\n",
+        "const fn fixed<const n: i64, const m: i64, const k: i64>(v: list<i64, 3>) -> list<i64, n> requires n == m + 1 && n == k && k == 3 => v\n",
+        "const fn round<const n: i64, const m: i64>(v: list<i64, m + 1>) -> list<i64, n> requires n == m + 1 && m == n - 1 => v\n",
+        "const fn flag<const k: bool, const n: i64>(v: Flag<(n > 2)>) -> Flag<k> requires k == (n > 2) => v\n",
+        "test calls { assert after<3, 2>([1, 2, 3])[2] == 3 }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7, D1: an expression the `requires` equates is no other one, and one
+/// that names its own parameter, or stands under `||` or `!=`, stands for
+/// nothing.
+#[test]
+fn a_size_the_requires_computes_is_no_other_size() {
+    for (size, condition) in [
+        ("m + 2", "n == m + 1"),
+        ("m", "n == m + 1"),
+        ("m + 1", "n == m + 1 || n == m"),
+        ("m + 1", "n != m + 1"),
+        ("m", "n == n + m"),
+    ] {
+        let checked = module(&format!(
+            "const fn f<const n: i64, const m: i64>(v: list<i64, {size}>) -> list<i64, n> requires {condition} => v\n"
+        ));
+        let summary = checked.summary();
+        assert_eq!(summary.len(), 1, "{condition}: {}", checked.report);
+        assert!(
+            summary[0].contains("type/type.mismatch"),
+            "{condition}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7: equalities that each double the next are not written out, in
+/// either order.
+#[test]
+fn sizes_the_requires_doubles_stay_bounded() {
+    let count = 40;
+    let parameters: Vec<_> = (0..=count).map(|i| format!("const p{i}: i64")).collect();
+    let mut equalities: Vec<_> = (0..count)
+        .map(|i| format!("p{i} == p{} + p{}", i + 1, i + 1))
+        .collect();
+    for _ in 0..2 {
+        let checked = module(&format!(
+            "const fn f<{}>(v: list<i64, p{count}>) -> list<i64, p0> requires {} => v\n",
+            parameters.join(", "),
+            equalities.join(" && ")
+        ));
+        let summary = checked.summary();
+        assert_eq!(summary.len(), 1, "{}", checked.report);
+        assert!(
+            summary[0].contains("type/type.mismatch"),
+            "{}",
+            checked.report
+        );
+        equalities.reverse();
+    }
+}
+
 /// GEN-3, condition 2: what stands under `||` or `!=` says nothing of a
 /// parameter's value, and condition 4: `k == 0.0` holds of the two zeros,
 /// which are two constants (UNIT-13). Another size is still another size.

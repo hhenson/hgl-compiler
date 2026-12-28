@@ -4321,13 +4321,32 @@ fn pack_bindings(
             let Some((left, right)) = relation.predicate_pair() else {
                 continue;
             };
-            // GEN-3c.3: bare value operands have no written type. A
-            // value equality can connect two existential patterns.
-            let reads_operand = |operand: &SourceUse, locations: &[Location]| {
+            // GEN-3c.3: value operands have no written type. A value
+            // equality can connect two existential patterns, and one of
+            // its sides can be computed: `M == N + 1`.
+            let value = |operand: &SourceUse| {
+                !any && program.written_of(operand.owner, operand.used).is_none()
+            };
+            let names_value = |operand: &SourceUse| {
+                value(operand) && matches!(operand.ungrouped().term(), Term::Ref(_))
+            };
+            let computed = |operand: &SourceUse, other: &SourceUse| {
+                value(operand) && !names_value(operand) && names_value(other)
+            };
+            let left_computed = computed(&left, &right);
+            let right_computed = computed(&right, &left);
+            // The computed side is evaluated, and never solved for a
+            // parameter it reads: `M == N + 1` does not supply N.
+            let computed_from: Vec<Location> = [(&left, left_computed), (&right, right_computed)]
+                .into_iter()
+                .filter(|(_, computed)| *computed)
+                .flat_map(|(operand, _)| operand.generic_reads(program))
+                .collect();
+            let reads_operand = |operand: &SourceUse, computed: bool, locations: &[Location]| {
                 if let Some(written) = program.written_of(operand.owner, operand.used) {
                     mentions(&written.ty, locations)
                 } else {
-                    !any && matches!(operand.term(), Term::Ref(_))
+                    (computed || names_value(operand))
                         && operand
                             .generic_reads(program)
                             .any(|at| locations.contains(&at))
@@ -4340,9 +4359,9 @@ fn pack_bindings(
                 Some(Predicate::Membership)
                     if any
                         && right.constraint_set()
-                        && !unfound
-                            .iter()
-                            .any(|at| !reachable.contains(at) && reads_operand(&left, &[*at])) =>
+                        && !unfound.iter().any(|at| {
+                            !reachable.contains(at) && reads_operand(&left, false, &[*at])
+                        }) =>
                 {
                     right.parts().collect()
                 }
@@ -4350,7 +4369,8 @@ fn pack_bindings(
             };
             for right in alternatives {
                 let reads = |locations: &[Location]| {
-                    reads_operand(&left, locations) || reads_operand(&right, locations)
+                    reads_operand(&left, left_computed, locations)
+                        || reads_operand(&right, right_computed, locations)
                 };
                 if !any && !reads(&reachable) {
                     continue;
@@ -4361,6 +4381,7 @@ fn pack_bindings(
                     .filter(|at| !reachable.contains(at) && reads(&[*at]));
                 if let Some(at) = missing.next()
                     && missing.next().is_none()
+                    && !computed_from.contains(&at)
                 {
                     reachable.push(at);
                 }
