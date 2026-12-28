@@ -691,8 +691,11 @@ impl Emitter<'_> {
         if let Flow::Returning(outside) = flow {
             return self.hoisted(scope, value, outside, expected);
         }
+        // CTRL-10: "With no `else` its value is a `T?`, null where the
+        // condition does not hold", at any depth: a path that gives no value
+        // reaches the end of the lambda.
         let complete = value.complete();
-        if !complete && expected == &value.ty {
+        if !complete && !matches!(expected, Type::Nullable(_)) {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
         let Some(ty) = self.written_type(expected, value.at) else {

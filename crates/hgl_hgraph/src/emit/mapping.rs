@@ -329,7 +329,8 @@ impl Emitter<'_> {
             self.program.modules[self.module].path,
             self.line_of(map.at)
         ));
-        let compose = super::control::composer(&child, &signature, scalars.into_iter(), &holds);
+        let compose =
+            super::control::composer(&child, &signature, None, scalars.into_iter(), &holds);
         let preserve = !own_terminal;
         scope.before.push(format!(
             "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\

@@ -604,20 +604,12 @@ pub(crate) fn statement(
 /// writes what follows `statement`, where they reach their end; `None`
 /// where what follows is written once, after it. This follows the cases
 /// of [`statement`] in its order, so that pass expansion can count the
-/// copies a continuation makes before it is written (#1503). `passes` names
-/// a loop that stands for passes it was not expanded into, where those
-/// passes would return.
-pub(crate) fn continuation_arms(
-    program: &Program,
-    statement: &Stmt,
-    passes: &dyn Fn(&Stmt) -> bool,
-) -> Option<Vec<Vec<Stmt>>> {
+/// copies a continuation makes before it is written (#1503).
+pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<Vec<Vec<Stmt>>> {
     if let Some((_, arm)) = block_arm(statement) {
         return Some(vec![arm]);
     }
-    // A loop left to stand for returning passes puts their returning
-    // selections directly in the arm, as `nested_return` sees them once expanded.
-    let nested = |arm: &Vec<Stmt>| nested_return(program, arm) || arm.iter().any(passes);
+    let nested = |arm: &Vec<Stmt>| nested_return(program, arm);
     match statement {
         Stmt::Expr(Expr {
             kind:

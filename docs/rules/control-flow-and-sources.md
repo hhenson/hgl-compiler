@@ -93,7 +93,11 @@ hgraph: partial
   that moves) reports no removal it never held; a list that stays the reader's keeps its removals (#2169;
   TIME-10, TYPE-16, END-3). See TIME-10.
 - Mapping children start on entry (CTRL-7, MAP-7).
-- Left: several split growing lists (#370), and separate structural inputs (#2049).
+- A fixed list, a struct or a tuple made of separate connections is an input of
+  a branch at each position, at any depth, in a branch with no result and in one
+  composed as it is selected too (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
+  One given to a `signal` keeps its positions (TYPE-12). Tests: `review.split_inputs`.
+- Left: several split growing lists (#370).
 
 hgl-rust: partial
 
@@ -175,6 +179,8 @@ lowering: partial
   CTRL-14). Expansion stops at the budget of passes the target gives
   (`PASS_EXPANSION_LIMIT`). A pass counts once for each copy written: a guarded
   pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
+  The report names the first loop whose range alone is past what is left of the
+  budget, and with none the first whose written copies exceed it (#1591).
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -317,7 +323,8 @@ lowering: partial
 
 hgraph: partial
 
-- Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
+- Emits value blocks and typed `if`, including a nullable result for an omitted `else`,
+  also of an `else if` chain, of an inner `if` and at the end of a block (#2290).
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as

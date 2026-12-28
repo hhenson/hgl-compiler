@@ -1,5 +1,5 @@
 module demo.returning_values
-# eval-run: compiler, 7 tests: a block or an `if` read as a value with an arm that returns, on the hgraph runtime
+# eval-run: compiler, 10 tests: a block or an `if` read as a value with an arm that returns or with a path that gives none, on the hgraph runtime
 
 # CTRL-10, CTRL-5: `return` in an arm leaves the function, and another arm gives the value.
 const fn returned_branch(open: bool) -> i64 {
@@ -197,4 +197,74 @@ fn mapped(items: list<i64>) -> list<i64> {
 test returns_target_the_callback {
     assert eval direct([true, false], [3, 4]) == [13, 20]
     assert eval mapped([[-3, 4]]) == [[-3, 10]]
+}
+
+# CTRL-10 (#2290): "With no `else` its value is a `T?`, null where the condition
+# does not hold", at the end of a chain, inside an arm and at a block's end.
+const fn fee(tier: i64) -> i64? {
+    if tier == 1 { 10 } else if tier == 2 { 20 }
+}
+const fn fee_and_else(tier: i64) -> i64? {
+    if tier == 1 { 10 } else if tier == 2 { 20 } else { null }
+}
+const fn fee_held(tier: i64) -> i64? {
+    let x: i64? = if tier == 1 { 10 } else if tier == 2 { 20 }
+    return x
+}
+const fn inner_if(open: bool, low: bool) -> i64? {
+    if open { if low { 10 } } else { 20 }
+}
+const fn block_end(open: bool) -> i64? =>
+    ({ let x = 10
+        if open { x } })
+
+test a_chain_with_no_else_in_a_function {
+    assert fee(1) == 10
+    assert fee(2) == 20
+    assert fee(3) == null
+    assert fee_and_else(2) == 20
+    assert fee_and_else(3) == null
+    assert fee_held(2) == 20
+    assert fee_held(3) == null
+    assert inner_if(true, true) == 10
+    assert inner_if(true, false) == null
+    assert inner_if(false, false) == 20
+    assert block_end(true) == 10
+    assert block_end(false) == null
+}
+
+# EXPR-2: each condition is evaluated once, in order, and none after one holds.
+const fn noted(var seen: i64, digit: i64, holds: bool) -> bool {
+    seen = seen * 10 + digit
+    return holds
+}
+const fn conditions(first: bool, second: bool) -> tuple<i64?, i64> {
+    var seen = 0
+    let x: i64? = if noted(seen, 1, first) { 10 } else if noted(seen, 2, second) { 20 }
+    return (x, seen)
+}
+
+test a_chain_evaluates_each_condition_once {
+    assert conditions(true, true) == (10, 1)
+    assert conditions(false, true) == (20, 12)
+    assert conditions(false, false) == (null, 12)
+}
+
+fn fee_in_hook(tier: i64) -> i64 {
+    when {
+        let x: i64? = if tier == 1 { 10 } else if tier == 2 { 20 }
+        return if x == null { -1 } else { x }
+    }
+}
+const fn fee_or(x: i64?) -> i64 => if x == null { -1 } else { x }
+fn fee_in_graph(const tier: i64, price: i64) -> i64 {
+    let x: i64? = if tier == 1 { 10 } else if tier == 2 { 20 }
+    let added = fee_or(x)
+    return price + added
+}
+
+test a_chain_with_no_else_in_a_node_and_a_graph {
+    assert eval fee_in_hook([1, 2, 3]) == [10, 20, -1]
+    assert eval fee_in_graph(tier: 2, price: [5]) == [25]
+    assert eval fee_in_graph(tier: 3, price: [5]) == [4]
 }

@@ -377,3 +377,54 @@ fn checked(r: result<i64, error>, x: i64?) -> i64 {
         assert_eq!(text.matches(operation).count(), 1, "{operation} in {text}");
     }
 }
+
+/// CTRL-10 (#2290): an `if` with no `else` gives null where its condition does
+/// not hold, also at the end of a chain, inside an arm and at a block's end.
+#[test]
+fn a_value_with_a_path_that_gives_none_is_null_there() {
+    for (name, function) in [
+        (
+            "a chain",
+            "const fn f(tier: i64) -> i64? {
+    if tier == 1 { 10 } else if tier == 2 { 20 }
+}",
+        ),
+        (
+            "a chain in a binding",
+            "const fn f(tier: i64) -> i64? {
+    let x: i64? = if tier == 1 { 10 } else if tier == 2 { 20 }
+    return x
+}",
+        ),
+        (
+            "an inner `if`",
+            "const fn f(open: bool, low: bool) -> i64? {
+    if open { if low { 10 } } else { 20 }
+}",
+        ),
+        (
+            "a block's end",
+            "const fn f(open: bool) -> i64? {
+    return ({
+        let x = 10
+        if open { x }
+    })
+}",
+        ),
+        (
+            "a node",
+            "fn f(tier: i64) -> bool {
+    when {
+        let x: i64? = if tier == 1 { 10 } else if tier == 2 { 20 }
+        return x == null
+    }
+}",
+        ),
+    ] {
+        let source = format!("module m\n{function}\n");
+        let emitted = emit(&[("m.hgl", &source)]);
+        assert_eq!(emitted.reported, [""; 0], "{name}");
+        let text = super::module(&source);
+        assert!(text.contains("return ::std::nullopt;"), "{name}: {text}");
+    }
+}

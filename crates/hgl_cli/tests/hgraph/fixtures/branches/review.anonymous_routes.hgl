@@ -331,8 +331,7 @@ test folded_beside_values_branch {
 
 # RED-5, FN-14, EXPR-15, EXPR-9 (#2614): a captured struct or fixed list made of
 # separate connections has no producer of its own. A connection given to a `ref`
-# reader is always present. Left: one made outside a branch that projects it
-# (#2049).
+# reader is always present.
 fn list_presence(probe: i64, ref whole: list<i64, 2>) -> i64 {
     when modified(probe) && valid(probe) {
         if !valid(whole) { return 0 }
@@ -583,7 +582,7 @@ test mapped_fold_branch {
 # MAP-2, EXPR-7, EXPR-9, EXPR-15 (#2617): the callback reads a part of a struct
 # or fixed list made of separate connections, captured or given whole, with and
 # without a `ref` reader beside it. One part has a value as the map starts
-# (#2618). Left: one made outside a branch that projects it (#2049).
+# (#2618). One made outside the branch: `review.split_inputs`.
 fn read_part(probe: i64, item: i64) -> i64 {
     when modified(probe) && valid(probe) {
         if !valid(item) { return 1 }

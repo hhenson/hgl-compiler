@@ -1311,7 +1311,7 @@ fn a_returning_argument_stands_as_a_statement() {
         matches!(arguments[0].value.kind, ExprKind::Local(local) if local == at.local("value"))
     );
     assert_eq!(
-        continuation_arms(&program, &at.body.statements[0], &|_| false).map(|arms| arms.len()),
+        continuation_arms(&program, &at.body.statements[0]).map(|arms| arms.len()),
         Some(2)
     );
 
@@ -1373,7 +1373,7 @@ fn a_refused_returning_argument_is_not_budgeted() {
     };
     let arm = crate::graphs::alternative_statements(Some(then));
     assert!(!crate::graphs::nested_return(&program, &arm));
-    assert!(continuation_arms(&program, &at.body.statements[0], &|_| false).is_none());
+    assert!(continuation_arms(&program, &at.body.statements[0]).is_none());
     assert!(matches!(step(at.lower(0)), (Step::Choice(_), false)));
 }
 
@@ -1802,6 +1802,26 @@ fn exposed(key: bool, other: bool) -> i64 {
     }
     return 1
 }
+fn deep(const gate: bool, key: bool) -> i64 {
+    if gate {
+        for outer in 2..<9 {
+            for middle in 1..<outer {
+                for inner in 0..<middle { if key { return inner } }
+            }
+        }
+    }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
+fn empty_inner(const gate: bool, key: bool) -> i64 {
+    if gate {
+        for outer in 1..<8 {
+            for inner in outer..<outer { if key { return inner } }
+        }
+    }
+    for tail in 0..<122 { if key { return tail } }
+    return 0
+}
 "#;
     let program = program(&[("m.hgl", source)]);
     let expand = |name| expand_returning_loops(&program, body(&program, "m", name), 128);
@@ -1809,23 +1829,20 @@ fn exposed(key: bool, other: bool) -> i64 {
     assert!(expand("once").is_ok());
     // CTRL-10 (#3833): the wiring-time return does not copy the 65 passes.
     assert!(expand("wiring_exit").is_ok());
-    // `mixed`: 8 + 121 original passes exceed 128 at the second loop, but
-    // the first already writes 255 copies, so it is the one reported.
-    // `nested`: `tail` is expanded first and leaves 6 passes, so `inner` is
-    // refused, but its passes would make the `if gate` arms both continue:
-    // `tail` alone is written twice (244), so it is the one reported.
-    // `nested_empty`: `inner`'s only return is in a range with no passes,
-    // so its passes do not return, `tail` is written once (122), and the
-    // refused `inner` is the one reported. `nested_bound`: `outer` is
-    // refused, so `inner`, bounded by its item, stays a loop; each pass of
-    // `outer` would expand it and return, so `tail` (244) is reported.
+    // #1591: a loop whose range alone is past what is left of the budget is
+    // the one named. Its passes are not built, so whether they would copy
+    // the loops after it is not known. In `mixed` the first loop leaves 120
+    // passes. In the others `tail`, met first, leaves 6, and a range inside
+    // the refused one, empty in every pass or not, changes nothing.
     for (name, range) in [
         ("eight", "item in 0..<8"),
         ("sixty_four", "item in 0..<64"),
-        ("mixed", "first in 0..<8"),
-        ("nested", "tail in 0..<122"),
+        ("mixed", "second in 0..<121"),
+        ("nested", "inner in 0..<7"),
         ("nested_empty", "inner in 0..<7"),
-        ("nested_bound", "tail in 0..<122"),
+        ("nested_bound", "outer in 1..<8"),
+        ("deep", "outer in 2..<9"),
+        ("empty_inner", "outer in 1..<8"),
         // The writer goes on past a direct `return`, before the loop or
         // exposed in an expanded pass, so its 255 copies still count.
         ("early", "item in 0..<8"),

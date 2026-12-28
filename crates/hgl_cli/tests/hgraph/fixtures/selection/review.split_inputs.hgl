@@ -1,0 +1,308 @@
+module review.split_inputs
+
+# CTRL-2, EXPR-9, EXPR-15 (#2049): a branch that takes a fixed list, a struct
+# or a tuple made of separate connections. It has no output that holds the
+# whole, so the branch has an input at each position.
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+struct Nest {
+    pair: Pair
+    extra: i64
+}
+
+fn digits(a: i64, b: i64) -> i64 => a * 10 + b
+
+fn read_values(v: list<i64, 2>) -> i64 {
+    when modified(v) && valid(v[1]) { return v[1] }
+}
+
+fn select_values(open: bool, v: list<i64, 2>) -> i64 {
+    if open { read_values(v) }
+}
+
+fn values(open: bool, a: i64, b: i64) -> i64 => select_values(open, [a, b])
+
+# The held 7 is read on entry, and again as position 0 ticks.
+test a_list {
+    assert eval values(open: [false, true, _, _], a: [1, _, 2, _], b: [7, _, _, 8]) ==
+        [_, 7, 7, 8]
+}
+
+# The control: one output gives the whole list.
+test a_list_of_one_output {
+    assert eval select_values(open: [false, true, _], v: [[1, 7], _, [2, 8]]) == [_, 7, 8]
+}
+
+test a_list_whose_position_publishes_late {
+    assert eval values(open: [true, _, _], a: [1, 2, _], b: [_, _, 8]) == [_, _, 8]
+}
+
+test a_list_as_a_branch_is_left_and_selected_again {
+    assert eval values(open: [true, false, _, true], a: [1], b: [7, _, 8, _]) == [7, _, _, 8]
+}
+
+fn labelled(side: i64, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    switch side {
+        case 1: return read_values(v)
+        default: return v[0]
+    }
+}
+
+test a_switch {
+    assert eval labelled(side: [1, 2, _, 1], a: [3, _, 4, _], b: [7]) == [7, 3, 4, 7]
+}
+
+# EXPR-15: `source` stays as it was, and the delta has what ticked.
+fn left_delta(p: Pair) -> i64? {
+    when modified(p) && valid([]) { return delta_value(p).left }
+}
+
+fn rebound(open: bool, source: Pair, other: i64) -> i64? {
+    var p = source
+    p.right = other
+    if open { left_delta(p) }
+}
+
+test a_rebound_field {
+    assert eval rebound(
+        open: [false, true, _, _],
+        source: [Pair(left: 7, right: 1), _, _, delta<Pair>(right: 3)],
+        other: [5, _, 6, _]
+    ) == [_, 7, null, _]
+}
+
+fn beside_the_original(open: bool, source: Pair, other: i64) -> i64 {
+    var p = source
+    let before = p
+    p.right = other
+    if open { digits(before.right, p.right) }
+}
+
+test the_original_connection {
+    assert eval beside_the_original(
+        open: [false, true, _],
+        source: [Pair(left: 7, right: 1), _, delta<Pair>(right: 3)],
+        other: [5]
+    ) == [_, 15, 35]
+}
+
+fn second(v: tuple<i64, i64>) -> i64 {
+    when modified(v) && valid(v[1]) { return v[1] }
+}
+
+fn rebound_position(open: bool, source: tuple<i64, i64>, other: i64) -> i64 {
+    var v = source
+    v[0] = other
+    if open { second(v) }
+}
+
+test a_rebound_position {
+    assert eval rebound_position(open: [false, true, _], source: [(1, 2)], other: [5, _, 6]) ==
+        [_, 2, 2]
+}
+
+fn nested_left(nest: Nest) -> i64 {
+    when valid(nest.pair.left) { return nest.pair.left }
+}
+
+fn rebound_twice(open: bool, source: Nest, other: i64) -> i64 {
+    var nest = source
+    nest.pair.left = other
+    if open { digits(nested_left(nest), nest.pair.right) }
+}
+
+test a_field_rebound_at_depth {
+    assert eval rebound_twice(
+        open: [false, true, _],
+        source: [Nest(pair: Pair(left: 1, right: 2), extra: 3)],
+        other: [5, _, 6]
+    ) == [_, 52, 62]
+}
+
+fn second_row(open: bool, a: i64, b: i64) -> i64 {
+    let rows: list<list<i64, 2>, 2> = [[b, a], [a, b]]
+    if open { read_values(rows[1]) }
+}
+
+test a_row_of_rows {
+    assert eval second_row(open: [false, true, _], a: [1], b: [7, _, 8]) == [_, 7, 8]
+}
+
+fn read_two(v: list<i64, 2>, w: list<i64, 2>) -> i64 {
+    when modified(v, w) && valid(v[1]) && valid(w[0]) { return v[1] * 10 + w[0] }
+}
+
+fn two_lists(open: bool, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    let w: list<i64, 2> = [b, a]
+    if open { read_two(v, w) }
+}
+
+test two_split_inputs {
+    assert eval two_lists(open: [false, true, _], a: [1], b: [7, _, 8]) == [_, 77, 88]
+}
+
+# CTRL-13: the branch gives the list itself, or a position of it.
+fn whole(open: bool, v: list<i64, 2>) -> list<i64, 2> {
+    if open { v }
+}
+
+fn returned_whole(open: bool, a: i64, b: i64) -> i64 => read_values(whole(open, [a, b]))
+
+fn returned_position(open: bool, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    if open { v[1] } else { v[0] }
+}
+
+test a_result_that_is_the_input {
+    assert eval returned_whole(open: [false, true, _], a: [1], b: [7, _, 8]) == [_, 7, 8]
+    assert eval returned_position(open: [false, true, _], a: [1], b: [7, _, 8]) == [1, 7, 8]
+}
+
+# END-3: position 0 loses its value as the branch is selected.
+fn lossy(x: i64) -> i64 {
+    inject out
+    when modified(x) {
+        if x < 0 { invalidate(out) } else { return x }
+    }
+}
+
+fn either(v: list<i64, 2>) -> i64 {
+    when modified(v) && valid(v[1]) {
+        if valid(v[0]) { return v[0] }
+        return v[1]
+    }
+}
+
+fn after_loss(open: bool, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [lossy(a), b]
+    if open { either(v) }
+}
+
+test a_position_lost_at_entry {
+    assert eval after_loss(open: [false, true, _], a: [1, -1, 3], b: [7]) == [_, 7, 3]
+}
+
+# FN-9, ERR-5: a branch composed as it is selected.
+fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
+    when modified(v) && valid(v[1]) { return v[1] * by }
+}
+
+fn divided(open: bool, a: i64, b: i64, const by: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    if open { scaled(v, 84 // by) }
+}
+
+test a_branch_composed_as_it_is_selected {
+    assert eval divided(open: [false, true, false, _, true], a: [1], b: [7, _, _, 8, _], by: 42) ==
+        [_, 14, _, _, 16]
+    assert eval divided(open: [false, _], a: [1], b: [7, 8], by: 0) == []
+    assert raises("numeric.division_by_zero") {
+        eval divided(open: [false, true], a: [1], b: [7], by: 0)
+    }
+}
+
+# CTRL-3, CAP-6: a branch with no result has the same inputs. The store is
+# read in the cycle after the write.
+fn store_values(v: list<i64, 2>) {
+    inject global_state
+    when modified(v) && valid(v[1]) { put(global_state, "found", v[1]) }
+}
+
+fn found(pulse: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "found") }
+}
+
+fn store(open: bool, v: list<i64, 2>) {
+    if open { store_values(v) }
+}
+
+fn stored(open: bool, a: i64, b: i64, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "found", 0)
+    store(open, [a, b])
+    return found(pulse)
+}
+
+test a_branch_with_no_result {
+    assert eval stored(open: [false, true, false], a: [1], b: [7], pulse: [0, _, 0]) == [0, _, 7]
+    assert eval stored(open: [false, true, false, _, true, _], a: [1], b: [7, _, _, 8],
+        pulse: [0, _, 0, _, _, 0]) == [0, _, 7, _, _, 8]
+}
+
+# TYPE-12: a `signal` keeps the positions of what it is given, and so does the
+# connection beside it.
+fn flags(first: signal, second: signal) -> i64 {
+    when valid([]) {
+        return (if modified(first) { 1 } else { 0 }) + (if modified(second) { 2 } else { 0 })
+    }
+}
+
+fn watched(open: bool, first: signal, second: signal) -> i64 {
+    if open { flags(first, second) }
+}
+
+fn prices_first(open: bool, bid: i64, ask: i64, text: str) -> i64 {
+    let prices: list<i64, 2> = [bid, ask]
+    return watched(open, prices, text)
+}
+
+fn prices_second(open: bool, bid: i64, ask: i64, text: str) -> i64 {
+    let prices: list<i64, 2> = [bid, ask]
+    return watched(open, text, prices)
+}
+
+test a_signal {
+    assert eval prices_first(open: [false, true, _, _, _], bid: [7, _, _, _, 9], ask: [_, _, 8],
+        text: [_, _, _, "a", "a"]) == [_, 1, 1, 2, 3]
+    assert eval prices_second(open: [false, true, _, _, _], bid: [7, _, _, _, 9], ask: [_, _, 8],
+        text: [_, _, _, "a", "a"]) == [_, 2, 2, 1, 3]
+}
+
+test a_signal_of_a_branch_that_stays_closed {
+    assert eval prices_first(open: [false, _], bid: [7, 8], ask: [9], text: ["a"]) == []
+}
+
+fn marked(tick: signal, const mark: i64) -> i64 {
+    when modified(tick) { return mark }
+}
+
+fn marks(open: bool, tick: signal, const by: i64) -> i64 {
+    if open { marked(tick, 84 // by) }
+}
+
+fn marked_prices(open: bool, bid: i64, ask: i64, const by: i64) -> i64 {
+    let prices: list<i64, 2> = [bid, ask]
+    return marks(open, prices, by)
+}
+
+test a_signal_of_a_branch_composed_as_it_is_selected {
+    assert eval marked_prices(open: [false, true, _], bid: [7], ask: [_, _, 8], by: 42) == [_, 2, 2]
+}
+
+# MAP-2, EXPR-7 (#2617): a callback in the branch reads a part of it.
+fn read_part(probe: i64, item: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(item) { return 1 }
+        return item
+    }
+}
+
+fn mapped_in_branch(open: bool, source: Pair, other: i64, probes: list<i64>) -> list<i64> {
+    var p = source
+    p.left = other
+    let taken = p
+    if open { map(fn(m: i64) => read_part(m, taken.left), probes) }
+}
+
+test a_part_read_in_a_map_in_the_branch {
+    assert eval mapped_in_branch([true], [Pair(left: 7, right: 99)], [_, 5, _, 6],
+        [[1], [2], [3], [4]]) == [[1], [5], [5], [6]]
+}
+# eval-run: compiler, 19 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049

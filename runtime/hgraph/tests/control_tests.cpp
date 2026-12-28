@@ -3,6 +3,8 @@
 // `compiled::switch_`, as the compiler writes them.
 #include "core_nodes.h"
 
+#include <hglrt/boundary.h>
+
 #include <hgraph/types/subgraph_wiring.h>
 
 #include <doctest/doctest.h>
@@ -305,6 +307,151 @@ TEST_CASE(
     const auto recording = hglrt::testing::evaluate<i64>(
         switched<Counting>(Dense<i64>{1, 2, 1}, Dense<i64>{10, 20, 30}, &failing_default));
     CHECK(recording.entries == Recorded<i64>{{start, 1}, {start + 1us, 1}, {start + 2us, 1}});
+}
+
+using Prices = hgraph::TSL<TS<i64>, 2>;
+
+/// The second position of a list, or -1 while it has no value.
+struct SecondPrice {
+    static constexpr auto name = "test::second_price";
+
+    static void eval(hgraph::In<"prices", Prices, hgraph::InputValidity::Unchecked> prices,
+                     hgraph::Out<TS<i64>> out) {
+        out.set(prices[1].valid() ? prices[1].value() : i64{-1});
+    }
+};
+
+/// Whether each `signal` ticks, the second weighed by 2 (TYPE-12).
+struct Ticks {
+    static constexpr auto name = "test::ticks";
+
+    static void eval(hgraph::In<"first", hgraph::SIGNAL, hgraph::InputValidity::Unchecked> first,
+                     hgraph::In<"second", hgraph::SIGNAL, hgraph::InputValidity::Unchecked> second,
+                     hgraph::Out<TS<i64>> out) {
+        out.set(i64{hglrt::fn_modified(first) ? 1 : 0} + i64{hglrt::fn_modified(second) ? 2 : 0});
+    }
+};
+
+/// The branch `second_price(prices)`.
+struct ReadsPrices {
+    static constexpr auto name = "test::reads_prices";
+
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<Prices> prices,
+                                 [[maybe_unused]] Port<TS<i64>> one) {
+        return hglrt::selected_child_result(wiring, hgraph::wire<SecondPrice>(wiring, prices));
+    }
+};
+
+/// The branch `prices[1]`, which has no source where the position has none.
+struct GivesPosition {
+    static constexpr auto name = "test::gives_position";
+
+    static Port<TS<i64>> compose([[maybe_unused]] hgraph::Wiring& wiring, Port<Prices> prices,
+                                 [[maybe_unused]] Port<TS<i64>> one) {
+        return hglrt::element_port(prices, 1);
+    }
+};
+
+struct ReadsTicks {
+    static constexpr auto name = "test::reads_ticks";
+
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<hgraph::SIGNAL> prices,
+                                 Port<hgraph::SIGNAL> one) {
+        return hglrt::selected_child_result(wiring, hgraph::wire<Ticks>(wiring, prices, one));
+    }
+};
+
+struct SilentTicks {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<hgraph::SIGNAL>, Port<hgraph::SIGNAL>) {
+        return hglrt::never<TS<i64>>(wiring);
+    }
+};
+
+struct SilentPrices {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<Prices>, Port<TS<i64>>) {
+        return hglrt::never<TS<i64>>(wiring);
+    }
+};
+
+/// `if key == 1 { Branch }`, given `[bid, ask]`, with no source for an `ask`
+/// left out, and `one`. The branch is composed before the run, or `deferred`
+/// until it is selected.
+template <class Branch, class Otherwise, class First, class Second>
+hglrt::testing::Entry split(Dense<i64> keys, Dense<i64> bids, std::optional<Dense<i64>> asks, Dense<i64> ones,
+                            bool deferred) {
+    return [=](hgraph::Wiring& wiring, hglrt::datetime from) {
+        const auto replayed = [&](const Dense<i64>& values) {
+            return hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(values, from));
+        };
+        const auto key = replayed(keys);
+        const auto ask = asks ? replayed(*asks).erased()
+                              : hgraph::WiringPortRef::null_source(hgraph::schema_descriptor<TS<i64>>::ts_meta());
+        const Port<Prices> prices{
+            wiring, hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<Prices>::ts_meta(),
+                                                             {replayed(bids).erased(), ask})};
+        const std::array<hgraph::WiringPortRef, 2> given{Port<First>{wiring, prices.erased()}.erased(),
+                                                         Port<Second>{wiring, replayed(ones).erased()}.erased()};
+        const auto shaped = hglrt::branch_inputs(wiring, given);
+        CHECK(shaped.shapes.size() == 2);
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        if (deferred) {
+            hgraph::SwitchBranchGraph branch;
+            branch.key = hgraph::Value{i64{1}};
+            branch.boundary = hglrt::branch_boundary(hgraph::boundary_of<Branch>(), shaped);
+            branch.compose = hglrt::deferred_composer([shapes = shaped.shapes](hgraph::Wiring& live) mutable {
+                return hglrt::compile_deferred_branch<Branch>("split branch", live, shapes);
+            });
+            branch.checkpoint_signature = "hgl.control_tests.split";
+            branches.push_back(std::move(branch));
+        } else {
+            branches.push_back({hgraph::Value{i64{1}}, hglrt::compile_branch<Branch>(wiring, shaped.shapes)});
+        }
+        branches.push_back({hgraph::Value{i64{2}}, hglrt::compile_branch<Otherwise>(wiring, shaped.shapes)});
+        const Port<TS<i64>> result{
+            wiring, hglrt::switch_<TS<i64>>(wiring, key, shaped.sources, std::move(branches))};
+        hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
+    };
+}
+
+TEST_CASE("a branch has an input at each position of a list made of separate connections (CTRL-2, EXPR-9)") {
+    for (const bool deferred : {false, true}) {
+        CAPTURE(deferred);
+        const auto recording = hglrt::testing::evaluate<i64>(split<ReadsPrices, SilentPrices, Prices, TS<i64>>(
+            Dense<i64>{2, 1, std::nullopt, 2, 1}, Dense<i64>{1, std::nullopt, 2},
+            Dense<i64>{7, std::nullopt, std::nullopt, 8}, Dense<i64>{5}, deferred));
+        CHECK(recording.entries == Recorded<i64>{{start + 1us, 7}, {start + 2us, 7}, {start + 4us, 8}});
+    }
+}
+
+TEST_CASE("a branch gives a position it has a source for, and never ticks for one with none (CTRL-13, EXPR-9)") {
+    const auto given = hglrt::testing::evaluate<i64>(split<GivesPosition, SilentPrices, Prices, TS<i64>>(
+        Dense<i64>{1}, Dense<i64>{1}, Dense<i64>{7, 8}, Dense<i64>{5}, false));
+    CHECK(given.entries == Recorded<i64>{{start, 7}, {start + 1us, 8}});
+    const auto none = hglrt::testing::evaluate<i64>(split<GivesPosition, SilentPrices, Prices, TS<i64>>(
+        Dense<i64>{1}, Dense<i64>{1}, std::nullopt, Dense<i64>{5}, false));
+    CHECK(none.entries.empty());
+}
+
+TEST_CASE("a split list given to a `signal` keeps its positions beside another signal (TYPE-12, CTRL-2)") {
+    for (const bool deferred : {false, true}) {
+        CAPTURE(deferred);
+        const auto recording =
+            hglrt::testing::evaluate<i64>(split<ReadsTicks, SilentTicks, hgraph::SIGNAL, hgraph::SIGNAL>(
+                Dense<i64>{2, 1}, Dense<i64>{7, std::nullopt, std::nullopt, std::nullopt, 9},
+                Dense<i64>{std::nullopt, std::nullopt, 8},
+                Dense<i64>{std::nullopt, std::nullopt, std::nullopt, 5, 5}, deferred));
+        CHECK(recording.entries ==
+              Recorded<i64>{{start + 1us, 1}, {start + 2us, 1}, {start + 3us, 2}, {start + 4us, 3}});
+    }
+}
+
+TEST_CASE("connections with one output each keep the ordinary inputs of a branch (CTRL-7)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        const std::array<hgraph::WiringPortRef, 1> given{hglrt_test::replayed(wiring, {1}).erased()};
+        const auto shaped = hglrt::branch_inputs(wiring, given);
+        CHECK(shaped.shapes.empty());
+        CHECK(shaped.sources.size() == 1);
+    });
 }
 
 struct CapturedBuild {
