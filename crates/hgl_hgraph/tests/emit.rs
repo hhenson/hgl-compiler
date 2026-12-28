@@ -7637,3 +7637,33 @@ fn an_applications_native_entry_is_wired_as_a_temporal_call() {
         );
     }
 }
+
+/// EXPR-34.9: until #3967 writes casts, refusal reaches precisely the
+/// tests that depend on them.
+#[test]
+fn an_unwritten_struct_cast_blocks_its_caller() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"module m
+struct Round { radius: f64 }
+const fn cast(value: Round) -> Round? => value as Round
+test uses_cast {
+    assert cast(Round(radius: 2.0)) != null
+}
+test independent {
+    assert true
+}
+"#,
+    )]);
+    let test = emitted
+        .output
+        .tests
+        .iter()
+        .find(|test| test.name == "uses_cast")
+        .unwrap();
+    assert_eq!(
+        test.blocked.as_ref().unwrap().code.as_str(),
+        "target.unsupported"
+    );
+    assert_eq!(emitted.blocked("independent"), None);
+}
