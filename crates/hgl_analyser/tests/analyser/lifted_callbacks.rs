@@ -3,7 +3,8 @@
 
 use crate::common;
 
-use common::{Checked, check};
+use common::{Checked, body, check};
+use hgl_analyser::hir::{ExprKind, walk_statements};
 
 /// The functions given below, and the functions that take them.
 const DECLARATIONS: &str = concat!(
@@ -75,6 +76,36 @@ fn only_a_value_function_of_the_payload_is_lifted() {
             "{given}{}",
             checked.report
         );
+    }
+}
+
+/// The generic arguments of the function that `name` gives as an argument.
+fn given_generics(checked: &Checked, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    walk_statements(&body(checked, name).statements, &mut |value| {
+        if let ExprKind::StaticCallable(callee) = &value.kind {
+            found.extend(callee.generics().iter().map(ToString::to_string));
+        }
+    });
+    found
+}
+
+/// FN-17a, FN-17d, GEN-5d: a generic value function and a generic candidate
+/// given bare infer from the list held by a window or an atomic input
+/// (#2480, #2455).
+#[test]
+fn a_bare_generic_function_infers_from_the_list_of_a_window() {
+    let checked = module(concat!(
+        "operator measured<X>(xs: X) -> i64\n",
+        "impl const fn measured<T>(xs: list<T>) -> i64 => 1\n",
+        "fn bare(w: rolling_window<i64, 3, 1>) -> i64 => windowed(sized, w)\n",
+        "fn selected(w: rolling_window<i64, 3, 1>) -> i64 => windowed(measured, w)\n",
+        "fn written(w: rolling_window<i64, 3, 1>) -> i64 => windowed(sized<i64>, w)\n",
+        "fn held(xs: atomic<list<i64>>) -> i64 => listed(measured, xs)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for name in ["bare", "selected", "written", "held"] {
+        assert_eq!(given_generics(&checked, name), ["i64"], "{name}");
     }
 }
 

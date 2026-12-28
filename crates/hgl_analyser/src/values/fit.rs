@@ -512,7 +512,22 @@ impl<'a> Typer<'a> {
         }
         let shown_actual = display_sized_type(ty);
         let shown_expected = display_sized_type(expected);
-        let message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        let mut message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        // GEN-39a.4, GEN-39g.7: an entry keeps its collection's element type.
+        if let Type::Atomic(inner) = expected
+            && matches!(
+                ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            )
+            && self.admits(inner, ty)
+        {
+            message.push_str(&format!(
+                ". Give a connection of `atomic<{shown_actual}>`. For a collection, declare its entries or positions as `atomic<{shown_actual}>`"
+            ));
+        }
         let diagnostic = if unsized_at_sized_pattern(expected, ty) {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "TYPE-10")
                 .with_note("a sized list pattern does not admit an unsized list")
@@ -2164,6 +2179,24 @@ pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
     } else {
         ty
     }
+}
+
+/// GEN-5d, FN-17a/b: a lifted value callback infers from the held
+/// values of its inputs. The result stays as requested.
+pub(super) fn lifted_template<'t>(
+    program: &Program,
+    template: &'t FunctionType,
+    value: bool,
+) -> Cow<'t, FunctionType> {
+    if !value || template.value {
+        return Cow::Borrowed(template);
+    }
+    let mut lifted = template.clone();
+    for input in &mut lifted.parameters {
+        let given = input.ty().omission_removed();
+        *input.ty_mut() = super::held::held_type(program, given);
+    }
+    Cow::Owned(lifted)
 }
 
 /// FN-17's fixed input types, required names and phase. A `ref` mark on

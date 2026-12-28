@@ -17,7 +17,9 @@ use hgl_diagnostics::{Category, Location, Severity};
 use hgl_source::Span;
 
 use super::Typer;
-use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
+use super::fit::{
+    field_value_type, fixed_list_for_parameter, is_atomic_field, is_callback_operand, whole,
+};
 use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
@@ -30,20 +32,19 @@ use crate::types::{
 use crate::{codes, error};
 
 /// GEN-32: record the keys supplied to a named pack while a tuple
-/// expansion still stands for its types.
+/// expansion still stands for its types. `names` has one entry for each
+/// argument, which is under its position where it has no name.
 pub(super) fn capture_named_pack_keys<'a>(
     pack: &mut hir::TypePackArgument,
-    entries: impl Iterator<Item = &'a Assigned>,
+    names: impl Iterator<Item = Option<&'a str>>,
 ) {
     pack.keys_from_arguments = true;
-    pack.keys = entries
+    pack.keys = names
         .enumerate()
-        .map(|(position, entry)| {
-            entry
-                .name_text()
-                .map_or(hir::PackKey::Position(position), |name| {
-                    hir::PackKey::Name(name.to_string())
-                })
+        .map(|(position, name)| {
+            name.map_or(hir::PackKey::Position(position), |name| {
+                hir::PackKey::Name(name.to_string())
+            })
         })
         .collect();
 }
@@ -1203,7 +1204,10 @@ impl<'a> Typer<'a> {
     /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
     /// `Order`.
     pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
-        if takes != Takes::Parameters || !self.composes(value) {
+        // GEN-5d, FN-17b: a callback operand stands for the connection
+        // the function is to be given, even outside composition.
+        let callback = listed && is_callback_operand(value);
+        if takes != Takes::Parameters || !(self.composes(value) || callback) {
             return value.ty.clone();
         }
         let given = self.omission_removed(&value.ty);
@@ -1231,7 +1235,7 @@ impl<'a> Typer<'a> {
         if !matches!(given, Type::Atomic(_) | Type::List { .. }) {
             return false;
         }
-        if !(self.composes(value) || super::fit::is_callback_operand(value)) {
+        if !(self.composes(value) || is_callback_operand(value)) {
             return false;
         }
         let read = held_type(self.env.program, given);

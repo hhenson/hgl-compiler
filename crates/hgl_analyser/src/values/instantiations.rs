@@ -15,7 +15,7 @@
 use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 
-use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
 
 use crate::body::Site;
 use crate::declared::substitute_within;
@@ -25,6 +25,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
     Scalar, Signature, Type,
 };
+use crate::{codes, error};
 
 use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
@@ -96,13 +97,14 @@ fn materialize_module(
             check.owner,
             false,
         );
-        let mut silent = Diagnostics::new();
-        let mut typer = readers.reader(&stand_in, &mut silent);
+        let mut reported = Diagnostics::new();
+        let mut typer = readers.reader(&stand_in, &mut reported);
         // GEN-8, GEN-10b: one request includes every role, candidate
         // and retry. Do not publish a partial result on exhaustion.
-        let before = faults.len();
         let selected = typer.with_witness_limit(check.at, |typer| {
             let mut selected = Vec::new();
+            let mut rejected = Vec::new();
+            let mut accepted = false;
             for check in checks {
                 let callee_module = &program.modules[check.callee.0];
                 let callee_decl = &callee_module.declarations[check.callee.1];
@@ -110,39 +112,70 @@ fn materialize_module(
                 else {
                     continue;
                 };
-                let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
-                match callee_decl.kind {
-                    DeclarationKind::Function(_) | DeclarationKind::Dispatch => {
-                        selected.extend(materialize_function(
+                let mark = typer.mark();
+                let before = typer.results.diagnostics.len();
+                let trial = typer.with_requirement_root(check.at, |typer| {
+                    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
+                    if typer.results.diagnostics.as_slice()[before..]
+                        .iter()
+                        .any(|report| report.severity == Severity::Error)
+                    {
+                        return Vec::new();
+                    }
+                    match callee_decl.kind {
+                        DeclarationKind::Function(_) | DeclarationKind::Dispatch => {
+                            materialize_function(
+                                typer,
+                                check.at,
+                                check.callee,
+                                signature,
+                                &arguments,
+                            )
+                            .into_iter()
+                            .collect()
+                        }
+                        DeclarationKind::Operator => materialize_operator(
                             typer,
                             check.at,
-                            check.callee,
+                            OperatorRef {
+                                module: check.callee.0,
+                                declaration: check.callee.1,
+                            },
                             signature,
                             &arguments,
-                            faults,
-                        ))
+                        ),
+                        _ => Vec::new(),
                     }
-                    DeclarationKind::Operator => selected.extend(materialize_operator(
-                        typer,
-                        check.at,
-                        OperatorRef {
-                            module: check.callee.0,
-                            declaration: check.callee.1,
-                        },
-                        signature,
-                        &arguments,
-                        faults,
-                    )),
-                    _ => {}
+                });
+                let reports = &typer.results.diagnostics.as_slice()[before..];
+                if reports
+                    .iter()
+                    .any(|report| report.severity == Severity::Error)
+                {
+                    if rejected.is_empty() {
+                        rejected.extend_from_slice(reports);
+                    }
+                    typer.take_back(mark, false);
+                } else {
+                    accepted = true;
+                    selected.extend(trial);
+                }
+            }
+            if !accepted {
+                for report in rejected {
+                    typer.results.diagnostics.emit(report);
                 }
             }
             selected
         });
+        let failed = reported.has_errors();
+        faults.extend(reported.as_slice().iter().cloned());
         let Some(selected) = selected else {
-            faults.truncate(before);
-            faults.extend(silent.as_slice().iter().cloned());
             continue;
         };
+        if failed {
+            continue;
+        }
         for request in selected {
             push_unique(&mut requests, request);
         }
@@ -250,13 +283,9 @@ fn materialize_function(
     callee: (usize, usize),
     signature: &Signature,
     arguments: &[Argument],
-    faults: &mut Vec<Diagnostic>,
 ) -> Option<InstantiationRequest> {
     let program = typer.env.program;
-    if signature.generics.is_empty()
-        || program.modules[callee.0].bodies.get(callee.1)?.is_none()
-        || !supports_standalone_instance(signature)
-    {
+    if signature.generics.is_empty() {
         return None;
     }
 
@@ -267,7 +296,7 @@ fn materialize_function(
     let fixed_count = first_pack.unwrap_or(signature.generics.len());
     let completed;
     let arguments = if arguments.len() < fixed_count {
-        completed = with_defaults(typer, at, callee, signature, arguments, faults)?;
+        completed = with_defaults(typer, at, callee, signature, arguments)?;
         &completed[..]
     } else {
         arguments
@@ -313,7 +342,24 @@ fn materialize_function(
         return None;
     }
 
-    if !requires_satisfied(typer, callee, &generics, &type_packs) {
+    if let Some((condition, held, _)) =
+        typer.requires_told_with_packs(callee, &generics, &type_packs, None)
+    {
+        if held == Some(false) && !typer.results.diagnostics.has_errors() {
+            typer
+                .results
+                .diagnostics
+                .emit(super::requirements::unmet_at(
+                    program, callee, at, &condition, "request", "GEN-8",
+                ));
+        }
+        if held != Some(true) {
+            return None;
+        }
+    }
+    if program.modules[callee.0].bodies.get(callee.1)?.is_none()
+        || !supports_standalone_instance(signature)
+    {
         return None;
     }
     let requirements = typer.answers(callee.0, callee.1, &generics);
@@ -337,15 +383,12 @@ fn with_defaults(
     callee: (usize, usize),
     signature: &Signature,
     arguments: &[Argument],
-    faults: &mut Vec<Diagnostic>,
 ) -> Option<Vec<Argument>> {
     let mut found: Vec<_> = arguments.iter().cloned().map(Some).collect();
     found.resize(signature.generics.len(), None);
     let reported = typer.results.diagnostics.len();
     typer.complete_function_bindings(at, callee, signature, (&[], &[]), &mut found, None);
-    let new = &typer.results.diagnostics.as_slice()[reported..];
-    if !new.is_empty() {
-        faults.extend(new.iter().cloned());
+    if typer.results.diagnostics.len() > reported {
         return None;
     }
     let first_pack = (signature.generics.iter())
@@ -413,34 +456,41 @@ fn materialize_operator(
     operator: OperatorRef,
     public: &Signature,
     arguments: &[Argument],
-    faults: &mut Vec<Diagnostic>,
 ) -> Vec<InstantiationRequest> {
     let program = typer.env.program;
-    if public
-        .generics
-        .iter()
-        .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-    {
-        return Vec::new();
-    }
-
     let operator_declaration = &program.modules[operator.module].declarations[operator.declaration];
     let target = (operator.module, operator.declaration);
-    let request = match Requested::new(typer, (operator_declaration, public), arguments, at) {
+    let Some(OperatorArguments {
+        fixed,
+        supplied,
+        complete,
+    }) = operator_arguments(public, arguments)
+    else {
+        return Vec::new();
+    };
+    let mut request = match Requested::new(typer, (operator_declaration, public), fixed, at) {
         Ok(request) => request,
         Err(fails) => {
-            faults.push(*fails);
+            typer.results.diagnostics.emit(*fails);
             return Vec::new();
         }
     };
-    // If every public generic parameter is fixed and the operator's own
-    // `requires` is known to fail, no candidate can satisfy the request.
-    if let Some(all) = request.found.iter().cloned().collect::<Option<Vec<_>>>()
-        && requires_fails(typer, target, &all)
+    // A false public condition excludes all candidates, including those
+    // whose signatures cannot be projected without further bindings.
+    let public_arguments = super::requirements::trial_arguments(&public.generics, &request.found);
+    let projected = supplied.is_empty()
+        || project_requested(&mut request, public, &supplied, &public_arguments);
+    if (complete || request.found.iter().all(Option::is_some))
+        && matches!(
+            typer.requires_told_with_packs(target, &public_arguments, &supplied, None),
+            Some((_, Some(false), _))
+        )
     {
+        report_no_candidate(typer, at, operator_declaration, complete);
         return Vec::new();
     }
     let mut requests = Vec::new();
+    let mut may_admit = false;
     for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
         for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
             // TST-1: module-level `instantiate` never pulls in test candidates.
@@ -458,46 +508,76 @@ fn materialize_operator(
             if !matches!(candidate.kind.candidate(), Some((_, Some(of))) if of == operator) {
                 continue;
             }
-            if cand_module
-                .bodies
-                .get(cand_decl_index)
-                .is_none_or(Option::is_none)
-            {
-                continue;
-            }
             let Some(Detail::Callable(cand_sig)) = cand_module.details.get(cand_decl_index) else {
                 continue;
             };
-            if cand_sig.generics.is_empty()
-                || !supports_standalone_instance(cand_sig)
-                || cand_sig
-                    .generics
-                    .iter()
-                    .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-            {
+            if cand_sig.generics.is_empty() && !complete {
                 continue;
             }
-
-            let implementation = ((candidate, cand_sig), (operator_declaration, public));
-            let Some(bound) = bind_candidate_generics(typer, implementation, &request, &[]) else {
+            if !projected {
+                may_admit = true;
                 continue;
+            }
+            let implementation = ((candidate, cand_sig), (operator_declaration, public));
+            let Some(bound) = bind_candidate_generics(typer, implementation, &request, &supplied)
+            else {
+                continue;
+            };
+            let bound = match bound {
+                CandidateBinding::Open(generics, packs) => {
+                    if !matches!(
+                        typer.requires_told_with_packs(
+                            (cand_module_index, cand_decl_index),
+                            &generics,
+                            &packs,
+                            None,
+                        ),
+                        Some((_, Some(false), _))
+                    ) {
+                        may_admit = true;
+                    }
+                    continue;
+                }
+                CandidateBinding::Concrete(bound) => bound,
             };
             let cand_generics = bound.generics;
             let candidate_target = (cand_module_index, cand_decl_index);
             // GEN-15: the operator's own `requires` is judged with every
             // argument the call would give it, a default included. GEN-5,
             // GEN-2d: a candidate a `requires` drops takes no default.
-            if requires_fails(typer, target, &bound.public) {
+            if matches!(
+                typer.requires_told_with_packs(target, &bound.public, &supplied, None),
+                Some((_, Some(false), _))
+            ) {
+                continue;
+            }
+            let condition = typer.requires_told_with_packs(
+                candidate_target,
+                &cand_generics,
+                &bound.type_packs,
+                None,
+            );
+            if matches!(condition, Some((_, Some(false), _))) {
                 continue;
             }
             if let Some(failed) = bound.failed {
-                if !requires_fails(typer, candidate_target, &cand_generics) {
-                    faults.push(failed.report(at));
-                    return Vec::new();
-                }
-                continue;
+                typer.results.diagnostics.emit(failed.report(at));
+                return Vec::new();
             }
-            if !requires_satisfied(typer, candidate_target, &cand_generics, &[]) {
+            may_admit = true;
+            if matches!(condition, Some((_, None, _)))
+                || !supplied.is_empty()
+                || !supports_standalone_instance(cand_sig)
+                || cand_sig
+                    .generics
+                    .iter()
+                    .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+                || cand_sig.generics.is_empty()
+                || cand_module
+                    .bodies
+                    .get(cand_decl_index)
+                    .is_none_or(Option::is_none)
+            {
                 continue;
             }
             let requirements = typer.answers(cand_module_index, cand_decl_index, &cand_generics);
@@ -511,7 +591,64 @@ fn materialize_operator(
             });
         }
     }
+    if !may_admit {
+        report_no_candidate(typer, at, operator_declaration, complete);
+    }
     requests
+}
+
+/// GEN-8: reject a fully written operator request with no admissible candidate.
+fn report_no_candidate(
+    typer: &mut Typer<'_>,
+    at: Location,
+    operator: &Declaration,
+    complete: bool,
+) {
+    if complete && !typer.results.diagnostics.has_errors() {
+        typer.results.diagnostics.emit(error(
+            Category::Operator,
+            codes::OPERATOR_NO_CANDIDATE,
+            at,
+            format!("no candidate of `{}` admits this request", operator.name),
+            "GEN-8",
+        ));
+    }
+}
+
+/// The fixed and packed arguments of an operator request (GEN-8b).
+struct OperatorArguments<'a> {
+    fixed: Vec<(Location, &'a Argument)>,
+    supplied: Vec<hir::TypePackArgument>,
+    complete: bool,
+}
+
+/// Separate the fixed arguments from a written positional pack (GEN-8b).
+fn operator_arguments<'a>(
+    public: &Signature,
+    arguments: &'a [Argument],
+) -> Option<OperatorArguments<'a>> {
+    let slots = public.written_generics();
+    let (fixed, supplied) =
+        crate::key_types::split_generic_arguments(&public.generics, &slots, arguments);
+    if supplied
+        .iter()
+        .any(|pack| pack.types.is_empty() || !pack.types.iter().all(is_concrete_type))
+        || supplied.is_empty() && arguments.len() > fixed.len()
+    {
+        return None;
+    }
+    // The reader gives the entire written suffix to the first pack.
+    // Any later writable slot, like an omitted slot, is still open.
+    let complete = !slots.is_empty()
+        && fixed.len() + supplied.len() == slots.len()
+        && fixed
+            .iter()
+            .all(|(_, argument)| is_concrete_argument(argument));
+    Some(OperatorArguments {
+        fixed,
+        supplied,
+        complete,
+    })
 }
 
 /// What a request of an operator asks every candidate for.
@@ -527,6 +664,14 @@ struct Requested<'r> {
     parameters: Vec<Type>,
     /// The output requested (GEN-8d).
     result: Option<Type>,
+}
+
+/// A matching candidate can still need operands to bind its generics.
+enum CandidateBinding {
+    /// GEN-8: an input such as a public `any` can leave a candidate open.
+    Open(Vec<Argument>, Vec<hir::TypePackArgument>),
+    /// The candidate has enough bindings for a standalone trial.
+    Concrete(Box<Bound>),
 }
 
 /// A candidate as a request takes it.
@@ -545,19 +690,28 @@ impl<'r> Requested<'r> {
     /// at `at`: a call that writes the same ones rejects for a default the
     /// output needs that fails (GEN-2d), and for one that is not of its
     /// parameter's type (GEN-13).
-    fn new(
+    fn new<'arg>(
         typer: &Typer<'_>,
         (operator, public): (&Declaration, &'r Signature),
-        arguments: &[Argument],
+        arguments: impl IntoIterator<Item = (Location, &'arg Argument)>,
         at: Location,
     ) -> Result<Self, Box<Diagnostic>> {
-        let mut found: Vec<_> = (arguments.iter())
-            .map(|argument| is_concrete_argument(argument).then(|| argument.clone()))
-            .collect();
-        found.resize(public.generics.len(), None);
-        let retained: Vec<_> = (public.generics.iter().zip(&found).take(arguments.len()))
-            .filter_map(|(generic, found)| found.is_none().then_some(generic))
-            .collect();
+        let mut found = vec![None; public.generics.len()];
+        let mut retained = Vec::new();
+        for (at, argument) in arguments {
+            if let Some((index, generic)) = public
+                .generics
+                .iter()
+                .enumerate()
+                .find(|(_, generic)| generic.at == at)
+            {
+                if is_concrete_argument(argument) {
+                    found[index] = Some(argument.clone());
+                } else {
+                    retained.push(generic);
+                }
+            }
+        }
         let retained_at: Vec<_> = retained.iter().map(|open| open.at).collect();
         typer.bind_unheld(operator, &public.generics, (&[], &retained_at), &mut found);
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
@@ -758,30 +912,23 @@ pub(super) fn dispatch_arguments(
     applied: &Type,
 ) -> Option<crate::DispatchTarget> {
     let ((candidate, signature), (dispatch, public)) = implementation;
-    let mut request =
-        Requested::new(typer, (dispatch, public), &call.generics, dispatch.at).ok()?;
-    if !call.type_packs.is_empty() {
-        let packs = PackTypes::new(&public.generics, &call.type_packs);
-        let map = public
-            .generics
-            .iter()
-            .map(|p| p.at)
-            .zip(&call.generics)
-            .collect::<Vec<_>>();
-        for (ty, parameter) in request.parameters.iter_mut().zip(&public.parameters) {
-            *ty = if let Some(slot) = parameter.type_pack(&public.generics) {
-                let pack = call.type_packs.iter().find(|p| p.parameter == slot)?;
-                Type::Tuple(pack.types.clone())
-            } else {
-                packs.project(&parameter.ty, &map).ok()?
-            };
-        }
-        if let Some(result) = &public.result {
-            request.result = Some(packs.project(result, &map).ok()?);
-        }
+    let arguments = public
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(&call.generics);
+    let mut request = Requested::new(typer, (dispatch, public), arguments, dispatch.at).ok()?;
+    if !call.type_packs.is_empty()
+        && !project_requested(&mut request, public, &call.type_packs, &call.generics)
+    {
+        return None;
     }
     request.parameters[selector] = Type::Atomic(Box::new(applied.clone()));
-    let bound = bind_candidate_generics(typer, implementation, &request, &call.type_packs)?;
+    let CandidateBinding::Concrete(bound) =
+        bind_candidate_generics(typer, implementation, &request, &call.type_packs)?
+    else {
+        return None;
+    };
     if bound.failed.is_some() {
         return None;
     }
@@ -813,6 +960,37 @@ pub(super) fn dispatch_arguments(
         generics: bound.generics,
         type_packs: bound.type_packs,
     })
+}
+
+/// Apply the public pack bindings before comparing candidate signatures.
+fn project_requested(
+    request: &mut Requested<'_>,
+    public: &Signature,
+    supplied: &[hir::TypePackArgument],
+    generics: &[Argument],
+) -> bool {
+    let packs = PackTypes::new(&public.generics, supplied);
+    let map: Vec<_> = public
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(generics)
+        .collect();
+    let mut project = || -> Option<()> {
+        for (ty, parameter) in request.parameters.iter_mut().zip(&public.parameters) {
+            *ty = if let Some(slot) = parameter.type_pack(&public.generics) {
+                let pack = supplied.iter().find(|p| p.parameter == slot)?;
+                Type::Tuple(pack.types.clone())
+            } else {
+                packs.project(&parameter.ty, &map).ok()?
+            };
+        }
+        if let Some(result) = &public.result {
+            request.result = Some(packs.project(result, &map).ok()?);
+        }
+        Some(())
+    };
+    project().is_some()
 }
 
 // GEN-10, GEN-17: retain the keys of a direct or reflected pack when
@@ -881,25 +1059,7 @@ fn candidate_pairs<'a>(
     for (index, parameter) in public.parameters.iter().enumerate() {
         let requested = &request.parameters[index];
         let slot = if kind == DeclarationKind::Dispatch {
-            let slot = dispatch_slots.next()??;
-            let given = &candidate.parameters[slot];
-            if parameter.pack == Some(crate::types::Pack::Positional)
-                && parameter.type_pack(&public.generics).is_some()
-                && given.type_pack(&candidate.generics).is_none()
-            {
-                let repeated = super::candidates::homogeneous_candidate_pack(
-                    public, candidate, parameter, given,
-                )?;
-                let Type::Tuple(entries) = requested else {
-                    return None;
-                };
-                if entries.len() != repeated.count {
-                    return None;
-                }
-                pairs.extend(entries.iter().map(|entry| (entry, slot)));
-                continue;
-            }
-            slot
+            dispatch_slots.next()??
         } else {
             candidate
                 .parameters
@@ -907,22 +1067,63 @@ fn candidate_pairs<'a>(
                 .position(|given| given.name == parameter.name)
                 .or_else(|| (index < candidate.parameters.len()).then_some(index))?
         };
+        let given = &candidate.parameters[slot];
+        // GEN-8b: named pack entries come from operands, so a request
+        // cannot compare their types before the keys are known.
+        if kind != DeclarationKind::Dispatch
+            && parameter.pack == Some(crate::types::Pack::Named)
+            && given.pack == parameter.pack
+            && parameter
+                .type_pack(&public.generics)
+                .is_some_and(|index| request.open.contains(&public.generics[index].at))
+        {
+            continue;
+        }
+        if parameter.pack == Some(crate::types::Pack::Positional)
+            && parameter.type_pack(&public.generics).is_some()
+            && given.type_pack(&candidate.generics).is_none()
+        {
+            let Type::Tuple(entries) = requested else {
+                if kind == DeclarationKind::Dispatch {
+                    return None;
+                }
+                pairs.push((requested, slot));
+                continue;
+            };
+            if kind == DeclarationKind::Dispatch {
+                let repeated = super::candidates::homogeneous_candidate_pack(
+                    public, candidate, parameter, given,
+                )?;
+                if entries.len() != repeated.count {
+                    return None;
+                }
+            } else {
+                let (minimum, maximum) = given.pack_bounds;
+                let count = entries.len() as u64;
+                if given.pack != Some(crate::types::Pack::Positional)
+                    || count < minimum
+                    || maximum.is_some_and(|max| count > max)
+                {
+                    return None;
+                }
+            }
+            pairs.extend(entries.iter().map(|entry| (entry, slot)));
+            continue;
+        }
         pairs.push((requested, slot));
     }
     Some(pairs)
 }
 
-/// Binds every generic parameter of the candidate from the operator's requested
-/// parameter/result types and named value generics, returning `None` if any
-/// candidate parameter stays open or if the candidate's signature does not
-/// match the request (GEN-6, GEN-8). A default it takes that fails for the
-/// request is given with them, and its parameter is then of no known value.
+/// Bind candidate generics from requested types and named values (GEN-6, GEN-8).
+/// A signature mismatch rejects the candidate. An open binding can still
+/// match the signature, and a failed default leaves its value unknown.
 fn bind_candidate_generics(
     typer: &Typer<'_>,
     implementation: Implementation<'_>,
     request: &Requested<'_>,
     supplied: &[hir::TypePackArgument],
-) -> Option<Bound> {
+) -> Option<CandidateBinding> {
     let ((candidate, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
     let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
@@ -975,42 +1176,19 @@ fn bind_candidate_generics(
             slot.take_if(|argument| mentions_any(argument, open));
         }
     }
-    let type_packs = if operator.kind == DeclarationKind::Dispatch {
+    let type_packs = if operator.kind == DeclarationKind::Dispatch || !supplied.is_empty() {
         candidate_packs(typer.env.program, public, cand_sig, supplied, &mut found)?
     } else {
         Vec::new()
     };
     let (completed, defaulted) = complete_candidate(typer, implementation, request, &mut found);
-    // Every generic parameter of the candidate must now be concretely bound
-    // and free of open operator parameters.
-    let generics: Vec<Argument> = found.iter().cloned().collect::<Option<Vec<_>>>()?;
-    // A request asks for every candidate it matches, so each one's default
-    // is required, and each of the operator's (GEN-2d).
-    let judged = typer.judged_defaults(implementation, (&generics, &defaulted), &|| {
-        request.public_arguments(typer, implementation, &found)
-    });
-    let named = (operator.name.as_str(), candidate.at);
-    let required = |name: &str| {
-        if request.retains(name) {
-            Read::No
-        } else {
-            Read::Yes
-        }
-    };
-    let failed = TakenDefault::new(judged, named, &required).required_failure();
-    if failed.is_none()
-        && !generics.iter().enumerate().all(|(index, argument)| {
-            type_packs.iter().any(|p| p.parameter == index)
-                || is_concrete_argument(argument) && !mentions_any(argument, open)
-        })
-    {
-        return None;
-    }
-
     // Verify that the bound candidate signature matches the requested types,
     // checking parameters and results in their respective directions.
     let own = cand_sig.generics.iter().map(|generic| generic.at);
-    let cand_map: Vec<(Location, &Argument)> = own.zip(&generics).collect();
+    let cand_map: Vec<(Location, &Argument)> = own
+        .zip(&found)
+        .filter_map(|(at, value)| Some((at, value.as_ref()?)))
+        .collect();
     let packs = PackTypes::new(&cand_sig.generics, &type_packs);
     let project = |ty: &Type| {
         if type_packs.is_empty() {
@@ -1045,12 +1223,41 @@ fn bind_candidate_generics(
         }
     }
 
-    Some(Bound {
+    let Some(generics) = found.iter().cloned().collect::<Option<Vec<_>>>() else {
+        return Some(CandidateBinding::Open(
+            super::requirements::trial_arguments(&cand_sig.generics, &found),
+            type_packs,
+        ));
+    };
+    // A request asks for every candidate it matches, so each one's default
+    // is required, and each of the operator's (GEN-2d).
+    let judged = typer.judged_defaults(implementation, (&generics, &defaulted), &|| {
+        request.public_arguments(typer, implementation, &found)
+    });
+    let named = (operator.name.as_str(), candidate.at);
+    let required = |name: &str| {
+        if request.retains(name) {
+            Read::No
+        } else {
+            Read::Yes
+        }
+    };
+    let failed = TakenDefault::new(judged, named, &required).required_failure();
+    if failed.is_none()
+        && !generics.iter().enumerate().all(|(index, argument)| {
+            type_packs.iter().any(|p| p.parameter == index)
+                || is_concrete_argument(argument) && !mentions_any(argument, open)
+        })
+    {
+        return Some(CandidateBinding::Open(generics, type_packs));
+    }
+
+    Some(CandidateBinding::Concrete(Box::new(Bound {
         type_packs,
         generics,
         public: completed,
         failed,
-    })
+    })))
 }
 
 /// GEN-2d, GEN-3c: finish the public and candidate bindings together,
@@ -1439,29 +1646,6 @@ fn types_match_exact(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) ->
                 })
         }
         _ => cand_ty == req_ty,
-    }
-}
-
-/// Whether the `requires` of `target` is known not to hold for `generics`.
-fn requires_fails(typer: &mut Typer<'_>, target: (usize, usize), generics: &[Argument]) -> bool {
-    matches!(
-        typer.requires_told_with_packs(target, generics, &[], None),
-        Some((_, Some(false), _))
-    )
-}
-
-/// True when `target` either has no `requires` clause or its `requires` clause
-/// evaluates to `true` for `(generics, type_packs)` (GEN-3).
-fn requires_satisfied(
-    typer: &mut Typer<'_>,
-    target: (usize, usize),
-    generics: &[Argument],
-    type_packs: &[hir::TypePackArgument],
-) -> bool {
-    match typer.requires_told_with_packs(target, generics, type_packs, None) {
-        None => true,
-        Some((_, Some(true), _)) => true,
-        Some(_) => false,
     }
 }
 

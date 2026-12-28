@@ -79,7 +79,10 @@ fn wired(program: &Program) -> Wired {
 }
 
 fn is_graph(program: &Program, (module, declaration): Declared) -> bool {
-    program.modules[module].phases.get(declaration) == Some(&Some(Phase::Graph))
+    // GEN-39g.5: dispatch edges have their own termination check.
+    let unit = &program.modules[module];
+    unit.phases.get(declaration) == Some(&Some(Phase::Graph))
+        && unit.declarations[declaration].kind != crate::DeclarationKind::Dispatch
 }
 
 /// The always-wired calls in a graph's body, in source order.

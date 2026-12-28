@@ -3,6 +3,7 @@
 //! each entry read or borrowed. `arguments` and `operators` place them.
 
 use super::Typer;
+use super::constants::bound_constant_type;
 use super::fit::not_null;
 use super::read_state::BoundPack;
 use crate::constant::{Fault, Scope};
@@ -258,15 +259,7 @@ impl<'a> Typer<'a> {
             // bound key even when its own use supplies no expected type.
             parameter: &|at| {
                 self.value_parameter(at).or_else(|| {
-                    arguments.iter().find_map(|(binding, argument)| {
-                        if *binding == at
-                            && let Argument::Constant(constant) = argument
-                        {
-                            crate::constant::given_type(self.env.program, &constant.value)
-                        } else {
-                            None
-                        }
-                    })
+                    bound_constant_type(self.env.program, at, arguments.iter().copied())
                 })
             },
             arguments: &arguments,
