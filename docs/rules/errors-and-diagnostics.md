@@ -334,7 +334,7 @@ hgraph: partial
   statement (#3813). The right operand of `&&` or `||` still cannot
   return from the enclosing body (EXPR-6, CTRL-10).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
-- Left: a guarded nullable field of an atomic struct in a graph (#3826).
+- A graph can compare a nullable field of an atomic struct with null and pass the proved payload as an atomic connection (TYPE-9, #3826). The HGraph cheat-sheet tests exercise the guard and the explicit `not_null` filter.
 
 hgl-rust: partial
 
