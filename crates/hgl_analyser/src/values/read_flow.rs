@@ -10,6 +10,7 @@ use hgl_diagnostics::Location;
 use super::read_state::{BoundPack, ChildOrigin};
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
+    declared::same_type,
     hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
     program::LocalKind,
     types::{Argument, Type},
@@ -47,13 +48,9 @@ pub(super) struct Flow {
     unrolled_range_bindings: Vec<LocalId>,
     /// The local that is a node's injected `out`, its result (TIME-7).
     out: Option<LocalId>,
-    /// What tests have proved where the pass is reading: a binding is
-    /// not null (ERR-12), or a temporal input is valid (TIME-4). A
-    /// binding that is refined is immutable, and an input's validity
-    /// does not change within an evaluation, so what is proved holds to
-    /// the end of the block it is proved in: the list grows as tests
-    /// are met, and is cut back to where it stood when a branch or a
-    /// block ends.
+    /// Facts on the current path. Immutable bindings and input validity
+    /// stay fixed during an evaluation. At a join keep what every path
+    /// reaching it proves (ERR-3, ERR-12, EXPR-34, TIME-4).
     present: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     provisional_locals: HashMap<LocalId, Type>,
@@ -124,6 +121,9 @@ pub(super) struct Flow {
     /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
+    /// Whether it rules out every combination, so that what it lists
+    /// authorizes nothing (GEN-3b.5).
+    nothing_left: bool,
 }
 
 /// One combination of what a `requires` leaves for the parameters it bounds,
@@ -332,6 +332,29 @@ impl Flow {
         }
         all
     }
+
+    /// Whether the `requires` rules out all that it lists (GEN-3b.5).
+    pub(super) fn nothing_left(&self) -> bool {
+        self.nothing_left
+    }
+
+    /// The type of the parameter `at` in every combination that is left,
+    /// where that is one type (GEN-3b.5).
+    pub(super) fn only_type_left(&self, at: Location) -> Option<Type> {
+        let mut types = self
+            .stated_trials
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|(of, given)| match given {
+                Argument::Type(ty) if *of == at => Some(ty),
+                _ => None,
+            });
+        let only = types.next()?;
+        types
+            .all(|ty| same_type(ty, only) == Some(true))
+            .then(|| only.clone())
+    }
 }
 
 /// The locals: declared, settled, and handed over where a read ends.
@@ -516,25 +539,34 @@ impl Flow {
         self.present.truncate(frame);
     }
 
-    /// What the path has proved of values since `frame`, for the place where
-    /// it goes on or meets another: which struct a binding is (EXPR-34) and
-    /// that it is not null (ERR-12). A `valid` guard holds for its own
-    /// block only (TIME-4).
-    pub(super) fn proved_since(&self, frame: usize) -> Vec<Fact> {
-        self.present[frame..]
-            .iter()
-            .filter(|fact| matches!(fact, Fact::Struct(..) | Fact::Present(_)))
-            .cloned()
-            .collect()
+    /// Mark the facts and bindings in scope before reading a block or arm.
+    pub(super) fn proof_frame(&self) -> (usize, LocalId) {
+        (self.present.len(), self.locals.len())
     }
 
-    /// Cuts the facts back to `frame`, where a block ends that is always
-    /// run, and keeps what it proved of values: what follows is reached
-    /// through it alone.
-    pub(super) fn end_block(&mut self, frame: usize) {
-        let proved = self.proved_since(frame);
-        self.cut_facts(frame);
-        self.prove(proved);
+    /// Take the path's new proofs for the join, leaving its siblings the
+    /// entry facts. Only bindings visible on entry survive (ERR-3, ERR-12,
+    /// EXPR-34, TIME-4). A child's binding is the root of its path.
+    pub(super) fn take_proofs(&mut self, (frame, outside): (usize, LocalId)) -> Vec<Fact> {
+        fn root(fact: &Fact) -> LocalId {
+            match fact {
+                Fact::Present(local)
+                | Fact::Valid(local)
+                | Fact::Success(local)
+                | Fact::Failure(local)
+                | Fact::Struct(local, _) => *local,
+                Fact::AllValid(path) | Fact::ChildValid(path) | Fact::ChildAdmitted(path) => {
+                    path.input
+                }
+                Fact::DeferredPackGuard { pack, .. } | Fact::DeferredChildGuard { pack, .. } => {
+                    *pack
+                }
+            }
+        }
+        self.present
+            .drain(frame..)
+            .filter(|fact| root(fact) < outside)
+            .collect()
     }
 
     /// Reads on with the facts of another place, and gives those known
@@ -640,9 +672,11 @@ impl Flow {
         self.stated_structs = stated;
     }
 
-    /// Sets the combinations that the `requires` leaves (GEN-7d).
-    pub(super) fn state_trials(&mut self, stated: Vec<Vec<Trial>>) {
-        self.stated_trials = stated.into();
+    /// Sets the combinations that the `requires` leaves (GEN-7d), `None`
+    /// where it rules out every one.
+    pub(super) fn state_trials(&mut self, stated: Option<Vec<Vec<Trial>>>) {
+        self.nothing_left = stated.is_none();
+        self.stated_trials = stated.unwrap_or_default().into();
     }
 
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`

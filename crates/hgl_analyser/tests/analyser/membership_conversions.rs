@@ -88,6 +88,7 @@ const fn q<T>(x: T) -> i64 requires T in {i64, str} && T is i64 => x
 const fn r<T>(x: list<T>) -> list<Base<i64>> requires T is Base<i64> => x #! type/type.mismatch EXPR-5
 const fn s<T>() -> T requires T is i64? => null
 const fn t<T>() -> T requires T is i64 => null #! type/type.mismatch TYPE-14
+const fn u<T, U>(x: U) -> T requires T == U? && U in {i64, str} => null
 ",
     );
 }
@@ -127,6 +128,79 @@ test t {
     assert number(4) == 4
     assert side(Side.buy) == .buy
 }
+",
+    );
+}
+
+/// GEN-3b, GEN-7d: a value parameter without a type is given as each type
+/// stated for it, whichever of them does not fit.
+#[test]
+fn every_type_of_an_untyped_value_is_judged() {
+    cases(
+        "const fn a<T, N>() -> T requires T is i64 && type(N) in {i64, str} => N #! type/type.mismatch EXPR-5
+const fn b<T, N>() -> T requires T is i64 && type(N) in {str, i64} => N #! type/type.mismatch EXPR-5
+const fn c<T, N>() -> T requires T is i64 && type(N) in {i64} => N
+",
+    );
+}
+
+/// GEN-3b.5: a place whose type is a parameter has the types that are left,
+/// and none where each is ruled out.
+#[test]
+fn a_destination_has_the_types_that_are_left() {
+    cases(
+        "const fn a<T>(x: i64) -> T requires T in {i64} && T != i64 => x #! type/type.mismatch EXPR-5
+const fn b<T>(x: i64) -> T requires T in {i64, str} && T != str => x
+const fn c<T>() -> T requires T in {i64} && T != i64 => 1 #! type/type.mismatch EXPR-5
+const fn d<T>() -> T requires T in {f64, str} && T != str => 1
+const fn e<T, U>(x: i64, u: U) -> T requires T == i64 && U in {str} && U != str => x #! type/type.mismatch EXPR-5
+",
+    );
+}
+
+/// EXPR-5, GEN-7d, condition 2: an integer literal is a value of each listed
+/// type that is an `i64` or an `f64`. A value of type `i64` is no `f64`.
+#[test]
+fn an_integer_literal_fits_each_listed_number() {
+    cases(
+        "const fn a<T>() -> T requires T in {i64, f64} => 1
+const fn b<T>() -> T requires T in {i64, f64} => -1
+const fn c<T>(x: i64) -> T requires T in {i64, f64} => x #! type/type.mismatch EXPR-5
+const fn d<T>() -> T requires T in {i64, str} => 1 #! type/type.mismatch EXPR-5
+const fn e<T>() -> T requires T in {f64, f64?} => 1
+const fn f<T>() -> list<T> requires T in {i64, f64} => [1, 2]
+const fn g<T>() -> T requires T in {i64, f64} {
+    let one: T = 1
+    return one
+}
+const fn h<T>() -> T requires T is f64 => 1
+const fn i<T>() -> T {
+    let one = 1
+    return one #! type/type.mismatch EXPR-5
+}
+test t {
+    assert a<i64>() == 1
+    assert a<f64>() == 1.0
+}
+",
+    );
+}
+
+/// GEN-3e, conditions 3 to 5: an exact type written with another parameter
+/// has the types that are left for that one.
+#[test]
+fn an_exact_type_can_name_another_parameter() {
+    cases(
+        "const fn a<T, U>(x: T, u: U) -> list<i64> requires U in {i64} && T is list<U> => x
+const fn b<T, U>(x: T, u: U) -> list<i64> requires U in {i64, str} && T is list<U> => x #! type/type.mismatch EXPR-5
+const fn c<T, U>(x: T, u: U) -> list<i64> requires U in {i64, str} && T is list<U> && U != str => x
+const fn d<T, U>(x: T, u: U) -> list<U> requires U in {i64, str} && T is list<U> => x
+const fn e<T, U>(x: T, u: U) -> list<i64> requires T is list<U> => x #! type/type.mismatch EXPR-5
+const fn f<T, U>(x: T, u: U) -> i64 requires T is U && U is i64 => x
+const fn g<T, U>(x: T, u: U) -> list<Base<i64>> requires U in {Base<i64>} && T is U => [x]
+const fn h<T, U>(x: list<T>, u: U) -> list<Base<i64>> requires U in {Base<i64>} && T is U => x #! type/type.mismatch EXPR-5
+const fn i<T, U>(x: T, u: U) -> list<i64> requires U == i64 && T == list<U> => x
+const fn j<T, U>(x: T, u: U) -> Base<i64> requires U in {i64} && T is Child<U> => x
 ",
     );
 }

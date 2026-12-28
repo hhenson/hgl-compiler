@@ -1,104 +1,143 @@
 //! How a braced operand obtains a known struct schema under TYPE-5,
 //! independently of the list/set choice of a nested bracket (EXPR-9).
 
-use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::{CallKeys, Place, Wanted};
+use crate::values::operands::SourceOperands;
 use std::collections::HashMap;
 
 use super::Written;
-use crate::body::{terms::Aggregate, walk};
+use crate::body::Term;
+use crate::body::terms::{Aggregate, CollectionMode, Operand};
+use crate::body::walk;
 
 use super::Typer;
-use super::candidates::Key;
+use super::candidates::{Given, GivenOperands, bound};
 
 use super::fit::{not_null, open, whole};
-use crate::declared::{mentions, substitute_within};
+use crate::declared::substitute_within;
 use crate::hir::{Expr, ExprKind, Node};
 
-use crate::types::{Argument, Signature, Type};
+use crate::program::OperatorRef;
+use crate::types::{Detail, NamedKind, Type};
 
 impl Typer<'_> {
-    /// TYPE-5: a braced operand can receive a public schema from a written
-    /// generic, its result or its siblings. Its own provisional reading is
-    /// never evidence for that schema, including inside an explicit collection.
-    pub(super) fn operator_brace_schemas(
+    /// EXPR-19, TYPE-5: both spellings take a schema only when the other
+    /// arguments determine a common parameter type across viable candidates.
+    pub(super) fn candidate_brace_schema(
         &mut self,
-        public: &Signature,
-        known: &[Option<Argument>],
-        written: &[(&Key, Written<'_>, Option<&Expr>)],
-    ) -> Vec<Option<Type>> {
-        let targets: Vec<_> = written
-            .iter()
-            .filter_map(|(key, node, ready)| {
-                let slot = key.public_parameter(public)?;
-                (ready.is_none()
-                    && public.parameters[slot].pack.is_none()
-                    && contains_braced_literal(*node))
-                .then_some(slot)
-            })
-            .collect();
-        if targets.is_empty() {
-            return Vec::new();
-        }
-        let mut sources = vec![None; public.parameters.len()];
-        if known.iter().any(Option::is_none) {
-            let mark = self.mark();
-            for (key, node, ready) in written {
-                let Some(slot) = key.public_parameter(public) else {
-                    continue;
-                };
-                if public.parameters[slot].pack.is_some() || targets.as_slice() == [slot] {
-                    continue;
-                }
-                let before = self.results.diagnostics.len();
-                let actual = ready
-                    .as_ref()
-                    .map(|value| value.ty.clone())
-                    .unwrap_or_else(|| self.expression_use(*node, Some(&Type::Unknown)).ty);
-                if self.results.diagnostics.len() == before && whole(&actual) && !open(&actual) {
-                    sources[slot] = if ready.is_some() {
-                        Some(actual)
-                    } else {
-                        bracket_evidence(*node, &public.parameters[slot].ty, &actual)
-                    };
-                }
+        operator: OperatorRef,
+        given: &mut [Given],
+        target: usize,
+        result: Option<&Type>,
+    ) -> Option<Type> {
+        let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return None;
+        };
+        let settled = |argument: &Given| whole(argument.ty()) && !open(argument.ty());
+        let mut known = false;
+        for (at, argument) in given.iter().enumerate() {
+            if at == target || argument.key.public_parameter(public).is_none() {
+                continue;
             }
-            self.take_back(mark, false);
-        }
-        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        let mut schemas = vec![None; public.parameters.len()];
-        let mut supplied: Vec<_> = sources.iter().map(Option::as_ref).collect();
-        for slot in targets {
-            let mut found = known.to_vec();
-            if found.iter().any(Option::is_none) {
-                let own_read = supplied[slot].take();
-                self.infer_operator_inputs(public, &mut found, &supplied);
-                supplied[slot] = own_read;
+            if settled(argument) {
+                known = true;
+            } else if !argument.by_place {
+                return None;
             }
-            let bindings: Vec<_> = own
+        }
+        if !known {
+            return None;
+        }
+        let mut common = None;
+        let wanted = Wanted {
+            said: None,
+            place: result,
+            among: None,
+            explicit_result: false,
+            callback: None,
+        };
+        for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
+            let Some(places) = bound(candidate, public, given.iter(), None) else {
+                continue;
+            };
+            let Some(needed) = places[target].parameter() else {
+                continue;
+            };
+            // GEN-2b: infer from known arguments in declaration order.
+            let mut evidence: Vec<_> = given
                 .iter()
-                .copied()
-                .zip(&found)
-                .filter_map(|(at, arg)| Some((at, arg.as_ref()?)))
+                .zip(&places)
+                .enumerate()
+                .filter_map(|(at, (argument, place))| match place {
+                    Place::Parameter(slot) if at != target && settled(argument) => {
+                        Some((*slot, argument))
+                    }
+                    _ => None,
+                })
                 .collect();
-            let ty = substitute_within(&public.parameters[slot].ty, &bindings);
-            if whole(&ty) && !open(&ty) && !mentions(&ty, &own) {
-                schemas[slot] = Some(ty);
+            evidence.sort_by_key(|(slot, _)| *slot);
+            let mut found = vec![None; candidate.generics.len()];
+            for (slot, argument) in &evidence {
+                let pattern = &candidate.parameters[*slot].ty;
+                super::unification::infer(pattern, argument.ty(), &candidate.generics, &mut found);
             }
+            let bindings: Vec<_> = candidate
+                .generics
+                .iter()
+                .zip(&found)
+                .filter_map(|(slot, value)| Some((slot.at, value.as_ref()?)))
+                .collect();
+            let in_place =
+                |slot: usize| substitute_within(&candidate.parameters[slot].ty, &bindings);
+            if evidence.iter().any(|(slot, argument)| {
+                !argument.by_place && !self.admits(&in_place(*slot), argument.ty())
+            }) {
+                continue;
+            }
+            let ty = in_place(needed);
+            let missing: Vec<_> = candidate
+                .generics
+                .iter()
+                .zip(&found)
+                .filter_map(|(slot, v)| v.is_none().then_some(slot.at))
+                .collect();
+            if !whole(&ty) || open(&ty) {
+                return None;
+            }
+            if super::inference::mentions(&ty, &missing) {
+                continue;
+            }
+            // Test the shape without reading any field names. The ordinary
+            // matcher excludes unmet requirements and missing options.
+            given[target].value.ty = ty.clone();
+            let mark = self.mark();
+            let (admitted, _) = self.admitted(operator, &[candidate_info], given, &wanted, None);
+            self.take_back(mark, false);
+            if admitted.is_empty() {
+                continue;
+            }
+            if common.as_ref().is_some_and(|old| old != &ty) {
+                return None;
+            }
+            common = Some(ty);
         }
-        schemas
+        common
     }
 }
 
 /// TYPE-5 and EXPR-9: a brace literal can take its type from the operand
 /// position, including inside a sequence, tuple, or branch value.
 pub(super) fn contains_braced_literal(node: Written<'_>) -> bool {
-    contains_collection(node, Aggregate::Braces)
+    contains_collection(node, |part| part.aggregate() == Some(Aggregate::Braces))
 }
 
 /// EXPR-9: true if `node` writes a sequence that may take its collection
 /// from an enclosing context.
 pub(super) fn contains_sequence(node: Written<'_>) -> bool {
-    contains_collection(node, Aggregate::Sequence)
+    contains_collection(node, |part| part.aggregate() == Some(Aggregate::Sequence))
 }
 
 /// TYPE-5: only a known schema can turn the names in `{field: value}`
@@ -137,12 +176,12 @@ pub(super) fn keeps_struct_fields(node: Written<'_>, public: &Expr, candidate: &
 /// A bracket literal in a contextual position does not determine its own
 /// collection type independently of candidate matching (EXPR-9).
 fn contains_bracket_literal(node: Written<'_>) -> bool {
-    contains_collection(node, Aggregate::Sequence)
+    contains_collection(node, |part| part.aggregate() == Some(Aggregate::Sequence))
 }
 
 /// Sibling evidence for TYPE-5. A shared bracket acquires its outer kind
 /// from a declared parameter, or can still be a list or a set under GEN-5.
-fn bracket_evidence(node: Written<'_>, pattern: &Type, actual: &Type) -> Option<Type> {
+pub(super) fn bracket_evidence(node: Written<'_>, pattern: &Type, actual: &Type) -> Option<Type> {
     if !contains_bracket_literal(node) {
         return Some(actual.clone());
     }
@@ -225,10 +264,95 @@ fn common_evidence<'a>(
         .then_some(first)
 }
 
-fn contains_collection(node: Written<'_>, sought: Aggregate) -> bool {
+/// TYPE-5: candidate evidence is only needed where a key could be a field.
+/// A quoted dictionary key, for example, already has its own reading.
+pub(super) fn contains_field_literal(node: Written<'_>) -> bool {
+    contains_collection(node, field_literal)
+}
+
+fn field_literal(node: Written<'_>) -> bool {
+    node.keyed()
+        && node
+            .entries()
+            .filter_map(|entry| entry.operand(Operand::Key))
+            .any(|key| key.retain().field_name().is_some())
+}
+
+/// TYPE-5, EXPR-9: follow the expected type to the actual field literal.
+/// A set of structs gives no schema to the keys of a dictionary.
+pub(super) fn supplies_field_schema(node: Written<'_>, ty: &Type) -> bool {
     let node = node.ungrouped();
-    if let Some(kind) = node.aggregate() {
-        return kind == sought || node.entries().any(|part| contains_collection(part, sought));
+    let ty = not_null(Some(ty)).unwrap_or(ty);
+    match (node.aggregate(), ty) {
+        (
+            Some(Aggregate::Braces),
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            },
+        ) => field_literal(node),
+        (Some(Aggregate::Product), Type::Tuple(types)) => node
+            .entries()
+            .zip(types)
+            .any(|(entry, ty)| supplies_field_schema(entry, ty)),
+        (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
+            node.entries().filter(|entry| entry.pair()).any(|pair| {
+                pair.entries()
+                    .zip([key.as_ref(), value.as_ref()])
+                    .any(|(part, ty)| supplies_field_schema(part, ty))
+            })
+        }
+        (Some(Aggregate::Sequence), Type::List { element, .. })
+        | (Some(Aggregate::Sequence | Aggregate::Braces), Type::Set(element))
+            if !node.keyed() =>
+        {
+            node.entries()
+                .any(|entry| supplies_field_schema(entry, element))
+        }
+        (None, _) => {
+            let mut found = false;
+            contextual_parts(node, ty, |part, expected| {
+                found |= supplies_field_schema(part, expected);
+            });
+            found
+        }
+        _ => false,
+    }
+}
+
+/// ERR-2, CTRL-10, EXPR-17: pass the expected type to a tag's payload,
+/// a branch or block tail, or the element produced by a comprehension.
+pub(super) fn contextual_parts<'a>(
+    node: Written<'a>,
+    ty: &Type,
+    mut visit: impl FnMut(Written<'a>, &Type),
+) {
+    if let Type::Result { value, error } = ty
+        && let Some((success, payload)) = node.tagged_payload()
+    {
+        visit(payload, super::forms::tagged_side(success, value, error).0);
+    }
+    let expected = if let Term::Iterate {
+        collect: CollectionMode::List,
+        ..
+    } = node.term()
+    {
+        let Type::List { element, .. } = ty else {
+            return;
+        };
+        element.as_ref()
+    } else {
+        ty
+    };
+    for part in node.contextual_values() {
+        visit(part, expected);
+    }
+}
+
+fn contains_collection(node: Written<'_>, sought: fn(Written<'_>) -> bool) -> bool {
+    let node = node.ungrouped();
+    if node.aggregate().is_some() {
+        return sought(node) || node.entries().any(|part| contains_collection(part, sought));
     }
     node.tagged_payload()
         .is_some_and(|(_, payload)| contains_collection(payload, sought))

@@ -41,7 +41,7 @@ use crate::{codes, error};
 /// given (`callback_operand`). An operand of a requirement has no
 /// expression either, but is taken as the type it is (GEN-16c); its
 /// category is not settled.
-fn is_callback_operand(value: &Expr) -> bool {
+pub(super) fn is_callback_operand(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
 }
 
@@ -221,14 +221,12 @@ impl<'a> Typer<'a> {
         // `type(N) in {i64, str}` lists, the place admits every one.
         if value.ty == Type::Unknown
             && let Some(at) = self.untyped_parameter(&value)
-            && let Some(outside) = self
+            && let Some(report) = self
                 .untyped_parameter_types(at)
-                .into_iter()
-                .find(|ty| !self.admits(expected, ty))
+                .iter()
+                .find_map(|ty| self.conformance_fault(ty, expected, value.at, what))
         {
-            if let Some(report) = self.conformance_fault(&outside, expected, value.at, what) {
-                self.report_branch_admission(report);
-            }
+            self.report_branch_admission(report);
             return value;
         }
         // TYPE-9: an ordinary value is held to the V of each atomic in the
@@ -239,7 +237,7 @@ impl<'a> Typer<'a> {
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
         let bound = (!self.admits(expected, &value.ty))
-            .then(|| self.singleton_type_bound(expected))
+            .then(|| self.destination_bound(expected))
             .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
         let payload = self.wired_atomic(expected, &value);
@@ -260,6 +258,14 @@ impl<'a> Typer<'a> {
             // TYPE-14: the `f64` it becomes may itself be taken by an `f64?`.
             mark_widened(&mut widened, expected);
             return widened;
+        }
+        // GEN-7d.2: the literal is an `f64` for one listed type and an `i64`
+        // for another. Each instance widens its own.
+        if is_integer_literal(&value)
+            && !self.admits(expected, &value.ty)
+            && self.literal_fits_as_listed(expected)
+        {
+            return value;
         }
         // EXPR-5: "Two are the exception, read by the place and not
         // converted: a `result<T, error>`, a call's or a binding's, takes
@@ -347,6 +353,25 @@ impl<'a> Typer<'a> {
     ) -> Option<Type> {
         let field = of_field && !self.composes(value) && is_atomic_field(pattern);
         (field || self.wires_constant(pattern, value)).then(|| field_value_type(pattern))
+    }
+
+    /// END-3, TYPE-16: the type published by an endpoint in this cycle.
+    /// Signals, also when omissible, have no delta.
+    pub(super) fn endpoint_delta_type(&mut self, of: &Type, at: Location) -> Option<Type> {
+        if matches!(not_null(Some(of)), Some(Type::Signal)) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Shape,
+                    codes::DELTA_UNSUPPORTED_SHAPE,
+                    at,
+                    format!("`{of}` has no delta"),
+                    "TYPE-16",
+                )
+                .with_note("a `signal` has no payload, and publishes no value of its own"),
+            );
+            return None;
+        }
+        Some(Type::delta(of.clone()))
     }
 
     /// ERR-14: a checked temporal read takes its form at this use.
@@ -440,12 +465,16 @@ impl<'a> Typer<'a> {
         takes: Takes,
     ) -> bool {
         let given = value.ty.omission_removed();
+        let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
         takes == Takes::Parameters
             && listed
             && (self.composes(value) || is_callback_operand(value))
-            && matches!(given, Type::RollingWindow { .. })
-            && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
-            && self.admits(ty, &window_value(given))
+            && given.any_part(&window, &|_| false)
+            && {
+                // FN-12: a window inside a collection is read the same way.
+                let read = super::held::held_type(self.env.program, given);
+                read != *given && self.admits(ty, &read)
+            }
     }
 
     /// Reports a value of type `ty` in a place that expects `expected`
@@ -508,7 +537,22 @@ impl<'a> Typer<'a> {
         }
         let shown_actual = display_sized_type(ty);
         let shown_expected = display_sized_type(expected);
-        let message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        let mut message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        // GEN-39a.4, GEN-39g.7: an entry keeps its collection's element type.
+        if let Type::Atomic(inner) = expected
+            && matches!(
+                ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            )
+            && self.admits(inner, ty)
+        {
+            message.push_str(&format!(
+                ". Give a connection of `atomic<{shown_actual}>`. For a collection, declare its entries or positions as `atomic<{shown_actual}>`"
+            ));
+        }
         let diagnostic = if unsized_at_sized_pattern(expected, ty) {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "TYPE-10")
                 .with_note("a sized list pattern does not admit an unsized list")
@@ -661,6 +705,29 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// The one type that the `requires` leaves for a place whose type is a
+    /// parameter. `None` where it leaves several, or nothing (GEN-3b.5).
+    fn destination_bound(&self, expected: &Type) -> Option<Type> {
+        let Type::Parameter { at, .. } = expected else {
+            return None;
+        };
+        if self.flow.nothing_left() {
+            return None;
+        }
+        self.flow
+            .only_type_left(*at)
+            .or_else(|| self.singleton_type_bound(expected))
+    }
+
+    /// EXPR-5, GEN-7d.2: whether an integer literal is a value of `expected`
+    /// with each type that the `requires` leaves, widened or not.
+    fn literal_fits_as_listed(&self, expected: &Type) -> bool {
+        self.holds_as_listed([expected, expected], |map| {
+            let expected = substitute_within(expected, map);
+            accepts_float(&expected) || self.admits(&expected, &Type::Scalar(Scalar::I64))
+        })
+    }
+
     /// GEN-7d, D4: whether a place of type `expected` takes a `ty` with each
     /// type that the `requires` leaves written for the parameters the two
     /// name. Each instance then fits its own (GEN-7e, I1).
@@ -676,7 +743,7 @@ impl<'a> Typer<'a> {
     /// GEN-7d, D4, FN-17: [`matches_template`], or the same with each type
     /// that the `requires` leaves written for the parameters the two name.
     pub(super) fn fits_template(&self, expected: &FunctionType, actual: &FunctionType) -> bool {
-        if matches_template(expected, actual) {
+        if matches_template(self.env.program, expected, actual) {
             return true;
         }
         let of = |function: &FunctionType| Type::Function(Box::new(function.clone()));
@@ -685,7 +752,7 @@ impl<'a> Typer<'a> {
             matches!(
                 (substitute_within(&expected, map), substitute_within(&actual, map)),
                 (Type::Function(expected), Type::Function(actual))
-                    if matches_template(&expected, &actual)
+                    if matches_template(self.env.program, &expected, &actual)
             )
         })
     }
@@ -1408,17 +1475,6 @@ pub(super) fn window_value(window: &Type) -> Type {
     }
 }
 
-/// The value lifting passes for a temporal parameter of type `ty`, which
-/// a value function is lifted over (FN-12): an atomic's complete payload
-/// (TYPE-9) and a window's list (TYPE-11), through a `?`.
-pub(super) fn lifted_value(ty: &Type) -> Type {
-    match ty {
-        Type::Atomic(payload) => (**payload).clone(),
-        Type::Nullable(inner) => Type::Nullable(Box::new(lifted_value(inner))),
-        other => window_value(other),
-    }
-}
-
 /// True where `value` reads what an endpoint published in the cycle,
 /// `delta_value` of an input, of `out` or of a child, or what a window
 /// lost in it, core's `removed_value`: each takes its form from its place
@@ -1450,6 +1506,9 @@ fn reads_delta(value: &Expr) -> bool {
             operation: EndpointOperation::DeltaValue,
             ..
         } | ExprKind::ChildEndpoint {
+            operation: EndpointOperation::DeltaValue,
+            ..
+        } | ExprKind::PackedEndpoint {
             operation: EndpointOperation::DeltaValue,
             ..
         }
@@ -2224,34 +2283,53 @@ pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
     }
 }
 
-/// What a lifted value function reads of an input of type `ty`, where that
-/// is another type (GEN-5d): "its value, an `atomic<S>` as its S, a window
-/// as the list it reads as".
-fn lifted_input(ty: &Type) -> Option<Type> {
-    let read = super::fit::hook_payload_type(ty);
-    (matches!(
-        ty.omission_removed(),
-        Type::Atomic(_) | Type::RollingWindow { .. }
-    ))
-    .then_some(read)
+/// GEN-5d, FN-17a/b: a lifted value callback infers from the held
+/// values of its inputs. The result stays as requested.
+pub(super) fn lifted_template<'t>(
+    program: &Program,
+    template: &'t FunctionType,
+    value: bool,
+) -> Cow<'t, FunctionType> {
+    if !value || template.value {
+        return Cow::Borrowed(template);
+    }
+    let mut lifted = template.clone();
+    for input in &mut lifted.parameters {
+        let given = input.ty().omission_removed();
+        *input.ty_mut() = super::held::held_type(program, given);
+    }
+    Cow::Owned(lifted)
 }
 
 /// FN-17's fixed input types, required names and phase. A `ref` mark on
 /// either result is no part of its type (FN-16), and is not compared. A
 /// value function given where `fn(...)` is expected is lifted there
 /// (FN-17a), and takes each input as lifting passes it.
-pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
-    template_agrees(expected, actual, false)
+pub(super) fn matches_template(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+) -> bool {
+    template_agrees(program, expected, actual, false)
 }
 
 /// FN-17a/b, GEN-7a D1: reject a fixed disagreement even before the
 /// template supplies the callback's generic arguments. A projected
 /// member or expansion still needs its pack.
-pub(super) fn possible_template(expected: &FunctionType, actual: &FunctionType) -> bool {
-    template_agrees(expected, actual, true)
+pub(super) fn possible_template(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+) -> bool {
+    template_agrees(program, expected, actual, true)
 }
 
-fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: bool) -> bool {
+fn template_agrees(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+    possible: bool,
+) -> bool {
     let fits = |left: &Type, right: &Type| {
         if possible {
             same_type(left, right) != Some(false)
@@ -2260,10 +2338,15 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
         }
     };
     let fits_input = |input: &FunctionParameter, parameter: &FunctionParameter| {
-        fits(input.ty(), parameter.ty())
-            || !expected.value
-                && actual.value
-                && lifted_input(input.ty()).is_some_and(|read| fits(&read, parameter.ty()))
+        if fits(input.ty(), parameter.ty()) {
+            return true;
+        }
+        if expected.value || !actual.value {
+            return false;
+        }
+        let given = input.ty().omission_removed();
+        let read = super::held::held_type(program, given);
+        read != *given && fits(&read, parameter.ty())
     };
     // FN-17b, GEN-10c: the two signatures must admit a common
     // input count, including mandatory entries in either suffix.

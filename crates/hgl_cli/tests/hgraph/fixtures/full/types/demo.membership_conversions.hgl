@@ -19,6 +19,8 @@ const fn go<T>(s: Stamp<T>) -> i64 requires T in {i64} => apply_stamp(s, stamp_o
 const fn number<T>(x: T) -> i64 requires T is i64 => x
 const fn side<T>(x: T) -> Side requires T is Side => x
 const fn nullable<T>(x: T) -> i64? requires T in {i64, i64?} => x
+const fn one<T>() -> T requires T in {i64, f64} => 1
+const fn listed<T, U>(x: T, u: U) -> list<i64> requires U in {i64} && T is list<U> => x
 fn wired<T>(x: atomic<Child<T>>) -> atomic<Base<i64>> requires T in {i64} => x
 fn seen(x: atomic<Child<i64>>) -> i64 {
     let base = wired(x)
@@ -41,5 +43,8 @@ test all {
     assert side(Side.sell) == .sell
     assert nullable(6) == 6
     assert nullable(none) == null
+    assert one<i64>() == 1
+    assert one<f64>() / 2.0 == 0.5
+    assert listed([7], 1) == [7]
     assert eval seen(x: [child]) == [3]
 }

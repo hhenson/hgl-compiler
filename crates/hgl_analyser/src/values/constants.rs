@@ -37,6 +37,23 @@ use crate::{codes, error};
 /// EXPR-7: lists and tuples both take an `i64` index.
 pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
 
+/// The type of a constant bound at this location, including a pack key (GEN-17).
+pub(super) fn bound_constant_type<'a>(
+    program: &Program,
+    at: Location,
+    arguments: impl IntoIterator<Item = (Location, &'a Argument)>,
+) -> Option<Type> {
+    arguments.into_iter().find_map(|(binding, argument)| {
+        if binding == at
+            && let Argument::Constant(constant) = argument
+        {
+            crate::constant::given_type(program, &constant.value)
+        } else {
+            None
+        }
+    })
+}
+
 /// The type of the generic value parameter declared at `at`, one of
 /// `generics`, with the arguments `given` in place (GEN-13).
 fn given_value_type(
@@ -158,12 +175,13 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         // GEN-7: an instance read gives each generic value parameter its
-        // argument, as a field pass gives the field it is given; a
-        // lexical read has neither.
+        // argument. CTRL-16 and GEN-17: an active pass supplies its
+        // field name or pack key.
         let arguments: Vec<_> = self
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .chain(self.env.instance())
             .map(|(at, value)| (*at, value))
             .collect();
@@ -182,6 +200,7 @@ impl<'a> Typer<'a> {
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .map(|(at, value)| (*at, value))
             .collect();
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
@@ -259,6 +278,10 @@ impl<'a> Typer<'a> {
                 self.pending_field_names()
                     .any(|declared| declared == at)
                     .then_some(Type::Scalar(Scalar::Str))
+            })
+            .or_else(|| {
+                let arguments = self.flow.bound().iter().map(|(at, value)| (*at, value));
+                bound_constant_type(self.env.program, at, arguments)
             })
     }
 
@@ -1012,6 +1035,25 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether a part of `ty` is of a pack, whose types no finite domain of
+    /// an ordinary parameter supplies (GEN-10, GEN-17).
+    pub(super) fn names_a_pack(&self, ty: &Type) -> bool {
+        let packs: Vec<_> = (self.env.signature.generics.iter())
+            .filter(|parameter| matches!(parameter.kind, GenericKind::Pack { .. }))
+            .map(|parameter| parameter.at)
+            .collect();
+        mentions(ty, &packs)
+            || ty.any_part(
+                &|part| match part {
+                    Type::PackMember { .. } | Type::Expansion { .. } => true,
+                    // GEN-17: no part of `const fn(...{Ps})` is Ps.
+                    Type::Function(function) => function.named_pack.is_some(),
+                    _ => false,
+                },
+                &|_| false,
+            )
+    }
+
     /// A relation that names the known members of one generic parameter.
     pub(super) fn stated_membership(
         &self,
@@ -1034,25 +1076,12 @@ impl<'a> Typer<'a> {
         // A set can name other ordinary parameters, alone or in a type
         // written with them, `list<U>`. Its alternatives are supplied by
         // those parameters' own finite domains (GEN-3, GEN-7).
-        let packs: Vec<_> = (self.env.signature.generics.iter())
-            .filter(|parameter| matches!(parameter.kind, GenericKind::Pack { .. }))
-            .map(|parameter| parameter.at)
-            .collect();
-        let of_a_pack = |ty: &Type| {
-            mentions(ty, &packs)
-                || ty.any_part(
-                    &|part| match part {
-                        Type::PackMember { .. } | Type::Expansion { .. } => true,
-                        // GEN-17: no part of `const fn(...{Ps})` is Ps.
-                        Type::Function(function) => function.named_pack.is_some(),
-                        _ => false,
-                    },
-                    &|_| false,
-                )
-        };
+        // GEN-3e.3: `T is S` names S as its one member. The caller tells
+        // whether a struct that inherits from it is another.
+        let is = dependent_types && relation.predicate() == Some(Predicate::Is);
         let type_at = |node: &SourceUse| -> Option<Type> {
             let ty = self.env.written_of(node.owner, node.used)?;
-            let ordinary = dependent_types && within && !of_a_pack(ty);
+            let ordinary = dependent_types && (within || is) && !self.names_a_pack(ty);
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
         let equal = relation.predicate() == Some(Predicate::Equal);
@@ -1061,7 +1090,7 @@ impl<'a> Typer<'a> {
                 .parts()
                 .map(|member| type_at(&member).map(Argument::Type))
                 .collect::<Option<Vec<_>>>()?,
-            GenericKind::Type | GenericKind::Plain if equal => {
+            GenericKind::Type | GenericKind::Plain if equal || is => {
                 vec![Argument::Type(type_at(&right)?)]
             }
             GenericKind::Value(ty) if within => right

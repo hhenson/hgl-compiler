@@ -6,7 +6,7 @@ use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
-use crate::hir::{self, Expr, ExprKind, Value, ValueCategory};
+use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
 use crate::program::Program;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -18,9 +18,9 @@ use hgl_source::Span;
 
 use super::Typer;
 use super::fit::{
-    field_value_type, fixed_list_for_parameter, is_atomic_field, whole, window_value,
+    field_value_type, fixed_list_for_parameter, is_atomic_field, is_callback_operand, whole,
 };
-use super::held::{holds_trace, ordinary_place, publications, takes_ticks};
+use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
@@ -32,20 +32,19 @@ use crate::types::{
 use crate::{codes, error};
 
 /// GEN-32: record the keys supplied to a named pack while a tuple
-/// expansion still stands for its types.
+/// expansion still stands for its types. `names` has one entry for each
+/// argument, which is under its position where it has no name.
 pub(super) fn capture_named_pack_keys<'a>(
     pack: &mut hir::TypePackArgument,
-    entries: impl Iterator<Item = &'a Assigned>,
+    names: impl Iterator<Item = Option<&'a str>>,
 ) {
     pack.keys_from_arguments = true;
-    pack.keys = entries
+    pack.keys = names
         .enumerate()
-        .map(|(position, entry)| {
-            entry
-                .name_text()
-                .map_or(hir::PackKey::Position(position), |name| {
-                    hir::PackKey::Name(name.to_string())
-                })
+        .map(|(position, name)| {
+            name.map_or(hir::PackKey::Position(position), |name| {
+                hir::PackKey::Name(name.to_string())
+            })
         })
         .collect();
 }
@@ -1032,17 +1031,21 @@ impl<'a> Typer<'a> {
                     self.read_source(node, argument_place(&ordinary, node))
                 } else {
                     let place = argument_place(&slot.ty, node);
-                    // TYPE-10: a fixed list at the tail of a block
-                    // or conditional keeps its size at an unsized input.
+                    // FN-12, TYPE-10: a block or branch can supply an
+                    // endpoint or a fixed list. Keep its actual type.
+                    let lifted = slot.listed && self.in_composition();
                     if takes == Takes::Parameters
-                        && slot.any_size
-                        && super::slots::takes_any_size(&slot.ty)
+                        && (lifted || slot.any_size && super::slots::takes_any_size(&slot.ty))
                         && (node.ungrouped().block() || node.ungrouped().conditional())
                     {
                         self.read_source_with_fit(
                             node,
                             place,
-                            super::expressions::ExpressionFit::ListParameter,
+                            if lifted {
+                                super::expressions::ExpressionFit::LiftedParameter
+                            } else {
+                                super::expressions::ExpressionFit::ListParameter
+                            },
                         )
                     } else {
                         self.read_source(node, place)
@@ -1201,17 +1204,42 @@ impl<'a> Typer<'a> {
     /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
     /// `Order`.
     pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
-        if takes != Takes::Parameters || !self.composes(value) {
+        // GEN-5d, FN-17b: a callback operand stands for the connection
+        // the function is to be given, even outside composition.
+        let callback = listed && is_callback_operand(value);
+        if takes != Takes::Parameters || !(self.composes(value) || callback) {
             return value.ty.clone();
         }
         let given = self.omission_removed(&value.ty);
-        if listed && matches!(given, Type::RollingWindow { .. }) {
-            return window_value(given);
-        }
         if listed {
-            return ordinary_place(self.env.program, given).into_owned();
+            return held_type(self.env.program, given);
         }
         given.clone()
+    }
+
+    /// TYPE-10, GEN-5d: check size against the connection itself or,
+    /// for a value function, the ordinary value that lifting passes.
+    /// The caller decides whether the parameter accepts any size (GEN-2b).
+    /// Keep the original connection for FN-12 admission.
+    pub(super) fn fixed_list_input(&self, expected: &Type, listed: bool, value: &Expr) -> bool {
+        fixed_list_for_parameter(expected, &value.ty)
+            || listed && self.lifted_fixed_list(expected, value)
+    }
+
+    /// The additional size match available only after reading a connection.
+    pub(super) fn lifted_fixed_list(&self, expected: &Type, value: &Expr) -> bool {
+        if !super::fit::unsized_list(expected) {
+            return false;
+        }
+        let given = self.omission_removed(&value.ty);
+        if !matches!(given, Type::Atomic(_) | Type::List { .. }) {
+            return false;
+        }
+        if !(self.composes(value) || is_callback_operand(value)) {
+            return false;
+        }
+        let read = held_type(self.env.program, given);
+        read != *given && fixed_list_for_parameter(expected, &read)
     }
 
     /// True where `value`, given to a parameter of type `ty`, is an
@@ -1278,7 +1306,7 @@ impl<'a> Typer<'a> {
             } else {
                 slot.listed || slot.constant
             }
-            && fixed_list_for_parameter(&slot.ty, &value.ty);
+            && self.fixed_list_input(&slot.ty, slot.listed, &value);
         if lifted || fixed_list || (!traced && holds_trace(&value.ty)) {
             value
         } else {
@@ -1499,6 +1527,19 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
         };
+        // TIME-5, TIME-7: borrowing a direct endpoint in `start`
+        // observes an input or output before it can be read.
+        if self.modes.hook() == Some(Hook::Start) {
+            if Some(local) == self.flow.out() {
+                self.out_lifecycle(
+                    at,
+                    "`out` is neither read nor written in `start`".to_string(),
+                );
+            } else {
+                let name = self.flow.locals()[local].name.clone();
+                self.input_lifecycle(at, &name);
+            }
+        }
         Expr {
             kind: ExprKind::EndpointOf(local),
             ty: Type::Endpoint(Box::new(self.flow.locals()[local].ty.clone())),

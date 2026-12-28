@@ -563,19 +563,21 @@ impl Typer<'_> {
     /// GEN-7d, GEN-3b.5: the types and values that the `requires` leaves for
     /// the parameters of the declaration being read, in each combination
     /// that it admits: one list for each group of parameters that its
-    /// conjuncts relate. Empty where it bounds none, or where a group has no
-    /// combination or more than can be tried: that proves nothing.
-    pub(super) fn trials_stated(&self) -> Vec<Vec<Trial>> {
+    /// conjuncts relate. Empty where it bounds none, or where a group has
+    /// more than can be tried: that proves nothing. `None` where a group has
+    /// no combination left.
+    pub(super) fn trials_stated(&self) -> Option<Vec<Vec<Trial>>> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let domains = self.conversion_domains();
         if domains.contradictory() {
-            return Vec::new();
+            return None;
         }
         let generics = &self.env.signature.generics;
         let mut memberships = domains.memberships();
         let mut groups = Vec::new();
+        let mut too_many = false;
         // GEN-3b.5: each independent group must admit a combination.
         // Check them separately so their trial counts do not multiply.
         while let Some(&(seed, _)) = memberships.last() {
@@ -585,12 +587,13 @@ impl Typer<'_> {
                 .extract_if(.., |(of, _)| group.contains(of))
                 .collect();
             let trials = self.admitted_trials(&domains, &members);
-            if trials.is_empty() || trials.len() > crate::INSTANCES {
-                return Vec::new();
+            if trials.is_empty() {
+                return None;
             }
+            too_many |= trials.len() > crate::INSTANCES;
             groups.push(trials);
         }
-        groups
+        Some(if too_many { Vec::new() } else { groups })
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration

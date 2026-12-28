@@ -110,8 +110,24 @@ impl Typer<'_> {
         conjoined_relations(&condition, &mut relations);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
+        // Each `T is U`, for which U must be known to be no abstract struct.
+        let mut exact_parameters = Vec::new();
         for relation in relations {
-            if let Some((at, choices)) = self.stated_membership(&relation, &own, true) {
+            let is = relation.predicate() == Some(Predicate::Is);
+            if (exact || !is)
+                && let Some((at, choices)) = self.stated_membership(&relation, &own, true)
+            {
+                if let (true, [Argument::Type(only)]) = (is, choices.as_slice()) {
+                    if let Type::Parameter { at: other, .. } = only
+                        && own.contains(other)
+                    {
+                        exact_parameters.push((at, *other));
+                        continue;
+                    }
+                    if !self.exact_alone(only) {
+                        continue;
+                    }
+                }
                 let alternatives: Vec<_> = choices
                     .iter()
                     .map(|choice| TypeAlternative::of(choice, &own))
@@ -143,22 +159,6 @@ impl Typer<'_> {
                 continue;
             }
             let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
-            if exact
-                && relation.predicate() == Some(Predicate::Is)
-                && let (Some(Type::Parameter { at, .. }), Some(only)) =
-                    (written(&left), written(&right))
-                && own.contains(at)
-                && whole(only)
-                && !names_parameter(only)
-                && category_holds(self.env.program, only, Categories::ABSTRACT_STRUCT)
-                    == Some(false)
-            {
-                domains.restrict(
-                    FiniteSlot::Parameter(*at),
-                    vec![Argument::Type(only.clone())],
-                );
-                continue;
-            }
             if relation.predicate() == Some(Predicate::Equal) {
                 let (Some(left), Some(right)) = (written(&left), written(&right)) else {
                     continue;
@@ -170,6 +170,19 @@ impl Typer<'_> {
                 };
                 match (FiniteSlot::from_type(left), FiniteSlot::from_type(right)) {
                     (Some(a), Some(b)) => domains.join(a, b),
+                    // GEN-7d.1: `T == list<U>` says as much as `T in {list<U>}`.
+                    (Some(FiniteSlot::Parameter(at)), None)
+                        if exact && mentions(right, &own) && !self.names_a_pack(right) =>
+                    {
+                        let written = Argument::Type(right.clone());
+                        dependent.push((at, vec![TypeAlternative::of(&written, &own)]));
+                    }
+                    (None, Some(FiniteSlot::Parameter(at)))
+                        if exact && mentions(left, &own) && !self.names_a_pack(left) =>
+                    {
+                        let written = Argument::Type(left.clone());
+                        dependent.push((at, vec![TypeAlternative::of(&written, &own)]));
+                    }
                     (Some(slot), None) => restrict(&mut domains, slot, right),
                     (None, Some(slot)) => restrict(&mut domains, slot, left),
                     (None, None) => {}
@@ -190,8 +203,32 @@ impl Typer<'_> {
         if !present.is_empty() {
             self.apply_present_member_bounds(&mut domains, &present, &own);
         }
-        domains.add_dependent_memberships(dependent);
-        domains
+        // GEN-3e.3: `T is U` leaves the types of U once each is known to be
+        // no abstract struct. One such bound can settle the U of another.
+        loop {
+            let mut bounded = domains.clone();
+            bounded.add_dependent_memberships(dependent.clone());
+            let waiting = exact_parameters.len();
+            exact_parameters.retain(|(at, other)| {
+                let alone = bounded.parameter_choices(*other).is_some_and(|choices| {
+                    choices
+                        .iter()
+                        .all(|one| matches!(one, Argument::Type(ty) if self.exact_alone(ty)))
+                });
+                if alone {
+                    dependent.push((*at, vec![TypeAlternative::Parameter(*other)]));
+                }
+                !alone
+            });
+            if exact_parameters.len() == waiting {
+                return bounded;
+            }
+        }
+    }
+
+    /// GEN-3e, condition 3: whether `T is only` holds for that type alone.
+    fn exact_alone(&self, only: &Type) -> bool {
+        category_holds(self.env.program, only, Categories::ABSTRACT_STRUCT) == Some(false)
     }
 
     /// A positive named key in arg_keys(Ps) guarantees that Ps[key] exists
@@ -407,6 +444,7 @@ fn equal_members(left: &Argument, right: &Argument) -> Option<bool> {
 /// One member of a set of types. A bare type parameter of this declaration
 /// depends on its own domain, and so does a type written with some, `list<U>`,
 /// on the domain of each.
+#[derive(Clone)]
 enum TypeAlternative {
     Parameter(Location),
     Written(Type, Vec<Location>),
@@ -443,7 +481,7 @@ fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
 
 /// A conjunction's finite bounds on ordinary parameters and named members.
 /// Absence of a finite bound differs from an empty intersection (GEN-3, GEN-7).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::values) struct FiniteDomains {
     groups: Vec<FiniteDomain>,
     dependent: Vec<(Location, Vec<TypeAlternative>)>,

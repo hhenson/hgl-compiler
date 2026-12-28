@@ -5,15 +5,15 @@
 use super::{AdmissionOptions, Candidate, Chosen, Given, Typer, not_null, parameter_type};
 use crate::body::{
     Term,
-    terms::{Aggregate, CollectionMode, Literal},
+    terms::{Aggregate, Literal},
 };
-use crate::hir::TypePackArgument;
+use crate::hir::{Node, TypePackArgument};
 use crate::program::{OperatorRef, Program};
 use crate::types::{Detail, Scalar, Signature, Type};
+use crate::values::braces::contextual_parts;
 use crate::values::call_terms::{Place, Wanted};
 use crate::values::candidates::GivenOperands;
 use crate::values::fit::whole;
-use crate::values::forms::tagged_side;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::each_member_sets;
 use crate::values::selection::Specific;
@@ -237,6 +237,9 @@ fn readings(
 fn unexpected(node: Written<'_>, out: &mut Vec<SourceUse>) {
     let node = node.ungrouped();
     if node.aggregate().is_none() {
+        if let Some((_, payload)) = node.tagged_payload() {
+            unexpected(payload, out);
+        }
         for part in node.contextual_values() {
             unexpected(part, out);
         }
@@ -310,28 +313,9 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
                 collect(entry, ty, lists, out);
             }
         }
-        (None, _) => {
-            if let Type::Result { value, error } = ty
-                && let Some((success, payload)) = node.tagged_payload()
-            {
-                collect(payload, tagged_side(success, value, error).0, lists, out);
-            }
-            let expected = if let Term::Iterate {
-                collect: CollectionMode::List,
-                ..
-            } = node.term()
-            {
-                let Type::List { element, .. } = ty else {
-                    return;
-                };
-                element.as_ref()
-            } else {
-                ty
-            };
-            for part in node.contextual_values() {
-                collect(part, expected, lists, out);
-            }
-        }
+        (None, _) => contextual_parts(node, ty, |part, expected| {
+            collect(part, expected, lists, out);
+        }),
         _ => {}
     }
 }
@@ -496,12 +480,27 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let mut sources = Vec::new();
+        let mut defaults = std::collections::HashMap::new();
         for arg in given.iter().filter(|arg| arg.by_place) {
             let Some(node) = arg.operand(self.env.program) else {
                 continue;
             };
             let first = sources.len();
             unexpected(node, &mut sources);
+            // CTRL-10, EXPR-17: a block tail or comprehension can name
+            // locals that are in scope only while reading the whole operand.
+            // An explicit tuple can still leave an entry at `any`. Filter
+            // fixed readings by their individual source sites below.
+            if sources.len() > first && arg.retried {
+                arg.value.walk_nodes(&mut |node| {
+                    if let Node::Expression(read) = node
+                        && matches!(read.ty, Type::List { .. })
+                        && whole(&read.ty)
+                    {
+                        defaults.insert(read.at, read.ty.clone());
+                    }
+                });
+            }
             // GEN-5g, condition 6: a set or a dictionary that the public
             // parameter's type supplies is no choice.
             if let Some(public) = &arg.explicit {
@@ -518,6 +517,10 @@ impl<'a> Typer<'a> {
         let any = Type::Scalar(Scalar::Any);
         let mut lists = Vec::new();
         for source in sources {
+            if let Some(ty) = defaults.remove(&source.at()) {
+                lists.push(Reading { source, ty });
+                continue;
+            }
             let mut list = None;
             self.fits_literal(&source, &any, true, |value| {
                 list = Some(value.ty.clone());

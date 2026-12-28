@@ -27,9 +27,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{
-    display_sized_type, fixed_list_for_parameter, open, placed, unsized_at_sized_pattern, whole,
-};
+use super::fit::{display_sized_type, open, placed, unsized_at_sized_pattern, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
@@ -1862,8 +1860,19 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
+            // FN-17, GEN-7: the source held this function to what it knew
+            // of the template. The types settled here can still differ.
+            if let (Type::Function(template), Type::Function(actual)) = (&ty, &argument.value.ty)
+                && mentions(&parameter.ty, undecided.0)
+                && !self.fits_template(template, actual)
+            {
+                self.template_mismatch(argument.value.at, template, actual);
+                argument.value.kind = ExprKind::Unread;
+                argument.value.ty = ty;
+                continue;
+            }
             if !matches!(ty, Type::Function(_))
-                && !(any_size && fixed_list_for_parameter(&ty, &argument.value.ty))
+                && !(any_size && self.fixed_list_input(&ty, listed, &argument.value))
                 && !self.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
                 && !self.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
                 && argument.value.ty != ty
