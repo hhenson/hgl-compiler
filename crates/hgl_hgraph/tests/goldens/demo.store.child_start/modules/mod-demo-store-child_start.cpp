@@ -136,15 +136,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int step_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int step_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_if"};
-        return body_(wiring_, enabled_hgl, pulse_hgl, step_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_if", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, step_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int step_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int step_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         const auto port_07_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl, step_hgl);
@@ -155,9 +155,9 @@ struct impl_
 namespace w_
 {
 // selected_if(enabled: bool, pulse: i64, const step: i64) -> i64 (graph), module demo.store.child_start, line 17
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_if_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::hgraph::Int step_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_if_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::hgraph::Int step_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_if_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, step_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_if_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, step_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -202,15 +202,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_switch"};
-        return body_(wiring_, choice_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_switch", call_site_};
+        return body_(wiring_, choice_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         return switch_00_::wire_(wiring_, choice_hgl, pulse_hgl);
@@ -220,9 +220,9 @@ struct impl_
 namespace w_
 {
 // selected_switch(choice: i64, pulse: i64) -> i64 (graph), module demo.store.child_start, line 31
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_switch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_switch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_switch_hgl::impl_::compose(wiring_, choice_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_switch_hgl::impl_::compose(wiring_, choice_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -265,15 +265,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_sink"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_sink", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         switch_00_::wire_(wiring_, enabled_hgl);
@@ -284,9 +284,9 @@ struct impl_
 namespace w_
 {
 // selected_sink(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 44
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_sink_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_sink_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_sink_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_sink_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -333,15 +333,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_failure"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_failure", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
         return port_01_;
@@ -351,9 +351,9 @@ struct impl_
 namespace w_
 {
 // selected_failure(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 51
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_failure_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_failure_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_failure_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_failure_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -399,15 +399,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_logger_alias"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_logger_alias", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& logger_hgl = global_state_hgl;
@@ -419,9 +419,9 @@ struct impl_
 namespace w_
 {
 // selected_logger_alias(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 63
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_logger_alias_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_logger_alias_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_logger_alias_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_logger_alias_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -467,15 +467,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_kept_alias"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_kept_alias", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& kept_hgl = global_state_hgl;
@@ -487,9 +487,9 @@ struct impl_
 namespace w_
 {
 // selected_kept_alias(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 73
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_kept_alias_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_kept_alias_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_kept_alias_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_kept_alias_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -549,15 +549,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_switch_aliases"};
-        return body_(wiring_, choice_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_switch_aliases", call_site_};
+        return body_(wiring_, choice_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& first_hgl = global_state_hgl;
@@ -569,9 +569,9 @@ struct impl_
 namespace w_
 {
 // selected_switch_aliases(choice: i64, pulse: i64) -> i64 (graph), module demo.store.child_start, line 83
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_switch_aliases_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_switch_aliases_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_switch_aliases_hgl::impl_::compose(wiring_, choice_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_switch_aliases_hgl::impl_::compose(wiring_, choice_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -619,15 +619,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_read_and_write_aliases"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_read_and_write_aliases", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& kept_hgl = global_state_hgl;
@@ -639,9 +639,9 @@ struct impl_
 namespace w_
 {
 // selected_read_and_write_aliases(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 99
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_read_and_write_aliases_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_read_and_write_aliases_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_read_and_write_aliases_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_read_and_write_aliases_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -723,15 +723,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::wiring_from_store"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::wiring_from_store", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         const auto port_04_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
@@ -742,9 +742,9 @@ struct impl_
 namespace w_
 {
 // wiring_from_store(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 149
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> wiring_from_store_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> wiring_from_store_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::wiring_from_store_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::wiring_from_store_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -753,15 +753,15 @@ namespace n_::increment_when_composed_hgl
 // increment_when_composed(pulse: i64) -> i64 (graph), module demo.store.child_start, line 166
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::increment_when_composed"};
-        return body_(wiring_, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::increment_when_composed", call_site_};
+        return body_(wiring_, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         [[maybe_unused]] const ::hgraph::Int visits_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"})), ::std::source_location::current());
         [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"visits"}; const ::hgraph::Int argument_02_ = ::hglrt::add__i64_i64(visits_hgl, 1); return ::hglrt::put_GlobalState_str_V<::hgraph::Int>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
@@ -772,9 +772,9 @@ struct impl_
 namespace w_
 {
 // increment_when_composed(pulse: i64) -> i64 (graph), module demo.store.child_start, line 166
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> increment_when_composed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> increment_when_composed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::increment_when_composed_hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::increment_when_composed_hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -818,15 +818,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_graph_call"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_graph_call", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
@@ -837,9 +837,9 @@ struct impl_
 namespace w_
 {
 // selected_graph_call(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 173
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_graph_call_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_graph_call_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_graph_call_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_graph_call_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -848,15 +848,15 @@ namespace n_::c_::touch_i64_hgl_d17_
 // touch(value: i64) -> i64 (graph), module demo.store.child_start, line 188
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::touch"};
-        return body_(wiring_, value_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::touch", call_site_};
+        return body_(wiring_, value_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::increment_when_composed_hgl(wiring_, value_hgl);
     }
 };
@@ -864,9 +864,9 @@ struct impl_
 namespace w_::c_
 {
 // touch(value: i64) -> i64 (graph), module demo.store.child_start, line 188
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> touch_i64_hgl_d17_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> touch_i64_hgl_d17_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::c_::touch_i64_hgl_d17_::impl_::compose(wiring_, value_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::c_::touch_i64_hgl_d17_::impl_::compose(wiring_, value_hgl, call_site_);
 }
 }  // namespace w_::c_
 
@@ -938,15 +938,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_callbacks"};
-        return body_(wiring_, enabled_hgl, pulse_hgl, which_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_callbacks", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, which_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl, which_hgl);
         return port_01_;
     }
@@ -955,9 +955,9 @@ struct impl_
 namespace w_
 {
 // selected_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 (graph), module demo.store.child_start, line 193
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_callbacks_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::hgraph::Int which_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_callbacks_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::hgraph::Int which_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_callbacks_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, which_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_callbacks_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, which_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -966,15 +966,15 @@ namespace n_::seeded_callbacks_hgl
 // seeded_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 (graph), module demo.store.child_start, line 213
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::seeded_callbacks"};
-        return body_(wiring_, enabled_hgl, pulse_hgl, which_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::seeded_callbacks", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, which_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::selected_callbacks_hgl(wiring_, enabled_hgl, pulse_hgl, which_hgl);
@@ -984,9 +984,9 @@ struct impl_
 namespace w_
 {
 // seeded_callbacks(enabled: bool, pulse: i64, const which: i64) -> i64 (graph), module demo.store.child_start, line 213
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_callbacks_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::hgraph::Int which_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_callbacks_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::hgraph::Int which_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::seeded_callbacks_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, which_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::seeded_callbacks_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, which_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -995,15 +995,15 @@ namespace n_::failing_graph_hgl
 // failing_graph(pulse: i64) -> i64 (graph), module demo.store.child_start, line 231
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::failing_graph"};
-        return body_(wiring_, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::failing_graph", call_site_};
+        return body_(wiring_, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hgraph::Int n_hgl = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, 0);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::add_configured_hgl(wiring_, pulse_hgl, n_hgl);
     }
@@ -1012,9 +1012,9 @@ struct impl_
 namespace w_
 {
 // failing_graph(pulse: i64) -> i64 (graph), module demo.store.child_start, line 231
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> failing_graph_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> failing_graph_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::failing_graph_hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::failing_graph_hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -1058,15 +1058,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_fallible_callback"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_fallible_callback", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
         return port_01_;
     }
@@ -1075,9 +1075,9 @@ struct impl_
 namespace w_
 {
 // selected_fallible_callback(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 235
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_fallible_callback_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_fallible_callback_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_fallible_callback_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::selected_fallible_callback_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -1121,15 +1121,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
         return port_01_;
     }
@@ -1138,9 +1138,9 @@ struct impl_
 namespace w_::t_::helpers_011_
 {
 // selected(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 247
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::t_::helpers_011_::selected_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::t_::helpers_011_::selected_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_::t_::helpers_011_
 
@@ -1149,15 +1149,15 @@ namespace n_::t_::helpers_011_::seeded_hgl
 // seeded(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 250
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::seeded"};
-        return body_(wiring_, enabled_hgl, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::seeded", call_site_};
+        return body_(wiring_, enabled_hgl, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::t_::helpers_011_::selected_hgl(wiring_, enabled_hgl, pulse_hgl);
@@ -1167,9 +1167,9 @@ struct impl_
 namespace w_::t_::helpers_011_
 {
 // seeded(enabled: bool, pulse: i64) -> i64 (graph), module demo.store.child_start, line 250
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::t_::helpers_011_::seeded_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::t_::helpers_011_::seeded_hgl::impl_::compose(wiring_, enabled_hgl, pulse_hgl, call_site_);
 }
 }  // namespace w_::t_::helpers_011_
 
@@ -1178,15 +1178,15 @@ namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hg
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__0_______`, module demo.store.child_start, line 184
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
-        return body_(wiring_, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph", call_site_};
+        return body_(wiring_, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
     }
 };
@@ -1194,9 +1194,9 @@ struct impl_
 namespace w_::i_::apply_graph_hgl
 {
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__0_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_::i_::apply_graph_hgl
 
@@ -1205,15 +1205,15 @@ namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1h
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__12_______`, module demo.store.child_start, line 184
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
-        return body_(wiring_, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph", call_site_};
+        return body_(wiring_, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::increment_when_composed_hgl(wiring_, pulse_hgl);
     }
 };
@@ -1221,24 +1221,24 @@ struct impl_
 namespace w_::i_::apply_graph_hgl
 {
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__12_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_::i_::apply_graph_hgl
 
 namespace {
 struct anonymous_00_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::fn on line 201"};
-        return body_(wiring_, x_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::fn on line 201", call_site_};
+        return body_(wiring_, x_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         [[maybe_unused]] const ::hgraph::Int visits_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"})), ::std::source_location::current());
         [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"visits"}; const ::hgraph::Int argument_02_ = ::hglrt::add__i64_i64(visits_hgl, 1); return ::hglrt::put_GlobalState_str_V<::hgraph::Int>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
@@ -1252,15 +1252,15 @@ namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_1demo_1store_1ch
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_demo_store_child_start_0_false____i64___Connection___Some__i64____________134_core_capabilities__get_native_impl_const_fn_get____0_____store___GlobalState___const_key___str______result____0___error___0___i64_____122_core_capabilities__put_native_impl_const_fn_put____0_____store___GlobalState___const_key___str___value____0___0___i64_____94_core_scalar_operators__add__native_impl_const_fn_add____lhs___i64___rhs___i64______i64_0______107_demo_store_child_start__add_configured_fn_add_configured___pulse___i64___const_extra___i64______i64_0______`, module demo.store.child_start, line 184
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
-        return body_(wiring_, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph", call_site_};
+        return body_(wiring_, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return anonymous_00_::compose(wiring_, pulse_hgl);
     }
 };
@@ -1268,9 +1268,9 @@ struct impl_
 namespace w_::i_::apply_graph_hgl
 {
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_demo_store_child_start_0_false____i64___Connection___Some__i64____________134_core_capabilities__get_native_impl_const_fn_get____0_____store___GlobalState___const_key___str______result____0___error___0___i64_____122_core_capabilities__put_native_impl_const_fn_put____0_____store___GlobalState___const_key___str___value____0___0___i64_____94_core_scalar_operators__add__native_impl_const_fn_add____lhs___i64___rhs___i64______i64_0______107_demo_store_child_start__add_configured_fn_add_configured___pulse___i64___const_extra___i64______i64_0______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_1demo_1store_1child_1start_10_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_1134_1core_1capabilities_1_1get_1native_1impl_1const_1fn_1get_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1_1_1_1result_1_1_1_10_1_1_1error_1_1_10_1_1_1i64_1_1_1_1_1122_1core_1capabilities_1_1put_1native_1impl_1const_1fn_1put_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1value_1_1_1_10_1_1_10_1_1_1i64_1_1_1_1_194_1core_1scalar_1operators_1_1add_1_1native_1impl_1const_1fn_1add_1_1_1_1lhs_1_1_1i64_1_1_1rhs_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1107_1demo_1store_1child_1start_1_1add_1configured_1fn_1add_1configured_1_1_1pulse_1_1_1i64_1_1_1const_1extra_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_1demo_1store_1child_1start_10_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_1134_1core_1capabilities_1_1get_1native_1impl_1const_1fn_1get_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1_1_1_1result_1_1_1_10_1_1_1error_1_1_10_1_1_1i64_1_1_1_1_1122_1core_1capabilities_1_1put_1native_1impl_1const_1fn_1put_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1value_1_1_1_10_1_1_10_1_1_1i64_1_1_1_1_194_1core_1scalar_1operators_1_1add_1_1native_1impl_1const_1fn_1add_1_1_1_1lhs_1_1_1i64_1_1_1rhs_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1107_1demo_1store_1child_1start_1_1add_1configured_1fn_1add_1configured_1_1_1pulse_1_1_1i64_1_1_1const_1extra_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_1demo_1store_1child_1start_10_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_1134_1core_1capabilities_1_1get_1native_1impl_1const_1fn_1get_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1_1_1_1result_1_1_1_10_1_1_1error_1_1_10_1_1_1i64_1_1_1_1_1122_1core_1capabilities_1_1put_1native_1impl_1const_1fn_1put_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1value_1_1_1_10_1_1_10_1_1_1i64_1_1_1_1_194_1core_1scalar_1operators_1_1add_1_1native_1impl_1const_1fn_1add_1_1_1_1lhs_1_1_1i64_1_1_1rhs_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1107_1demo_1store_1child_1start_1_1add_1configured_1fn_1add_1configured_1_1_1pulse_1_1_1i64_1_1_1const_1extra_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_1demo_1store_1child_1start_10_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_1134_1core_1capabilities_1_1get_1native_1impl_1const_1fn_1get_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1_1_1_1result_1_1_1_10_1_1_1error_1_1_10_1_1_1i64_1_1_1_1_1122_1core_1capabilities_1_1put_1native_1impl_1const_1fn_1put_1_1_1_10_1_1_1_1_1store_1_1_1GlobalState_1_1_1const_1key_1_1_1str_1_1_1value_1_1_1_10_1_1_10_1_1_1i64_1_1_1_1_194_1core_1scalar_1operators_1_1add_1_1native_1impl_1const_1fn_1add_1_1_1_1lhs_1_1_1i64_1_1_1rhs_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1107_1demo_1store_1child_1start_1_1add_1configured_1fn_1add_1configured_1_1_1pulse_1_1_1i64_1_1_1const_1extra_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_::i_::apply_graph_hgl
 
@@ -1279,15 +1279,15 @@ namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1h
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__21_______`, module demo.store.child_start, line 184
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
-        return body_(wiring_, pulse_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph", call_site_};
+        return body_(wiring_, pulse_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::failing_graph_hgl(wiring_, pulse_hgl);
     }
 };
@@ -1295,9 +1295,9 @@ struct impl_
 namespace w_::i_::apply_graph_hgl
 {
 // apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__21_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_::i_::apply_graph_hgl
 
@@ -1306,15 +1306,15 @@ namespace n_::i_::packed_graph_hgl::of_1pack_1i64_1_1arguments_10_10_1_1i64_1hgl
 // packed_graph(pack_0_0: i64) -> i64 (graph), the instance `pack_i64__arguments_0_0__i64`, module demo.store.child_start, line 185
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::packed_graph"};
-        return body_(wiring_, pack_0_0_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::packed_graph", call_site_};
+        return body_(wiring_, pack_0_0_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::increment_when_composed_hgl(wiring_, pack_0_0_hgl);
     }
 };
@@ -1322,9 +1322,9 @@ struct impl_
 namespace w_::i_::packed_graph_hgl
 {
 // packed_graph(pack_0_0: i64) -> i64 (graph), the instance `pack_i64__arguments_0_0__i64`, module demo.store.child_start, line 185
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1pack_1i64_1_1arguments_10_10_1_1i64_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1pack_1i64_1_1arguments_10_10_1_1i64_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::packed_graph_hgl::of_1pack_1i64_1_1arguments_10_10_1_1i64_1hgl::impl_::compose(wiring_, pack_0_0_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::packed_graph_hgl::of_1pack_1i64_1_1arguments_10_10_1_1i64_1hgl::impl_::compose(wiring_, pack_0_0_hgl, call_site_);
 }
 }  // namespace w_::i_::packed_graph_hgl
 
@@ -1333,15 +1333,15 @@ namespace n_::i_::wrap_generic_hgl::of_i64_hgl
 // wrap_generic(value: i64) -> i64 (graph), the instance `i64`, module demo.store.child_start, line 189
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::wrap_generic"};
-        return body_(wiring_, value_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store.child_start::wrap_generic", call_site_};
+        return body_(wiring_, value_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::c_::touch_i64_hgl_d17_(wiring_, value_hgl);
     }
 };
@@ -1349,9 +1349,9 @@ struct impl_
 namespace w_::i_::wrap_generic_hgl
 {
 // wrap_generic(value: i64) -> i64 (graph), the instance `i64`, module demo.store.child_start, line 189
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_i64_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_i64_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::wrap_generic_hgl::of_i64_hgl::impl_::compose(wiring_, value_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::wrap_generic_hgl::of_i64_hgl::impl_::compose(wiring_, value_hgl, call_site_);
 }
 }  // namespace w_::i_::wrap_generic_hgl
 

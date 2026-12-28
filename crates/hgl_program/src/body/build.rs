@@ -559,9 +559,6 @@ impl Builder {
     }
 }
 
-/// The bytes of a node's first token, whatever its kind: the keyword a
-/// declaration starts with, or the documentation comment before it. An
-/// empty span at the node's start when it has no token.
 /// A callable's overload key uses generic binder positions (GEN-1, GEN-5).
 /// The same position stands for the binder and its unqualified references.
 fn callable_header(body: &OwnerBody, root: &SyntaxNode) -> String {
@@ -621,6 +618,9 @@ fn callable_header(body: &OwnerBody, root: &SyntaxNode) -> String {
     header
 }
 
+/// The bytes of a node's first token, whatever its kind: the keyword a
+/// declaration starts with, or the documentation comment before it. An
+/// empty span at the node's start when it has no token.
 fn first_token_span(node: &SyntaxNode) -> Span {
     match node.first_token() {
         Some(token) => token.span(),
