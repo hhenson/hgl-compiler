@@ -199,8 +199,9 @@ hgraph: partial
   A selector in the enclosing graph starts a fresh part on the next input
   tick unless restart is disabled. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
-  An ordinary argument's value ticks can restart the part when the child
-  only forwards its designation to a `ref` parameter (`fixtures::captures`).
+  A `ref` argument restarts the part on a new designation that wakes an
+  active reference input. An ordinary argument restarts it on value ticks
+  (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - The caller supplies its designation as data across both boundaries. The
@@ -280,6 +281,8 @@ analyser: partial
 - For a folded conditional, the selected arm must give a value to support the warning. The warning covers the written conditional, including parentheses (CTRL-10, CTRL-16, EXPR-1).
 - A named or anonymous function with no result drops its last expression in both block and arrow bodies (FN-7, FN-17), including callbacks inside `type(e)`. The check still misses callbacks found only in the retained body of a generic instance (#3146).
 - `@suppress_warning("statement.no_effect")` and `@suppress_warning("name.hides_declaration")` before a function acknowledge those warnings in it
+- The `statement.no_effect` warning for a standalone graph call that is
+  wired out and has no wiring effects is pending (FN-3, #3017).
 
 ## ERR-11
 
