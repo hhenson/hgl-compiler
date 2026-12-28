@@ -66,7 +66,20 @@ pub(super) fn constructions(
     spans
 }
 
-/// Collect SDOC-4 name sites up to the first excluded byte.
+/// The SDOC-4 header, from its first token up to the first excluded byte,
+/// for a view that asks for no names.
+pub(super) fn span(body: &OwnerBody, at: OriginId, end: u32) -> Span {
+    let start = body
+        .written_subtree(at)
+        .take_while(|(_, origin)| origin.span.start < end)
+        .flat_map(|(_, origin)| origin.tokens.iter())
+        .map(|(_, token)| token.span.start)
+        .min()
+        .map_or(end, |start| start.min(end));
+    Span::new(start, end)
+}
+
+/// The span [`span`] gives, and the SDOC-4 name sites in it.
 pub(super) fn header(
     body: &OwnerBody,
     at: OriginId,

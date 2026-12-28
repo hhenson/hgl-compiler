@@ -551,7 +551,8 @@ impl AnswerReads<'_> {
         reads: &mut Vec<Part>,
     ) {
         let placed = used.placed(self.program, called, arguments);
-        if used.origins.is_empty() {
+        let initializers = self.callbacks.initializers(used);
+        if initializers.is_empty() {
             self.answer(answer, &used.supplied, &placed, reads);
             return;
         }
@@ -561,7 +562,9 @@ impl AnswerReads<'_> {
             return;
         }
         let bound = &mut self.packs.bound_defaults;
-        for &(owner, slot) in &used.origins {
+        // Each site reaches this answer. Only membership in the cyclic
+        // component matters for reporting, so bind each distinct site once.
+        for (owner, slot) in initializers {
             let part = Part::BoundDefault(owner, slot, bound.len());
             bound.push((part, dependencies));
             dependencies = vec![part];

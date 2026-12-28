@@ -50,8 +50,8 @@ pub(super) struct Required {
     at: Location,
     pub(super) slot: usize,
     pub(super) supplied: Vec<usize>,
-    /// UNIT-8: selected initializers, from the requirement out to its caller.
-    pub(super) origins: Vec<(Declared, usize)>,
+    /// The summary node through which this use was reached, if forwarded.
+    origin: Option<usize>,
     public: Vec<Generic>,
 }
 
@@ -62,7 +62,7 @@ impl Required {
             slot,
             public: public.to_vec(),
             supplied,
-            origins: Vec::new(),
+            origin: None,
         }
     }
 
@@ -89,6 +89,13 @@ impl Required {
     }
 }
 
+/// UNIT-8: one node per use in a body or initializer. Two defaults
+/// forwarding the same requirement share the summaries below them.
+struct Origin {
+    initializer: Option<(Declared, usize)>,
+    via: BTreeSet<usize>,
+}
+
 /// Calls of the function parameters of each value declaration.
 #[derive(Default)]
 pub(super) struct CallbackUses {
@@ -96,6 +103,7 @@ pub(super) struct CallbackUses {
     /// GEN-16: a requirement invoked by the body (None) or by a
     /// parameter default (Some(slot)), which only an omission selects.
     required: HashMap<Declared, RequirementUses>,
+    origins: Vec<Origin>,
     /// Where each directly invoked anonymous function's kept body is: the
     /// module, and its position in `Module::direct_anonymous`.
     direct: HashMap<Location, Vec<(usize, usize)>>,
@@ -202,26 +210,50 @@ impl CallbackUses {
         let known = self.required.entry(declaration).or_default();
         let before = known.len();
         for mut used in uses {
-            // Keep every enclosing initializer once, even if a recursive
-            // relay passes the same requirement back to it.
-            if let Some(slot) = slot
-                && !used.origins.contains(&(declaration, slot))
-            {
-                used.origins.push((declaration, slot));
-            }
-            // Count written uses, so a recursive relay cannot grow the
-            // summary indefinitely by nesting its generic arguments.
-            if !known.iter().any(|(local, old)| {
+            let via = used.origin;
+            let matching = known.iter().filter(|(local, old)| {
                 *local == slot
                     && old.at == used.at
-                    && old.origins == used.origins
                     && old.slot == used.slot
                     && old.supplied == used.supplied
-            }) {
-                known.push((slot, used));
+            });
+            if let Some(node) = matching
+                .clone()
+                .find_map(|(_, old)| (old.public == used.public).then_some(old.origin).flatten())
+            {
+                // Existing parents already refer to this node. A new edge
+                // needs no further propagation through the fixed point.
+                self.origins[node].via.extend(via);
+                continue;
             }
+            // A recursive relay can keep nesting its generic arguments.
+            // Stop when we revisit this written use on the same path.
+            if let Some(parent) = via
+                && matching
+                    .filter_map(|(_, old)| old.origin)
+                    .any(|node| reachable(&self.origins, parent).contains(&node))
+            {
+                continue;
+            }
+            used.origin = Some(self.origins.len());
+            self.origins.push(Origin {
+                initializer: slot.map(|slot| (declaration, slot)),
+                via: via.into_iter().collect(),
+            });
+            known.push((slot, used));
         }
         known.len() != before
+    }
+
+    /// All selected default sites on the way to this answer (UNIT-8).
+    pub(super) fn initializers(&self, used: &Required) -> BTreeSet<(Declared, usize)> {
+        let Some(root) = used.origin else {
+            return BTreeSet::new();
+        };
+        reachable(&self.origins, root)
+            .into_iter()
+            .filter_map(|node| self.origins[node].initializer)
+            .collect()
     }
 
     /// The checked bodies of the directly invoked anonymous function
@@ -436,6 +468,18 @@ impl CallbackUses {
     }
 }
 
+/// Walk shared branches and recursive links once per node.
+fn reachable(graph: &[Origin], root: usize) -> BTreeSet<usize> {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if seen.insert(node) {
+            pending.extend(&graph[node].via);
+        }
+    }
+    seen
+}
+
 /// The parameters `arguments` give, in order and once each.
 pub(super) fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
     let slots = arguments.iter().filter_map(|argument| argument.parameter);
@@ -451,4 +495,54 @@ fn supplied_target(arguments: &[Argument], slot: usize) -> Option<&Callee> {
             }
             _ => None,
         })
+}
+
+/// UNIT-8, GEN-16: two omissions per level give exponentially many
+/// paths, but only two new use sites. No entry call is needed.
+#[test]
+fn branching_defaults_share_forwarded_requirements() {
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+    use std::fmt::Write;
+
+    const DEPTH: usize = 16;
+    let mut text = String::from(
+        "module m\noperator make<T>() -> T\n\
+        const fn f0<T>(x: T = make<T>()) -> T requires make() -> T => x\n",
+    );
+    for level in 1..=DEPTH {
+        let previous = level - 1;
+        writeln!(text, "const fn f{level}<T>(a: T = f{previous}<T>(), b: T = f{previous}<T>()) -> T requires make() -> T => a").unwrap();
+    }
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut files: Vec<_> = crate::CORE_FILES
+        .iter()
+        .map(|&(name, text)| sources.add(name, text).unwrap())
+        .collect();
+    files.push(sources.add("m.hgl", &text).unwrap());
+    let program = crate::tests::analyse_files(&sources, &files, &mut diagnostics);
+    // GEN-16i permits requires.unused warnings for these pure relays.
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program
+        .modules
+        .iter()
+        .position(|unit| unit.path == "m")
+        .unwrap();
+    let calls = CallbackUses::of(&program);
+    let uses: Vec<_> = calls
+        .required
+        .iter()
+        .filter(|((owner, _), _)| *owner == module)
+        .flat_map(|(_, uses)| uses.iter().map(|(_, used)| used))
+        .collect();
+    assert_eq!(uses.len(), 1 + 2 * DEPTH);
+    let links: usize = uses
+        .iter()
+        .map(|used| calls.origins[used.origin.unwrap()].via.len())
+        .sum();
+    assert_eq!(links, 2 + 4 * (DEPTH - 1));
+    let last = program.modules[module].scope[&format!("f{DEPTH}")][0];
+    let first = calls.default_uses((module, last), 0).next().unwrap();
+    assert_eq!(calls.initializers(first).len(), 2 * DEPTH);
 }
