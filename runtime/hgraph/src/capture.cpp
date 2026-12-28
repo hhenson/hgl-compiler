@@ -444,9 +444,9 @@ std::optional<hgraph::WiringPortRef> selected_designation(hgraph::Wiring& wiring
     struct DesignatedElement {};
     auto builder = selector.builder;
     builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(schema->input_schema, inputs));
-    const auto* element =
+    const hgraph::WiringPortRef element =
         wiring.add_unique_node(typeid(DesignatedElement), std::move(builder), inputs, hgraph::Value{});
-    return hgraph::WiringPortRef::peered_source(element, port.peered_path(), port.schema);
+    return hgraph::WiringPortRef::peered_source(element.peered_node(), port.peered_path(), port.schema);
 }
 
 } // namespace
