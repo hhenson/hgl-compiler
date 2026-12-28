@@ -505,34 +505,6 @@ impl Builder {
             Arc::get_mut(&mut self.owners[owner.index()]).expect("owner still under construction");
         body.primary = nodes.len();
         let root = &nodes[0];
-        if matches!(
-            body.declaration.role,
-            OwnerRole::Function
-                | OwnerRole::NativeFunction
-                | OwnerRole::Operator
-                | OwnerRole::Interface
-        ) {
-            let end = root
-                .children()
-                .find(|node| {
-                    matches!(
-                        node.kind(),
-                        SyntaxKind::ArrowBody | SyntaxKind::Block | SyntaxKind::NativeContractBody
-                    )
-                })
-                .map_or(root.span().end, |node| node.span().start);
-            for token in root
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .take_while(|token| token.span().start < end)
-                .filter(|token| !token.kind().is_trivia())
-            {
-                if !body.callable_header.is_empty() {
-                    body.callable_header.push(' ');
-                }
-                body.callable_header.push_str(token.text());
-            }
-        }
         let mut lower = Lower {
             body,
             index: nodes
@@ -547,6 +519,7 @@ impl Builder {
         };
         declarations::owner(&mut lower, root);
         let uses = lower.uses;
+        body.callable_header = callable_header(body, root);
         body.parents = super::walk::Parents::of(body);
         body.uses = uses;
     }
@@ -589,6 +562,65 @@ impl Builder {
 /// The bytes of a node's first token, whatever its kind: the keyword a
 /// declaration starts with, or the documentation comment before it. An
 /// empty span at the node's start when it has no token.
+/// A callable's overload key uses generic binder positions (GEN-1, GEN-5).
+/// The same position stands for the binder and its unqualified references.
+fn callable_header(body: &OwnerBody, root: &SyntaxNode) -> String {
+    use std::fmt::Write;
+
+    if !matches!(
+        body.declaration.role,
+        OwnerRole::Function
+            | OwnerRole::NativeFunction
+            | OwnerRole::Operator
+            | OwnerRole::Interface
+    ) {
+        return String::new();
+    }
+    let end = root
+        .children()
+        .find(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::ArrowBody | SyntaxKind::Block | SyntaxKind::NativeContractBody
+            )
+        })
+        .map_or(root.span().end, |node| node.span().start);
+    let mut header = String::new();
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .take_while(|token| token.span().start < end)
+        .filter(|token| !token.kind().is_trivia())
+    {
+        if !header.is_empty() {
+            header.push(' ');
+        }
+        let generic = body.declaration.generics.iter().position(|binder| {
+            binder.name.as_ref().is_some_and(|name| {
+                name.span == token.span()
+                    || (name.text.as_ref() == token.text()
+                        && token.parent().is_some_and(|parent| {
+                            use SyntaxKind as K;
+                            match parent.kind() {
+                                K::NamedType | K::NameExpr | K::ConstraintValue => true,
+                                K::PackMemberType | K::PackType => {
+                                    tokens(&parent).find(|part| part.kind() == K::Ident)
+                                        == Some(token.clone())
+                                }
+                                _ => false,
+                            }
+                        }))
+            })
+        });
+        if let Some(slot) = generic {
+            write!(header, "${slot}").expect("writing to a string succeeds");
+        } else {
+            header.push_str(token.text());
+        }
+    }
+    header
+}
+
 fn first_token_span(node: &SyntaxNode) -> Span {
     match node.first_token() {
         Some(token) => token.span(),
