@@ -924,6 +924,40 @@ pub(super) fn alternative_specificity(
         Some(Argument::Type(Type::Tuple(types))) => Some(types.len()),
         _ => None,
     };
+    compare_patterns(
+        (better, better_generics, |index| length(better_found, index)),
+        (worse, worse_generics, |index| length(worse_found, index)),
+    )
+}
+
+/// GEN-39c.3: a dispatch has already moved tuple captures out of the
+/// scalar bindings. Rank the written patterns at those captured widths.
+pub(super) fn selector_specificity(
+    (better, better_generics, better_packs): (&Type, &[GenericParameter], &[TypePackArgument]),
+    (worse, worse_generics, worse_packs): (&Type, &[GenericParameter], &[TypePackArgument]),
+) -> Specific {
+    compare_patterns(
+        (better, better_generics, |index| {
+            ranked_pack_length(better_packs, index)
+        }),
+        (worse, worse_generics, |index| {
+            ranked_pack_length(worse_packs, index)
+        }),
+    )
+}
+
+fn compare_patterns(
+    (better, better_generics, better_length): (
+        &Type,
+        &[GenericParameter],
+        impl Fn(usize) -> Option<usize>,
+    ),
+    (worse, worse_generics, worse_length): (
+        &Type,
+        &[GenericParameter],
+        impl Fn(usize) -> Option<usize>,
+    ),
+) -> Specific {
     let weight = |generics: &[GenericParameter], length: &dyn Fn(usize) -> Option<usize>| {
         generics
             .iter()
@@ -935,8 +969,6 @@ pub(super) fn alternative_specificity(
             .max()
             .unwrap_or(1)
     };
-    let better_length = |index| length(better_found, index);
-    let worse_length = |index| length(worse_found, index);
     let better_expanded = ranking_type(
         better,
         better_generics,

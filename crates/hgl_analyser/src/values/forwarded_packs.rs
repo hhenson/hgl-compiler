@@ -792,17 +792,17 @@ impl<'a> Typer<'a> {
 /// One concrete specialization reached by a call with a forwarding path.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForwardingInstance {
-    declaration: (usize, usize),
-    generics: Vec<crate::Argument>,
-    requirements: Vec<crate::hir::Answer>,
-    functions: Vec<(usize, Callee)>,
-    type_packs: Vec<crate::hir::TypePackArgument>,
-    pack_inputs: Vec<crate::hir::PackInput>,
+    pub(super) declaration: (usize, usize),
+    pub(super) generics: Vec<crate::Argument>,
+    pub(super) requirements: Vec<crate::hir::Answer>,
+    pub(super) functions: Vec<(usize, Callee)>,
+    pub(super) type_packs: Vec<crate::hir::TypePackArgument>,
+    pub(super) pack_inputs: Vec<crate::hir::PackInput>,
     /// The ordinary const inputs a check in the body reads (FN-1, FMT-3),
     /// carried with the entries so the instance is read with both.
-    constants: crate::program_tables::ReadInputs,
+    pub(super) constants: crate::program_tables::ReadInputs,
     /// The module's test candidates remain visible through a pack call (TST-1).
-    test_candidates: Option<crate::TestCandidateScope>,
+    pub(super) test_candidates: Option<crate::TestCandidateScope>,
 }
 
 /// GEN-7, FN-17/19: inputs that can change a forwarding body's checks.
@@ -1034,23 +1034,37 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        Self::from_callee(program, callee, Some(arguments))
+        Self::from_callee(program, callee, arguments)
     }
 
     /// A static reference can reach a forwarding body even without its own
     /// pack arguments, through the ordinary calls the referenced body makes.
     /// Each gives the instance its const inputs too (FN-1, GEN-7): a call its
     /// arguments, and a reference its configuration's defaults (FN-18).
-    fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
-        let (module, declaration) = called_or_referenced(expression)?.declaration()?;
+    pub(super) fn resolved(program: &crate::Program, expression: &Expr) -> Option<Self> {
         let mut instance = match &expression.kind {
-            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, None),
+            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, &[]),
             ExprKind::Call {
                 callee, arguments, ..
-            } => Self::from_callee(program, callee, Some(arguments)),
+            } => Self::from_callee(program, callee, arguments),
             _ => None,
         }?;
         (_, instance.constants) = program.made_const_inputs(expression)?;
+        Some(instance)
+    }
+
+    fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
+        let instance = Self::resolved(program, expression)?;
+        let (module, declaration) = instance.declaration;
+        // FN-19 needs the call's entries. GEN-39d also follows the
+        // reference itself, before a callback has received its inputs.
+        if matches!(&expression.kind, ExprKind::StaticCallable(_))
+            && let crate::Detail::Callable(signature) =
+                &program.modules[module].details[declaration]
+            && signature.parameters.iter().any(|p| p.pack.is_some())
+        {
+            return None;
+        }
         if let crate::Detail::Callable(signature) = &program.modules[module].details[declaration]
             && signature.generics.is_empty()
             && signature
@@ -1084,7 +1098,7 @@ impl ForwardingInstance {
     fn from_callee(
         program: &crate::Program,
         callee: &Callee,
-        arguments: Option<&[crate::hir::Argument]>,
+        arguments: &[crate::hir::Argument],
     ) -> Option<Self> {
         use crate::types::Argument;
         let declaration = callee.declaration()?;
@@ -1093,16 +1107,6 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        // The call of a pack-taking reference must supply its entries.
-        if arguments.is_none()
-            && signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.pack.is_some())
-        {
-            return None;
-        }
-        let arguments = arguments.unwrap_or_default();
         let type_packs = callee.type_packs();
         let known = |ty: &Type| super::fit::whole(ty) && !names_parameter(ty);
         if !callee
@@ -1172,7 +1176,7 @@ impl ForwardingInstance {
         )
     }
 
-    fn inputs(&self) -> crate::InstanceInputs<'_> {
+    pub(super) fn inputs(&self) -> crate::InstanceInputs<'_> {
         crate::InstanceInputs {
             functions: &self.functions,
             type_packs: &self.type_packs,
@@ -1248,6 +1252,7 @@ pub(super) fn check_instances(
     store_keys: &mut crate::store_keys::KeyUses,
     diagnostics: &mut hgl_diagnostics::Diagnostics,
 ) {
+    use super::operator_defaults::checks_callback_defaults;
     use super::requirements::{
         MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
         past_the_limit, rejected_instance,
@@ -1291,7 +1296,6 @@ pub(super) fn check_instances(
                     }
                 ) {
                     callback_calls.insert(value.at);
-                    forwarding.insert(owner);
                 }
                 if needs_pack_inputs(value) {
                     forwarding.insert(owner);
@@ -1313,9 +1317,15 @@ pub(super) fn check_instances(
             }
         }
     }
-    if forwarding.is_empty() {
+    if forwarding.is_empty() && callback_calls.is_empty() {
         return;
     }
+    let checks_defaults = |instance: &ForwardingInstance| {
+        instance
+            .functions
+            .iter()
+            .any(|(_, callee)| checks_callback_defaults(program, callee))
+    };
     let mut waiting: VecDeque<_> = forwarding.iter().copied().collect();
     while let Some(called) = waiting.pop_front() {
         for &owner in callers.get(&called).into_iter().flatten() {
@@ -1335,9 +1345,12 @@ pub(super) fn check_instances(
                         .or_default()
                         .push(instance.clone());
                 }
-                if forwarding.contains(&instance.declaration) {
+                let forwards = forwarding.contains(&instance.declaration);
+                if forwards {
                     instance
                         .record_fit(program, super::requirements::rejected_call(program, value));
+                }
+                if forwards || checks_defaults(&instance) {
                     roots.push((instance, value.at));
                 }
             }
@@ -1501,7 +1514,8 @@ pub(super) fn check_instances(
                         continue;
                     }
                 }
-                if !graph_reports.has_errors() {
+                let forwards = forwarding.contains(&instance.declaration);
+                if forwards && !graph_reports.has_errors() {
                     let paths = || vec![path()];
                     store_keys.in_instance(
                         program,
@@ -1521,22 +1535,40 @@ pub(super) fn check_instances(
                 let mut link = None;
                 let mut outgrown = false;
                 checked.walk_calls(&mut |value| {
+                    let callback_default = callback_calls.contains(&value.at)
+                        && called_or_referenced(value)
+                            .is_some_and(|callee| checks_callback_defaults(program, callee));
                     // ERR-9: one rejection of a law, where the function was
                     // given or here, is enough of a report of one call.
-                    if let Some(report) = super::requirements::given_law_unmet(
-                        program,
-                        value,
-                        &instance.functions,
-                        instance.test_candidates,
-                    ) {
+                    if forwards
+                        && let Some(report) = super::requirements::given_law_unmet(
+                            program,
+                            value,
+                            &instance.functions,
+                            instance.test_candidates,
+                        )
+                    {
                         if !super::requirements::unmet_within(diagnostics, at) {
                             emit_instance_report(report, &[path()], diagnostics);
                         }
                         return;
                     }
+                    if callback_default && !super::requirements::rejected_call(program, value) {
+                        super::operator_defaults::check_forwarded_default(
+                            program,
+                            value,
+                            Some(here.clone()),
+                            discovered,
+                            diagnostics,
+                        );
+                    }
                     let Some(child) = ForwardingInstance::for_check(program, value) else {
                         return;
                     };
+                    let child_checks_defaults = checks_defaults(&child);
+                    if !forwards && !child_checks_defaults {
+                        return;
+                    }
                     // GEN-13: a const input that grows past its budget
                     // ends the walk, as one past the instance bound does.
                     if child.outgrew_its_inputs() {
@@ -1546,9 +1578,10 @@ pub(super) fn check_instances(
                     let rejected = super::requirements::rejected_call(program, value);
                     // The final body can make new calls wherever the
                     // entries affect a type, including in a callback.
-                    if !independent
-                        .get(&value.at)
-                        .is_some_and(|calls| calls.contains(&child))
+                    if forwards
+                        && !independent
+                            .get(&value.at)
+                            .is_some_and(|calls| calls.contains(&child))
                         && let Some(callee) = called_or_referenced(value)
                     {
                         let via = MakingPath::new(
@@ -1562,15 +1595,15 @@ pub(super) fn check_instances(
                             Some(here.clone()),
                         );
                         let mut default_reports = hgl_diagnostics::Diagnostics::new();
-                        super::operator_defaults::check_forwarded_default(
-                            program,
-                            value,
-                            (callback_calls.contains(&value.at)
-                                && matches!(callee, Callee::Function { .. }))
-                            .then(|| here.clone()),
-                            discovered,
-                            &mut default_reports,
-                        );
+                        if !callback_default {
+                            super::operator_defaults::check_forwarded_default(
+                                program,
+                                value,
+                                None,
+                                discovered,
+                                &mut default_reports,
+                            );
+                        }
                         if !default_reports.as_slice().is_empty() {
                             let path: Vec<_> = via.calls().cloned().collect();
                             for report in default_reports.as_slice() {
@@ -1590,8 +1623,11 @@ pub(super) fn check_instances(
                             discovered,
                         );
                     }
-                    if forwarding.contains(&child.declaration) {
+                    let forwards_child = forwarding.contains(&child.declaration);
+                    if forwards_child {
                         child.record_fit(program, rejected);
+                    }
+                    if forwards_child || child_checks_defaults {
                         let caller = *link.get_or_insert_with(|| {
                             let index = parents.len();
                             parents.push(ForwardingParent {

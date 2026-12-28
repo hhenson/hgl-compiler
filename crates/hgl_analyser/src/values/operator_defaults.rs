@@ -155,6 +155,41 @@ struct DefaultUse {
     expected: Type,
 }
 
+/// FN-18: a named function whose configuration needs its generic bindings
+/// is checked when an invocation omits that configuration.
+pub(super) fn checks_callback_defaults(program: &Program, callee: &Callee) -> bool {
+    let Callee::Function {
+        module,
+        declaration,
+        generics,
+        ..
+    } = callee
+    else {
+        return false;
+    };
+    if generics.is_empty() {
+        return false;
+    }
+    let unit = &program.modules[*module];
+    let Detail::Callable(signature) = &unit.details[*declaration] else {
+        return false;
+    };
+    let Some(defaults) = unit.defaults.get(*declaration) else {
+        return false;
+    };
+    let own: Vec<_> = signature.generics.iter().map(|generic| generic.at).collect();
+    signature
+        .parameters
+        .iter()
+        .zip(defaults)
+        .any(|(parameter, default)| {
+            parameter.configuration
+                && default
+                    .as_ref()
+                    .is_some_and(|default| default.depends_on_generics(&parameter.ty, &own))
+        })
+}
+
 /// A call first resolved in a forwarded body can omit a pack-guarded
 /// default. A named function invoked through a callback also supplies
 /// the configuration omissions that its function type does not express.
@@ -228,7 +263,7 @@ impl<'a> Defaults<'a> {
                     hir::walk_statements(&function.body.statements, &mut |value| {
                         self.visit(program, value, diagnostics);
                     });
-                } else if matches!(callee.as_ref(), Callee::Candidate { .. })
+                } else if !checks_callback_defaults(program, callee)
                     && let Some((module, index)) = callee.declaration()
                     // GEN-7e: only the final candidate supplies defaults.
                     && !self.owner.is_some_and(|owner| {
@@ -238,8 +273,7 @@ impl<'a> Defaults<'a> {
                     && let Some(Detail::Callable(signature)) =
                         program.modules[module].details.get(index)
                 {
-                    // FN-17, FN-18: a selected operator reference omits
-                    // configuration. Named functions are checked at invocation.
+                    // FN-17, FN-18: a static callback omits configuration.
                     let supplied = |slot: usize| !signature.parameters[slot].configuration;
                     check_declared_defaults(
                         program,

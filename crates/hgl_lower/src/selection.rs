@@ -1372,6 +1372,7 @@ fn child(
             at: taken_at,
             steps: last.steps,
             ends: false,
+            discarded_call: false,
         });
     }
     (body, sources)
