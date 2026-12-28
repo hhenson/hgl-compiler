@@ -44,6 +44,14 @@ pub(super) struct Flow {
     returning_tails: HashMap<Location, Vec<Location>>,
     /// Names of active graph range passes with constant bounds (CTRL-16).
     unrolled_range_bindings: Vec<LocalId>,
+    /// Those of the ranges whose body is read once for all of their passes,
+    /// each with the range it is over (CTRL-16).
+    range_domains: Vec<(LocalId, SourceUse)>,
+    /// Those of the ranges whose passes only an instance has (GEN-7j).
+    pending_ranges: Vec<LocalId>,
+    /// How many passes each range has that is being read one pass at a time,
+    /// from the outermost (CTRL-16).
+    range_counts: Vec<usize>,
     /// The local that is a node's injected `out`, its result (TIME-7).
     out: Option<LocalId>,
     /// What tests have proved where the pass is reading: a binding is
@@ -88,7 +96,8 @@ pub(super) struct Flow {
     undriven: Vec<Location>,
     /// Active computed-pack passes, from the outermost to the current one.
     pack_passes: Vec<(String, PackKey)>,
-    /// CTRL-16 field names in the currently expanded struct loop passes.
+    /// CTRL-16: the name's constant in each struct field pass and each range
+    /// pass being read.
     field_passes: Vec<(Location, Argument)>,
     /// The loops being read over a value of a generic struct parameter
     /// (CTRL-12, GEN-10): where each binds its field value, with the
@@ -142,6 +151,8 @@ pub(super) enum StatedOf {
 /// Where the loops being read stand: [`Flow::leave_loop`] cuts back to it.
 pub(super) struct LoopMark {
     ranges: usize,
+    range_domains: usize,
+    pending_ranges: usize,
     field_items: usize,
     field_names: usize,
 }
@@ -235,7 +246,25 @@ impl Flow {
         &self.pack_passes
     }
 
-    /// The struct field each loop pass being read names (CTRL-16).
+    /// The ranges being read whose passes are read as one, each with the
+    /// name it binds, from the outermost.
+    pub(super) fn range_domains(&self) -> &[(LocalId, SourceUse)] {
+        &self.range_domains
+    }
+
+    /// The names of the ranges being read whose passes only an instance has
+    /// (GEN-7j, CTRL-16).
+    pub(super) fn pending_ranges(&self) -> &[LocalId] {
+        &self.pending_ranges
+    }
+
+    /// How many passes each range has that is read one pass at a time.
+    pub(super) fn range_counts(&self) -> &[usize] {
+        &self.range_counts
+    }
+
+    /// The constant each loop pass being read gives its name: a struct's
+    /// field, or a range's value (CTRL-16).
     pub(super) fn field_passes(&self) -> &[(Location, Argument)] {
         &self.field_passes
     }
@@ -623,6 +652,8 @@ impl Flow {
     pub(super) fn loop_mark(&self) -> LoopMark {
         LoopMark {
             ranges: self.unrolled_range_bindings.len(),
+            range_domains: self.range_domains.len(),
+            pending_ranges: self.pending_ranges.len(),
             field_items: self.field_items.len(),
             field_names: self.field_names.len(),
         }
@@ -631,6 +662,30 @@ impl Flow {
     /// Binds the names of a range with constant bounds (CTRL-16).
     pub(super) fn bind_range(&mut self, names: &[LocalId]) {
         self.unrolled_range_bindings.extend_from_slice(names);
+    }
+
+    /// The range that `name`, bound by [`Flow::bind_range`], is over: its
+    /// passes are read as one.
+    pub(super) fn bind_range_domain(&mut self, name: LocalId, domain: SourceUse) {
+        self.range_domains.push((name, domain));
+    }
+
+    /// The passes of the range that binds `name` are each instance's (GEN-7j).
+    pub(super) fn bind_pending_range(&mut self, name: LocalId) {
+        self.pending_ranges.push(name);
+    }
+
+    /// Enters one of the `count` passes of a range, which the name declared at
+    /// `at` reads as `value` (CTRL-16).
+    pub(super) fn enter_range_pass(&mut self, at: Location, value: Argument, count: usize) {
+        self.enter_field_pass(at, value);
+        self.range_counts.push(count);
+    }
+
+    /// Leaves the pass [`Flow::enter_range_pass`] entered.
+    pub(super) fn leave_range_pass(&mut self) {
+        self.range_counts.pop();
+        self.leave_field_pass();
     }
 
     /// Binds the field value of a loop over a generic struct: where it is
@@ -648,6 +703,8 @@ impl Flow {
     /// Leaves the loop entered at `outer`.
     pub(super) fn leave_loop(&mut self, outer: LoopMark) {
         self.unrolled_range_bindings.truncate(outer.ranges);
+        self.range_domains.truncate(outer.range_domains);
+        self.pending_ranges.truncate(outer.pending_ranges);
         self.field_items.truncate(outer.field_items);
         self.field_names.truncate(outer.field_names);
     }

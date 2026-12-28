@@ -1997,7 +1997,8 @@ pub struct AnonymousSpecialization {
     pub pack_inputs: Vec<PackInput>,
     /// The original slots and normalized keys of its compile-time const inputs.
     pub const_inputs: Vec<(usize, String)>,
-    /// The lexical computed-pack passes enclosing its body (FN-14, GEN-17).
+    /// The lexical passes enclosing its body: a computed pack's keys (FN-14,
+    /// GEN-17), then the values of the ranges read one pass at a time (CTRL-16).
     pub pack_pass_keys: Vec<PackKey>,
 }
 

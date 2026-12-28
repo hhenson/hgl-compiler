@@ -1,0 +1,152 @@
+module range_passes
+
+const fn label<const K: i64>() -> f64 requires K in {0, 1} => 1.0
+
+# The branch a pass selects is the one checked.
+fn total(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<1 {
+        if i == 0 {
+            sum = sum + price
+        } else {
+            sum = sum + "text"
+        }
+    }
+    return sum
+}
+fn total_of_two(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<2 {
+        if i == 0 {
+            sum = sum + price
+        } else {
+            # expect-error(operator, "operator.no_candidate")
+            sum = sum + "text"
+        }
+    }
+    return sum
+}
+fn both(price: f64) -> list<f64, 1> => [for i in 0..<1: if i == 0 { price } else { price + "text" }]
+fn not_equal(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<1 { if i != 0 { sum = sum + "text" } }
+    return sum
+}
+
+# A value function's range is no unrolled loop.
+const fn in_value_code(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<1 {
+        # expect-error(operator, "operator.no_candidate")
+        if i == 0 { sum = sum + price } else { sum = sum + "text" }
+    }
+    return sum
+}
+
+# The name is a tuple's index, a generic argument and a label.
+fn firsts(pair: tuple<f64, f64>) -> list<f64, 2> => [for i in 0..<2: pair[i]]
+fn mixed(pair: tuple<f64, i64>) -> f64 {
+    var sum = pair[0]
+    for i in 0..<2 { sum = sum + pair[i] }
+    return sum
+}
+# expect-error(type, "tuple.index")
+fn past(pair: tuple<f64, f64>) -> list<f64, 3> => [for i in 0..<3: pair[i]]
+fn labels(price: f64) -> list<f64, 2> => [for i in 0..<2: price + label<i>()]
+# expect-error(constraint, "requires.unmet")
+fn labels_of_three(price: f64) -> list<f64, 3> => [for i in 0..<3: price + label<i>()]
+fn chosen(price: f64, const at: i64) -> f64 {
+    var sum = price
+    for i in 0..<2 {
+        switch at {
+            case i: sum = sum + price
+            default:
+        }
+    }
+    return sum
+}
+fn repeated(price: f64, const at: i64) -> f64 {
+    var sum = price
+    for i in 0..<2 {
+        switch at {
+            case 1: sum = sum + price
+            # expect-error(type, "switch.duplicate_label")
+            case i: sum = sum + price
+            default:
+        }
+    }
+    return sum
+}
+
+# A range bounded by the name of an outer pass.
+fn stairs(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<2 {
+        for j in 0..<i {
+            if j == 0 { sum = sum + price } else { sum = sum + "text" }
+        }
+    }
+    return sum
+}
+fn rows(x: i64) -> i64 {
+    for i in 0..<3 { let _row = [for j in 0..<i: x + j] }
+    return x
+}
+
+# A list's constant index.
+fn within(xs: list<f64, 2>) -> f64 {
+    var sum = xs[0]
+    for i in 0..<2 { sum = sum + xs[1 - i] }
+    return sum
+}
+fn outside(xs: list<f64, 2>) -> f64 {
+    var sum = xs[0]
+    for i in 0..<3 {
+        # expect-error(type, "list.index")
+        sum = sum + xs[i]
+    }
+    return sum
+}
+
+# A bound that names a generic value parameter has its passes in the instance.
+fn total_of<const N: i64>(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<N {
+        if i == 0 { sum = sum + price } else { sum = sum + "text" }
+    }
+    return sum
+}
+fn total_of_one(price: f64) -> f64 => total_of<1>(price)
+# expect-error(operator, "operator.no_candidate")
+fn total_past_one(price: f64) -> f64 => total_of<2>(price)
+
+fn stairs_of<const N: i64>(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<N {
+        for j in 0..<i {
+            if j == 0 { sum = sum + price } else { sum = sum + "text" }
+        }
+    }
+    return sum
+}
+fn stairs_of_two(price: f64) -> f64 => stairs_of<2>(price)
+# expect-error(operator, "operator.no_candidate")
+fn stairs_of_three(price: f64) -> f64 => stairs_of<3>(price)
+
+fn summed<const N: i64>(price: f64) -> f64 {
+    var sum = price
+    for i in 0..<N { sum = sum + label<i>() }
+    return sum
+}
+fn summed_two(price: f64) -> f64 => summed<2>(price)
+# expect-error(constraint, "requires.unmet")
+fn summed_three(price: f64) -> f64 => summed<3>(price)
+
+fn pick<const N: i64>(xs: list<f64, 2>) -> f64 {
+    var sum = xs[0]
+    for i in 0..<N { sum = sum + xs[i] }
+    return sum
+}
+fn pick_two(xs: list<f64, 2>) -> f64 => pick<2>(xs)
+# expect-error(type, "list.index")
+fn pick_three(xs: list<f64, 2>) -> f64 => pick<3>(xs)

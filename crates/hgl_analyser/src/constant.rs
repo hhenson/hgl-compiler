@@ -1133,8 +1133,8 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
             });
             Ok(Typed::of(value, (scope.parameter)(*at)))
         }
-        // CTRL-16: the scope supplies a concrete field name or its
-        // symbolic type while the layout is still pending.
+        // CTRL-16: the scope supplies a concrete field name or a range's
+        // value, or its symbolic type while the passes are an instance's.
         Binding::Local {
             at,
             kind: LocalKind::Iteration,
@@ -1145,6 +1145,9 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 Argument::Constant(given) if at == binding => match &given.value {
                     ConstantValue::Str(name) => {
                         Some(Typed::scalar(ConstantValue::Str(name.clone()), Scalar::Str))
+                    }
+                    ConstantValue::Int(value) => {
+                        Some(Typed::scalar(ConstantValue::Int(*value), Scalar::I64))
                     }
                     _ => None,
                 },

@@ -685,6 +685,8 @@ pub(super) struct PairScope {
     pub(super) designating: Option<Location>,
     pub(super) range_bindings: Vec<LocalId>,
     pub(super) generic_bindings: Vec<(Location, Argument)>,
+    /// CTRL-16: the names of the loop passes, each with its constant.
+    pub(super) pass_bindings: Vec<(Location, Argument)>,
     pub(super) instance: Option<InstanceArguments>,
     pub(super) evaluation: PairEvaluation,
     pub(super) returned: bool,

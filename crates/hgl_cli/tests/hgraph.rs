@@ -106,6 +106,8 @@ mod pools;
 mod progress;
 #[path = "hgraph/providers.rs"]
 mod providers;
+#[path = "hgraph/range_passes.rs"]
+mod range_passes;
 #[path = "hgraph/records.rs"]
 mod records;
 #[cfg(feature = "nightly")]
@@ -2199,36 +2201,13 @@ export fn split_literal(bonus: i64) -> dict<str, i64> =>
     }
 }
 
-/// FN-19: a range pass supplies a constant key (CTRL-16), and UNIT-13
-/// lets a module constant be computed by a call. Both checks succeed
-/// even when C++ cannot yet write the lookup.
+/// FN-19, UNIT-13: a module constant computed by a call can be a pack's key.
+/// The check succeeds even when C++ cannot yet write the lookup.
 #[cfg(feature = "nightly")]
 #[test]
 fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
     let root = scratch("unread-pack-keys");
     let cases = [
-        (
-            "range_key",
-            concat!(
-                "fn summed<...As>(args: ...As) -> i64 {\n",
-                "    var s = args[0]\n",
-                "    for i in 1..<3 { s = s + args[i] }\n",
-                "    return s\n",
-                "}\n",
-                "test example { assert eval summed([1], [10], [100]) == [111] }\n",
-            ),
-        ),
-        (
-            "range_expression_key",
-            concat!(
-                "fn summed(args: ...i64) -> i64 {\n",
-                "    var s = args[0]\n",
-                "    for i in 0..<2 { s = s + args[i + 1] }\n",
-                "    return s\n",
-                "}\n",
-                "test example { assert eval summed([1], [10], [100]) == [111] }\n",
-            ),
-        ),
         (
             "module_key",
             concat!(

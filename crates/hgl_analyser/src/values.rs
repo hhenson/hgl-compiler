@@ -209,6 +209,8 @@ mod position_selection;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
+// The passes of a graph's loop over a range of constant bounds (CTRL-16).
+mod range_passes;
 mod read_flow;
 pub(crate) use read_flow::non_null_read;
 mod read_results;

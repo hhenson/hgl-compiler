@@ -1,5 +1,5 @@
 //! GEN-7c, conditions 5 and 6: the conjuncts of a callee's `requires`
-//! that a generic body leaves to field passes or operator selection.
+//! that a generic body leaves to loop passes or operator selection.
 
 use super::{
     LawAnswer, TrialFacts, conjoined_terms, named_operator, packs_pass_on, passes_on, reflects,
@@ -46,7 +46,7 @@ pub(super) fn operator_conjuncts(program: &Program, callee: (usize, usize)) -> V
 }
 
 impl Typer<'_> {
-    /// GEN-7c.5: a field name can decide a constant argument or a
+    /// GEN-7c.5: a loop's name can decide a constant argument or a
     /// constant nested in a type. A projected pack member is still a type
     /// the body must prove from its stated bounds (GEN-17b).
     pub(super) fn conjuncts_of_field_names(
@@ -54,7 +54,7 @@ impl Typer<'_> {
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> Vec<SourceUse> {
-        let pending: Vec<_> = self.pending_field_names().collect();
+        let pending: Vec<_> = self.pending_pass_names().collect();
         if pending.is_empty() {
             return Vec::new();
         }

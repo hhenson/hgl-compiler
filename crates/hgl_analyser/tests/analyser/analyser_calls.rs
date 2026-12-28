@@ -24,6 +24,7 @@ mod pack_literals;
 mod parameter_defaults;
 mod position_selection;
 mod public_requirements;
+mod range_passes;
 mod reflected_callbacks;
 mod repeated_variables;
 mod requirements;

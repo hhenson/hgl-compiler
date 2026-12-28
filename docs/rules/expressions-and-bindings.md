@@ -374,6 +374,7 @@ parser: done
 analyser: done
 
 - A range binds one `i64` in each pass. In composition a bound is any ordinary value fixed when the graph is built, a local or a `const` parameter among them, in a statement and in a loop form (#2605). A live connection cannot supply a bound (`connection.as_constant`).
+- In composition, where both bounds are compile-time constants, the name is a constant in each pass (CTRL-16, #1277).
 
 lowering: done
 
@@ -401,7 +402,8 @@ analyser: partial
 - In value code, a dictionary literal with constant keys gives the loop form its fixed extent. In composition the values must also be compile-time constants (GEN-8c).
 - In composition, over a range with a bound that is no compile-time constant (#2605), a `const` parameter of a list, set or dictionary, a call of a value function that gives one, or a literal with an entry known only when building the graph, the count is known only when the graph is built. The loop gives `list<T>` with no size: a connection where an entry is one, else the ordinary list. A place that takes `list<T, N>` rejects it with `type.mismatch` (TYPE-10). An iterable that awaits selection, or a nullable one, is counted, its names checked (CTRL-12) and a fixed result fitted in the instance (GEN-7).
 - Over a connection whose members change, or of a tuple, the loop is `for.sequence`, whatever its place expects (CTRL-15).
-- Left: a loop form over a range bounded by the constant name of an enclosing pass, `[for j in 0..<i: ...]` in `for i in 0..<3`, keeps `list.size` (CTRL-16). Constants the constant reader cannot evaluate also keep `list.size`.
+- Over a constant range whose entry needs the name as a constant, the entry is typed in each pass, and the list is the one its entries make written out (CTRL-16, #1277). A range bounded by the name of an enclosing pass, `[for j in 0..<i: ...]` in `for i in 0..<3`, has its count in each pass.
+- Left: constants the constant reader cannot evaluate keep `list.size`.
 
 lowering: partial
 

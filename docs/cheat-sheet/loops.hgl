@@ -28,6 +28,19 @@ fn above(offset: i64, const sizes: list<i64>) -> list<i64> => [for size in sizes
 fn ladder(offset: i64, const n: i64) -> list<i64> => [for i in 0..<n: offset + i]
 fn both(pair: list<i64, 2>) -> list<i64, 2> => [for price in pair: twice(price)]
 
+# CTRL-16: over constant bounds the name is a constant in each pass.
+fn sides(legs: tuple<i64, i64>) -> list<i64, 2> => [for i in 0..<2: legs[i]]
+fn first_leg(base: i64, legs: tuple<i64, str>) -> i64 {
+    var total = base
+    for i in 0..<2 { if i == 0 { total = total + legs[i] } }
+    return total
+}
+
+test constant_range {
+    assert eval sides(legs: [(1, 2)]) == [[1, 2]]
+    assert eval first_leg(base: [10], legs: [(5, "x")]) == [15]
+}
+
 # EXPR-17, UNIT-12, CTRL-15: the ordinary switch binds in the pass.
 fn selected(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
     [for item in xs: {

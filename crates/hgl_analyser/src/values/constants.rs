@@ -235,8 +235,8 @@ impl<'a> Typer<'a> {
             })
     }
 
-    /// The type of a generic value parameter or pending field name,
-    /// by where it is declared (GEN-7j, CTRL-16).
+    /// The type of a generic value parameter, or of a loop's name whose
+    /// passes an instance has, by where it is declared (GEN-7j, CTRL-16).
     pub(super) fn value_parameter(&self, at: Location) -> Option<Type> {
         self.env
             .signature
@@ -260,6 +260,25 @@ impl<'a> Typer<'a> {
                     .any(|declared| declared == at)
                     .then_some(Type::Scalar(Scalar::Str))
             })
+            .or_else(|| {
+                self.pending_range_names()
+                    .any(|declared| declared == at)
+                    .then(|| INTEGER.clone())
+            })
+    }
+
+    /// The names that an instance's passes will supply: those of a struct's
+    /// fields and those of a range (CTRL-16, GEN-7j).
+    pub(super) fn pending_pass_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.pending_field_names().chain(self.pending_range_names())
+    }
+
+    /// The names of the ranges that an instance's arguments will bound.
+    fn pending_range_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.flow
+            .pending_ranges()
+            .iter()
+            .map(|&name| self.flow.locals()[name].at)
     }
 
     /// The field names that an instance's struct layout will supply (CTRL-16).
@@ -376,7 +395,7 @@ impl<'a> Typer<'a> {
         deferred
     }
 
-    /// True where `value` names a generic argument or a field name
+    /// True where `value` names a generic argument or a loop's name
     /// that the instance still has to supply (GEN-7j, CTRL-16).
     pub(super) fn left_to_instances(&self, value: &ConstantValue) -> bool {
         let given = self.env.instance();
@@ -385,7 +404,7 @@ impl<'a> Typer<'a> {
             .generic_locations()
             .into_iter()
             .filter(|at| !given.iter().any(|(declared, _)| declared == at))
-            .chain(self.pending_field_names())
+            .chain(self.pending_pass_names())
             .collect();
         value.names_one_of(&own)
     }

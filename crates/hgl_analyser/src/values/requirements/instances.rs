@@ -321,8 +321,9 @@ pub(in crate::values) fn instances_hold(
                 // FN-19 and GEN-7: in a body that forwards packs, a call
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk
-                // finds the call there with its type.
-                if forwarding && call_index < body_calls && reads_pending_entry(&call) {
+                // finds the call there with its type. So with a call that a
+                // range's name gives a constant (CTRL-16, GEN-7j).
+                if call_index < body_calls && waits_for_pass(module, position, forwarding, &call) {
                     continue;
                 }
                 // ERR-9: a generic argument the body works out from its
@@ -1207,6 +1208,28 @@ pub(in crate::values) fn instances_hold(
         }
     }
     rejected_calls.emit(diagnostics);
+}
+
+/// Whether a call in the body of `module`'s declaration at `position` is known
+/// only in the passes that an instance has. In a body that is `forwarding` it
+/// can be given a pack entry not yet read (FN-19), and in any a generic
+/// argument can name what a range binds (CTRL-16, GEN-7j).
+fn waits_for_pass(module: &crate::Module, position: usize, forwarding: bool, call: &Made) -> bool {
+    if forwarding && reads_pending_entry(call) {
+        return true;
+    }
+    if call.generics.is_empty() && call.type_packs.is_empty() {
+        return false;
+    }
+    let integer = Type::Scalar(crate::types::Scalar::I64);
+    let ranges: Vec<Location> = (module.bodies.get(position))
+        .and_then(Option::as_ref)
+        .into_iter()
+        .flat_map(|body| &body.locals)
+        .filter(|local| local.kind == LocalKind::Iteration && local.ty == integer)
+        .map(|local| local.at)
+        .collect();
+    passes_on(&call.generics, &ranges) || packs_pass_on(&call.type_packs, &ranges)
 }
 
 /// Whether a call's generic arguments hold a type not yet known: in a

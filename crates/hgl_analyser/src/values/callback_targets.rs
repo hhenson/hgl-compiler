@@ -309,12 +309,7 @@ impl<'a> Typer<'a> {
             captures,
             pack_captures,
             specialization: AnonymousSpecialization {
-                pack_pass_keys: self
-                    .flow
-                    .pack_passes()
-                    .iter()
-                    .map(|(_, key)| key.clone())
-                    .collect(),
+                pack_pass_keys: self.anonymous_pass_keys(),
                 ..Default::default()
             },
         }));

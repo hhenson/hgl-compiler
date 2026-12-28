@@ -1756,8 +1756,9 @@ impl Reader<'_> {
         read(&scope)
     }
 
-    /// CTRL-12 and GEN-8: the first binding of an enclosing `for` can
-    /// acquire a constant field name when the body types its iterable.
+    /// CTRL-12, CTRL-16 and GEN-8: the first binding of an enclosing `for`,
+    /// or of a list's loop form, can acquire a constant when the body types
+    /// its iterable: a field's name, or a range's value.
     /// Check binding locations so a shadowing ordinary local stays ordinary.
     fn may_read_field_name_at_call(&self, node: Use) -> bool {
         if self.holds(node) != Holds::GenericArguments {
@@ -1782,13 +1783,13 @@ impl Reader<'_> {
                 else {
                     return false;
                 };
-                // CTRL-12: check the first binding of each enclosing `for` statement.
+                // CTRL-12, EXPR-17: check the first binding of each enclosing loop.
                 body.parents
                     .ancestors(node.term)
                     .filter_map(|part| match body.term(part.term) {
                         Term::Iterate {
                             kind: IterationKind::Each,
-                            collect: CollectionMode::Nothing,
+                            collect: CollectionMode::Nothing | CollectionMode::List,
                             binders,
                             ..
                         } => binders.first()?.name.as_ref(),

@@ -1181,6 +1181,10 @@ impl<'a> Typer<'a> {
             // constant reader holds that value by its declaration even
             // when it cannot work it out for this lookup.
             _ if named_key(&value) => return PackEntryKey::Deferred,
+            // GEN-7j: each pass of the instance supplies the range's value.
+            _ if value.names_one_of(&self.pending_pass_names().collect::<Vec<_>>()) => {
+                return PackEntryKey::Deferred;
+            }
             _ if (self.env.inputs.pack_inputs.is_none()
                 || self.env.inputs.partial_pack_entries)
                 && self
@@ -1377,24 +1381,27 @@ impl<'a> Typer<'a> {
         if size.is_none() && !fold {
             return;
         }
+        let length = match size.as_ref().map(|size| &size.value) {
+            Some(ConstantValue::Int(length)) if *length >= 0 => Some(*length),
+            _ => None,
+        };
         let Ok(ConstantValue::Int(position)) = self.constant_index(index, written) else {
+            // CTRL-16: a range's name is a constant index in each pass,
+            // though one reading of the body stands for all of them.
+            if let Some(length) = length
+                && let Some(node) = self.index_source(index, written).map(Written::retain)
+            {
+                self.check_range_index(&node, length);
+            }
             return;
         };
         if fold {
             index.kind = ExprKind::Literal(Value::Int(position));
         }
-        if let Some(size) = size
-            && let ConstantValue::Int(length) = size.value
-            && length >= 0
+        if let Some(length) = length
             && !(-length..length).contains(&position)
         {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::LIST_INDEX,
-                index.at,
-                format!("the index {position} is outside a list of length {length}"),
-                "EXPR-7",
-            ));
+            self.report_list_index(index.at, position, length);
         }
     }
 }
