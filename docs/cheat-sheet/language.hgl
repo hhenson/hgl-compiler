@@ -47,6 +47,14 @@ const fn follows<const k: bool = true, const law: bool = associative(f)>(
 const fn grouped(f: const fn(i64, i64) -> i64, a: i64, b: i64, c: i64) -> i64 =>
     follows{k: true}(f, a, b, c)
 
+# GEN-2d, GEN-3c, GEN-7c. The equality binds j after taking k's default.
+struct Flagged<const flag: bool> { value: i64 }
+const fn flag_value<const m: bool, const j: bool, const k: bool = if m { true } else { false }>(
+    input: Flagged<m>
+) -> i64 requires j == k => input.value
+
+const fn forwarded_flag<const m: bool>(input: Flagged<m>) -> i64 => flag_value(input)
+
 const fn tagged<T, U>(tag: T, value: U) -> tuple<T, U>
     requires T in {strip_null(U), str} => (tag, value)
 

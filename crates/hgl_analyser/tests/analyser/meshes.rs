@@ -93,8 +93,26 @@ test client {
     )]);
 }
 
-/// TST-1, TST-5, TST-17, FN-3: test helpers may ask a local mesh.
-/// As in examples.meshes, the helper is the target of the eval.
+/// MESH-1.5, GEN-3, SDOC-1, SDOC-3: the callback's own type argument
+/// determines the option type. Both written parameters can be documented.
+#[test]
+fn generic_callback_options_use_the_specialized_type() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+/** Look up an identifier.
+Args:
+    id: Identifier to look up.
+    fallback: Value to use if the identifier is absent.
+*/
+mesh lookup<T>{fallback: T}(id: T) -> result<T, error>
+fn found(ids: list<str>) -> list<result<str, error>> =>
+    map(lookup<str>{fallback: "x"}, ids)
+"#,
+    )]);
+}
+
+/// TST-1, TST-5, TST-17, FN-3: a mesh is itself a temporal target.
 #[test]
 fn a_mesh_in_a_named_test() {
     marked(&[(
@@ -104,13 +122,11 @@ test local {
     mesh countdown(n: i64) -> result<i64, error> {
         return if n == 0 { ok(0) } else { countdown(n - 1) }
     }
-    fn counted(n: i64) -> result<i64, error> => countdown(n)
-    assert eval counted(n: [3]) == [_, ok(0)]
+    assert eval countdown(n: [3]) == [_, ok(0)]
 }
 integration_test outside {
     mesh echo(n: i64) -> result<i64, error> => ok(n)
-    fn heard(n: i64) -> result<i64, error> => echo(n)
-    assert run heard(n: [3]) == [_, ok(3)]
+    assert run echo(n: [3]) == [_, ok(3)]
 }
 "#,
     )]);

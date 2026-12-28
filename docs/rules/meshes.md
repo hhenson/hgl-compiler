@@ -75,7 +75,7 @@ lowering: planned
 
 analyser: partial
 
-- Check fixed configuration options and supply the implicit `path` on calls and function references. Declaring `path` rejects.
+- Check fixed configuration options and supply the implicit `path` on calls and function references. For a generic callback, check each option against its type after substitution. Declaring `path` rejects.
 - Instance sharing and inherited paths await #3901.
 
 hgl-rust: planned
