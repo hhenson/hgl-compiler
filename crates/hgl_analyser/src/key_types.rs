@@ -930,8 +930,8 @@ pub(crate) fn struct_packs(
 
 /// The arguments a callable's `instantiate` writes, split at its pack.
 /// `slots` is the place of the parameter each argument can be given to.
-fn split_generic_arguments<'a>(
-    generics: &'a [crate::types::GenericParameter],
+pub(crate) fn split_generic_arguments<'a>(
+    generics: &[crate::types::GenericParameter],
     slots: &[usize],
     arguments: &'a [Argument],
 ) -> (

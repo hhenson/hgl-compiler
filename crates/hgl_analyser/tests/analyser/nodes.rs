@@ -895,6 +895,31 @@ fn a_compound_assignment_to_out_in_start_is_reported_once() {
     );
 }
 
+/// EXPR-18 and TYPE-9: an atomic output's operator works on the payload
+/// and publishes the whole result.
+#[test]
+fn compound_assignments_publish_atomic_payloads() {
+    let checked = module(concat!(
+        "struct Meter { total: f64 }\n",
+        "impl const fn add_(lhs: Meter, rhs: Meter) -> Meter => lhs\n",
+        "impl const fn add_(lhs: list<i64>, rhs: i64) -> list<i64> => lhs\n",
+        "fn metered(x: atomic<Meter>) -> atomic<Meter> {\n",
+        "    inject out\n",
+        "    when {\n",
+        "        if valid(out) {\n",
+        "            out += x\n",
+        "            out += ({total: 1.0})\n",
+        "        } else { out = x }\n",
+        "    }\n",
+        "}\n",
+        "fn listed(x: atomic<list<i64>>) -> atomic<list<i64>> {\n",
+        "    inject out\n",
+        "    when { if valid(out) { out += 1 } else { out = x } }\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// TYPE-18, TIME-9, FN-9: a cold query in a test has no node body in
 /// which to look for an injected scheduler.
 #[test]
