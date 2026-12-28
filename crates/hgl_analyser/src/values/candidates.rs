@@ -103,7 +103,7 @@ use super::requirements::{Condition, Unvalued, holds};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::slots::Takes;
-use super::unification::{bare_parameter, infer, type_pack};
+use super::unification::{bare_parameter, infer, tuple_pack_cardinality, type_pack};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
@@ -1894,7 +1894,14 @@ impl<'a> Typer<'a> {
         // packs, and what they bind, before its candidates are read
         // ([`Typer::reflected_operator_call`]).
         if !reflects(&self.env.program.modules[operator.module], public) {
-            add_value_packs(public, (taken, places), given, &mut packs);
+            // GEN-10: how many types a pack has, where that is one number.
+            // One that holds a pack of the caller's has as many as it takes.
+            let width = |pack: &hir::TypePackArgument| {
+                let caller = &self.env.signature.generics;
+                let (low, high) = tuple_pack_cardinality(pack, caller, self.env.program);
+                (Some(low) == high).then_some(low)
+            };
+            add_value_packs(public, (taken, places), given, &width, &mut packs);
         }
         (arguments, packs)
     }
@@ -4329,13 +4336,15 @@ pub(super) type PackPlaces<'a> = (&'a [hir::TypePackArgument], &'a [Place]);
 /// from a call, so that the operator's `requires` is told of it. A
 /// candidate has a pack where its operator has one (GEN-6a), so each
 /// argument is of the type the candidate takes it as, with its name or
-/// position (GEN-17). A pack that a tuple captures is left as it is, and
-/// one with a type not known is left out, so that a requirement that reads
-/// it is not told.
+/// position (GEN-17). A pack that a tuple captures keeps its types, and a
+/// named parameter that shares it gives them the keys of the call, where
+/// `width` says that there is one for each (GEN-32, proposed). A pack with a
+/// type not known is left out, so that a requirement that reads it is not told.
 fn add_value_packs(
     public: &Signature,
     (taken, (type_packs, bound)): (&Signature, PackPlaces<'_>),
     given: &[Given],
+    width: &dyn Fn(&hir::TypePackArgument) -> Option<u64>,
     packs: &mut Vec<hir::TypePackArgument>,
 ) {
     let parameters = public
@@ -4346,7 +4355,21 @@ fn add_value_packs(
         let Some(generic) = type_pack(parameter, &public.generics) else {
             continue;
         };
-        if slot.is_none() || packs.iter().any(|pack| pack.parameter == generic) {
+        if slot.is_none() {
+            continue;
+        }
+        if let Some(pack) = packs.iter_mut().find(|pack| pack.parameter == generic) {
+            if parameter.pack == Some(Pack::Named) {
+                let names: Vec<_> = given
+                    .iter()
+                    .zip(bound)
+                    .filter(|(_, place)| place.parameter() == slot)
+                    .map(|(argument, _)| argument.key.name())
+                    .collect();
+                if width(pack) == Some(names.len() as u64) {
+                    super::arguments::capture_named_pack_keys(pack, names.into_iter());
+                }
+            }
             continue;
         }
         let entries: Option<Vec<_>> = given

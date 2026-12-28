@@ -160,7 +160,6 @@ fn a_request_works_out_the_defaults_it_takes() {
         ("skip_false", skipped, "op<5>", one(&[5, 0])),
         ("public_bound_zero", bound_public, "op<0>", one(&[0, 0])),
         ("public_bound_match", bound_public, "op<4>", one(&[4, 4])),
-        ("public_bound_mismatch", bound_public, "op<4, 5>", vec![]),
         ("public_bound_hole", bound_public, "op<4, _>", vec![]),
         ("own_bound_zero", bound_own, "op<0>", one(&[0, 0])),
         ("input_default", input, "op<f64>", typed(3)),
@@ -231,6 +230,167 @@ fn a_request_works_out_the_defaults_it_takes() {
     }
 }
 
+/// GEN-8, GEN-3, GEN-15: judge concrete requests and leave holes open.
+/// A matching non-generic candidate is admissible without an instance.
+#[test]
+fn a_concrete_request_requires_an_admissible_target() {
+    let checked = module(concat!(
+        "const fn id<T>(x: T) -> T requires T in {i64, f64} => x\n",
+        "operator pick<T>(x: T) -> i64\n",
+        "impl const fn pick(x: i64) -> i64 => x\n",
+        "operator same<const a: i64, const b: i64>(x: i64) -> i64 requires b == a\n",
+        "impl const fn same<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
+        "instantiate id<str>, id<_>, id<i64>\n",
+        "instantiate pick<str>, pick<_>, pick<i64>\n",
+        "instantiate same<4, 5>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 3, "{}", checked.report);
+    for (line, code) in summary.iter().zip([
+        "constraint/requires.unmet",
+        "operator/operator.no_candidate",
+        "operator/operator.no_candidate",
+    ]) {
+        assert!(line.contains(code), "{}", checked.report);
+    }
+    let [request] = checked.modules()[0].instantiation_requests.as_slice() else {
+        panic!("expected just id<i64>: {}", checked.report);
+    };
+    assert_eq!(
+        request.generics,
+        [Argument::Type(Type::Scalar(Scalar::I64))]
+    );
+}
+
+/// GEN-5, GEN-6, GEN-8: a closed request rejects an incompatible candidate
+/// signature. An `any` input may still leave candidate inference open.
+#[test]
+fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
+    let checked = module(concat!(
+        "operator inspect_any<R>(value: any) -> i64\n",
+        "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+        "operator nested<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
+        "impl const fn nested<U>(values: list<list<U>>) -> i64 => 0\n",
+        "operator nullable<T, R>(value: T) -> R\n",
+        "impl const fn nullable<U>(value: U) -> U? => null\n",
+        "operator sized<T, R>(value: T) -> R\n",
+        "impl const fn sized<U>(value: U) -> list<U> => []\n",
+        "abstract struct Base { x: i64 }\n",
+        "struct Child : Base { y: i64 }\n",
+        "operator child_only<T>(value: T, other: T) -> i64\n",
+        "impl const fn child_only<U>(value: Child, other: U) -> i64 => 0\n",
+        "instantiate inspect_any<i64>\n",
+        "instantiate nested<i64, 2>\n",
+        "instantiate nullable<i64, i64>\n",
+        "instantiate sized<i64, list<i64, 2>>\n",
+        "instantiate child_only<Base>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:16:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:17:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:18:13 operator/operator.no_candidate GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
+/// FN-4, GEN-8: a paired request succeeds if either role admits it.
+#[test]
+fn a_paired_request_keeps_the_role_whose_requirement_holds() {
+    let checked = module(concat!(
+        "const fn paired<T>(value: T) -> T requires T == i64 => value\n",
+        "fn paired<T>(value: T) -> T requires T == str => value\n",
+        "instantiate paired<str>, paired<i64>, paired<bool>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 1, "{}", checked.report);
+    assert!(summary[0].contains("requires.unmet"), "{}", checked.report);
+    assert_eq!(checked.modules()[0].instantiation_requests.len(), 2);
+}
+
+/// GEN-8, GEN-10: the ability to materialize a signature does not
+/// determine whether a written operator request can be rejected.
+#[test]
+fn concrete_operator_requests_check_admission_for_packs_and_callbacks() {
+    let checked = module(concat!(
+        "operator packed<...Ts>(args: ...Ts) -> i64\n",
+        "operator guarded<T>(value: T, f: const fn(i64) -> i64) -> i64\n",
+        "impl const fn guarded<T>(value: T, f: const fn(i64) -> i64) -> i64 requires T == i64 => f(0)\n",
+        "instantiate packed<i64, str>\n",
+        "instantiate guarded<str>, guarded<i64>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 2, "{}", checked.report);
+    assert!(
+        summary
+            .iter()
+            .all(|line| line.contains("operator.no_candidate")),
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
+/// GEN-6, GEN-8: compare a written pack with the homogeneous candidate
+/// one entry at a time, using that candidate's cardinality bounds.
+#[test]
+fn a_written_pack_checks_homogeneous_candidate_entries_and_bounds() {
+    let checked = module(concat!(
+        "operator place<...As>(parts: ...As) -> i64\n",
+        "impl const fn place(parts: ...str{2}) -> i64 => 1\n",
+        "instantiate place<str, str>, place<str>, place<str, i64>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 2, "{}", checked.report);
+    assert!(
+        summary
+            .iter()
+            .all(|line| line.contains("operator.no_candidate")),
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
+/// GEN-8b: a named pack stays open and leaves the written type for T.
+#[test]
+fn a_named_pack_does_not_consume_the_following_written_type() {
+    let checked = module(concat!(
+        "operator named<...Fields, T>(named: ...{Fields}) -> T requires T == str\n",
+        "impl const fn named<...Fields>(named: ...{Fields}) -> str => \"s\"\n",
+        "instantiate named<str>, named<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:25 operator/operator.no_candidate GEN-8"],
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
+/// GEN-3, GEN-8: compare a computed operand with the concrete values that
+/// the request writes before deciding whether to materialize an instance.
+#[test]
+fn a_request_evaluates_a_computed_requirement() {
+    let checked = module(concat!(
+        "const fn op<const a: i64, const b: i64>() -> i64 requires b == a + 1 => b\n",
+        "instantiate op<1, 2>, op<1, 5>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 1, "{}", checked.report);
+    assert!(summary[0].contains("requires.unmet"), "{}", checked.report);
+    assert_eq!(
+        requested_values(checked.modules()[0]),
+        [vec![Some(1), Some(2)]]
+    );
+}
+
 /// GEN-8a, GEN-8c, GEN-2d: a request whose default fails, or is not of the
 /// type the request gives, rejects as the call does, and names the
 /// candidate. One a `requires` drops takes no default (GEN-5).
@@ -274,6 +434,7 @@ fn a_request_whose_default_fails_is_rejected() {
             "m.hgl:13:13 type/generic.argument_constant GEN-8",
             "m.hgl:14:13 type/generic.argument_constant GEN-8",
             "m.hgl:15:13 type/generic.argument_constant GEN-8",
+            "m.hgl:16:13 operator/operator.no_candidate GEN-8",
             "m.hgl:17:13 type/generic.argument_constant GEN-8",
             "m.hgl:18:13 type/generic.argument_constant GEN-8",
             "m.hgl:19:13 type/type.mismatch GEN-13",
