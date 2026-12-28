@@ -3,8 +3,8 @@
 //!
 //! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
 //! these early, including ignored tests, and the release gate runs the
-//! same tests from packed programs. Only the analyser's layer table needs
-//! the base revision for comparison (#1957).
+//! same tests from packed programs. The analyser's layer table and release
+//! notes are compared with the merge base (#1957, #3963).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -333,6 +333,16 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         Selection::Pins => run_group(PINS),
         Selection::Auto => {
             let (commit, table) = checkout::base_file(&root, base, LAYER_TABLE)?;
+            if cfg!(unix)
+                && !Command::new("bash")
+                    .arg("scripts/check-release-notes.sh")
+                    .arg(&commit)
+                    .current_dir(&root)
+                    .status()?
+                    .success()
+            {
+                return Ok(false);
+            }
             let pins = checkout::pins_differ(&root, &commit)?;
             let mut passed = run_group(STATIC)?;
             if pins {

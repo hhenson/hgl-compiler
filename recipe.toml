@@ -60,6 +60,26 @@ sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 
 # --- Checks of the source ---
 
+# The tester's source pack has no merge base, so check release notes here.
+[[step]]
+name = "check-lists"
+on = ["pull-request"]
+paths = ["Cargo.toml", "docs/releases/**", "docs/release-note-corrections.txt", "scripts/check-release-notes.sh"]
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
+run = '''
+set -eu
+ref=${HGL_AI_BASE_SHA:-none}
+if [ "$ref" = none ]; then
+    echo 'No build base is available for the release notes check.'
+else
+    bash scripts/check-release-notes.sh "$ref"
+fi
+'''
+parallel_safe = true
+time = "2m"
+parser = "lines"
+needs = ["tool:git"]
+
 [[step]]
 name = "fmt"
 run = "scripts/check-python.sh && cargo fmt --check"
