@@ -614,7 +614,7 @@ impl Program {
         value: &ConstantValue,
         map: &[(Location, &Argument)],
     ) -> ConstantValue {
-        value.substituted_with_types(
+        let placed = value.substituted_with_types(
             &|at| {
                 map.iter().find_map(|(own, given)| match given {
                     Argument::Constant(given) if *own == at => Some(given.value.clone()),
@@ -622,7 +622,8 @@ impl Program {
                 })
             },
             &|descriptor| self.specialize_query(descriptor, map),
-        )
+        );
+        crate::constant::fold_instance_operation(placed, self)
     }
 
     /// Specialize a type-valued generic argument in its lexical environment.

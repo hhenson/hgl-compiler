@@ -736,8 +736,8 @@ fn any_readings_that_cross_stay_ambiguous() {
     );
 }
 
-/// ERR-2 supplies the success or failure payload's type from the
-/// candidate. Compare the literals of both tagged arguments together.
+/// ERR-2 supplies the payload type from the candidate. GEN-5g compares
+/// both literals together through EXPR-1 grouping around ERR-13 tags.
 #[test]
 fn tagged_payload_choices_follow_the_candidate_result_type() {
     let checked = common::module(concat!(
@@ -745,11 +745,17 @@ fn tagged_payload_choices_follow_the_candidate_result_type() {
         "impl const fn pick(x:result<list<i64>,error>,y:result<bool,set<i64>>)->i64=>1\n",
         "impl const fn pick(x:result<set<i64>,error>,y:result<bool,list<i64>>)->i64=>2\n",
         "const fn crossed()->i64=>pick(ok([1]),err([2]))\n",
+        "const fn ok_call()->i64=>pick((ok)([1]),err([2]))\n",
+        "const fn err_tag()->i64=>pick(ok([1]),(err)([2]))\n",
         "const fn selected()->i64=>pick<result<set<i64>,error>>(ok([1]),err([2]))\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:26 operator/operator.ambiguous GEN-5"],
+        [
+            "m.hgl:5:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:6:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:7:26 operator/operator.ambiguous GEN-5",
+        ],
         "{}",
         checked.report
     );

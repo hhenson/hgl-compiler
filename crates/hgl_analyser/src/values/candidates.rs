@@ -3737,16 +3737,20 @@ impl<'a> Typer<'a> {
             let (Key::Generic(name), Some(node)) = (key, node) else {
                 continue;
             };
-            let Ok(value) = self.source_constant(node, None) else {
+            // GEN-7l, ERR-9: retain the operation until we have checked
+            // it. Reading with the instance already in place loses both
+            // the parameter reference and the cause of a failed operation.
+            let Ok(read) = self.typed_written_value(node.view(), None) else {
                 continue;
             };
+            let value = read.value;
             if !value.names_one_of(&own) || matches!(value, ConstantValue::Parameter { .. }) {
                 continue;
             }
-            if crate::constant::worked_out(&value.substituted(&given)) {
+            let known = (program, &self.constants);
+            let Some(fails) = crate::constant::unvalued_when_given(&value, &given, known) else {
                 continue;
-            }
-            let fails = crate::constant::fails_when_given(&value, &given);
+            };
             let (code, why) = crate::constant::Refused::for_a_call(fails);
             let operator_name =
                 &program.modules[operator.module].declarations[operator.declaration].name;
@@ -5102,7 +5106,11 @@ fn candidate_bindings(
             let fixed;
             let held;
             let input = if given.by_place {
-                fixed = super::inference::counted(&parameter.ty, &given.value, actual.clone());
+                // EXPR-9, GEN-2: a candidate supplies the collection
+                // reading before its element parameters are known.
+                let collection =
+                    super::inference::collected(&parameter.ty, &given.value, actual.clone());
+                fixed = super::inference::counted(&parameter.ty, &given.value, collection);
                 &fixed
             } else if value_candidate
                 && matches!(actual.omission_removed(), Type::RollingWindow { .. })
