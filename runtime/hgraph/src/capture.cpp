@@ -289,13 +289,32 @@ bool produced_inside(hgraph::NodeView producer, const void* graph_data) {
 
 } // namespace
 
+bool may_designate(const hgraph::WiringPortRef& source) {
+    // A child's own input, or a connection made of parts, does not show here
+    // what it is bound to.
+    if (!source.is_peered_source() || source.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
+        return true;
+    }
+    return hgraph::TypeRegistry::contains_ref(source.peered_node()->builder.type().schema()->output_schema);
+}
+
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
     auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
     attempt.part = node.graph_value();
-    const auto* inherited = attempt.initial ? enclosing_sample(boundary.graph(), now) : nullptr;
-    if (attempt.initial && !inherited && !host_sampled(boundary.graph().as_nested().parent_node(), now)) {
-        return;
+    // CTRL-2: the graph whose start samples what comes from outside it: an
+    // outer part, or the selected branch that holds a first attempt. What a
+    // node inside it publishes stays a publication of its own.
+    const void* started = nullptr;
+    if (attempt.initial) {
+        started = enclosing_sample(boundary.graph(), now);
+        if (!started) {
+            const auto host = boundary.graph().as_nested().parent_node();
+            if (!host_sampled(host, now)) {
+                return;
+            }
+            started = host.graph().data();
+        }
     }
     attempt.sampled_at = now;
 
@@ -311,8 +330,8 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
         if (!target.valid() || target.is_reference() || target.schema() == designation) {
             continue;
         }
-        if (inherited && produced_inside(
-                hgraph::resolve_forwarding_source(target.bound_output().borrowed_ref()).owner_node(), inherited)) {
+        if (started && produced_inside(
+                hgraph::resolve_forwarding_source(target.bound_output().borrowed_ref()).owner_node(), started)) {
             continue;
         }
         // A sampled bind to the same keyed route can be a no-op. Detach

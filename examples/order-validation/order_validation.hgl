@@ -158,6 +158,13 @@ export fn gated(order: atomic<Order>) -> str {
     return report(gate.value, gate.error)
 }
 
+/** Refusal codes while `show` is true. The capture stays outside the branch,
+    so a refusal from before is there as the branch opens. */
+export fn shown_refusals(show: bool, order: atomic<Order>) -> str {
+    let gate = capture(accepted, order)
+    return if show { code_of(gate.error) } else { "hidden" }
+}
+
 /** Each of `orders` in turn, `every` apart. */
 export fn feed(const orders: list<Order>, const every: duration = 1s) -> atomic<Order> {
     for order in orders {
@@ -294,4 +301,11 @@ test a_capture_reads_both_sides_together {
         "accepted 2 lots",
         "refused: value.missing_key",
     ]
+}
+
+test a_branch_reads_a_refusal_from_before {
+    assert eval shown_refusals(show: [false, _, true], order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+    ]) == ["hidden", _, "order.lot"]
 }

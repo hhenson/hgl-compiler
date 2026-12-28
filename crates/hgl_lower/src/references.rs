@@ -172,8 +172,10 @@ pub struct CaptureReferences {
     /// so the boundary keeps a value route beside the reference route.
     pub projected: BTreeSet<usize>,
     /// ERR-7, FN-16: the result of a `capture`'s call may carry a designation,
-    /// so it crosses back as a reference and `.value` passes that on.
-    pub returned: bool,
+    /// so it crosses back as a reference and `.value` passes that on. The
+    /// inputs it may be that of, where the call makes none itself: with none
+    /// of them a designation, the result is an ordinary connection.
+    pub returned: Option<BTreeSet<usize>>,
 }
 
 impl CaptureReferences {
@@ -221,7 +223,7 @@ pub fn map_references(
             && !configured.contains(&position))
         .then_some(&input.ty)
     });
-    child_references(program, instances, body, &map.child, inputs, false)
+    child_references(program, instances, body, &map.child, inputs, None)
 }
 
 /// RED-5, FN-14, FN-16, TIME-10: the routes of the connections the callback
@@ -240,7 +242,7 @@ pub fn reduction_references(
         .enumerate()
         .map(|(index, capture)| connections.contains(&(index + 2)).then_some(&capture.ty));
     let inputs = [None, None].into_iter().chain(captures);
-    child_references(program, instances, body, &fold.child, inputs, false)
+    child_references(program, instances, body, &fold.child, inputs, None)
 }
 
 /// The routes of the `inputs` of `child`, a graph a statement of `body`
@@ -253,7 +255,7 @@ fn child_references<'t>(
     body: &Body,
     child: &crate::selection::Graph,
     inputs: impl Iterator<Item = Option<&'t Type>>,
-    returned: bool,
+    returned: Option<BTreeSet<usize>>,
 ) -> CaptureReferences {
     let expanded = instances.expansions.borrow();
     let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
@@ -262,7 +264,7 @@ fn child_references<'t>(
     let nodes: Vec<_> = inputs.iter().map(|(_, node)| Some(*node)).collect();
     let scope = demand.fresh_scope();
     analysis.collect_call(child, scope, &body.locals, &nodes, &mut demand);
-    if returned {
+    if returned.is_some() {
         demand.seed_ref(DemandNode::Return);
     }
     let refs = DemandGraph::solve_from(
@@ -639,8 +641,8 @@ struct DemandGraph<'body> {
     /// returns what its `*_refs_` form forwards.
     forwarding: bool,
     /// ERR-7, FN-16: with `forwarding`, edges through the `.value` of a
-    /// `capture`. It passes a designation on, and no `*_refs_` form has a
-    /// separate port of it.
+    /// `capture` and to a part of a connection. Each passes a designation on,
+    /// and no `*_refs_` form has a separate port of it.
     captured_edges: Vec<(DemandNode, DemandNode)>,
     /// ERR-7: the scope of a capture's child being visited, and the node its
     /// `return` gives, which is no return of the graph around.
@@ -1359,18 +1361,35 @@ impl<'a> RefUseAnalysis<'a> {
     }
 
     /// ERR-7, FN-16: whether the call that `capture` covers may give a
-    /// designation, so that `.value` passes it on.
-    fn capture_designates(&mut self, capture: &'a wire::Capture) -> bool {
+    /// designation, so that `.value` passes it on
+    /// ([`CaptureReferences::returned`]).
+    fn capture_designates(&mut self, capture: &'a wire::Capture) -> Option<BTreeSet<usize>> {
         let [Output::Returned(ty)] = capture.child.gives.as_slice() else {
-            return false;
+            return None;
         };
         let (_, last) = capture.child.call();
         let Wired::Call { call, .. } = &last.what else {
-            return false;
+            return None;
         };
-        call.publishes.is_empty()
-            && can_wrap_ref(ty)
-            && self.lowered_callee_summary(call).returns_designation()
+        let summary = self.lowered_callee_summary(call);
+        if !call.publishes.is_empty() || !can_wrap_ref(ty) || !summary.returns_designation() {
+            return None;
+        }
+        let mut arguments = BTreeSet::new();
+        if summary.designates {
+            return Some(arguments);
+        }
+        for input in &call.inputs {
+            if !summary.designated_params.contains(&input.parameter) {
+                continue;
+            }
+            // One that is not the boundary's input as it is may be any.
+            let Ok(Operand::Input { index, .. }) = &input.from else {
+                return Some(BTreeSet::new());
+            };
+            arguments.insert(*index);
+        }
+        Some(arguments)
     }
 
     /// [`Self::capture_designates`] of the call of a capture as it is written.
@@ -1898,7 +1917,7 @@ impl<'a> RefUseAnalysis<'a> {
                 let returned = demand.fresh_node();
                 // FN-16: a reader of `.value` may use the designation the call
                 // returns. A projection of it is made outside the boundary.
-                if let Some(dst) = target.filter(|_| self.capture_designates(capture)) {
+                if let Some(dst) = target.filter(|_| self.capture_designates(capture).is_some()) {
                     demand.ref_edge(returned, dst);
                 }
                 let around = demand.captured_return.replace((child_scope, returned));
@@ -2501,7 +2520,22 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::Index { base, .. } => {
                 let proj = demand.fresh_node();
                 demand.seed_proj(proj);
-                let reference = self.split_parent_reference(&base.ty, ref_target);
+                let mut reference = self.split_parent_reference(&base.ty, ref_target);
+                // ERR-7, FN-16: a part of a designated connection is a
+                // designation. One chosen by a live index is not followed.
+                let live = match &expr.kind {
+                    ExprKind::Index { index, .. } => index.is_connection(),
+                    _ => false,
+                };
+                if demand.forwarding
+                    && !live
+                    && reference.is_none()
+                    && let Some(dst) = ref_target
+                {
+                    let node = demand.fresh_node();
+                    demand.captured_edges.push((node, dst));
+                    reference = Some(node);
+                }
                 self.collect_hir_expr(
                     base,
                     reference,

@@ -1707,17 +1707,21 @@ fn a_paired_form_forwards_past_a_bypassed_arm_and_through_a_returned_call() {
     );
 }
 
+/// The emitted text of the fixture `name`, which its tests share in `cache`.
+fn emitted_once(
+    cache: &'static std::sync::OnceLock<String>,
+    name: &str,
+    source: &str,
+) -> &'static str {
+    cache.get_or_init(|| emit_modules(&[(name, source)]))
+}
+
 /// The emitted text of the SDK fixture of #2120, shared by its tests.
 fn anonymous_routes() -> &'static str {
     static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CPP.get_or_init(|| {
-        emit_modules(&[(
-            "review.anonymous_routes.hgl",
-            include_str!(
-                "../../hgl_cli/tests/hgraph/fixtures/branches/review.anonymous_routes.hgl"
-            ),
-        )])
-    })
+    let source =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/branches/review.anonymous_routes.hgl");
+    emitted_once(&CPP, "review.anonymous_routes.hgl", source)
 }
 
 const ROUTED: &str = "::hgraph::NativeTSB<::hgl::review_hgl::anonymous_routes_hgl::m_::Pair_hgl>";
@@ -1898,12 +1902,9 @@ fn a_callback_keeps_the_designation_of_a_whole_input() {
 /// (#2111), and a branch that reads a capture made outside it (#2134).
 fn capture_results() -> &'static str {
     static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CPP.get_or_init(|| {
-        emit_modules(&[(
-            "review.capture_results.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_results.hgl"),
-        )])
-    })
+    let source =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_results.hgl");
+    emitted_once(&CPP, "review.capture_results.hgl", source)
 }
 
 /// ERR-7, FN-16, TIME-10 (#2111): the child of a capture gives a reference
@@ -1925,11 +1926,20 @@ fn a_capture_returns_the_designation_of_its_call() {
         "inner_same",
         "nested_argument",
         "failed_prices",
+        "left_prices",
+        "stopped_prices",
     ] {
         let body = of(name);
         assert_eq!(body.matches(&reference).count(), 1, "{name}: {body}");
         assert_eq!(body.matches(&returned).count(), 1, "{name}: {body}");
     }
+    // ERR-8: a returned argument is a designation only where it is given one.
+    let rule = "capture_returns_argument(std::size_t index) { return index == 0; }";
+    for name in ["argument_prices", "left_prices", "stopped_prices"] {
+        let body = of(name);
+        assert!(body.contains(rule), "{body}");
+    }
+    assert!(!of("prices").contains("capture_returns_argument"));
     for name in ["copied_prices", "priced", "fault"] {
         let body = of(name);
         assert!(body.contains("::hglrt::capture<captured_"), "{body}");

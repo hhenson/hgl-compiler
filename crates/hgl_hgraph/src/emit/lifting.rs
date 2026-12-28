@@ -641,7 +641,7 @@ impl Emitter<'_> {
         // ERR-7, FN-16: a designation the call may return crosses back as a
         // reference, and `.value` passes it on.
         let (result, demand) = match &returned {
-            Some((_, schema)) if routes.returned => (
+            Some((_, schema)) if routes.returned.is_some() => (
                 format!("::hgraph::Port<::hgraph::REF<{schema}>>"),
                 Demand::Reference,
             ),
@@ -651,7 +651,7 @@ impl Emitter<'_> {
         let (before, inner) =
             Printer::callback_for(self, scope, (producers, call), &given, &references, demand);
         let statement = match &returned {
-            Some((ty, schema)) if routes.returned => {
+            Some((ty, schema)) if routes.returned.is_some() => {
                 let port = self.designated_port(ty, inner);
                 let library = runtime::NAMESPACE;
                 format!("return ::{library}::selection_reference<{schema}>({port});")
@@ -670,12 +670,27 @@ impl Emitter<'_> {
                 value_watches.join(" || ")
             )
         };
+        // ERR-8, FN-16: the result is a designation only where one of these is.
+        let arguments: Vec<_> = routes
+            .returned
+            .iter()
+            .flatten()
+            .map(|index| format!("index == {index}"))
+            .collect();
+        let arguments = if arguments.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{INDENT}static constexpr bool capture_returns_argument(std::size_t index) {{ return {}; }}\n",
+                arguments.join(" || ")
+            )
+        };
         let text = format!(
             "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph hgraph's\n\
              // `try_except_` evaluates as its child.\n\
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
-             {watches}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
+             {watches}{arguments}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:capture({callee_name})")),
             parameters.join(", ")
         );

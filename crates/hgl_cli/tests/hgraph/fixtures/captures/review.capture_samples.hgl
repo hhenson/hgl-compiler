@@ -208,6 +208,37 @@ fn selected_capture(items: set<i64>, selected: bool) -> bool =>
 fn selected_plain(items: set<i64>, selected: bool) -> bool =>
     if selected { sampled(items, selected) } else { false }
 
+# A held price is sampled, and a set that a node in the same arm makes is
+# that node's publication, with a capture and without one.
+fn single(x: i64) -> set<i64> {
+    when {
+        let members: set<i64> = {x}
+        return members
+    }
+}
+
+fn mixed(held: i64, made: set<i64>) -> bool {
+    when modified(made) && valid(held, made) {
+        if delta_value(made).added != made { return false }
+        return modified(held)
+    }
+}
+
+fn mixed_plain(selected: bool, held: i64, x: i64) -> bool =>
+    if selected { mixed(held, single(x)) } else { false }
+
+fn mixed_capture(selected: bool, held: i64, x: i64) -> bool {
+    return if selected {
+        let seen = capture(mixed, held, single(x))
+        seen.value
+    } else { false }
+}
+
+test a_first_attempt_samples_each_input_by_its_source {
+    assert eval mixed_plain([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, false]
+    assert eval mixed_capture([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, false]
+}
+
 # The same through a capture in the captured graph, and of a held price.
 fn selected_nested(items: set<i64>, selected: bool) -> bool {
     return if selected {
@@ -232,4 +263,4 @@ test a_first_attempt_samples_the_whole_held_set {
     assert eval selected_plain([{1, 2}], [false, _, true]) == [false, _, true]
     assert eval selected_capture([{1, 2}], [false, _, true]) == [false, _, true]
 }
-# eval-run: compiler, 7 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)
+# eval-run: compiler, 8 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)

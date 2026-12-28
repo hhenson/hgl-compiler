@@ -183,8 +183,12 @@ hgraph: partial
 - A designation that the call returns crosses back as `::hgraph::REF<S>`, and `.value`
   passes it on: a `ref` reader saves what it designates then, and an ordinary reader
   follows it (FN-16, TIME-10, #2111). `.error` is an ordinary connection. A graph
-  that returns a part of its parameter, or the result of a temporal selection, gives
-  an ordinary connection.
+  that returns an argument, or a part of one, does so only where that argument is a
+  designation. An ordinary one leaves `.value` its last value after the part stops
+  (ERR-8).
+- Left: the result of a temporal selection inside the call is an ordinary connection,
+  which carries the sample of a change of branch (CTRL-13). A designation of an
+  endpoint made inside the part ends with the part.
 - A list written in the graph, or a struct or tuple with a field rebound, crosses
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).

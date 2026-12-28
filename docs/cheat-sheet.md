@@ -258,6 +258,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
 | `let seen = capture(attempt_number, value)` | A failure as a tick, and the run goes on. In a graph only | `try_except_`; of one node, `exception_time_series` | [ERR-7][err] |
+| `if show { code_seen(seen.error) } else { "hidden" }` | In a branch, either connection of a capture made outside it. The capture runs on while no branch reads it | `switch_` given that output | [ERR-7][err], [CTRL-2][ctrl] |
+| `saved(take, seen.value)` | Where the captured call has a `ref` result, the connection it returned: `saved` keeps the bid after `best` moves to the ask | `REF[TS[int]]` as `out` | [ERR-7][err], [FN-16][fn] |
 | `capture{restart: false}(attempt_number, value)` | `restart` is `true` unless written. With `false` the first failure is the last: no new instance starts, `seen.error` ticks once, and `seen.value` keeps its last value. | none | [ERR-8][err] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |

@@ -188,6 +188,46 @@ struct CaptureArgument<hgraph::Port<hgraph::REF<S>>> {
 template <class G, class Signature = decltype(&G::compose)>
 struct CaptureBranches;
 
+/// Whether the connection `source` may be a designation that moves (FN-16).
+/// False for the ordinary output of a node in the graph being wired.
+bool may_designate(const hgraph::WiringPortRef& source);
+
+/// ERR-7, FN-16: whether some argument that the call `G` may return is given
+/// a designation, so that `.value` has one to pass on.
+template <class G, class... Args>
+bool returns_designation(const Args&... args) {
+    bool found = false;
+    std::size_t index = 0;
+    ([&] {
+        if constexpr (is_port<Args>) {
+            found = found || (G::capture_returns_argument(index) && may_designate(args.erased()));
+        }
+        ++index;
+    }(), ...);
+    return found;
+}
+
+/// The graph `G` of a call that returns only arguments with no designation. Its
+/// result is a connection of the boundary's own, which keeps the last value
+/// after the part has stopped (ERR-8), whatever the argument does then.
+template <class G, class Signature = decltype(&G::compose)>
+struct OrdinaryResult;
+
+template <class G, class S, class... P>
+struct OrdinaryResult<G, hgraph::Port<hgraph::REF<S>> (*)(hgraph::Wiring&, P...)> : named<G> {
+    static constexpr bool capture_watches_value([[maybe_unused]] std::size_t index) {
+        if constexpr (requires { G::capture_watches_value(index); }) {
+            return G::capture_watches_value(index);
+        } else {
+            return false;
+        }
+    }
+
+    static hgraph::Port<S> compose(hgraph::Wiring& wiring, P... parameters) {
+        return G::compose(wiring, std::forward<P>(parameters)...).template as<S>();
+    }
+};
+
 template <class G, class R, class... P>
 struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     struct Part : named<G> {
@@ -311,6 +351,15 @@ template <class G, class... Args>
 auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... args) {
     using Branches = detail::CaptureBranches<G>;
     using Result = typename Branches::Result;
+    if constexpr (requires { G::capture_returns_argument(std::size_t{0}); }) {
+        if (!detail::returns_designation<G>(args...)) {
+            // `captured_value` gives a connection of what the call returns
+            // from either boundary.
+            auto port = capture_with_restart<detail::OrdinaryResult<G>>(wiring, restart, args...).erased();
+            port.schema = hgraph::schema_descriptor<typename Result::schema>::ts_meta();
+            return Result{wiring, std::move(port)};
+        }
+    }
     // CRUN-1: the first part belongs to the parent lifecycle, including
     // when a stop or an upstream failure prevents any selector evaluation.
     auto ticks = Branches::ticks(wiring, restart, args...);
@@ -349,6 +398,14 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     } else {
         return Result{wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr)};
     }
+}
+
+/// FN-3: [`keep`] of a capture whose `.value` may be a designation. Reading
+/// `.error` keeps the host, whichever output `.value` has.
+template <class S>
+hgraph::Port<captured<hgraph::REF<S>>> keep(hgraph::Wiring& wiring, hgraph::Port<captured<hgraph::REF<S>>> port) {
+    hgraph::wire<detail::Keep<hgraph::TS<error>>>(wiring, captured_error(port));
+    return port;
 }
 
 /// ERR-7: a capture with the default restart policy.
