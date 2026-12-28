@@ -1609,3 +1609,64 @@ fn the_help_for_a_result_counts_no_named_pack() {
         checked.report
     );
 }
+#[test]
+fn an_equality_binds_a_pack() {
+    // GEN-3c condition 1, GEN-31 (proposed): the match of an equality's
+    // known side binds a pack that nothing has resolved.
+    for (declaration, call) in [
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>> requires tuple<...Ts> == tuple<i64, str> => []",
+            "f()",
+        ),
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>> requires tuple<i64, str> == tuple<...Ts> => []",
+            "f()",
+        ),
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>>
+    requires tuple<...list<Ts>> == tuple<list<i64>, list<str>> => []",
+            "f()",
+        ),
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>> requires Row<...Ts> == Row<i64, str> => []",
+            "f()",
+        ),
+        (
+            "const fn f<T, ...Ts>(x: T) -> list<tuple<...Ts>> requires T == tuple<...Ts> => []",
+            "f((1, \"a\"))",
+        ),
+        (
+            "operator f<T, R>(x: T) -> R
+impl const fn f<T, ...Ts>(x: T) -> list<tuple<...Ts>> requires T == tuple<...Ts> => []",
+            "f((1, \"a\"))",
+        ),
+        (
+            "const fn f<...As, ...Ts>(xs: ...As) -> list<tuple<...Ts>>
+    requires any X in types(As) { X == tuple<...Ts> } => []",
+            "f(1, (1, \"a\"))",
+        ),
+        // A pack one conjunct binds is known to the next.
+        (
+            "const fn f<T, U, ...Ts>(x: T) -> list<U>
+    requires U == tuple<...Ts> && T == list<tuple<...Ts>> => []",
+            "f([(1, \"a\")])",
+        ),
+    ] {
+        accepts(&format!(
+            "{declaration}\ntest t {{\n    let r = {call}\n    let typed: list<tuple<i64, str>> = r\n}}"
+        ));
+    }
+    // Two unresolved packs in one list bind neither (GEN-31, condition 3),
+    // `!` and `||` bind nothing (GEN-3c, condition 2), and a pack takes
+    // only a length its cardinality admits (GEN-10c).
+    for declaration in [
+        "const fn f<...As, ...Bs>() -> i64 requires tuple<...As, ...Bs> == tuple<i64, str> => 1",
+        "const fn f<...Ts>() -> i64 requires !(tuple<...Ts> == tuple<i64, str>) => 1",
+        "const fn f<...Ts>() -> i64
+    requires tuple<...Ts> == tuple<i64, str> || tuple<...Ts> == tuple<str> => 1",
+        "const fn f<...Ts{3}>() -> i64 requires tuple<...Ts> == tuple<i64, str> => 1",
+    ] {
+        let source = format!("{declaration}\nconst fn t() -> i64 => f()");
+        assert_eq!(codes(&source), ["type/generic.unresolved"], "{source}");
+    }
+}

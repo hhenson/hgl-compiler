@@ -1401,7 +1401,11 @@ impl<'a> Typer<'a> {
             );
             let diagnostic = if selected.is_empty() {
                 let operator = (operator.module, operator.declaration);
-                self.with_law_note(diagnostic, operator, public, given)
+                let mut report = self.with_law_note(diagnostic, operator, public, given);
+                report
+                    .notes
+                    .extend(self.tied_candidates(public, candidates, given, wanted));
+                report
             } else {
                 diagnostic
             };

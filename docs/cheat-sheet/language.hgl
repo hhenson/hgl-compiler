@@ -83,6 +83,15 @@ const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
 const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } && n != 0 => n
 
+# GEN-34. A pair supplies its element type before the bare alternative.
+const fn empty_like<A, P>(value: A) -> list<P>
+    requires A in {P, list<P, 2>} => []
+
+const fn from_pair(pair: list<i64, 2>) -> list<i64> {
+    let items = empty_like(pair)
+    return items
+}
+
 test operators_and_packs {
     assert held<type(1)>() == 1
     assert from_end<-1>([3.0, 5.0]) == 5.0

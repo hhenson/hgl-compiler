@@ -1880,15 +1880,38 @@ impl<'a> Typer<'a> {
         asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let arguments = self.public_arguments(operator, public, taken, asked, given);
-        let (arguments, mut packs) = self.public_packs(public, arguments);
+        let (found, mut packs) =
+            self.public_evidence(operator, public, (taken, places), asked, given);
+        let arguments = self.complete_public_arguments(operator, public, &packs, found);
+        let (arguments, captured) = self.public_packs(public, arguments);
+        packs.extend(captured);
+        packs.sort_by_key(|pack| pack.parameter);
+        (arguments, packs)
+    }
+
+    /// GEN-4: collect the same public inputs and packs for inference
+    /// and for checking the condition once the candidate is complete.
+    fn public_evidence(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        (taken, places): (&Signature, PackPlaces<'_>),
+        asked: (Option<&Type>, Option<&[Option<Argument>]>),
+        given: &[Given],
+    ) -> (Vec<Option<Argument>>, Vec<hir::TypePackArgument>) {
+        let mut found = self.public_inputs_at_call(public, taken, asked, given);
+        let mut packs = super::inference::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &self.env.signature.generics,
+        );
         // A call of an operator that reflects a pack is judged with its
         // packs, and what they bind, before its candidates are read
         // ([`Typer::reflected_operator_call`]).
         if !reflects(&self.env.program.modules[operator.module], public) {
             add_value_packs(public, (taken, places), given, &mut packs);
         }
-        (arguments, packs)
+        (found, packs)
     }
 
     /// `arguments` for the operator's generic parameters, with each type
@@ -1918,8 +1941,18 @@ impl<'a> Typer<'a> {
         (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> Vec<Argument> {
-        let declaration =
-            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let found = self.public_inputs_at_call(public, taken, (expected, written), given);
+        self.complete_public_arguments(operator, public, &[], found)
+    }
+
+    /// GEN-2: the inputs before requirements and defaults fill any slots.
+    fn public_inputs_at_call(
+        &self,
+        public: &Signature,
+        taken: &Signature,
+        (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
+        given: &[Given],
+    ) -> Vec<Option<Argument>> {
         // The public parameter each candidate parameter supplies, taken
         // with its resolved type: the typed argument decides its generic
         // (GEN-2).
@@ -1954,9 +1987,22 @@ impl<'a> Typer<'a> {
                 value,
             }));
         }
+        found
+    }
+
+    fn complete_public_arguments(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        packs: &[hir::TypePackArgument],
+        mut found: Vec<Option<Argument>>,
+    ) -> Vec<Argument> {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let own: Vec<_> = public.generics.iter().map(|g| g.at).collect();
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
+        self.resolve_public_defaults(declaration, public, &own, packs, &mut found);
         public
             .generics
             .iter()
@@ -1968,6 +2014,87 @@ impl<'a> Typer<'a> {
                 })
             })
             .collect()
+    }
+
+    /// GEN-3c, GEN-4: project what the public condition resolves back
+    /// into this candidate's open slots by position, regardless of names.
+    /// Use the candidate's reading of literals and its ordered pack entries.
+    fn bind_by_operator(
+        &self,
+        candidate: &Declaration,
+        signature: &Signature,
+        places: PackPlaces<'_>,
+        (given, wanted): (&[Given], &Wanted),
+        found: &mut [Option<Argument>],
+    ) {
+        if found.iter().all(Option::is_some) {
+            return;
+        }
+        let Some((_, Some(operator))) = candidate.kind.candidate() else {
+            return;
+        };
+        let program = self.env.program;
+        let unit = &program.modules[operator.module];
+        let declaration = &unit.declarations[operator.declaration];
+        let Some(Detail::Callable(public)) = unit.details.get(operator.declaration) else {
+            return;
+        };
+        if declaration.requirement(program).is_none() || reflects(unit, public) {
+            // Reflected requests already carry their bindings before admission.
+            return;
+        }
+        let known = super::requirements::trial_arguments(&signature.generics, found);
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(&known)
+            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
+            .map(|(g, a)| (g.at, a))
+            .collect();
+        let taken = in_instance(signature, &map);
+        let (mut bound, packs) = self.public_evidence(
+            operator,
+            public,
+            (&taken, places),
+            (wanted.place, wanted.said),
+            given,
+        );
+        let open: Vec<_> = bound.iter().map(Option::is_none).collect();
+        self.bind_by_requirement(declaration, &public.generics, &packs, &mut bound);
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&bound)
+            .filter_map(|(g, a)| Some((g.at, a.as_ref()?)))
+            .collect();
+        let resolved: Vec<_> = public
+            .generics
+            .iter()
+            .zip(open)
+            .zip(&bound)
+            .filter_map(|((g, open), a)| (open && a.is_some()).then_some(g.at))
+            .collect();
+        if resolved.is_empty() {
+            return;
+        }
+        let parameters = public
+            .parameters
+            .iter()
+            .zip(public.candidate_parameters(signature))
+            .filter_map(|(parameter, slot)| {
+                Some((&parameter.ty, &signature.parameters.get(slot?)?.ty))
+            });
+        let packs = super::quantifiers::trial_packs(&public.generics, &packs, &bound);
+        let types = PackTypes::new(&public.generics, &packs);
+        for (pattern, own) in
+            parameters.chain(public.result.as_ref().zip(signature.result.as_ref()))
+        {
+            if mentions(pattern, &resolved)
+                && let Ok(ty) = types.project(pattern, &map)
+            {
+                infer(own, &ty, &signature.generics, found);
+            }
+        }
     }
 
     /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
@@ -3683,8 +3810,61 @@ impl<'a> Typer<'a> {
         if selected.is_empty() {
             let operator = (operator.module, operator.declaration);
             report = self.with_law_note(report, operator, public, &given);
+            report
+                .notes
+                .extend(self.tied_candidates(public, &candidates, &given, &wanted));
         }
         AtInstance::Rejected(report)
+    }
+
+    /// GEN-34 (proposed), condition 7: for the report of a call that no
+    /// candidate admits, a note of each candidate whose alternatives fit
+    /// with none best.
+    pub(super) fn tied_candidates(
+        &self,
+        public: &Signature,
+        candidates: &[Candidate<'_>],
+        given: &[Given],
+        wanted: &Wanted,
+    ) -> Vec<String> {
+        if given
+            .iter()
+            .any(|arg| !arg.by_place && !arg.by_function && !whole(arg.ty()))
+        {
+            return Vec::new();
+        }
+        let program = self.env.program;
+        // A diagnostic retry must not spend paths of the enclosing call.
+        let _report = crate::program::WitnessAllowance::enter(program);
+        let tied = |&(module, declaration, signature): &Candidate<'_>| {
+            let unit = &program.modules[module];
+            let candidate = &unit.declarations[declaration];
+            if !candidate
+                .written_condition(program)?
+                .operations()
+                .any(|term| term.predicate() == Some(Predicate::Membership))
+            {
+                return None;
+            }
+            let bound = bound(signature, public, given, dependent_slot(unit, signature))?;
+            let (found, packs, _) = candidate_bindings(
+                self,
+                signature,
+                (module, candidate),
+                (given, &bound),
+                wanted,
+                (&|earlier, later| self.widens(earlier, later), None),
+                &mut |_| ResultBinding::Whole,
+            )?;
+            super::requirements::tied_alternatives(
+                program,
+                candidate,
+                &signature.generics,
+                &packs,
+                &found,
+            )
+        };
+        candidates.iter().filter_map(tied).collect()
     }
 
     /// Fits `value` to `place`, what a graph gives out: its result, or
@@ -5268,6 +5448,19 @@ fn candidate_bindings(
     if !solved_result {
         bind(&mut found);
     }
+    typer.bind_by_operator(
+        declaration,
+        signature,
+        (&type_packs, bound),
+        (given, wanted),
+        &mut found,
+    );
+    type_packs.extend(super::inference::tuple_pack_bindings(
+        generics,
+        &mut found,
+        &typer.env.signature.generics,
+    ));
+    type_packs.sort_by_key(|pack| pack.parameter);
     Some((
         found,
         type_packs,

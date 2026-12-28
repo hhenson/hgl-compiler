@@ -1830,11 +1830,15 @@ impl<'a> Typer<'a> {
             (&learned.late, &learned.pending_values),
             &mut learned.found,
         );
+        // GEN-31: a sequence supplied by a requirement can place an
+        // argument. Keep it provisional until the final call binding.
+        let placing_packs =
+            super::quantifiers::trial_packs(places.generics, &packs.bound, &learned.found);
         let mut placed = self.place_arguments(
             places,
             &mut given,
             &learned,
-            (&packs.bound, open_packs),
+            (&placing_packs, open_packs),
             &own,
             takes,
         );

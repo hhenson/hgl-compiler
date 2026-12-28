@@ -907,3 +907,160 @@ fn a_candidate_of_a_length_the_operator_refuses_is_outside_its_requires() {
     );
     assert!(written(2).findings.is_empty(), "{}", written(2).report);
 }
+
+/// GEN-6f, GEN-16: an equality of the operator's `requires` decides a
+/// parameter only its result names, whatever candidate answers, so no type
+/// need be written at the call (#2256).
+#[test]
+fn an_operators_equality_decides_a_parameter_only_its_result_names() {
+    let boxed = "struct Box<const n: i64> { v: i64 }\n";
+    for (before, operator, candidate, call, given) in [
+        (
+            "",
+            "empty<T>(x: i64) -> list<T> requires T == str",
+            "impl const fn empty<T>(x: i64) -> list<T> => []",
+            "empty(1)",
+            "list<str>",
+        ),
+        // The candidate's own name for it.
+        (
+            "",
+            "o<T>(x: i64) -> list<T> requires T == str",
+            "impl const fn o<Q>(x: i64) -> list<Q> => []",
+            "o(1)",
+            "list<str>",
+        ),
+        (
+            "",
+            "o<T>(x: i64) -> T? requires T == str",
+            "impl const fn o<T>(x: i64) -> T? => null",
+            "o(1)",
+            "str?",
+        ),
+        (
+            boxed,
+            "o<const n: i64>(x: i64) -> Box<n> requires n == 2",
+            "impl const fn o<const n: i64>(x: i64) -> Box<n> => Box<n>(v: x)",
+            "o(1)",
+            "Box<2>",
+        ),
+        (
+            "",
+            "o<T, U>(x: T) -> list<U> requires T == list<U>",
+            "impl const fn o<T, U>(x: T) -> list<U> => []",
+            "o([1])",
+            "list<i64>",
+        ),
+        (
+            "",
+            "o<K, ...Ts>(x: ...Ts) -> list<K> requires any X in types(Ts) { X == list<K> }",
+            "impl const fn o<K, ...Ts>(x: ...Ts) -> list<K> => []",
+            "o(1, [\"a\"])",
+            "list<str>",
+        ),
+        // A candidate for an `f64` still takes the literal.
+        (
+            "",
+            "o<T, U>(x: T) -> list<U> requires T == list<U>",
+            "impl const fn o(x: list<f64>) -> list<f64> => x",
+            "o([1])",
+            "list<f64>",
+        ),
+    ] {
+        let checked = module(&format!(
+            "{before}operator {operator}\n{candidate}\n\
+             const fn u() -> {given} {{\n    let found = {call}\n    return found\n}}\n"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{operator}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6f, GEN-16: the same of a temporal candidate and of a requirement;
+/// a result place that asks another type, and a condition that names no one
+/// type, select nothing.
+#[test]
+fn an_operators_equality_decides_no_more_than_it_says() {
+    let checked = module(concat!(
+        "operator o<T>(x: i64) -> list<T> requires T == str\n",
+        "impl const fn o<T>(x: i64) -> list<T> => []\n",
+        "const fn asks<A>(a: A) -> i64 requires o(A) => 1\n",
+        "const fn asked() -> i64 => asks(1)\n",
+        "const fn other() -> list<i64> => o(1)\n",
+        // Line 7.
+        "operator g<T>(x: i64) -> list<T> requires T == str\n",
+        "impl fn g<T>(x: i64) -> list<T> { when { return [] } }\n",
+        "fn graph(x: i64) -> list<str> {\n    let found = g(x)\n    return found\n}\n",
+        // Line 13.
+        "operator either<T>(x: i64) -> list<T> requires T == str || T == i64\n",
+        "impl const fn either<T>(x: i64) -> list<T> => []\n",
+        "const fn open() -> i64 {\n    let found = either(1)\n    return 1\n}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:34 operator/operator.no_candidate GEN-5",
+            "m.hgl:16:17 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+/// GEN-3c, GEN-4: an equality of the operator's `requires` takes a type or
+/// a length out of an argument's type, and binds what only the result
+/// names, as the same equality on the candidate does (#2435).
+#[test]
+fn an_operators_equality_takes_an_argument_apart() {
+    let ap = "operator ap<A, P>(a: A) -> list<P> requires A == list<P, 2>\n";
+    let value = "impl const fn ap<A, P>(a: A) -> list<P> => []\n";
+    let boxed = concat!(
+        "struct Box<const n: i64> { v: i64 }\n",
+        "operator sized<A, const n: i64>(a: A) -> Box<n> requires A == list<str, n>\n",
+        "impl const fn sized<A, const n: i64>(a: A) -> Box<n> => Box<n>(v: 1)\n",
+    );
+    for (declared, function) in [
+        (
+            format!("{ap}{value}"),
+            "const fn t(x: list<i64, 2>) -> list<i64> {\n    let made = ap(x)\n",
+        ),
+        (
+            format!("{ap}impl fn ap<A, P>(a: A) -> list<P> {{ when {{ return [] }} }}\n"),
+            "fn t(x: list<i64, 2>) -> list<i64> {\n    let made = ap(x)\n",
+        ),
+        (
+            boxed.to_string(),
+            "const fn t(x: list<str, 3>) -> Box<3> {\n    let made = sized(x)\n",
+        ),
+        // The control: the candidate states it.
+        (
+            "operator ap<A, P>(a: A) -> list<P>\n\
+             impl const fn ap<A, P>(a: A) -> list<P> requires A == list<P, 2> => []\n"
+                .to_string(),
+            "const fn t(x: list<i64, 2>) -> list<i64> {\n    let made = ap(x)\n",
+        ),
+    ] {
+        let checked = module(&format!("{declared}{function}    return made\n}}\n"));
+        assert!(
+            checked.findings.is_empty(),
+            "{declared}{function}{}",
+            checked.report
+        );
+    }
+    // Another length, another shape and a place that asks another type.
+    for function in [
+        "const fn t(x: list<i64, 3>) -> list<i64> => ap(x)\n",
+        "const fn t(x: set<i64>) -> list<i64> => ap(x)\n",
+        "const fn t(x: list<i64, 2>) -> list<str> => ap(x)\n",
+    ] {
+        let checked = module(&format!("{ap}{value}{function}"));
+        let summary = checked.summary();
+        assert!(
+            summary.len() == 1 && summary[0].ends_with("operator/operator.no_candidate GEN-5"),
+            "{function}{}",
+            checked.report
+        );
+    }
+}

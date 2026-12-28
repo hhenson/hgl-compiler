@@ -745,8 +745,20 @@ impl<'a> Typer<'a> {
         call: FunctionCall<'_, 'a>,
         mut read: ReadCall<'_>,
     ) -> (ExprKind, Type) {
-        let packs = self.call_type_packs(call, &mut read);
+        let mut packs = self.call_type_packs(call, &mut read);
         let waits = self.settle_generic_values(call, &mut read, &packs);
+        // GEN-31: retain sequences resolved by the final requirement pass.
+        for pack in tuple_pack_bindings(
+            &call.signature.generics,
+            &mut read.read.found,
+            &self.env.signature.generics,
+        ) {
+            if packs.by_generic[pack.parameter].is_none() {
+                packs.by_generic[pack.parameter] = Some(pack.clone());
+                packs.known.push(pack);
+            }
+        }
+        packs.known.sort_by_key(|pack| pack.parameter);
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
@@ -1202,7 +1214,15 @@ impl<'a> Typer<'a> {
             let without: Vec<_> = (0..generics.len())
                 .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
                 .collect();
-            let laws = self.unstated_defaults(callee, signature, arguments, &without);
+            let mut laws = self.unstated_defaults(callee, signature, arguments, &without);
+            let program = self.env.program;
+            laws.extend(super::requirements::tied_alternatives(
+                program,
+                &program.modules[callee.0].declarations[callee.1],
+                generics,
+                &packs.known,
+                found,
+            ));
             self.report_unresolved(name, &unresolved, laws);
         }
 
@@ -3359,7 +3379,7 @@ impl<'a> Typer<'a> {
                 })
                 .map(|generic| format!("`{}`", generic.name))
                 .collect();
-            self.results.diagnostics.emit(error(
+            let mut report = error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 at,
@@ -3370,7 +3390,15 @@ impl<'a> Typer<'a> {
                     names.join(", ")
                 ),
                 "GEN-8",
+            );
+            report.notes.extend(super::requirements::tied_alternatives(
+                self.env.program,
+                declared,
+                &signature.generics,
+                packs,
+                found,
             ));
+            self.results.diagnostics.emit(report);
         }
     }
 

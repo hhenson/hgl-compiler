@@ -3,6 +3,7 @@
 //! body may call because its requirements name them (GEN-3, GEN-7,
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
+mod alternatives;
 mod branch_types;
 mod categories;
 mod constants;
@@ -38,6 +39,7 @@ mod type_tests;
 mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
+pub(super) use alternatives::tied_alternatives;
 pub(super) use branch_types::{branches_left_out, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
@@ -51,7 +53,9 @@ pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
-pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
+pub(super) use solving::{
+    strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
+};
 pub(super) use stated::{abstract_struct, matching_condition};
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
