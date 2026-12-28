@@ -2516,80 +2516,6 @@ impl<'a> Typer<'a> {
         (selected, untold)
     }
 
-    /// GEN-5: "Among candidates that tie and differ only in which
-    /// integer literals they take as an `f64`, the one that takes every
-    /// one of them as an `f64` is selected." So `1 + 2` where an `f64`
-    /// is expected is the candidate for two `f64`, and not a tie with
-    /// those that widen one literal.
-    ///
-    /// `selected` is the tied candidates, and is left as it is where
-    /// they differ in anything else, or no one of them widens every
-    /// literal.
-    fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
-        if selected
-            .iter()
-            .any(|chosen| chosen.taken.result != selected[0].taken.result)
-        {
-            return;
-        }
-        // GEN-5h.4: ignore places on which all candidates agree. A
-        // generic option has a fitted value in each chosen instance,
-        // both for a written call and for a requirement without HIR.
-        let mut widest: Vec<usize> = (0..selected.len()).collect();
-        for (position, argument) in given.iter().enumerate() {
-            let types: Vec<_> = selected
-                .iter()
-                .map(|chosen| {
-                    argument_place_type(&chosen.taken, &chosen.type_packs, chosen.bound[position])
-                })
-                .collect();
-            if types.iter().all(|ty| *ty == types[0]) {
-                continue;
-            }
-            if matches!(selected[0].bound[position], Place::Generic(_)) {
-                // GEN-5h.2,4: a winning reading must take every differing
-                // entry as float. Comparing the fitted trees also handles
-                // crossed tuples, where no candidate widens every entry.
-                let values: Option<Vec<_>> = selected
-                    .iter()
-                    .map(|chosen| {
-                        let Place::Generic(slot) = chosen.bound[position] else {
-                            return None;
-                        };
-                        let Argument::Constant(value) = &chosen.generics[slot] else {
-                            return None;
-                        };
-                        Some(&value.value)
-                    })
-                    .collect();
-                let Some(values) = values else { return };
-                widest.retain(|&index| {
-                    values
-                        .iter()
-                        .all(|value| widens_default_literals(value, values[index]))
-                });
-            } else if !argument.by_place
-                && argument.explicit.is_none()
-                && is_integer_literal(&argument.value)
-            {
-                widest.retain(|&index| types[index].is_some_and(accepts_float));
-            } else {
-                return;
-            }
-        }
-        // GEN-5e.3: a literal preference cannot reverse opposite
-        // exact matches. Compare just the proposed winner with its peers.
-        if let [only] = widest[..]
-            && selected.iter().all(|other| {
-                self.exact_match(&selected[only], other, given, true) == Specific::Same
-            })
-        {
-            let chosen = selected.swap_remove(only);
-            selected.clear();
-            selected.push(chosen);
-        }
-    }
-
     /// GEN-5 A3 to A5, GEN-6, UNIT-8: whether `signature`, the candidate
     /// as the call takes it, fits the call before its `requires` is told:
     /// its result fits the place and the operator's own requirement of
@@ -2624,8 +2550,21 @@ impl<'a> Typer<'a> {
         if !result_fits || !among {
             return false;
         }
-        // Match each supplied argument, including every entry a pack captures.
         let value_candidate = candidate.kind.role() == Some(Role::Value);
+        if requirement_probe
+            && value_candidate
+            && super::held::candidate_holds_connection(
+                self.env.program,
+                signature,
+                bound.iter().filter_map(|&place| match place {
+                    Place::Pack(..) => parameter_type(signature, type_packs, place),
+                    _ => None,
+                }),
+            )
+        {
+            return false;
+        }
+        // Match each supplied argument, including every entry a pack captures.
         for (given, &place) in given.iter().zip(bound) {
             if place == Place::OperatorGeneric {
                 continue;
