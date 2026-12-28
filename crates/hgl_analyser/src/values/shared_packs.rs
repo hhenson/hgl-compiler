@@ -933,30 +933,60 @@ impl Typer<'_> {
             return None;
         }
         let read = self.typed_value(node.view(), None).ok();
-        if let Some(actual) = read.as_ref().and_then(|read| read.ty())
-            && let (Type::Tuple(given), Type::Tuple(wanted)) = (actual, expected)
+        // Literals take types from the concrete destination (EXPR-5).
+        // Only a forwarded parameter already has a type to compare here.
+        if let Some(binding) = &read
+            && matches!(binding.value, ConstantValue::Parameter { .. })
+            && let Some(actual) = binding.ty()
+            && self.symbolic_tuple_differs(actual, expected, &symbolic)
         {
-            let shape =
-                |types: &[Type]| self.tuple_shape(&TypePackArgument::positional(0, types.to_vec()));
-            let own = self.env.generic_locations();
-            if !shape(given).meets(&shape(wanted), |given, wanted| {
-                symbolic(given)
-                    || symbolic(wanted)
-                    || crate::declared::forwards(given, wanted, &own)
-            }) {
-                let report = error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    node.at(),
-                    format!("this is `{actual}`, and {place} is `{expected}`"),
-                    "EXPR-5",
-                );
-                self.report_branch_admission(report);
-            }
+            let report = error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                node.at(),
+                format!("this is `{actual}`, and {place} is `{expected}`"),
+                "EXPR-5",
+            );
+            self.report_branch_admission(report);
+        } else {
+            self.results.defer_type_fit();
         }
         Some(Constant {
             text: constant_text(node),
             value: read.map_or(ConstantValue::Unknown, |read| read.value),
+        })
+    }
+
+    /// GEN-10: retain the identity of each splice. Sequences with the
+    /// same splices contribute the same variable width on both sides.
+    fn symbolic_tuple_differs(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        symbolic: &dyn Fn(&Type) -> bool,
+    ) -> bool {
+        let Type::Tuple(wanted) = expected else {
+            return false;
+        };
+        let Type::Tuple(given) = actual else {
+            return crate::declared::same_type(actual, expected) == Some(false);
+        };
+        let splices = |types: &[Type]| {
+            let mut packs: Vec<_> = types
+                .iter()
+                .filter_map(|ty| expanded_pack(ty, &self.env.signature.generics))
+                .collect();
+            packs.sort_unstable();
+            packs
+        };
+        if given.len() != wanted.len() && splices(given) == splices(wanted) {
+            return true;
+        }
+        let shape =
+            |types: &[Type]| self.tuple_shape(&TypePackArgument::positional(0, types.to_vec()));
+        let own = self.env.generic_locations();
+        !shape(given).meets(&shape(wanted), |given, wanted| {
+            symbolic(given) || symbolic(wanted) || crate::declared::forwards(given, wanted, &own)
         })
     }
 

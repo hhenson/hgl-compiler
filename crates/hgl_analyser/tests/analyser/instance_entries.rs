@@ -656,12 +656,33 @@ fn a_forwarded_tuple_value_is_checked_at_fixed_pack_positions() {
 const fn take<const M: tuple<i64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
 const fn good<const N: tuple<i64, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
 const fn bad<const N: tuple<str, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn short<const N: tuple<...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn scalar<const N: str, ...Us>(tag: tuple<...Us>) -> bool => take<N>(tag)
 ",
     );
-    assert_eq!(checked.len(), 1, "{checked:?}");
-    assert!(
-        checked[0].starts_with("3:") && checked[0].ends_with(" type/type.mismatch"),
-        "{checked:?}"
+    assert_eq!(checked.len(), 3, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip(3..=5) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10, EXPR-5: an integer literal can take the type of a fixed
+/// tuple position once the forwarded pack is instantiated.
+#[test]
+fn a_literal_takes_the_type_of_a_fixed_position_beside_a_forwarded_pack() {
+    assert_eq!(
+        findings(
+            "\
+const fn take<const M: tuple<f64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+const fn wrapper<...Us{1}>(tag: tuple<...Us>) -> bool => take<(1, \"x\"), ...Us>(tag)
+const fn run_it() -> bool => wrapper<str>((\"x\",))
+"
+        ),
+        [] as [&str; 0]
     );
 }
 
