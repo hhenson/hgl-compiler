@@ -4,7 +4,7 @@
 use super::{Call, Cover, name_at, selector, signature_of};
 use crate::call_inputs::{KeyedMapInput, fixed_map_splits, keyed_map_call};
 use crate::hir::{Body, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
-use crate::instance_set::{called_or_referenced, walk_nested_calls};
+use crate::instance_set::called_or_referenced;
 use crate::{DeclarationKind, InstanceKey, LocalKind, Program, Role};
 use hgl_diagnostics::Location;
 use petgraph::algo::kosaraju_scc;
@@ -128,6 +128,7 @@ pub(super) fn calls(
     program: &Program,
     caller: &InstanceKey,
     functions: &[(usize, Callee)],
+    parameter_sites: &[Location],
     body: &Body,
     pending: &mut Vec<Call>,
 ) {
@@ -148,18 +149,7 @@ pub(super) fn calls(
     {
         *local = Origin::Selector;
     }
-    // GEN-39g.2–3: the argument already contributed its edge at the call
-    // giving it. Placement turns f(x) and forwarded f into copies of the
-    // target. Keep the arguments of f(x), but do not revisit the target.
-    let mut placed = HashSet::new();
-    let written = &program.modules[id.0].bodies[id.1];
-    if let Some(original) = written.as_ref().filter(|_| !functions.is_empty()) {
-        walk_nested_calls(&original.statements, &mut |expr| {
-            if matches!(called_or_referenced(expr), Some(Callee::Parameter { .. })) {
-                placed.insert(expr.at);
-            }
-        });
-    }
+    let mut placed: HashSet<_> = parameter_sites.iter().copied().collect();
     // Pack expansion can introduce calls absent from the unplaced tree.
     // An anonymous argument retains its source site even after capture remapping.
     for (_, target) in functions {
@@ -207,11 +197,10 @@ fn scan(
                 {
                     locals[*value] = origin(program, &locals, sequence).child();
                 }
-                if placed.contains(&expr.at) {
-                    return true;
-                }
                 if let Some(mut next) = Call::read(program, expr) {
-                    if !next.body {
+                    // GEN-39g.2–3: a resolved invocation can close a round.
+                    // Only the supplied dispatch name owns a diagnostic.
+                    if !next.body && !placed.contains(&expr.at) {
                         let id = next.instance.declaration;
                         let part = if let ExprKind::Call { arguments, .. } = &expr.kind
                             && let Some((slot, _)) = signature_of(program, id).and_then(selector)
@@ -259,6 +248,7 @@ fn scan(
                     children.insert(function.at, inner);
                 }
                 if let Some(Callee::Anonymous(function)) = called_or_referenced(expr)
+                    && !placed.contains(&expr.at)
                     && !placed.contains(&function.at)
                 {
                     let mut inner = children

@@ -49,7 +49,7 @@ analyser: partial
 - A graph's body calls any function: a temporal parameter and the result of a temporal or lifted call are connections, and a connection given to a `const` parameter, or as a tuple's index (EXPR-7, #1611), is rejected (`connection.as_constant`)
 - An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
-- Dispatch calls are excluded from this check. The program checks their rounds separately (GEN-39g, tests in `dispatch.rs`).
+- The `graph.recursive` check excludes dispatch calls. The program checks dispatch rounds separately, including calls through function parameters (GEN-39g, tests in `dispatch.rs`).
 - A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383).
 - A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, hgraph below).
 - Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10).
@@ -428,10 +428,11 @@ hgraph: partial
 - A keyed map preserves the selected split entry's designation for a `ref` reader
   of the entry, a nested dictionary entry or a path of tuple positions such as
   `items[0][1]` (MAP-2, EXPR-7, END-10, #2061). With explicit keys or an outer
-  join, a missing split leaves the tuple position invalid. A node that already
-  returned that position by reference withdraws its result while the entry is
-  absent. It follows the same path when the entry returns, without another
-  handler invocation (MAP-8, END-4, TIME-10).
+  join, a missing split leaves the tuple position invalid. A node that returns
+  that position by reference publishes a valid empty designation if the entry
+  is absent, and also publishes one when the selected entry disappears. It
+  follows the same path when the entry returns, without another handler
+  invocation (MAP-8, TIME-7, TIME-10, #2166).
   Dictionary entries of list or structural struct type remain unsupported (TYPE-9).
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
@@ -469,6 +470,7 @@ parser: partial
 
 analyser: partial
 
+- A written anonymous function takes its instance identity from its module or part and its order among anonymous functions in that file. Calls it specializes use source declaration identities, keeping generated names stable across unrelated Core edits.
 - The declaration rejects a non-function, a required configuration parameter or a fixed mismatch in phase, inputs, names or result. A written generic prefix fixes the corresponding types. The known parts of inputs and results must agree on one set of generic arguments. A parameter with no inference source needs a written argument or a usable default. The declaration and instance resolve defaults together after inference, in either declaration order. A cycle alone supplies no value. A default that fails for fixed arguments is reported at the reference (GEN-1b, GEN-2d, GEN-7a, GEN-8c, #3115).
 - An open pack preserves the shape of its enclosing collection. Repeated tuple captures must agree and fit the pack bounds. Each captured type constrains its position in a value pack. The analyser checks member lookups in inputs and results once the pack and key are known (FN-8, GEN-10c, GEN-10d, GEN-17b, #3115).
 - A graph instance expands settled tuple packs before selecting a callback, including a partially specialised operator. Callback results can supply an empty list’s element type or an earlier callback’s input. The instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17a, FN-17b, FN-17d, FN-18, EXPR-9, GEN-2, GEN-7, GEN-8, GEN-10, GEN-17b, #3115).

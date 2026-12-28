@@ -88,9 +88,32 @@ pub(crate) struct InstanceArguments<'a> {
     unwalked: bool,
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
+    parameter_sites: RefCell<Vec<Location>>,
 }
 
 impl InstanceArguments<'_> {
+    /// EXPR-34: contextual arguments may rely on an enclosing proof.
+    fn project_argument_facts(&self, kind: &mut ExprKind) {
+        let contextual = match kind {
+            ExprKind::Call {
+                callee: Callee::Function { contextual, .. },
+                ..
+            } => Some(contextual),
+            ExprKind::Construct { pending, .. } => Some(&mut pending.contextual),
+            _ => None,
+        };
+        if let Some(arguments) = contextual {
+            for fact in arguments
+                .iter_mut()
+                .flat_map(|argument| &mut argument.facts)
+            {
+                if let crate::hir::ArgumentFact::Struct(_, ty) = fact {
+                    *ty = self.project(ty);
+                }
+            }
+        }
+    }
+
     fn project(&self, ty: &Type) -> Type {
         if ty.any_part(
             &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
@@ -270,6 +293,7 @@ impl Program {
             unwalked: true,
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         // UNIT-7: a default has no formal parameters in scope. Run the
         // same membership-based selection here as in a specialized body.
@@ -391,6 +415,7 @@ impl Program {
             unwalked: false,
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
         let mut reread_sources = None;
@@ -481,6 +506,7 @@ impl Program {
                 branch_types = reread.branch_types;
                 reread_body = true;
                 destinations = pending(&body, reread_sources);
+                arguments.parameter_sites.borrow_mut().clear();
                 self.place_body(&mut body, &arguments, &functions);
             }
             result_uses = Some(ResultUseChecks {
@@ -570,6 +596,7 @@ impl Program {
                         .map_or(&[], Vec::as_slice),
                     pack_inputs: inputs.pack_inputs.unwrap_or_default(),
                     changed_results: RefCell::new(Vec::new()),
+                    parameter_sites: RefCell::new(Vec::new()),
                     ..arguments
                 };
                 self.placed_expectations(&lines, &placing, &functions)
@@ -577,6 +604,7 @@ impl Program {
         Some(CheckedInstance {
             signature: taken,
             body,
+            parameter_sites: arguments.parameter_sites.into_inner(),
             expectations,
             reread_body,
             dropped,
@@ -711,9 +739,12 @@ impl Program {
             **ty = instance.project(ty);
         }
         // EXPR-34: "S ... may name a generic parameter".
-        if let ExprKind::StructTest { of, .. } = &mut expression.kind {
+        if let ExprKind::StructTest { of, .. } | ExprKind::StructCast { of, .. } =
+            &mut expression.kind
+        {
             *of = instance.project(of);
         }
+        instance.project_argument_facts(&mut expression.kind);
         // ERR-14 and ERR-15: the generic child can look nonnullable
         // before placement. A nullable child compares its own payload
         // with null and still fails if the endpoint is unset.
@@ -737,6 +768,14 @@ impl Program {
             };
         }
         let (at, placed_type) = (expression.at, expression.ty.clone());
+        // GEN-39g.2–3: a deferred branch may first expose a callback here.
+        // Preserve its origin before replacing the parameter in either form.
+        if matches!(
+            crate::instance_set::called_or_referenced(expression),
+            Some(Callee::Parameter { .. })
+        ) {
+            instance.parameter_sites.borrow_mut().push(at);
+        }
         match &mut expression.kind {
             // GEN-13: a generic value parameter read as a value is the
             // constant the call gives it.

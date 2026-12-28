@@ -682,7 +682,7 @@ impl<'a> Cover<'a> {
         let instance;
         let plain;
         let inputs = call.instance.inputs();
-        let (body, caller) = if call.instance.generics.is_empty()
+        let (body, caller, sites) = if call.instance.generics.is_empty()
             && call.instance.type_packs.is_empty()
             && self.scope.is_none()
             && call.instance.functions.is_empty()
@@ -690,7 +690,7 @@ impl<'a> Cover<'a> {
             && !super::has_forwarded_calls(body)
         {
             plain = program.instance_key(id, &[], &call.instance.requirements, inputs);
-            (body, &plain)
+            (body, &plain, &[][..])
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
@@ -723,9 +723,10 @@ impl<'a> Cover<'a> {
                 self.record(result);
             }
             self.applications(instance.body());
-            (instance.body(), instance.key())
+            let sites = instance.checked.parameter_sites.as_slice();
+            (instance.body(), instance.key(), sites)
         };
-        rounds::calls(program, caller, &call.instance.functions, body, pending);
+        rounds::calls(program, caller, inputs.functions, sites, body, pending);
         Ok(())
     }
 

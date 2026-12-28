@@ -1677,24 +1677,92 @@ fn a_default_that_may_fail_in_a_branch_is_deferred() {
     assert_eq!(emitted.blocked("literal_once"), None);
 }
 
+const STORE_CHILD_START: (&str, &str) = (
+    "demo.store.child_start.hgl",
+    include_str!("../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.store.child_start.hgl"),
+);
+
 /// FN-9, CRUN-7: a selected child can use a live store read to choose
 /// its wiring, including through a captured alias.
 #[test]
 fn a_store_read_that_drives_branch_wiring_is_written() {
-    let emitted = emit_with(
-        &[(
-            "demo.store.child_start.hgl",
-            include_str!(
-                "../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.store.child_start.hgl"
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = emit_with(&[STORE_CHILD_START], &hgl_hgraph::runtime::provides);
     assert_eq!(emitted.reported, Vec::<String>::new());
     assert_goldens("demo.store.child_start", &emitted.output);
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
+}
+
+/// FN-17: inserting another Core overload or renaming a generic binder
+/// of the selected overload leaves the user module's bytes unchanged.
+#[test]
+fn an_anonymous_callback_keeps_its_name_across_core_changes() {
+    const CAPABILITIES: &str = "<core>/native/capabilities.hgl";
+    let core = hgl_analyser::CORE_FILES;
+    let original = core
+        .iter()
+        .find(|(name, _)| *name == CAPABILITIES)
+        .unwrap()
+        .1;
+    let changed = original.replacen(
+        "native impl const fn get<V>(store: GlobalState",
+        concat!(
+            "struct CallbackNameProbe {}\n\n",
+            "impl const fn get(store: CallbackNameProbe, key: str) -> result<i64, error> => ok(0)\n\n",
+            "native impl const fn get<V>(store: GlobalState",
+        ),
+        1,
+    );
+    let renamed = original.replacen(
+        "native impl const fn get<V>(store: GlobalState, const key: str) -> result<V, error>",
+        "native impl const fn get<Value>(store: GlobalState, const key: str) -> result<Value, error>",
+        1,
+    );
+    assert_ne!(original, renamed);
+    assert_ne!(original, changed);
+    let written = |capabilities: &str| {
+        let files = core.into_iter().map(|(name, text)| {
+            let text = if name == CAPABILITIES {
+                capabilities
+            } else {
+                text
+            };
+            (name, text)
+        });
+        let emitted = emit_analysed(
+            accepted(read_program(files.chain([STORE_CHILD_START]))),
+            &hgl_hgraph::runtime::provides,
+            false,
+        );
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        emitted
+            .output
+            .files
+            .into_iter()
+            .filter(|file| file.path.starts_with("modules/mod-demo-store-child_start."))
+            .collect::<Vec<_>>()
+    };
+    let baseline = written(original);
+    assert_eq!(baseline.len(), 2);
+    assert_eq!(baseline, written(&changed));
+    assert_eq!(baseline, written(&renamed));
+}
+
+/// FN-17, GEN-21h: whitespace before an empty connected slice leaves
+/// the synthetic adapter's contribution to the callback key unchanged.
+#[test]
+fn an_anonymous_callback_with_an_empty_slice_ignores_whitespace() {
+    let source = r#"module m
+fn apply(step: fn(atomic<tuple<i64, str>>) -> tuple<>, row: atomic<tuple<i64, str>>) -> tuple<> => step(row)
+fn sliced(row: atomic<tuple<i64, str>>) -> tuple<> => apply(fn(x) => x[2:], row)
+test sliced_once {
+    assert eval sliced(row: [_, (1, "a")]) == [_, ()]
+}
+"#;
+    let baseline = module(source);
+    assert!(baseline.contains("synthetic"), "{baseline}");
+    assert_eq!(baseline, module(&source.replace("=> x[2:]", "=>    x[2:]")));
 }
 
 /// FN-9, MAP-7: direct, specialized and anonymous children compose on
@@ -2461,10 +2529,10 @@ fn child_designations_are_written() {
         // A position of a tuple, as a field is.
         "::hgraph::In<\"designated:data.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
         "::hglrt::field_port<1>(data_hgl)",
-        // FN-16, END-4, MAP-8: a missing position can be invalid without
-        // reporting either event. Only the chosen path may withdraw out.
+        // FN-16, MAP-8, TIME-10: a missing position can be invalid without
+        // reporting either event. The chosen path publishes an empty reference.
         "if (designates_ == 0 && (::hglrt::ticked(designated_00_f1_) || !designated_00_f1_.valid()))",
-        "::hglrt::follow_designation(designated_00_f1_, out_);",
+        "out_.set(::hglrt::designation(designated_00_f1_));",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
         "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx_hgl), state_.modify().designated_01_elem_, out_);",
@@ -7568,4 +7636,34 @@ fn an_applications_native_entry_is_wired_as_a_temporal_call() {
             "{call}"
         );
     }
+}
+
+/// EXPR-34.9: until #3967 writes casts, refusal reaches precisely the
+/// tests that depend on them.
+#[test]
+fn an_unwritten_struct_cast_blocks_its_caller() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"module m
+struct Round { radius: f64 }
+const fn cast(value: Round) -> Round? => value as Round
+test uses_cast {
+    assert cast(Round(radius: 2.0)) != null
+}
+test independent {
+    assert true
+}
+"#,
+    )]);
+    let test = emitted
+        .output
+        .tests
+        .iter()
+        .find(|test| test.name == "uses_cast")
+        .unwrap();
+    assert_eq!(
+        test.blocked.as_ref().unwrap().code.as_str(),
+        "target.unsupported"
+    );
+    assert_eq!(emitted.blocked("independent"), None);
 }

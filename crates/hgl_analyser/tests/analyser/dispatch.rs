@@ -915,8 +915,28 @@ fn position(xs: atomic<list<A>>, i: i64) -> str =>
     }
 }
 
+/// GEN-39g.2–3: the block's invocation of f closes the round through
+/// bounce. Passing bounce as an argument alone would only reach itself.
+#[test]
+fn a_named_callback_closes_a_round_through_the_default() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+dispatch d(x: atomic<Item>, f: fn(atomic<Item>) -> str) -> str => f(x)
+fn bounce(x: atomic<Item>) -> str => d(x, bounce) #! operator/dispatch.recursive GEN-39g
+test loop_back {
+    assert eval bounce(x: [Leaf()]) == ["leaf"]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "d");
+}
+
 /// GEN-39g.2–3, GEN-42: the invoked closure keeps its lexical selector.
-/// A bare dispatch has just the one offending site, where it is supplied.
+/// Even when CTRL-16 introduces f(x) only on rereading the chosen branch,
+/// the bare dispatch has just one offending site, where it is supplied.
 #[test]
 fn invoking_a_callback_does_not_add_another_dispatch_site() {
     let checked = marked(&[(
@@ -931,9 +951,10 @@ impl fn worth(x: atomic<Link>, n: i64) -> i64 =>
     invoke(fn(i: i64) => worth(not_null(x.next), i), n)
 fn value(x: atomic<Item>, n: i64) -> i64 => worth(x, n)
 dispatch label(x: atomic<Item>) -> str => "item"
-fn apply(f: fn(atomic<Item>) -> str, x: atomic<Item>) -> str => f(x)
+fn apply<T>(f: fn(atomic<Item>) -> str, x: atomic<Item>, v: T) -> str =>
+    if T is i64 { f(x) } else { "unused" }
 impl fn label(x: atomic<Link>) -> str =>
-    apply(label, not_null(x.next)) #! operator/dispatch.recursive GEN-39g
+    apply(label, not_null(x.next), 1) #! operator/dispatch.recursive GEN-39g
 fn show(x: atomic<Item>) -> str => label(x)
 test calls {
     let link = Link(next: Leaf())
