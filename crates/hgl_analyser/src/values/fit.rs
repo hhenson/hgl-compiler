@@ -1486,6 +1486,117 @@ pub(super) fn as_tuple_delta(value: Expr, expected: &Type) -> Expr {
     }
 }
 
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, as the collection that `pattern` makes of what is written out, at any
+/// depth: `[1, 2]` for a `set<T>` is a `set<i64>`, and `["a": 1]` for a
+/// `dict<K, V>` a `dict<str, i64>`. EXPR-9: the type of a parameter or a
+/// field selects the collection "whether or not its element types are bound
+/// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
+/// What this says is held to the place when the value is read again there.
+pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    // Entries or branches share one type. An empty sequence can select
+    // a collection without supplying the shape of its nested entries.
+    fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
+        let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
+        if !pattern.any_part(&selects, &|_| false) {
+            return ty;
+        }
+        entries.fold(ty, |ty, entry| collected(pattern, entry, ty))
+    }
+    let dictionary = |key: Type, value: Type| Type::Dict {
+        key: Box::new(key),
+        value: Box::new(value),
+    };
+    match (pattern, &value.kind, actual) {
+        // TYPE-14: a `null` among the entries or the branches makes their
+        // type nullable, and says nothing of the collection.
+        (pattern, _, Type::Nullable(actual)) => nullable(collected(pattern, value, *actual)),
+        (Type::Nullable(pattern), _, actual) => collected(pattern, value, actual),
+        (
+            Type::Set(pattern),
+            ExprKind::Sequence(entries),
+            Type::List { element, .. } | Type::Set(element),
+        ) => Type::Set(Box::new(each(pattern, entries.iter(), *element))),
+        (
+            Type::List {
+                element: pattern, ..
+            },
+            ExprKind::Sequence(entries),
+            Type::List { element, size },
+        ) => Type::list(each(pattern, entries.iter(), *element), size),
+        // Pairs are read as a list's abbreviated tuples.
+        (Type::Dict { .. }, ExprKind::Sequence(_), Type::List { element, size }) => {
+            match *element {
+                Type::Tuple(sides) if sides.len() == 2 => {
+                    let [first, second] =
+                        <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
+                    collected(pattern, value, dictionary(first, second))
+                }
+                element => Type::list(element, size),
+            }
+        }
+        (
+            Type::Dict { key, value },
+            ExprKind::Sequence(entries),
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => {
+            let pair = |side: usize| {
+                entries.iter().filter_map(move |entry| match &entry.kind {
+                    ExprKind::Tuple(sides) => sides.get(side),
+                    _ => None,
+                })
+            };
+            dictionary(each(key, pair(0), *first), each(value, pair(1), *second))
+        }
+        (
+            Type::Dict { key, value },
+            ExprKind::Pairs(entries),
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => dictionary(
+            each(key, entries.iter().map(|(key, _)| key), *first),
+            each(value, entries.iter().map(|(_, value)| value), *second),
+        ),
+        // CTRL-10: a block is its value, and an `if` its branches.
+        (
+            _,
+            ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        ) => collected(pattern, value, actual),
+        (
+            _,
+            ExprKind::If {
+                then, otherwise, ..
+            },
+            actual,
+        ) => each(
+            pattern,
+            std::iter::once(&**then).chain(otherwise.as_deref()),
+            actual,
+        ),
+        (Type::Tuple(patterns), ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| collected(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
+    }
+}
+
 /// True when a type is known all the way down: no part of it is
 /// `Type::Unknown`.
 pub(super) fn whole(ty: &Type) -> bool {
@@ -1813,21 +1924,8 @@ impl<'a> Typer<'a> {
             widen_tail(then, &second);
             return second;
         }
-        let float = Type::Scalar(Scalar::F64);
-        let optional_float = nullable(float.clone());
-        if (second == float || second == optional_float)
-            && let Some(mut widened) = float_branch(then)
-        {
-            widen_tail(&mut widened, &second);
-            *then = widened;
-            return second;
-        }
-        if (first == float || first == optional_float)
-            && let Some(mut widened) = float_branch(other)
-        {
-            widen_tail(&mut widened, &first);
-            *other = widened;
-            return first;
+        if let Some(ty) = fit_float_arms(then, other).or_else(|| fit_float_arms(other, then)) {
+            return ty;
         }
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -1877,14 +1975,43 @@ pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
     }
 }
 
+/// CTRL-10, EXPR-5: reconcile a float arm with integer literal tails,
+/// keeping the common type nullable if either arm can be null.
+fn fit_float_arms(float: &mut Expr, integer: &mut Expr) -> Option<Type> {
+    if not_null(Some(&float.ty)) != Some(&Type::Scalar(Scalar::F64)) {
+        return None;
+    }
+    let mut widened = float_branch(integer)?;
+    let ty = if matches!(widened.ty, Type::Nullable(_)) {
+        widened.ty.clone()
+    } else {
+        float.ty.clone()
+    };
+    widen_tail(float, &ty);
+    widen_tail(&mut widened, &ty);
+    *integer = widened;
+    Some(ty)
+}
+
 /// CTRL-10, EXPR-5: widen the integer literals at a branch's value
 /// tails. Build a replacement only when all value paths can widen.
 fn float_branch(branch: &Expr) -> Option<Expr> {
     use crate::hir::IfInference;
 
-    if branch.ty != Type::Scalar(Scalar::I64) {
+    if not_null(Some(&branch.ty)) != Some(&Type::Scalar(Scalar::I64)) {
         return None;
     }
+    let float = Type::Scalar(Scalar::F64);
+    let ty = if matches!(branch.ty, Type::Nullable(_)) {
+        nullable(float)
+    } else {
+        float
+    };
+    let widen_arm = |arm: &Expr| {
+        let mut widened = float_branch(arm)?;
+        widen_tail(&mut widened, &ty);
+        Some(Box::new(widened))
+    };
     let kind = match &branch.kind {
         ExprKind::Block {
             statements,
@@ -1896,20 +2023,19 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
         ExprKind::If {
             condition,
             then,
-            otherwise: Some(otherwise),
+            otherwise,
             inference,
-        } if *inference != IfInference::None => ExprKind::If {
+        } if otherwise.is_none() || *inference != IfInference::None => ExprKind::If {
             condition: condition.clone(),
             then: if *inference == IfInference::Otherwise {
                 then.clone()
             } else {
-                Box::new(float_branch(then)?)
+                widen_arm(then)?
             },
-            otherwise: Some(if *inference == IfInference::Then {
-                otherwise.clone()
-            } else {
-                Box::new(float_branch(otherwise)?)
-            }),
+            otherwise: match otherwise {
+                Some(otherwise) if *inference != IfInference::Then => Some(widen_arm(otherwise)?),
+                other => other.clone(),
+            },
             inference: *inference,
         },
         _ if is_integer_literal(branch) => ExprKind::Widen(Box::new(branch.clone())),
@@ -1917,7 +2043,7 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
     };
     Some(Expr {
         kind,
-        ty: Type::Scalar(Scalar::F64),
+        ty,
         at: branch.at,
         category: branch.category,
         widened: false,

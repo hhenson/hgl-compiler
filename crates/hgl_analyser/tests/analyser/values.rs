@@ -2013,6 +2013,9 @@ fn a_float_arm_widens_nested_integer_literals() {
     let optional = if a { m } else { 1 }
     let other = if a { 1 } else { m }
     let nested_optional = if a { if b { 2 } else { 3 } } else { m }
+    let missing_else = if a { m } else { if b { 2 } }
+    let missing_else_reversed = if a { if b { 2 } } else { m }
+    let nullable_join = if a { 1.0 } else { if b { 2 } }
     let integer = if a { 1 } else if b { 2 } else { 3 }
 }
 "#,
@@ -2030,6 +2033,9 @@ fn a_float_arm_widens_nested_integer_literals() {
             "optional: f64?",
             "other: f64?",
             "nested_optional: f64?",
+            "missing_else: f64?",
+            "missing_else_reversed: f64?",
+            "nullable_join: f64?",
             "integer: i64",
         ]
     );
@@ -2037,6 +2043,7 @@ fn a_float_arm_widens_nested_integer_literals() {
     for conditional in [
         "if a { 1.0 } else if b { n } else { 3 }",
         "if a { if b { 3 } else { n } } else { 1.0 }",
+        "if a { 1.0 } else { if b { n } }",
         "if a { 1 } else { \"text\" }",
     ] {
         let checked = module(&format!(

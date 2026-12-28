@@ -3115,15 +3115,19 @@ fn a_statement_names_its_hgl_file_and_line() {
         }
     }
     assert!(module.contains("\"modules/mod-demo-apps.cpp\""));
-    // A test's statements are told to the test host by the unit's lines:
-    // none in its body sets an HGL line.
+    // The host uses the unit's lines for test statements. The graph call
+    // carries its HGL location for failures during wiring.
     let test_unit = text("modules/test-mod-demo-apps.cpp");
     let test = test_unit
         .split("void the_store_is_set_where_the_graph_is_built_hgl()")
         .nth(1)
         .unwrap();
     let body = &test[..test.find("\n}\n").unwrap()];
-    assert!(!body.contains("#line"), "{body}");
+    assert!(body.contains("#line 48 \"demo.apps.hgl\""), "{body}");
+    assert!(
+        body.contains("return ::std::source_location::current();"),
+        "{body}"
+    );
     for &(line, _) in emitted.output.tests[0].statements() {
         assert!(
             test_unit

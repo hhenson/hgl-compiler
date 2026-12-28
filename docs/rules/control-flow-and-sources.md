@@ -303,7 +303,8 @@ analyser: done
   value rejects in a value position.
 - Two `any` arms give `any`. An omitted or null arm makes it `any?` (TYPE-8, TYPE-14).
 - A float arm supplies the type of integer literal tails in nested blocks and
-  else-if chains, including when the float arm is nullable (EXPR-5).
+  else-if chains, including when the float arm is nullable. An omitted inner
+  arm keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 

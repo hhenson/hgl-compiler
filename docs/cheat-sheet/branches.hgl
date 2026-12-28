@@ -4,6 +4,11 @@ enum Side { buy, sell }
 
 const fn price(big: bool) -> i64 => if big { 100 } else { 1 }
 const fn maybe(big: bool) -> i64? => if big { 100 }
+# CTRL-10, EXPR-5: the outer float widens the nested integer literals.
+const fn branch_rate(a: bool, b: bool) -> f64 {
+    let rate = if a { 1.5 } else if b { 2 } else { 3 }
+    return rate
+}
 const fn doubled(size: i64) -> i64 {
     let kept = if size < 0 { return 0 } else { size }
     return kept * 2
@@ -24,6 +29,9 @@ const fn flag_sign(b: bool) -> i64 {
 test in_value_code {
     assert price(true) == 100
     assert maybe(false) == null
+    assert branch_rate(true, false) == 1.5
+    assert branch_rate(false, true) == 2.0
+    assert branch_rate(false, false) == 3.0
     assert doubled(-1) == 0
     assert doubled(2) == 4
     assert sign(.sell) == -1
@@ -112,4 +120,37 @@ test of_a_nullable {
     assert eval bid_or_none(q: [Quote(bid: 3, ask: 4), null]) == [3, 0]
     assert eval ack(x: [(), null, ()]) == [true, false, true]
     assert eval compound_null([true, false]) == [true, true]
+}
+
+# ERR-12, TYPE-9: on the non-null path the leg is still atomic.
+struct Leg { id: str }
+
+struct Held {
+    leg: Leg? = null
+    qty: f64
+}
+
+fn worth(leg: atomic<Leg>, spot: f64) -> f64 => spot
+
+fn tested(what: atomic<Held>, spot: f64) -> f64 {
+    let leg = what.leg
+    if leg != null { return worth(leg, spot) }
+    return 0.0
+}
+
+test an_atomic_leg {
+    assert eval tested(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)],
+                       spot: [2.0, 3.0]) == [2.0, 0.0]
+}
+
+# FILT-5: a null field publication is silent through not_null.
+fn leg_id(leg: atomic<Leg>) -> str { when { return leg.id } }
+fn present_leg(what: atomic<Held>) -> str => leg_id(not_null(what.leg))
+
+test filtering_an_atomic_leg {
+    assert eval present_leg(what: [
+        Held(leg: Leg(id: "A"), qty: 1.0),
+        Held(qty: 0.0),
+        Held(leg: Leg(id: "B"), qty: 2.0),
+    ]) == ["A", _, "B"]
 }
