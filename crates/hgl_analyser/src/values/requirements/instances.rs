@@ -2557,8 +2557,10 @@ fn judging_structs(
     program: &Program,
     passed: &HashMap<(usize, usize), Vec<Made>>,
 ) -> HashSet<(usize, usize)> {
+    // A required operation has no declaration until its candidate is known.
     let is_struct = |(module, declaration): (usize, usize)| {
-        let detail = program.modules[module].details.get(declaration);
+        let unit = program.modules.get(module);
+        let detail = unit.and_then(|unit| unit.details.get(declaration));
         matches!(detail, Some(Detail::Struct(_)))
     };
     let applied = || passed.values().flatten().map(|call| call.callee);
