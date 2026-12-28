@@ -153,6 +153,55 @@ fn type_equality_and_keys_use_one_identity() {
     assert_eq!(list("1 + 1").canonical_spelling(), "list<i64, 2>");
 }
 
+/// TYPE-9, TYPE-14, TYPE-18, EXPR-9: a nullable atomic scalar
+/// and the corresponding nullable scalar have one type identity.
+#[test]
+fn nullable_atomic_type_descriptors_share_one_identity() {
+    for (other, repeats) in [("i64?", true), ("i64", false)] {
+        let source = format!(
+            "module m\n\
+             fn repeated(b: {other}, a: atomic<i64?>?) -> i64 {{\n\
+                 let members: set<Type> = [type(a), type(b)]\n\
+                 let descriptor_map: dict<Type, i64> = [type(a): 1, type(b): 2]\n\
+                 return 0\n\
+             }}\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let module = checked.program.module("m").unwrap();
+        let declaration = module
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == "repeated")
+            .unwrap();
+        let hgl_analyser::Detail::Callable(signature) = &module.details[declaration] else {
+            panic!("repeated has a signature");
+        };
+        let descriptor =
+            |index: usize| ConstantValue::Type(Box::new(signature.parameters[index].ty.clone()));
+        let (first, second) = (descriptor(0), descriptor(1));
+        assert_eq!(first.equals(&second), Some(repeats));
+        assert_eq!(first.key() == second.key(), repeats);
+        assert_eq!(
+            checked.findings.len(),
+            if repeats { 2 } else { 0 },
+            "{}",
+            checked.report
+        );
+        if repeats {
+            for (finding, code) in checked
+                .findings
+                .iter()
+                .zip(["type/set.duplicate_member", "type/dict.duplicate_key"])
+            {
+                assert_eq!(finding.code, code);
+                assert_eq!(finding.rule, "EXPR-9");
+                assert_eq!(finding.primary, "type(b)");
+            }
+            assert_eq!(checked.report.matches("first written here").count(), 2);
+        }
+    }
+}
+
 /// TYPE-16 and TYPE-18, Proposed: an ordinary Type-containing value is
 /// allowed, but none of these shapes has a delta.
 #[test]
@@ -1785,6 +1834,45 @@ fn indexed_storage_rejects_only_the_type_containing_deltas() {
         &format!("{definitions}\nconst fn good(value: delta<Forward<0, i64, Type>>) {{}}\n"),
     )]);
     assert_eq!(good.summary(), Vec::<String>::new(), "{}", good.report);
+}
+
+/// TYPE-16, TYPE-18, GEN-10 and GEN-17: a delta checks only the member
+/// selected from the expanded parent pack, including a patterned expansion.
+#[test]
+fn indexed_inherited_storage_follows_the_expanded_pack() {
+    let definitions = concat!(
+        "module m\n",
+        "const FIRST: i64 = 0\n",
+        "const SECOND: i64 = 1\n",
+        "abstract struct First<...Ts> { value: Ts[FIRST] }\n",
+        "abstract struct Second<...Ts> { value: Ts[SECOND] }\n",
+        "struct ChildFirst<...Us> : First<...Us> {}\n",
+        "struct ChildSecond<...Us> : Second<...Us, i64> {}\n",
+        "struct Pattern<...Us> : Second<...list<Us>, i64> {}\n",
+    );
+    for (ty, rejects) in [
+        ("ChildFirst<Type, i64>", true),
+        ("ChildSecond<i64, Type>", true),
+        ("Pattern<i64, Type>", true),
+        ("ChildFirst<i64, Type>", false),
+        ("ChildSecond<Type, i64>", false),
+        ("Pattern<Type, i64>", false),
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!("{definitions}export const fn inspect(d: delta<{ty}>) {{}}\n"),
+        )]);
+        let codes: Vec<_> = checked
+            .judging()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: &[_] = if rejects {
+            &["shape/delta.unsupported_shape"]
+        } else {
+            &[]
+        };
+        assert_eq!(codes, expected, "{ty}\n{}", checked.report);
+    }
 }
 
 /// GEN-7/13: a generic value key must also trigger the existing making-

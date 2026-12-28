@@ -2,7 +2,7 @@
 
 use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Case, Expr, ExprKind, LabelValue, LocalId, ServiceMember, Stmt, Value,
+    Argument, BinaryOperator, Case, Expr, ExprKind, LocalId, ServiceMember, Stmt, Value,
 };
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Type};
 
@@ -11,6 +11,7 @@ use super::shape::{Flow, Join, Shape, Source};
 use super::state::{Known, Path, State};
 use super::{Children, Flows};
 use crate::references::passes::{PassCount, pass_count};
+use crate::services::ordinary::label;
 use crate::types::fixed_list_size;
 
 /// A way through a selection, walked from the point it starts at.
@@ -486,6 +487,7 @@ impl<'a> Flows<'a> {
             ExprKind::PackedEndpoint { inputs, .. } => self.node(inputs, path),
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }
@@ -887,16 +889,4 @@ fn assembled(entries: Vec<Shape>, ty: &Type) -> Shape {
 /// True where an element of `ty` is a child selected by structure.
 fn element(ty: &Type) -> bool {
     matches!(ty, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some())
-}
-
-/// The label a known selector matches (CTRL-6).
-fn label(value: &Expr) -> Option<LabelValue> {
-    match &value.kind {
-        ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(*value)),
-        ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(*value)),
-        ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value.clone())),
-        ExprKind::Literal(Value::Float(value)) => LabelValue::float(*value),
-        ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(*member)),
-        _ => None,
-    }
 }

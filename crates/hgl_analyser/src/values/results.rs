@@ -44,7 +44,10 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         fit: ExpressionFit,
     ) -> Option<(ExprKind, Type)> {
-        if crate::RESULT_FORMS.contains(&name.text.as_ref())
+        // ERR-7, FN-19: a spread in a capture supplies the enclosed call.
+        // That callable owns argument checks and any deferred expansion.
+        if name.text.as_ref() != "capture"
+            && crate::RESULT_FORMS.contains(&name.text.as_ref())
             && let Some(unread) = self.unread_pack_call(&application.retain())
         {
             return Some(unread);
