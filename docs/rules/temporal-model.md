@@ -361,6 +361,7 @@ lowering: partial
 
 - `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- Forwarding a struct field or tuple position of a nullable connection projects the present payload before selecting the child (#3771, GEN-21h).
 - `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
   distinguish endpoints from payloads, and identifies optional reads under admission
   and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
@@ -373,6 +374,8 @@ hgraph: partial
   For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
+- A nullable struct or tuple that publishes null leaves its forwarded children invalid. A later present payload supplies the children again (`demo.graph_slices`, #3771).
+- Left: preserve independent child ticks on partial updates of a nullable struct (#3935).
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
