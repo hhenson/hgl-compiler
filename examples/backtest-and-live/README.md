@@ -37,6 +37,8 @@ editing the application file.
   [FMT-6][core-formatting]).
 - Overriding an entry argument and a run configuration field from the
   command line with `--arg` and `--config` ([RUN-2][execution]).
+- A check before release that no `debug_print` is left in the code, with
+  `--deny debug-print` ([DBG-1][core-debugging]).
 - Unit tests covering value code, dense and timed `eval` traces with
   `eval{length: ...}`, and an expected start failure with `assert raises`
   ([TST-3][tests], [TST-5][tests], [TST-6][tests], [TST-7][tests],
@@ -343,6 +345,20 @@ rejection cases: 0 passed, 0 failed
 executable cases: 8 passed, 0 failed, 0 not run
 ```
 
+`debug_print` ([DBG-1][core-debugging]) helps while a strategy is written,
+and does not belong in what goes live. Before a release, have `hgl` reject
+[each call of it](../../docs/architecture/cli.md#checks-a-project-can-switch-on).
+This code has none:
+
+```console
+$ hgl check . --deny debug-print
+checked 3 files in 1 module and 2 applications: no errors
+modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+`run` and `build` take the option too, and then neither runs nor builds a
+program with such a call.
+
 Because this directory contains two applications, pass `--application` to
 name which one to run ([RUN-2][execution]). Run the backtest simulation;
 it prints each publication of `session` with its evaluation time
@@ -395,5 +411,6 @@ ran examples.backtest_and_live.live on hgraph: 3 publications
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-capabilities]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
 [core-collections]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
+[core-debugging]: https://github.com/hhenson/hgl_core/blob/main/spec/diagnostics.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [core-formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md

@@ -81,8 +81,8 @@ test the_average_waits_for_two_readings {
 }
 ```
 
-An operator can give the window, so that another module can add a
-candidate for its own feed ([GEN-5c][generics]):
+An operator can give the window too, here for a feed of any type
+([GEN-5c][generics]):
 
 ```hgl
 operator recent<V>(value: V) -> rolling_window<V, 3, 2>

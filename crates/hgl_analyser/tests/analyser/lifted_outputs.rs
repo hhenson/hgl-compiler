@@ -41,7 +41,13 @@ fn free<T, O>(value: T) -> O requires O in {T, i64} { when {} }
 fn shown<T, O>(value: T) -> O requires O in {T, list<f64>} { when {} }
 fn paired<T, O>(value: T, other: O) -> O requires O in {T, result<T, error>} { when {} }
 fn undecided<T, O>(value: T) -> O requires O in {T, result<T, error>} { when {} }
+operator success<T>(value: T) -> result<T, error>
+impl const fn success(value: i64) -> i64 => value
+operator spun<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    -> rolling_window<f64, N>
+impl fn spun(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, 3> { when {} }
 fn node(prices: list<f64>) -> f64 { when {} }
+const fn settled(outcome: result<i64, error>) -> bool => is_ok(outcome)
 const fn total(prices: list<f64>) -> f64 => prices[0]
 const fn size(prices: list<f64>?) -> i64 => if prices == null { 0 } else { len(prices) }
 const fn entries(book: dict<str, list<f64>>) -> i64 => len(book)
@@ -74,6 +80,8 @@ fn a_value_function_takes_the_value_of_an_operators_connection() {
         "fn nullable(w: rolling_window<f64, 3>) -> i64 => size(same(w))",
         "fn symbol(a: Order, b: Order) -> i64 => size(a + b)",
         "fn negated(a: Order) -> i64 => size(-a)",
+        "fn completed(x: i64) -> bool => settled(success<i64>(x))",
+        "fn reflected(x: f64) -> f64 => total(spun(fn(xs) => xs[0], x))",
         "fn inside(book: dict<str, atomic<list<f64>>>) -> i64 =>\n    \
          entries(kept<dict<str, atomic<list<f64>>>>(book))",
     ] {
@@ -98,6 +106,7 @@ fn a_place_that_binds_or_is_not_lifted_takes_no_connection_for_its_value() {
         "fn element(price: f64) -> i64 => words(recent(price))",
         "fn stated(w: rolling_window<f64, 3>) -> i64 => words(same<rolling_window<f64, 3>>(w))",
         "fn size_written(price: f64) -> f64 => total(made<rolling_window<f64, 5>>(price))",
+        "fn completed(x: i64) -> i64 => words(success<i64>(x))",
     ] {
         let checked = module(caller);
         let judged = checked.judged();
@@ -108,6 +117,25 @@ fn a_place_that_binds_or_is_not_lifted_takes_no_connection_for_its_value() {
             checked.report
         );
     }
+}
+
+/// GEN-5c, GEN-8, FN-17: a default that a callback settles asks for a window of
+/// three, and the candidate gives one of five. Both pass a `list<f64>`, so the
+/// parameter cannot tell them apart.
+#[test]
+fn a_size_that_a_callback_settles_is_asked_of_the_window() {
+    let checked = module(
+        "operator skewed<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    -> rolling_window<f64, N>
+impl fn skewed(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, 5> { when {} }
+fn reflected(x: f64) -> f64 => total(skewed(fn(xs) => xs[0], x))",
+    );
+    // The candidate itself may be reported too, where it is declared.
+    assert!(
+        (checked.judged().iter()).any(|one| one.contains("operator/operator.no_candidate")),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-11a, condition 2: a place whose type the `requires` lists binds O,

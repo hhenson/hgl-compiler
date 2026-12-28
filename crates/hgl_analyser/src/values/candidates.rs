@@ -737,7 +737,8 @@ impl<'a> Typer<'a> {
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
                             explicit_result: wanted.explicit_result,
-                            lifted: wanted.lifted.clone(),
+                            lifted: (wanted.lifted.clone())
+                                .map(|lifted| lifted.asking(request.place.as_ref())),
                             callback: None,
                         });
                         let mut next = self.admitted_as(
@@ -1021,9 +1022,13 @@ impl<'a> Typer<'a> {
         // that guarantees its success. Infer each reading independently: the
         // same generic implementation may give a whole result in one instance
         // and a plain value in another. FN-17 still requires an exact template.
+        // Condition 6: a lifted value function is given the completed success.
         if wanted.callback.is_none()
             && let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
             && **error == Type::Error
+            && (wanted.lifted.as_ref()).is_none_or(|lifted| {
+                self.result_passes(&lifted.place, result, options.requirement_probe)
+            })
         {
             let payload = Wanted {
                 place: Some(value),
@@ -2921,51 +2926,6 @@ impl<'a> Typer<'a> {
             }
         }
         (laws, options)
-    }
-
-    /// GEN-5: compare the known parts of the requested output. A place
-    /// may take the output's payload (ERR-12, ERR-15). A requirement
-    /// probe takes the requested result as written: a candidate that
-    /// gives a `result<R, error>` or an `R?` does not answer an arrow
-    /// of the payload, because a required call cannot materialize the
-    /// implicit read in an instance (GEN-16).
-    ///
-    /// Condition 6: a value function that lifting calls takes the value of a
-    /// connection, an `atomic<S>` as its S and a window as its list (FN-12).
-    /// What the place binds of the operator's result, and what the call
-    /// writes, is asked of the connection itself.
-    fn candidate_result_admits(
-        &self,
-        wanted: &Wanted,
-        result: Option<&Type>,
-        requirement_probe: bool,
-    ) -> bool {
-        let meets = |expected: &Type, result: &Type| {
-            self.admits(expected, result)
-                || !requirement_probe
-                    && (matches!(result, Type::Nullable(_))
-                        && self.taken(expected, result).is_some()
-                        || matches!(result, Type::Result { error, .. } if **error == Type::Error)
-                            && self.taken(expected, result).is_some())
-        };
-        let Some(lifted) = &wanted.lifted else {
-            return match (wanted.place, result) {
-                (Some(expected), Some(result)) => meets(expected, result),
-                (Some(_), None) => false,
-                (None, _) => true,
-            };
-        };
-        let Some(result) = result else {
-            return false;
-        };
-        let passed = super::held::held_type(self.env.program, result);
-        if wanted.place == Some(&lifted.place) && passed == *result {
-            return meets(&lifted.place, result);
-        }
-        meets(&lifted.known, result)
-            && (meets(&lifted.place, &passed)
-                // TYPE-10, GEN-5d: a parameter `list<V>` takes any size.
-                || fixed_list_for_parameter(&lifted.place, &passed))
     }
 
     /// Whether an argument fits its candidate slot at this precision and with

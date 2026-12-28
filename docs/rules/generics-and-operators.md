@@ -507,7 +507,7 @@ analyser: partial
 - A constant position asked of a pack that holds the caller's, `1 in arg_keys(Ts)` with `Ts` as `...Us`, holds where every length the body admits reaches it and fails where none does, by the bounds of `Us`, those of a function type that reads it, and the keys or non-empty bounds its `requires` states (GEN-7c, GEN-10, GEN-17c). Where a function or a named pack may name the entries, a stated key of `Us` tells it only where the call gives on the function that names `Us`, the first that reads it, or spreads its whole named value pack into a named pack. Placement keeps the forwarded keys. If a requirement also asks about a callback law, the deferred check uses the law established at the call alongside the placed keys (GEN-18). A written-out named pack supplies positional keys too, and a callback that reflects the pack supplies its keys ahead of those arguments. Otherwise it is not told: the call rejects where it is declared, or waits for the caller beside another pack given on (#2786).
 - A `requires` compares a quantifier's key by `==`, `!=` and membership in a set, on either side of it (`w in {k}`), with a literal, a module constant, a generic value parameter or another key (GEN-3, GEN-17a, UNIT-13).
 - In a pack comprehension, `arg_keys` names a declared type pack and the iteration name is a compile-time key. In a concrete inline spread, a membership condition tests that pass's key against the resolved type pack and gives a constant `bool` (GEN-7).
-- A standalone `for key in arg_keys(Ps)` in a body has one pass per key, in the pack's own order, composed only in the instance that supplies the pack; elsewhere the loop is left for each instance (GEN-7, CTRL-16). In a pass the key reads as its constant, a name as a `str` and a position as an `i64`; `key == c`, `key != c` and `key in arg_keys(Ps)` select the constant branch, and `Ps[key]` names the member type where a type is written. The iterable is checked where it is written: one binding name, and `arg_keys` of a single type pack name (`arg_keys` of no name or of a type parameter rejects).
+- A standalone `for key in arg_keys(Ps)` in a body has one pass per key, in the pack's own order, composed only in the instance that supplies the pack; elsewhere the loop is left for each instance (GEN-7, CTRL-16). In a pass the key reads as its constant, a name as a `str` and a position as an `i64`; `key == c`, `key != c` and `key in arg_keys(Ps)` select the constant branch, and `Ps[key]` names the member type where a type is written. Given as a generic value argument, `f<key>()`, it is the constant of its pass, held to the type of the parameter (GEN-8). The iterable is checked where it is written: one binding name, and `arg_keys` of a single type pack name (`arg_keys` of no name or of a type parameter rejects).
 - A generic call that receives another function parameter checks its pack requirements when the caller supplies the reflected types. The receiver's fixed positions determine which original inputs its pack reflects.
 - An operator callback reflects the public declaration's parameter names and the selected candidate's types (FN-17).
 - The first callback in declared order to settle a pack supplies its keys and types. A later disagreement reports `type.mismatch` at that argument and leaves the first binding in place (GEN-2). A rejected callback supplies no type for a later value. Operators exclude a candidate whose callbacks disagree, including disagreement in the public signature, before reporting a tuple mismatch.
@@ -589,8 +589,10 @@ hgraph: partial
   Plain assignment reads the parents after the right operand. Compound
   assignment reuses the parents saved while reading the left operand,
   even if the right operand rebinds the root (EXPR-18).
-- Left: writes through growing-list, dictionary and live indices or atomic fields, live indices into
-  growing lists (`LIVE_LIST_INDEX`: the runtime follows a live index into a fixed list only).
+- A read of a growing list at a live index is a node that resolves the index against the current
+  length (`hglrt::select_element`, #2171).
+- Left: writes through growing-list, dictionary and live indices or atomic fields
+  (`LIVE_LIST_INDEX`: a nested write that reads a growing list at a live index).
 
 ## GEN-22
 

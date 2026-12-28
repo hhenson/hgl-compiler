@@ -7,7 +7,7 @@ use super::dependent_packs::{
     Fault, MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, reflects,
     specialize_named_pack,
 };
-use super::fit::{fitted_input_pattern, negated, open, placed, whole};
+use super::fit::{fitted_input_pattern, fixed_list_for_parameter, negated, open, placed, whole};
 use super::held::held_type;
 use super::inference::{
     default_fails, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
@@ -271,6 +271,59 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
+    }
+
+    /// GEN-5: compare the known parts of the requested output. A place
+    /// may take the output's payload (ERR-12, ERR-15). A requirement
+    /// probe takes the requested result as written: a candidate that
+    /// gives a `result<R, error>` or an `R?` does not answer an arrow
+    /// of the payload, because a required call cannot materialize the
+    /// implicit read in an instance (GEN-16).
+    ///
+    /// Condition 6: a value function that lifting calls takes the value of a
+    /// connection, an `atomic<S>` as its S and a window as its list (FN-12).
+    /// What the place binds of the operator's result, and what the call
+    /// writes, is asked of the connection itself.
+    pub(super) fn candidate_result_admits(
+        &self,
+        wanted: &Wanted,
+        result: Option<&Type>,
+        probe: bool,
+    ) -> bool {
+        let Some(lifted) = &wanted.lifted else {
+            return match (wanted.place, result) {
+                (Some(expected), Some(result)) => self.result_meets(expected, result, probe),
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+        };
+        let Some(result) = result else {
+            return false;
+        };
+        if wanted.place == Some(&lifted.place) && held_type(self.env.program, result) == *result {
+            return self.result_meets(&lifted.place, result, probe);
+        }
+        self.result_meets(&lifted.known, result, probe)
+            && self.result_passes(&lifted.place, result, probe)
+    }
+
+    /// Whether a result of type `result` meets a request for `expected`, a
+    /// `probe` of a requirement taking it as written (GEN-16).
+    fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
+        self.admits(expected, result)
+            || !probe
+                && (matches!(result, Type::Nullable(_))
+                    || matches!(result, Type::Result { error, .. } if **error == Type::Error))
+                && self.taken(expected, result).is_some()
+    }
+
+    /// GEN-5c, condition 6: whether a parameter of type `place` takes the value
+    /// that lifting passes of a connection of `result` (FN-12).
+    pub(super) fn result_passes(&self, place: &Type, result: &Type, probe: bool) -> bool {
+        let passed = held_type(self.env.program, result);
+        self.result_meets(place, &passed, probe)
+            // TYPE-10, GEN-5d: a parameter `list<V>` takes any size.
+            || fixed_list_for_parameter(place, &passed)
     }
 
     /// GEN-11a, condition 2: what a place that takes `expected` from lifting
