@@ -3147,6 +3147,21 @@ fn positive_value_equalities_resolve_default_interactions() {
     );
 }
 
+/// GEN-2d.4, GEN-3c, GEN-7c: an equality copies a symbolic Boolean default.
+#[test]
+fn equality_binds_from_a_symbolic_boolean_default() {
+    let checked = module(concat!(
+        "struct Box<const flag: bool> { x: i64 }\n",
+        "const fn f<const m: bool, const j: bool, const k: bool = if m { true } else { false }>(x: Box<m>) -> i64 requires j == k => 1\n",
+        "const fn known<const m: bool>(x: Box<m>) -> i64 => f(x)\n",
+        "const fn inverse<const m: bool, const j: bool, const k: bool = if m { false } else { true }>(x: Box<m>) -> i64 requires j == k => 1\n",
+        "const fn known_inverse<const m: bool>(x: Box<m>) -> i64 => inverse(x)\n",
+        "const fn negated<const m: bool, const j: bool, const k: bool = if !m { true } else { false }>(x: Box<m>) -> i64 requires j == k => 1\n",
+        "const fn known_negated<const m: bool>(x: Box<m>) -> i64 => negated(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-2 and GEN-3: defaults of generic value parameters are taken together
 /// and last of all, so declared order never changes whether a call is
 /// admitted or what it resolves. Two defaults an equality ties reject in

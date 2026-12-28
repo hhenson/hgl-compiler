@@ -125,6 +125,13 @@ fn release_of(path: &str) -> Option<&str> {
     }
 }
 
+fn numeric_release_version(version: &str) -> bool {
+    version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// Return the first release path that fails the policy against the merge base.
 pub fn first_rejected_path(root: &Path, base: &str) -> Result<Option<String>> {
     let base = git(root, &["merge-base", "HEAD", base])?;
@@ -134,9 +141,10 @@ pub fn first_rejected_path(root: &Path, base: &str) -> Result<Option<String>> {
         root,
         &["ls-tree", "-rz", "--name-only", base, "--", RELEASES],
     )?;
-    let published: BTreeSet<_> = base_releases
-        .split_terminator('\0')
-        .filter_map(release_of)
+    let base_paths: BTreeSet<_> = base_releases.split_terminator('\0').collect();
+    let existing_versions: BTreeSet<_> = base_paths
+        .iter()
+        .filter_map(|path| release_of(path))
         .collect();
     let base_corrections = committed_corrections(root, base)?;
     for snapshot in [Snapshot::Head, Snapshot::Index, Snapshot::Worktree] {
@@ -148,9 +156,11 @@ pub fn first_rejected_path(root: &Path, base: &str) -> Result<Option<String>> {
         let corrections = snapshot.corrections(root)?;
         for path in paths.split_terminator('\0') {
             let allowed = release_of(path).is_some_and(|release| {
-                let had_release = published.contains(release);
-                let new_release = release == version && release != base_version && !had_release;
-                let correction = had_release
+                let new_release = release == version
+                    && release != base_version
+                    && !existing_versions.contains(release);
+                let correction = numeric_release_version(release)
+                    && base_paths.contains(format!("{RELEASES}{release}.md").as_str())
                     && corrections.lines().any(|line| {
                         line.split_once(' ').is_some_and(|(listed, reason)| {
                             listed == release

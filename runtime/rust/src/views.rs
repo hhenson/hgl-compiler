@@ -322,6 +322,14 @@ impl<T: Stored> In<'_, T> {
     }
 }
 
+// MESH-5, CTRL-13. Only a selected endpoint needs to save the
+// displaced value. Erase its type at setup so write stays generic.
+struct Retain<'a, T> {
+    mesh: &'a dyn crate::mesh::Access,
+    save: fn(&dyn crate::mesh::Access, T),
+    edit: fn(&dyn crate::mesh::Access, &T, Time),
+}
+
 /// A node's view of its output in one evaluation. Only the engine makes it.
 ///
 /// A write stamps the place at once. The view keeps the stamp it found, so
@@ -331,6 +339,7 @@ pub struct Out<'c, T> {
     place: &'c mut Stamped<T>,
     now: Time,
     entry: Stamp,
+    retain: Option<Retain<'c, T>>,
     /// END-6. For a reference the resolver stamps its designation, while
     /// `entry` tracks the request that wakes the resolver.
     pub(crate) last: Time,
@@ -385,10 +394,31 @@ impl<'c, T> Out<'c, T> {
             place,
             now,
             entry,
+            retain: None,
             last: entry.time(),
             changed: false,
             finish: None,
             named: None,
+        }
+    }
+
+    pub(crate) fn mesh_result(
+        &mut self,
+        lower: &crate::memory::Lower<'c>,
+        link: crate::memory::Link<T>,
+    ) where
+        T: Stored,
+    {
+        if self.entry.time() > NEVER
+            && self.entry.time() < self.now
+            && let Some(mesh) = lower.up.and_then(|up| up.mesh)
+            && mesh.retains(link.offset())
+        {
+            self.retain = Some(Retain {
+                mesh,
+                save: |mesh, old| mesh.save(Box::new(old)),
+                edit: |mesh, old, stamp| mesh.before_edit(old, stamp),
+            });
         }
     }
 
@@ -413,7 +443,11 @@ impl<'c, T> Out<'c, T> {
         // It would end the evaluation of the value that goes. A later edit begins
         // one of this value.
         self.finish = None;
-        self.place.value = value;
+        if let Some(keep) = self.retain.take() {
+            (keep.save)(keep.mesh, std::mem::replace(&mut self.place.value, value));
+        } else {
+            self.place.value = value;
+        }
     }
 
     /// Takes the value away (END-4). Where the place was not valid before
@@ -451,6 +485,11 @@ impl<'c, T> Out<'c, T> {
 
     /// What lies there, valid or not. Only the engine sees it.
     pub(crate) fn inside(&mut self) -> &mut T {
+        // The first mutable access starts an in-place edit. A silent
+        // evaluation never gets here, and a whole write moves instead.
+        if let Some(keep) = self.retain.take() {
+            (keep.edit)(keep.mesh, &self.place.value, self.entry.time());
+        }
         &mut self.place.value
     }
 

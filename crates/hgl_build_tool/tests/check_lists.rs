@@ -80,6 +80,11 @@ fn release_notes_follow_the_version_and_corrections_need_a_new_reason() -> Resul
     let note = root.join(old_note);
     let earlier = root.join("docs/releases/2026.12.16.md");
     let list = root.join("docs/release-note-corrections.txt");
+    let examples_only = "docs/releases/2026.12.15/example.hgl";
+    let overview = "docs/releases/README.md";
+    fs::create_dir(root.join("docs/releases/2026.12.15"))?;
+    fs::write(root.join(examples_only), "Original text\n")?;
+    fs::write(root.join(overview), "Original text\n")?;
     write_version("2026.12.17")?;
     fs::write(&note, "Published note\n")?;
     fs::write(&earlier, "Earlier published note\n")?;
@@ -127,5 +132,15 @@ fn release_notes_follow_the_version_and_corrections_need_a_new_reason() -> Resul
         "2026.12.17 An earlier correction\n2026.12.17 Correct the published command\n",
     )?;
     assert_eq!(check()?, None);
+    fs::write(&note, "Published note\n")?;
+    for (path, version) in [(overview, "README"), (examples_only, "2026.12.15")] {
+        fs::write(root.join(path), "Edited text\n")?;
+        fs::write(&list, format!("{version} Correction reason\n"))?;
+        assert_eq!(check()?.as_deref(), Some(path));
+        fs::write(root.join(path), "Original text\n")?;
+    }
+    write_version("2026.12.15")?;
+    fs::write(root.join(examples_only), "Edited example\n")?;
+    assert_eq!(check()?.as_deref(), Some(examples_only));
     Ok(())
 }
