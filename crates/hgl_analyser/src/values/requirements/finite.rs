@@ -4,7 +4,7 @@
 
 use super::{
     Categories, MemberChoices, RequirementSource, StatedMemberTypes, StatedPackKey,
-    StatedPackMember, category_holds, conjoined_relations, pack_view, solving::resolved_argument,
+    StatedPackMember, category_holds, implied_terms, pack_view, solving::resolved_argument,
     strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
@@ -91,7 +91,7 @@ impl Typer<'_> {
         };
         let mut own = self.env.generic_locations();
         let mut stated = Vec::new();
-        conjoined_relations(&condition, &mut stated);
+        implied_terms(&condition, true, &|term| term.relation(), &mut stated);
         let mut relations: Vec<_> = stated.into_iter().map(|term| (term, None)).collect();
         // GEN-10h: each loop selects its own field. Only positive universal
         // bounds on this loop's subject constrain that selection.
@@ -99,7 +99,7 @@ impl Typer<'_> {
             let Type::Parameter { at: subject, .. } = &field.over else {
                 continue;
             };
-            for fact in self.field_conditions(&condition, *subject, None) {
+            for fact in self.field_conditions(&condition, *subject) {
                 if !fact.term.relation() {
                     continue;
                 }

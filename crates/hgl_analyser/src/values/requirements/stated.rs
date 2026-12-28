@@ -279,7 +279,7 @@ impl Typer<'_> {
             let Some(condition) = self.env.declaration.written_condition(program) else {
                 continue;
             };
-            for fact in self.field_conditions(&condition, *subject, None) {
+            for fact in self.field_conditions(&condition, *subject) {
                 if super::declared_condition(
                     &scope,
                     own,
@@ -361,7 +361,7 @@ impl Typer<'_> {
                 return false;
             };
             let selected = Argument::Type(field.ty());
-            self.field_conditions(own, *at, None).iter().any(|fact| {
+            self.field_conditions(own, *at).iter().any(|fact| {
                 let placed = Given {
                     field: Some((fact.at(), &selected)),
                     ..given.clone()

@@ -440,6 +440,37 @@ fn an_each_that_lists_the_field_types_makes_their_operations_known() {
     }
 }
 
+/// GEN-10h, GEN-7b: a field membership supplies operations only in
+/// positive position, whether negation surrounds the view or its body.
+#[test]
+fn field_membership_keeps_its_polarity_across_the_quantifier() {
+    let body = "if value > 0 { total += 1 }";
+    for requires in [
+        "each T in field_types(S) { !!(T in {i64, f64}) }",
+        "!!(each T in field_types(S) { T in {i64, f64} })",
+        "each T in field_types(S) { !!(T in {i64, f64}) || T in {f64, i64} }",
+        "!(S in abstract struct || !(each T in field_types(S) { T in {i64, f64} }))",
+    ] {
+        assert_eq!(
+            field_loop(requires, body),
+            Vec::<String>::new(),
+            "{requires}"
+        );
+    }
+    // Quote's i64 satisfies the exclusion, but other permitted types
+    // need not support comparison with zero.
+    for requires in [
+        "each T in field_types(S) { !(T in {f64}) }",
+        "S in struct && !(each T in field_types(S) { T in {f64} })",
+    ] {
+        let reports = field_loop(requires, body);
+        assert!(
+            matches!(reports.as_slice(), [error] if error.contains("operator.no_candidate")),
+            "{requires}: {reports:?}"
+        );
+    }
+}
+
 /// A generic function under `outer`, whose loop over the fields of an `S`
 /// gives each to `inner`, a generic function with the `requires` and the
 /// result given. The declaration alone must settle the membership.
