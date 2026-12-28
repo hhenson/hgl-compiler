@@ -42,7 +42,7 @@ mod discovery;
 mod owner;
 mod site;
 
-pub use discovery::inventory;
+pub use discovery::{inventory, rejection_identities};
 pub use site::{CaseSite, Place};
 
 use std::collections::{HashMap, HashSet};

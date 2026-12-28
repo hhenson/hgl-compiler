@@ -140,8 +140,6 @@ module old
 ```console
 $ hgl test .
 ? 2
-passed   rejection   ./demo.hgl:2 module demo
-passed   rejection   ./demo.hgl:1 module demo
 ```
 ",
     );
@@ -151,9 +149,6 @@ passed   rejection   ./demo.hgl:1 module demo
         &shown_code(&document),
         "is not consecutive lines of a source",
     );
-    let places = shown_places(&document);
-    rejects(&places, "`module demo` does not stand at demo.hgl:2");
-    assert_eq!(places.len(), 1, "{places:?}");
     let citations = links(&document);
     rejects(&citations, "TST-3 is cited with no link");
     rejects(&citations, "TST-99999 is not a rule");
@@ -169,6 +164,46 @@ passed   rejection   ./demo.hgl:1 module demo
         &index(&root.join("README.md"), &[demo]),
         "demo is linked 0 times",
     );
+}
+
+/// TST-15: a listed case is compared with what the runner prints, whose
+/// label leaves out `export` and the indentation in a test context.
+#[test]
+fn a_listed_rejection_case_needs_its_line_and_label() {
+    let demo = scratch("listed-cases");
+    write(
+        &demo,
+        "cases/demo.hgl",
+        r#"module demo
+
+# expect-error(type, "type.mismatch")
+export const fn wrong() -> i64 => "a"
+
+test {
+    # expect-error(type, "type.mismatch")
+    const fn inner() -> i64 => "b"
+}
+"#,
+    );
+    write(
+        &demo,
+        "README.md",
+        "```console
+$ hgl test .
+passed   rejection   ./cases/demo.hgl:4 const fn wrong
+passed   rejection   cases/demo.hgl:8 const fn inner
+passed   rejection   demo::a_named_test
+passed   rejection   ./cases/demo.hgl:3 const fn wrong
+passed   rejection   cases/demo.hgl:7 const fn inner
+passed   rejection   cases/demo.hgl:4 const fn wron
+```
+",
+    );
+    let places = shown_places(&Document::read(&Checked::example(&demo)));
+    rejects(&places, "`cases/demo.hgl:3 const fn wrong` is no rejection");
+    rejects(&places, "`cases/demo.hgl:7 const fn inner` is no rejection");
+    rejects(&places, "`cases/demo.hgl:4 const fn wron` is no rejection");
+    assert_eq!(places.len(), 3, "{places:?}");
 }
 
 #[test]

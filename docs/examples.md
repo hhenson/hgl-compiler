@@ -95,8 +95,8 @@ where it runs no test, as with no target it runs none. A rejection case
 
 - `cargo test --workspace` checks items 2 to 7 for every checked document
   in `crates/hgl_cli/tests/documents.rs` without a C++ SDK.
-  It also checks that each rejection case item 1 lists as `./FILE:LINE NAME`
-  stands at that line.
+  It also checks that each rejection case item 1 lists as `FILE:LINE NAME`
+  is one the runner finds in the sources, at that line and by that name.
   `every_checked_document_has_an_ignored_test`, in the `hgraph` test
   program but not ignored, checks that each document has a test there that
   the program lists as ignored.

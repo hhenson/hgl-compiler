@@ -36,6 +36,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
 
+use hgl_driver::source::parse_program_as_written;
+use hgl_driver::tree::SourcePath;
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
@@ -474,38 +476,43 @@ pub fn shown_code(document: &Document) -> Vec<String> {
 }
 
 /// Item 1, places: each rejection case that a `console` fence lists as
-/// `./FILE:LINE NAME` stands at that line of the document's own source.
-/// Running the command shows it too, but only on the SDK.
+/// `FILE:LINE NAME`, with or without `./`, is one the runner finds in the
+/// document's sources, at that line and under that name. Running the
+/// command shows it too, but only on the SDK.
 pub fn shown_places(document: &Document) -> Vec<String> {
-    let mut problems = Vec::new();
+    let mut shown = Vec::new();
     for fence in document.checked_fences(Language::Console) {
-        for (offset, shown) in fence.text.lines().enumerate() {
-            let Some((place, name)) = shown
-                .strip_prefix("passed   rejection   ./")
-                .and_then(|shown| shown.split_once(' '))
-            else {
-                continue;
-            };
-            let stands = place.rsplit_once(':').is_some_and(|(file, line)| {
-                let text = fs::read_to_string(document.sources.join(file)).unwrap_or_default();
-                let line = line
-                    .parse()
-                    .ok()
-                    .and_then(|line: usize| line.checked_sub(1));
-                line.and_then(|line| text.lines().nth(line)?.strip_prefix(name))
-                    .is_some_and(|rest| {
-                        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                    })
-            });
-            if !stands {
-                problems.push(document.at(
-                    fence.line + offset,
-                    format!("`{name}` does not stand at {place}: correct the line number"),
-                ));
+        for (offset, line) in fence.text.lines().enumerate() {
+            // A test's identity, `module.path::name`, has no space.
+            if let Some(case) = line.strip_prefix("passed   rejection   ")
+                && case.contains(' ')
+            {
+                shown.push((fence.line + offset, case.trim_start_matches("./")));
             }
         }
     }
-    problems
+    if shown.is_empty() {
+        return Vec::new();
+    }
+    let roots = [SourcePath::given(document.sources.clone())];
+    let parsed = parse_program_as_written(&roots, Default::default(), false)
+        .expect("the document's sources are read");
+    let root = format!("{}/", document.sources.display()).replace('\\', "/");
+    let found: Vec<String> =
+        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics)
+            .iter()
+            .map(|case| case.replace('\\', "/").replacen(&root, "", 1))
+            .collect();
+    shown
+        .into_iter()
+        .filter(|(_, case)| !found.iter().any(|found| found == case))
+        .map(|(line, case)| {
+            document.at(
+                line,
+                format!("`{case}` is no rejection case of the sources, which have {found:?}"),
+            )
+        })
+        .collect()
 }
 
 /// A command of a `console` fence: what follows `$ hgl`, the status it
