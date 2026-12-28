@@ -20,7 +20,8 @@ test uncovered {
 }
 
 const fn same<T>(value: T) -> T requires T == i64 => value
-instantiate same<i64>, same<_>
+instantiate same<i64>
+instantiate same<_>
 # expect-error(constraint, "requires.unmet")
 instantiate same<str>
 

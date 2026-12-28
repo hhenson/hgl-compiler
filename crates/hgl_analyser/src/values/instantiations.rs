@@ -551,21 +551,6 @@ fn materialize_operator(
             ) {
                 continue;
             }
-            if let Some(failed) = bound.failed {
-                if !matches!(
-                    typer.requires_told_with_packs(
-                        candidate_target,
-                        &cand_generics,
-                        &bound.type_packs,
-                        None,
-                    ),
-                    Some((_, Some(false), _))
-                ) {
-                    typer.results.diagnostics.emit(failed.report(at));
-                    return Vec::new();
-                }
-                continue;
-            }
             let condition = typer.requires_told_with_packs(
                 candidate_target,
                 &cand_generics,
@@ -574,6 +559,10 @@ fn materialize_operator(
             );
             if matches!(condition, Some((_, Some(false), _))) {
                 continue;
+            }
+            if let Some(failed) = bound.failed {
+                typer.results.diagnostics.emit(failed.report(at));
+                return Vec::new();
             }
             may_admit = true;
             if matches!(condition, Some((_, None, _)))
