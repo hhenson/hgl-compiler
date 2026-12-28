@@ -169,6 +169,12 @@ impl Typer<'_> {
             })
     }
 
+    /// GEN-17c: only positive key evidence identifies the key at a
+    /// position when the pack also accepts named entries.
+    pub(super) fn states_pack_key(&self, pack: Location, value: &ConstantValue) -> bool {
+        pack_key(value).is_some_and(|key| self.stated_pack(pack).keys.contains(&(key, true)))
+    }
+
     /// GEN-17: whether an admission read already has evidence for a key.
     pub(in crate::values) fn admission_has_pack_key(&self, member: &Type, guards: usize) -> bool {
         let Type::PackMember {
@@ -191,8 +197,7 @@ impl Typer<'_> {
             // A minimum length proves positions in a tuple or a positional pack.
             || guaranteed_member(self.env.program, pack, key, *by_position)
                 && (*by_position || !keyed_by_name(self.env.program, pack))
-            || pack_key(&key.value)
-                .is_some_and(|key| self.stated_pack(pack).keys.contains(&(key, true)))
+            || self.states_pack_key(pack, &key.value)
             || self.flow.admission_guards()[..guards]
                 .iter()
                 .any(|(guard, selected)| {

@@ -209,12 +209,16 @@ impl super::PackPredicate {
         let mut bindings = given.to_vec();
         bindings.push((self.bound, &argument));
         // GEN-17a.1, GEN-17b.2: an explicit integer key is known even
-        // for a pack that accepts names. A tuple position in that pack
-        // still projects the entry without telling us its key.
+        // for a pack that accepts names. GEN-17c, GEN-32: a tuple position
+        // also identifies that key if the declaration requires it.
         let generics = &typer.env.signature.generics;
         let constants = match &key.value {
             ConstantValue::Str(_) => bindings.as_slice(),
-            ConstantValue::Int(i) if *i >= 0 && !by_position => bindings.as_slice(),
+            ConstantValue::Int(i)
+                if *i >= 0 && (!by_position || typer.states_pack_key(self.pack, &key.value)) =>
+            {
+                bindings.as_slice()
+            }
             _ => given,
         };
         let value_of = |name: &str| {

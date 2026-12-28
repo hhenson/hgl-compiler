@@ -570,6 +570,7 @@ fn each_key_predicates_narrow_only_the_matching_position() {
 fn a_reflected_pack_distinguishes_integer_keys_from_positions() {
     for (parameter, required, operand, admitted) in [
         ("a: Ps[FIRST]", "FIRST in arg_keys(Ps) && ", "a", true),
+        ("a: tuple<...Ps>", "FIRST in arg_keys(Ps) && ", "a[0]", true),
         ("a: tuple<...Ps>", "", "a[0]", false),
     ] {
         let checked = module(&format!(
@@ -582,4 +583,23 @@ fn a_reflected_pack_distinguishes_integer_keys_from_positions() {
         ));
         checked.assert_operator_admission(admitted);
     }
+}
+
+/// GEN-17c, GEN-32: the unnamed argument supplies the guaranteed key
+/// for the tuple entry whose type determines the operator (#2687).
+#[test]
+fn an_unnamed_argument_supplies_the_required_tuple_key() {
+    module(
+        r#"
+const FIRST: i64 = 0
+operator shown<T>(value: T) -> str
+impl const fn shown(value: i64) -> str => "i64"
+const fn first<...Ps{1:*}>(a: tuple<...Ps>, entries: ...{Ps}) -> str
+    requires FIRST in arg_keys(Ps) && each k in arg_keys(Ps) {
+        Ps[k] in {i64, str} && (k != 0 || Ps[k] != str)
+    } => shown(a[0])
+test example { assert first((10,), 20) == "i64" }
+"#,
+    )
+    .assert_operator_admission(true);
 }
