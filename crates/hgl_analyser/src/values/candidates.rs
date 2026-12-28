@@ -1843,7 +1843,7 @@ impl<'a> Typer<'a> {
     /// GEN-5j: true when the public requirement, which does not hold,
     /// fails by a condition that counts with the types, so the candidate
     /// takes no integer literal as this reading has it. False when only a
-    /// quantifier over a pack or a struct's fields failed.
+    /// quantifier or a condition on an option failed.
     fn public_types_refuse(
         &mut self,
         (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
@@ -1852,22 +1852,16 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         given: &[Given],
     ) -> bool {
-        let program = self.env.program;
-        let declaration = &program.modules[operator.module].declarations[operator.declaration];
-        let Some(condition) = declaration.requirement(program) else {
-            return false;
-        };
         let asked = (wanted.place, wanted.said);
         let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
-        let mark = self.mark();
-        let refuses = self.condition_refuses(
+        // GEN-5j: use the same Boolean evaluation as for a candidate,
+        // including negations of mixed type and quantifier conditions.
+        self.types_told(
             (operator.module, operator.declaration),
+            public,
             (&arguments, &packs),
             laws,
-            &condition,
-        );
-        self.take_back(mark, false);
-        refuses
+        ) == literals::TypeCondition::Fails
     }
 
     /// [`Typer::public_arguments`], with the operator's type packs: each
@@ -2791,9 +2785,10 @@ impl<'a> Typer<'a> {
                 // GEN-5i, GEN-5j: a failed guard can settle R3 only if
                 // the types alone do not rule out the integer reading.
                 // The written signature distinguishes sizes from options.
+                let bindings = (generics, type_packs);
                 if !widening
                     && literals::has_literals(given)
-                    && self.types_told((module, declaration), written, (generics, type_packs))
+                    && self.types_told((module, declaration), written, bindings, &[])
                         == literals::TypeCondition::Fails
                 {
                     Admits::No
