@@ -55,6 +55,7 @@
   `cargo run -p hgl_build_tool -- check-lists`: every check of a hand-kept
   count or list (#2694). Name a new such check in
   `crates/hgl_build_tool/src/list_checks.rs`.
+- Edit release notes and their examples only when setting a new workspace version, or record the corrected version and reason in `docs/release-note-corrections.txt`.
 - Report the exact tests run, skipped scope, and unsupported rules. Passing
   implementation tests is not conformance.
 - Keep host details, credentials, local paths, and private projects out of commits.

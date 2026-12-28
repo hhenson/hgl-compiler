@@ -3,8 +3,9 @@
 //!
 //! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
 //! these early, including ignored tests. The tester runs the same tests from
-//! packed programs in a step that each long step needs (#3954).
-//! `check-source-lists` runs just the static checks without Git (#4015).
+//! packed programs in a step that each long step needs (#3954). Automatic
+//! checks compare the analyser's layer table and release notes with the merge
+//! base (#1957, #3963). `check-source-lists` runs only static checks without Git (#4015).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -356,6 +357,9 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         Selection::Pins => run_group(PINS),
         Selection::Auto => {
             let (commit, table) = checkout::base_file(&root, base, LAYER_TABLE)?;
+            if !hgl_release_notes::check(&root, base)? {
+                return Ok(false);
+            }
             let pins = checkout::pins_differ(&root, &commit)?;
             let mut passed = run_group(STATIC)?;
             if pins {
