@@ -323,6 +323,8 @@ hgraph: partial
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
+- Left: a nested value conditional with an omitted inner `else` can be
+  rejected during emission (#2290).
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
 - In a graph, a block that gives a connection is its statements, written before

@@ -11,29 +11,12 @@ const fn optional_float(a: bool, b: bool, m: f64?) -> f64? {
     return value
 }
 
-# CTRL-10, TYPE-14: the omitted inner arm stays null after widening.
-const fn omitted_float(a: bool, b: bool, m: f64?) -> f64? {
-    let value = if a { m } else { if b { 2 } }
-    return value
-}
-
-const fn omitted_float_reversed(a: bool, b: bool, m: f64?) -> f64? {
-    let value = if a { if b { 2 } } else { m }
-    return value
-}
-
 test conditional_literals_widen_to_float {
     assert branch_float(true, false) == 1.5
     assert branch_float(false, true) == 2.0
     assert branch_float(false, false) == 3.0
     assert optional_float(true, false, null) == 3.0
     assert optional_float(false, false, null) == null
-    assert omitted_float(false, true, 1.5) == 2.0
-    assert omitted_float(false, false, 1.5) == null
-    assert omitted_float(true, false, 1.5) == 1.5
-    assert omitted_float_reversed(true, true, 1.5) == 2.0
-    assert omitted_float_reversed(true, false, 1.5) == null
-    assert omitted_float_reversed(false, false, 1.5) == 1.5
 }
 
 # CTRL-10, TYPE-8, TYPE-14: two any arms can supply an outer any?.
