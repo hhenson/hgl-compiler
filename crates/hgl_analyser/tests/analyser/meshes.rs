@@ -325,27 +325,47 @@ impl fn bare<const e: Empty, const f: Empty>(id: str) -> result<f64, error> requ
     )]);
 }
 
+/// Checks a mesh with `count` options `o0`, `o1` and so on, each a `bool`,
+/// and a candidate for each condition: whether it takes every set.
+#[track_caller]
+fn check_many(count: usize, candidates: &[(&str, bool)]) {
+    let options: Vec<_> = (0..count).map(|n| format!("const o{n}: bool")).collect();
+    let head = format!(
+        "many<{}>(id: str) -> result<f64, error>",
+        options.join(", ")
+    );
+    let mut text = format!("module m\nmesh {head} => ok(0.0)\n");
+    for (condition, every) in candidates {
+        let mark = if *every {
+            " #! operator/impl.default GEN-40"
+        } else {
+            ""
+        };
+        text += &format!("impl fn {head} requires {condition} => ok(1.0){mark}\n");
+    }
+    marked(&[("m.hgl", &text)]);
+}
+
+/// A condition that each of the options `range` meets with both its values.
+fn both_values(range: std::ops::Range<usize>) -> String {
+    let each: Vec<_> = range
+        .map(|n| format!("(o{n} == true || o{n} == false)"))
+        .collect();
+    each.join(" && ")
+}
+
 /// GEN-40.3: only the options that a condition names are tried, so others do
 /// not hide what it says, however many they are.
 #[test]
 fn options_that_no_condition_names_are_not_tried() {
-    let options: Vec<_> = (0..40).map(|n| format!("const o{n}: bool")).collect();
-    let options = options.join(", ");
-    let candidate = |condition: &str, mark: &str| {
-        format!(
-            "impl fn many<{options}>(id: str) -> result<f64, error> requires {condition} => ok(1.0){mark}\n"
-        )
-    };
-    let default = " #! operator/impl.default GEN-40";
-    marked(&[(
-        "m.hgl",
-        &format!(
-            "module m\nmesh many<{options}>(id: str) -> result<f64, error> => ok(0.0)\n{}{}{}",
-            candidate("o0 == o0", default),
-            candidate("o0 == true || o0 == false", default),
-            candidate("o0 == true", ""),
-        ),
-    )]);
+    check_many(
+        40,
+        &[
+            ("o0 == o0", true),
+            ("o0 == true || o0 == false", true),
+            ("o0 == true", false),
+        ],
+    );
 }
 
 /// GEN-40.3: the type of an option can be a parameter that the mesh bounds.
@@ -361,35 +381,26 @@ impl fn typed<U, const on: U>(k: U) -> result<U, error> requires U == bool && on
     )]);
 }
 
-/// GEN-40.3: conditions joined by `&&` are judged one by one, however many
-/// they are. One alone that takes too long is reported, and not accepted.
+/// GEN-40.3: conditions that share no option are judged apart, joined by
+/// `&&` or by `||`, so their number does not multiply what is tried.
 #[test]
-fn a_condition_past_the_bound_is_reported() {
-    let options: Vec<_> = (0..16).map(|n| format!("const o{n}: bool")).collect();
-    let options = options.join(", ");
-    let each = |count: usize| {
-        let all: Vec<_> = (0..count)
-            .map(|n| format!("(o{n} == true || o{n} == false)"))
-            .collect();
-        all.join(" && ")
-    };
-    let candidate = |condition: &str, mark: &str| {
-        format!(
-            "impl fn many<{options}>(id: str) -> result<f64, error> requires {condition} => ok(1.0){mark}\n"
-        )
-    };
-    marked(&[(
-        "m.hgl",
-        &format!(
-            "module m\nmesh many<{options}>(id: str) -> result<f64, error> => ok(0.0)\n{}{}{}",
-            candidate(&each(16), " #! operator/impl.default GEN-40"),
-            candidate(&format!("{} && o15 == true", each(15)), ""),
-            candidate(
-                &format!("({}) || o15 == true", each(15)),
-                " #! type/reading.limit GEN-40"
+fn conditions_that_share_no_option_are_judged_apart() {
+    let restricted = format!("(o0 == false && {}) || o13 == false", both_values(1..13));
+    check_many(
+        40,
+        &[
+            (&both_values(0..40), true),
+            (&format!("{} && o39 == true", both_values(0..39)), false),
+            (&format!("({}) || o39 == true", both_values(0..39)), true),
+            (&format!("!({}) || o39 == true", both_values(0..39)), false),
+            (&restricted, false),
+            (
+                "(o0 == true && o1 == true) || o0 == false || o1 == false",
+                true,
             ),
-        ),
-    )]);
+            ("(o0 == true && o1 == true) || o0 == false", false),
+        ],
+    );
 }
 
 /// GEN-16b.1–3, GEN-40.3: a graph's requirement may have a temporal
