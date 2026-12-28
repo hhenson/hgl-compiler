@@ -76,6 +76,17 @@ fn membership_lookup_visits_only_the_requested_records() {
 /// Use small doublings of the same inputs and subtract Core's fixed work.
 #[test]
 fn repeated_membership_trials_copy_only_nested_calls() {
+    measure_membership_trials([4, 8, 16]);
+}
+
+/// GEN-7b: run the full #2230 inputs explicitly in an optimized build.
+#[test]
+#[ignore = "large membership workloads, run with --release"]
+fn full_membership_trial_counts() {
+    measure_membership_trials([500, 1000, 2000]);
+}
+
+fn measure_membership_trials(counts: [usize; 3]) {
     use crate::values::read_results::TRIAL_RECORDS;
     let measure = |body: &str| {
         let (diagnostics, counts) = crate::tests::analyse_with_core(
@@ -90,7 +101,7 @@ fn repeated_membership_trials_copy_only_nested_calls() {
     for width in [1, 21] {
         let operand = vec!["x"; width].join(" + ");
         let mut previous = None;
-        for count in [4, 8, 16] {
+        for count in counts {
             let assignments = format!("    x = pick({operand}, t)\n").repeat(count);
             let (lookups, copies) = measure(&format!(
                 "operator pick<B>(a: i64, b: B) -> i64\n\
@@ -100,6 +111,10 @@ fn repeated_membership_trials_copy_only_nested_calls() {
                      var x: i64 = 0\n{assignments}    return x\n}}\n"
             ));
             let work = (lookups - base.0, copies - base.1);
+            eprintln!(
+                "{count} calls, {width} terms: {} lookups, {} copies",
+                work.0, work.1
+            );
             assert!(work.0 >= 2 * count);
             assert_eq!(work.1, 0, "{count} calls with {width} terms");
             if let Some(reads) = previous {
