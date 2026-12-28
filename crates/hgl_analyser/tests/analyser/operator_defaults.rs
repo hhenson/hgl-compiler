@@ -138,7 +138,8 @@ fn a_named_callback_checks_its_omitted_configuration_at_invocation() {
     let checked = module(source);
     assert!(checked.findings.is_empty(), "{}", checked.report);
 
-    let checked = module(&format!("{source}const fn bad() -> Side => apply(take<7>)\n"));
+    let bad = "const fn bad() -> Side => apply(take<7>)\n";
+    let checked = module(&format!("{source}{bad}"));
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     let finding = &checked.findings[0];
     assert_eq!(finding.code, "name/member.unknown", "{}", checked.report);
