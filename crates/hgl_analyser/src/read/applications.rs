@@ -57,7 +57,7 @@ pub(super) struct OpenList {
     target: Option<Id>,
     target_name: String,
     /// The arguments, and the parameter that each one with no kind yet names.
-    written: Vec<Written>,
+    listed: Vec<Written>,
     plain: Vec<(usize, Location)>,
     /// The first expansion whose length is a range.
     argument: Use,
@@ -1494,7 +1494,7 @@ impl Reader<'_> {
                 given: given.clone(),
                 target,
                 target_name: target_name.clone(),
-                written,
+                listed: written,
                 plain,
                 argument,
             };
@@ -1522,10 +1522,10 @@ impl Reader<'_> {
     /// by their kinds, for no length of its packs. One that fits so far is
     /// kept where the kind of an argument is still to settle.
     fn judge_list(&mut self, open: OpenList, tries: &mut Tries) {
-        if open.given.placed(&open.written, false, tries) != Ok(true) {
+        if open.given.placed(&open.listed, false, tries) != Ok(true) {
             return;
         }
-        match open.given.placed(&open.written, true, tries) {
+        match open.given.placed(&open.listed, true, tries) {
             Ok(false) => self.no_length_fits(open.argument, &open.target_name),
             Ok(true)
                 if !open.plain.is_empty()
@@ -1541,13 +1541,13 @@ impl Reader<'_> {
     /// parameter before its kind was settled.
     pub(super) fn judge_open_lists(&mut self) {
         for open in std::mem::take(&mut self.open_lists) {
-            let mut written = open.written;
+            let mut listed = open.listed;
             for (at, declared) in open.plain {
                 if let Some(generic) = self.generics.iter().find(|generic| generic.at == declared) {
-                    written[at].0 = Kind::of(&generic.kind);
+                    listed[at].0 = Kind::of(&generic.kind);
                 }
             }
-            match open.given.placed(&written, true, &mut Tries::default()) {
+            match open.given.placed(&listed, true, &mut Tries::default()) {
                 Ok(true) => {}
                 Ok(false) => self.no_length_fits(open.argument, &open.target_name),
                 Err(Undecided) => {
