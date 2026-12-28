@@ -14,8 +14,6 @@ use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use super::call_terms::Place;
-use super::candidates::parameter_type;
 use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
@@ -62,21 +60,17 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
 /// GEN-16b, GEN-1a: a requirement supplies types without a hook read
 /// to turn a connection into its held value. Does any ordinary position
 /// of the substituted value candidate still hold a connection?
-pub(super) fn candidate_holds_connection(
+pub(super) fn candidate_holds_connection<'a>(
     program: &Program,
-    signature: &Signature,
-    type_packs: &[hir::TypePackArgument],
-    bound: &[Place],
+    signature: &'a Signature,
+    pack_entries: impl Iterator<Item = &'a Type>,
 ) -> bool {
     signature
         .result
         .iter()
         .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
         // GEN-10: a heterogeneous pack keeps its entries separately.
-        .chain(bound.iter().filter_map(|&place| match place {
-            Place::Pack(..) => parameter_type(signature, type_packs, place),
-            _ => None,
-        }))
+        .chain(pack_entries)
         .filter(|ty| !matches!(ty, Type::Endpoint(_)))
         .any(|ty| {
             connection_in_ordinary(program, ty) || struct_with_a_window(program, ty).is_some()

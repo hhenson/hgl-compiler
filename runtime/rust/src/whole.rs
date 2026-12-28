@@ -39,6 +39,8 @@ pub(crate) fn up<'a>(
         valid: 0,
         started: if later { -started } else { started },
         stops,
+        mesh: None,
+        step: (cx.node, 0),
         others: None,
     }
 }

@@ -14,7 +14,7 @@ const INLINE: usize = 12;
 
 // Align only the heap buckets. The pending bucket lives in the collection
 // header, which must fit the frame's alignment (engine-core A7).
-#[derive(Default)]
+#[derive(Clone, Default)]
 #[repr(align(64))]
 struct HeapBucket(Bucket);
 
@@ -22,6 +22,7 @@ const _: () = assert!(size_of::<HeapBucket>() == 64);
 
 // A bucket costs 64 bytes per eight members, plus one u32 link per slot.
 // Low bits select the bucket. High bits distinguish its occupants.
+#[derive(Clone)]
 struct Bucket {
     tags: [u8; INLINE],
     slots: [u32; INLINE],
@@ -125,7 +126,7 @@ impl Bucket {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Index {
     heads: Blocks<HeapBucket>,
     links: Blocks<u32>,

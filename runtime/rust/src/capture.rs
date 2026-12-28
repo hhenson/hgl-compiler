@@ -226,13 +226,11 @@ impl<V: CaptureValue> Host<V> {
             state.wakes.before(now);
         }
         let mut news = News::None;
-        let walked = self.walk(
-            host,
-            part,
-            cx,
-            &mut Evaluation::new(&mut node.out, now),
-            &mut news,
-        );
+        let walked = {
+            let mut out = Evaluation::new(&mut node.out, now);
+            out.mesh_result(&host, self.at.link());
+            self.walk(host, part, cx, &mut out, &mut news)
+        };
         if news != News::None {
             cx.record(self.at.link(), news);
         }
@@ -248,7 +246,9 @@ impl<V: CaptureValue> Host<V> {
                 if let Err(failure) = self.stop(host, state, cx) {
                     return Flow::Fail(failure);
                 }
-                Out::new(error, now).write(CapturedError {
+                let mut error = Out::new(error, now);
+                error.mesh_result(&host, self.at.second());
+                error.write(CapturedError {
                     failure,
                     evaluation_time: now,
                 });
@@ -316,6 +316,11 @@ impl<V: CaptureValue> Called for Host<V> {
                 if let Err(failure) = self.stop(host, &mut node.own.own, cx) {
                     return Flow::Fail(failure);
                 }
+            }
+            Job::Mesh(frame, path) => {
+                let state = &mut frame.split(self.at).1.own.own;
+                let part = state.live.as_mut().expect("a live selection");
+                crate::mesh::wake(&self.plan, part.frame.write(), &path[1..]);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.own.wakes.find(hint)

@@ -2555,8 +2555,10 @@ impl<'a> Typer<'a> {
             && super::held::candidate_holds_connection(
                 self.env.program,
                 signature,
-                type_packs,
-                bound,
+                bound.iter().filter_map(|&place| match place {
+                    Place::Pack(..) => parameter_type(signature, type_packs, place),
+                    _ => None,
+                }),
             )
         {
             return false;
