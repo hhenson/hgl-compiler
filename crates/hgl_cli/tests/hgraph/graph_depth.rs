@@ -186,8 +186,9 @@ fn a_large_graph_that_never_ends_fails_without_a_crash_on_the_sdk() {
         + 1;
     let reason = reason(&stdout, "audit.large_graph::never_ended");
     assert!(
-        reason.contains("graph.depth_limit: ")
-            && reason.ends_with(&format!("raised at {file}:{call_line}")),
+        reason.contains(
+            "graph.depth_limit: graph calls are wired one inside another past what half of the stack holds"
+        ) && reason.ends_with(&format!("raised at {file}:{call_line}")),
         "{stdout}"
     );
 }
