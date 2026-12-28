@@ -71,8 +71,9 @@ impl Wiring {
     /// CTRL-13. On a move, also borrow the previously designated
     /// endpoint as it was before this turn, even if it publishes
     /// again or loses its last reader during the move. Whole outputs
-    /// need no clone. For dictionaries the entries must implement
-    /// `Clone` so a map can keep its live member frames during edits.
+    /// need no clone. Dictionary entries can implement `Clone` or be
+    /// [`Fields`](crate::Fields) records with cloneable leaves. A map
+    /// copies the previous entries while keeping its member frames live.
     pub fn ask_moving<K: Key, V: Moving, T: Stored + Default>(
         &mut self,
         instance: InstanceKey,

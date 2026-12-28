@@ -89,8 +89,14 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 }
                 compatible += 1;
                 if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_))
-                    && difference(contract, written, true).is_none()
-                    && known_same_constraints(store, program, (public, contract), (part, written))
+                    && ((difference(contract, written, true).is_none()
+                        && known_same_constraints(
+                            store,
+                            program,
+                            (public, contract),
+                            (part, written),
+                        ))
+                        || repeats_signature(store, public, part))
                 {
                     confirmed = Some(index);
                 }
@@ -122,6 +128,36 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             }
         }
     }
+}
+
+/// NATIVE-2: exact written signatures establish identity even when the
+/// typed comparison defers symbolic parts. Compare the header only.
+fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration) -> bool {
+    let header = |declaration: &Declaration| {
+        let body = store.owner(declaration.owner?);
+        let start = declaration.at.span.start;
+        let end = body
+            .root(Slot::Contract)
+            .map_or(declaration.span().end, |contract| {
+                body.origin(contract.at).span.start
+            });
+        let mut tokens: Vec<_> = body.origins[..body.primary]
+            .iter()
+            .flat_map(|origin| &origin.tokens)
+            .map(|(_, token)| token)
+            .filter(|token| token.span.start >= start && token.span.end <= end)
+            .collect();
+        tokens.sort_by_key(|token| token.span.start);
+        Some(tokens)
+    };
+    let (Some(public), Some(part)) = (header(public), header(part)) else {
+        return false;
+    };
+    !public.is_empty()
+        && public
+            .iter()
+            .map(|token| &token.text)
+            .eq(part.iter().map(|token| &token.text))
 }
 
 /// NATIVE-2: report repeated candidate declarations with known equal signatures.

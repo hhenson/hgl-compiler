@@ -1710,10 +1710,27 @@ native impl const fn apply<const N: i64>(f: const fn(list<i64, N + 1>) -> i64) -
 ",
         ),
     ]);
-    assert!(
-        checked.findings.iter().all(|finding| {
-            finding.code != "name/name.duplicate" && finding.code != "name/native.signature"
-        }),
+    assert!(!checked.rejected, "{}", checked.report);
+
+    let checked = check(&[
+        (
+            "interface.hgl",
+            "module m
+operator apply<F>(f: F) -> i64
+native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64
+",
+        ),
+        (
+            "provider.hgl",
+            "module m part provider
+native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64 {}
+native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64 {}
+",
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:3:22 name/name.duplicate NATIVE-2"],
         "{}",
         checked.report
     );

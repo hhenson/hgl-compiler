@@ -148,6 +148,21 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "MESH-1: mesh declaration and asks (#3899)",
     ),
     (
+        "hgl_spec/spec/language/tests-and-eval.md",
+        "examples.eval_targets",
+        "TST-5: `a_mesh` needs mesh support (#3899). The dispatch tests need lowering and execution (#3846, #3848)",
+    ),
+    (
+        "hgl_spec/spec/language/source-documentation.md",
+        "examples.documented_choice",
+        "SDOC-1, SDOC-3: the documented `sum_to` mesh needs #3899. The dispatch example needs lowering and execution (#3846, #3848)",
+    ),
+    (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "examples.invoice",
+        "FN-3: `invoice_kept` needs `null_sink` (hgl_core#840)",
+    ),
+    (
         "hgl_spec/spec/language/types-and-values.md",
         "examples.key_parts",
         "TYPE-25: `with key` (#3884)",
@@ -305,7 +320,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/temporal-model.md",
         "examples.shape_held",
-        "EXPR-34, TIME-9a: the `as` cast and leaf rule (#3868, hgl_spec#617)",
+        "EXPR-34, TIME-9a: the `as` cast and leaf rule, including `moved_end` and `fixed_end` (#3868, hgl_spec#617)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
@@ -313,6 +328,43 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     ),
 ];
+
+/// Removes the part from the first named line to just before the next.
+fn without_section(text: &str, start: &str, end: &str) -> String {
+    let (before, rest) = text.split_once(start).unwrap();
+    let (_, after) = rest.split_once(end).unwrap();
+    format!("{before}{end}{after}")
+}
+
+/// TST-5, SDOC-1, SDOC-3, FN-3: check the declarations and tests that
+/// can already be analysed in the examples with pending parts.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
+#[test]
+fn supported_parts_of_pending_examples_are_accepted() {
+    let samples = example_modules();
+    let example = |module| {
+        samples
+            .iter()
+            .find(|sample| header(&sample.text).0 == module)
+            .unwrap()
+    };
+    // #3899: the dispatch and service tests need no mesh.
+    let eval = example("examples.eval_targets");
+    let eval_without_mesh = without_section(&eval.text, "\nconst fn plus(", "\nsubscribe spot_of(");
+    let eval_without_mesh =
+        without_section(&eval_without_mesh, "\ntest a_mesh {", "\ntest a_service {");
+    let documented = example("examples.documented_choice");
+    let dispatch_docs = documented.text.split_once("\nconst fn plus(").unwrap().0;
+    // hgl_core#840: `invoice_kept` alone calls the Core sink.
+    let invoice = example("examples.invoice");
+    let invoice_without_sink = without_section(&invoice.text, "\nfn invoice_kept(", "\nfn direct(");
+    let checked = check_broken(&[
+        (&eval.origin, &eval_without_mesh),
+        (&documented.origin, dispatch_docs),
+        (&invoice.origin, &invoice_without_sink),
+    ]);
+    assert!(checked.report.is_empty(), "{}", checked.report);
+}
 
 /// The rejection cases of core the compiler does not yet reject, each as
 /// `(file, declaration)`, the file under `tests/conformance/language/rejected/`: the
