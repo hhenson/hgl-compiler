@@ -3727,7 +3727,8 @@ impl<'a> Typer<'a> {
         };
         // FN-17d: one set of bindings must satisfy every fixed input
         // and result. Only the open parts wait for the graph instance.
-        let read = super::fit::lifted_template(template, kind.role() == Some(Role::Value));
+        let value = kind.role() == Some(Role::Value);
+        let read = super::fit::lifted_template(self.env.program, template, value);
         let equations = reference_equations(signature, &read);
         let mut found = bindings.explicit.fixed;
         let generics = &signature.generics;
@@ -3789,7 +3790,7 @@ impl<'a> Typer<'a> {
             return true;
         };
         if conflict
-            || !super::fit::possible_template(template, &actual)
+            || !super::fit::possible_template(self.env.program, template, &actual)
             || !repeated_inputs_agree(pattern, template, &actual)
         {
             self.template_mismatch(node.at(), template, &actual);

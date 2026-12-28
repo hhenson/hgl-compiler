@@ -300,6 +300,15 @@ impl<'a> Typer<'a> {
         (expression, outcome)
     }
 
+    /// FN-12: the call reads this connection after the block selects it.
+    fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
+        use super::slots::Takes;
+        self.composes(value)
+            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
+                || self.lifted_window(expected, true, value, Takes::Parameters)
+                || self.lifted_fixed_list(expected, value))
+    }
+
     /// The block `node`, read: see [`Typer::block`].
     fn block_read(
         &mut self,
@@ -325,7 +334,14 @@ impl<'a> Typer<'a> {
                         // A branch of a graph's `if` or `switch` gives
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
-                        let pattern_type = fit.input_type(&value, expected);
+                        // FN-12: keep the physical type for admission at the call.
+                        let pattern_type = if fit == ExpressionFit::LiftedParameter
+                            && self.lifted_tail(&value, expected)
+                        {
+                            Some(value.ty.clone())
+                        } else {
+                            fit.input_type(&value, expected)
+                        };
                         let value = self.fit_input(
                             value,
                             pattern_type.as_ref().unwrap_or(expected),
@@ -441,6 +457,26 @@ impl<'a> Typer<'a> {
             assigned: self.flow.assigned().to_vec(),
             returned: self.flow.returned(),
             proved,
+        }
+    }
+
+    /// CTRL-10, TYPE-10, FN-12: an input can supply the element type
+    /// while the branches decide the actual size or connection form.
+    fn keep_branch_input(
+        &self,
+        fit: ExpressionFit,
+        expected: Option<&Type>,
+        then: &Branch,
+        other: Option<&Branch>,
+    ) -> bool {
+        match fit {
+            ExpressionFit::ListParameter => true,
+            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
+                super::slots::takes_any_size(ty)
+                    || self.lifted_tail(&then.value, ty)
+                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+            }),
+            _ => false,
         }
     }
 
@@ -752,10 +788,7 @@ impl<'a> Typer<'a> {
             }
         }
 
-        // CTRL-10, TYPE-10: an unsized input gives each branch its
-        // element type. The branches still decide the actual list size,
-        // including when their types settle in the graph instance.
-        let fixed_place = told && fit != ExpressionFit::ListParameter;
+        let fixed_place = told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
