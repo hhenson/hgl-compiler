@@ -1402,6 +1402,8 @@ impl<'a> Typer<'a> {
                 operand_at,
                 configuration,
                 operand,
+                // `settle_symbol` has set the place it stands for.
+                lifted: _,
             } if whole(&operand.ty) => {
                 let mut only =
                     Given::read(0, self.symbol_operand(*operand_at)?, (**operand).clone());
@@ -1432,6 +1434,8 @@ impl<'a> Typer<'a> {
                 configuration,
                 left,
                 right,
+                // `settle_symbol` has set the place it stands for.
+                lifted: _,
             } if whole(&left.ty) && whole(&right.ty) => {
                 let mut left = Given::read(0, self.symbol_operand(operands[0])?, (**left).clone());
                 let mut right =
