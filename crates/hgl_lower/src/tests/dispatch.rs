@@ -11,7 +11,7 @@ use crate::instances::CallableLimits;
 use crate::selection::{Graph, Step};
 use crate::services::BodyId;
 use crate::sinks::each_call;
-use crate::wire::{Arm, Call, Dispatched, Operand, Plan};
+use crate::wire::{Arm, Call, Dispatched, Operand, Plan, Wired};
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 128,
@@ -294,41 +294,92 @@ test given {
     });
 }
 
-/// GEN-39g.2, GEN-39d.5, CTRL-16: a generic function that is given and never
-/// called leads on by the branch that its type composes, and by what a nested
-/// dispatch chooses for that type. The graph of a round is not read here for
-/// `dispatch.recursive`, which refuses a call in a named helper (#3847).
+/// GEN-39g.4, 6: one written call is on a round in one instance of its
+/// candidate and leads into it from another. Each lowered copy says its own.
 #[test]
-fn an_ignored_generic_function_leads_by_its_type() {
+fn one_call_enters_from_one_instance_and_returns_in_another() {
     let source = r#"
-struct Left : Instrument {}
-struct Right : Instrument {}
-struct Third : Instrument {}
-dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 { return spot }
-dispatch sized<T>(what: atomic<Instrument>, v: T) -> f64 => worth(what, 2.0)
-fn again<T>(what: atomic<Instrument>, v: T) -> f64 =>
-    if T is i64 { worth(what, 1.0) } else { 0.0 }
-fn through<T>(what: atomic<Instrument>, v: T) -> f64 => sized(what, v)
-fn ignores<T>(step: fn(atomic<Instrument>, T) -> f64, v: T, spot: f64) -> f64 => spot
-impl fn worth(what: atomic<Left>, spot: f64) -> f64 => ignores<i64>(again, 1, spot)
-impl fn worth(what: atomic<Right>, spot: f64) -> f64 => ignores<str>(again, "a", spot)
-impl fn worth(what: atomic<Third>, spot: f64) -> f64 => ignores<str>(through, "a", spot)
-fn left(what: atomic<Left>, spot: f64) -> f64 => worth(what, spot)
-fn right(what: atomic<Right>, spot: f64) -> f64 => worth(what, spot)
-fn third(what: atomic<Third>, spot: f64) -> f64 => worth(what, spot)
-test each {
-    assert eval left(what: [Left(id: "a")], spot: [5.0]) == [5.0]
-    assert eval right(what: [Right(id: "a")], spot: [5.0]) == [5.0]
-    assert eval third(what: [Third(id: "a")], spot: [5.0]) == [5.0]
+struct Link : Instrument { next: atomic<Link?> = null }
+struct Head : Instrument { next: atomic<Link?> = null }
+dispatch depth(what: atomic<Instrument>) -> i64 { return 0 }
+impl fn depth<T>(what: atomic<T>) -> i64 requires T in {Link, Head} {
+    let tail = what.next
+    return if tail != null { depth(tail) + 1 } else { 1 }
 }
+fn measure(what: atomic<Head>) -> i64 => depth(what)
+test chain { assert eval measure(what: [Head(id: "a", next: Link(id: "b"))]) == [2] }
 "#;
     with_lowered(source, |lowered| {
-        let program = (unit(lowered.program), Some(0));
-        for (name, enters) in [("left", true), ("right", false), ("third", true)] {
-            let found = dispatched(lowered, graph(lowered, name));
-            let plan = found.plan(program).expect("a plan");
-            assert_eq!(plan.enters.contains(&program), enters, "{name}");
+        let module = unit(lowered.program);
+        let program = (module, Some(0));
+        let declared = &lowered.program.modules[module].declarations;
+        let candidate = declared
+            .iter()
+            .position(|item| matches!(item.kind, DeclarationKind::Implementation(..)))
+            .expect("the candidate");
+        let mut found = Vec::new();
+        for instance in lowered.instances.declared(module, candidate) {
+            let body = BodyId::Instance(instance.position());
+            let body = lowered.graphs.body(body).expect("a graph");
+            let call = dispatched(lowered, &body.as_ref().expect("a lowered graph").graph);
+            let plan = call.plan(program).expect("a plan");
+            found.push((
+                instance.signature.parameters[0].ty.to_string(),
+                plan.rounds.contains(&program),
+                plan.enters.contains(&program),
+            ));
         }
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("atomic<Head>".to_string(), false, true),
+                ("atomic<Link>".to_string(), true, false),
+            ]
+        );
+    });
+}
+
+/// GEN-39g.2, 6: a call in a function that a helper runs is wired in the
+/// helper's instance, and is on the round there. A run's own call can lead in.
+#[test]
+fn a_call_in_a_function_that_a_helper_runs_is_on_the_round() {
+    let source = r#"
+struct Lent : Instrument { on: atomic<Instrument?> = null }
+dispatch worth(what: atomic<Instrument>, n: i64) -> i64 => n
+fn runs(step: fn(i64) -> i64, n: i64) -> i64 => step(n)
+impl fn worth(what: atomic<Lent>, n: i64) -> i64 =>
+    runs(fn(i: i64) => worth(not_null(what.on), i), n)
+test direct { assert eval worth(what: [Lent(id: "a", on: Share(id: "b"))], n: [1]) == [1] }
+"#;
+    with_lowered(source, |lowered| {
+        let module = unit(lowered.program);
+        let program = (module, Some(0));
+        let helper = declaration(&lowered.program.modules[module], "runs");
+        let [made] = lowered.instances.declared(module, helper) else {
+            panic!("one instance of the helper");
+        };
+        let body = lowered.graphs.body(BodyId::Instance(made.position()));
+        let body = body.expect("a graph").as_ref().expect("a lowered graph");
+        let plan = dispatched(lowered, &body.graph);
+        assert_eq!(plan.plan(program).expect("a plan").rounds, [program]);
+        // The eval calls the dispatch itself.
+        let (_, evals) = lowered
+            .runs
+            .tests()
+            .find(|(test, _)| *test == (module, 0))
+            .expect("the test's runs");
+        let (_, run) = &evals[0];
+        let run = run.as_ref().expect("a plan").call.as_ref().expect("a call");
+        let entry = run.steps.iter().find_map(|step| match step {
+            Step::Wire(wire) => match &wire.what {
+                Wired::Call { call } => call.dispatch.as_deref(),
+                _ => None,
+            },
+            _ => None,
+        });
+        let entry = entry.expect("a dispatch call").plan(program);
+        assert_eq!(entry.expect("a plan").enters, [program]);
     });
 }
 

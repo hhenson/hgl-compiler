@@ -1,6 +1,8 @@
 //! GEN-39c/d: choose at the program boundary, after typing. Calls keep
 //! the public signature. The program carries the choices for later passes.
 
+mod rounds;
+
 use super::fit::{is_or_inherits, known_same, parents_above};
 use super::instantiations::dispatch_arguments;
 use super::requirements::{abstract_struct, past_the_limit};
@@ -11,7 +13,7 @@ use crate::declared::MemberTypes;
 use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
 };
-use crate::instance_set::{InstanceId, InstanceKey, called_or_referenced, walk_nested_calls};
+use crate::instance_set::{InstanceKey, called_or_referenced, walk_nested_calls};
 use crate::pack_types::PackTypes;
 use crate::services::signature_of;
 use crate::{
@@ -19,6 +21,7 @@ use crate::{
     Program, Role, ServiceInstances, Signature, TestCandidateScope, Type, codes, error,
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
+use petgraph::graph::NodeIndex;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Id = (usize, usize);
@@ -196,6 +199,30 @@ pub fn dispatch_selector(
     Some((slot, given.cloned()))
 }
 
+/// The tables of the programs that call the dispatch `callee` with its generic
+/// arguments. TST-1: a call sees the candidates of its own tests alone.
+fn tables_of<'a>(
+    program: &'a Program,
+    callee: &'a Callee,
+) -> impl Iterator<Item = &'a DispatchTable> {
+    let key = callee
+        .declaration()
+        .map(|id| table_key(program, id, callee.generics(), callee.type_packs()));
+    program.dispatch_tables.iter().filter(move |table| {
+        let DispatchTarget {
+            declaration,
+            generics,
+            type_packs,
+            ..
+        } = &table.dispatch;
+        let (module, test) = table.program;
+        callee.declaration() == Some(*declaration)
+            && TestCandidateScope::of(program, &program.modules[module], test.is_some())
+                == callee.test_candidates()
+            && key == Some(table_key(program, *declaration, generics, type_packs))
+    })
+}
+
 /// GEN-39c.7, GEN-39e: what the call of `callee` with `arguments` can choose.
 /// Empty where `callee` is no dispatch, and where no program calls it.
 pub fn dispatch_choices(
@@ -207,23 +234,9 @@ pub fn dispatch_choices(
     let Some((_, given)) = dispatch_selector(program, callee, arguments) else {
         return found;
     };
-    let Some(id) = callee.declaration() else {
-        return found;
-    };
     let given = given.as_ref();
-    let key = table_key(program, id, callee.generics(), callee.type_packs());
     let chooses = given.is_none_or(|ty| abstract_struct(program, ty) != Some(false));
-    for table in &program.dispatch_tables {
-        let dispatch = &table.dispatch;
-        // TST-1: a call sees the candidates of its own tests alone.
-        let (module, test) = table.program;
-        if dispatch.declaration != id
-            || TestCandidateScope::of(program, &program.modules[module], test.is_some())
-                != callee.test_candidates()
-            || table_key(program, id, &dispatch.generics, &dispatch.type_packs) != key
-        {
-            continue;
-        }
+    for table in tables_of(program, callee) {
         let mut arms: Vec<DispatchArm> = Vec::new();
         let mut number = |target: &DispatchTarget| {
             let arm = DispatchArm::of(program, callee, target)?;
@@ -267,28 +280,37 @@ pub fn dispatch_choices(
     found
 }
 
-/// GEN-39d.5, GEN-39g.2: the checked body of the graph that `value` calls or
-/// gives as a function, where no target asks for an instance of it: nothing
-/// calls a function that is given to a helper that ignores it. CTRL-16 has
-/// left out the branches that its arguments do not compose. `None` where the
-/// call makes no instance.
-pub fn checked_graph(program: &Program, value: &Expr) -> Option<InstanceId> {
-    let instance = ForwardingInstance::resolved(program, value)?;
-    let bounded = crate::instance_set::bounded_instance_key(
-        instance.declaration,
-        &instance.generics,
-        &instance.type_packs,
-        &instance.requirements,
-    );
-    if instance.constants.outgrown || bounded.is_none() {
-        return None;
+/// GEN-39g: how one call of a dispatch stands to the rounds of a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchRound {
+    /// It leads into a round from outside it (GEN-39g.6).
+    Enters,
+    /// It leads back to where it stands (GEN-39g.3).
+    On,
+}
+
+/// GEN-39g: how the call of `callee` at `at` in the body of `caller` stands to
+/// the rounds of the program `view`, as the program's checks found it. A run
+/// makes a call with no `caller`. `None` where no round is near.
+pub fn dispatch_round(
+    program: &Program,
+    view: (usize, Option<usize>),
+    callee: &Callee,
+    caller: Option<&InstanceKey>,
+    at: Location,
+) -> Option<DispatchRound> {
+    let table = tables_of(program, callee).find(|table| table.program == view)?;
+    let on = |sites: &[(InstanceKey, Location)]| {
+        let mut sites = sites.iter();
+        sites.any(|(key, site)| Some(key) == caller && *site == at)
+    };
+    if on(&table.rounds) || on(&table.given) {
+        return Some(DispatchRound::On);
     }
-    program.make_instance(
-        instance.declaration,
-        &instance.generics,
-        &instance.requirements,
-        instance.inputs(),
-    )
+    let mut entries = table.entries.iter();
+    entries
+        .any(|(key, site)| key.as_ref() == caller && *site == at)
+        .then_some(DispatchRound::Enters)
 }
 
 struct Judged {
@@ -360,6 +382,7 @@ struct Cover<'a> {
     by_instance: HashMap<InstanceKey, usize>,
     open_binds: Vec<(Location, Id)>,
     applied: Vec<(usize, DispatchTarget)>,
+    recursive: Vec<Location>,
 }
 
 impl Cover<'_> {
@@ -480,6 +503,9 @@ impl Cover<'_> {
                 dispatch,
                 choices,
                 default,
+                rounds: Vec::new(),
+                given: Vec::new(),
+                entries: Vec::new(),
             },
             missing,
             ambiguous,
@@ -491,17 +517,24 @@ impl Cover<'_> {
 /// GEN-39c.7 can require several visits to each of them.
 #[derive(Default)]
 struct Visits {
-    instances: HashMap<InstanceKey, HashSet<(Option<String>, bool)>>,
+    instances: HashMap<InstanceKey, HashMap<(Option<String>, bool), NodeIndex>>,
 }
 
 impl Visits {
-    fn enter(&mut self, key: InstanceKey, selector: Option<String>, body: bool) -> Option<bool> {
-        let fresh = self
+    fn enter(
+        &mut self,
+        key: InstanceKey,
+        selector: Option<String>,
+        body: bool,
+        next: NodeIndex,
+    ) -> Option<(NodeIndex, bool)> {
+        let node = *self
             .instances
             .entry(key)
             .or_default()
-            .insert((selector, body));
-        (self.instances.len() <= crate::INSTANCES).then_some(fresh)
+            .entry((selector, body))
+            .or_insert(next);
+        (self.instances.len() <= crate::INSTANCES).then_some((node, node == next))
     }
 }
 
@@ -512,6 +545,8 @@ struct Call {
     instance: ForwardingInstance,
     selector: Option<Type>,
     body: bool,
+    caller: Option<NodeIndex>,
+    site: Option<rounds::Site>,
 }
 
 impl Call {
@@ -529,6 +564,8 @@ impl Call {
             },
             selector: None,
             body: true,
+            caller: None,
+            site: None,
         }
     }
 
@@ -537,26 +574,34 @@ impl Call {
         let id = instance.declaration;
         let body = program.modules[id.0].declarations[id.1].kind != DeclarationKind::Dispatch;
         let mut given = None;
-        if !body && let ExprKind::Call { arguments, .. } = &expr.kind {
-            let (slot, _) = selector(signature_of(program, id)?)?;
-            if let Some(arg) = arguments.iter().find(|a| a.parameter == Some(slot)) {
-                let ty = match &arg.value.ty {
-                    Type::Trace { cell, .. } => cell.as_ref(),
-                    ty => ty,
-                };
-                given = whole_struct(ty).cloned();
-            }
+        if !body
+            && let ExprKind::Call {
+                callee, arguments, ..
+            } = &expr.kind
+        {
+            (_, given) = dispatch_selector(program, callee, arguments)?;
         }
         Some(Self {
             instance,
             selector: given,
             body,
+            caller: None,
+            site: None,
         })
+    }
+
+    /// GEN-39g: marks a call of a dispatch at `at` that owns no diagnostic.
+    fn given(mut self, caller: Option<&InstanceKey>, at: Location) -> Self {
+        if !self.body {
+            self.site = Some(rounds::Site::new(caller, at, rounds::Shows::Given));
+        }
+        self
     }
 
     fn implementation(&self, program: &Program, target: &DispatchTarget) -> Self {
         let mut next = self.clone();
         next.body = true;
+        next.site = None;
         next.selector = None;
         let instance = &mut next.instance;
         if instance.declaration != target.declaration {
@@ -623,6 +668,7 @@ impl<'a> Cover<'a> {
             by_instance: HashMap::new(),
             open_binds: Vec::new(),
             applied: Vec::new(),
+            recursive: Vec::new(),
         };
         // GEN-39d.1: imports are transitive and exports are irrelevant.
         let mut pending = vec![view.0];
@@ -895,18 +941,20 @@ impl<'a> Cover<'a> {
             return Ok(());
         };
         let instance;
-        let body = if call.instance.generics.is_empty()
+        let plain;
+        let inputs = call.instance.inputs();
+        let (body, caller, sites) = if call.instance.generics.is_empty()
             && call.instance.type_packs.is_empty()
             && self.scope.is_none()
             && call.instance.functions.is_empty()
             && call.instance.constants.values.is_empty()
             && !super::has_forwarded_calls(body)
         {
-            body
+            plain = program.instance_key(id, &[], &call.instance.requirements, inputs);
+            (body, &plain, &[][..])
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
-            let inputs = call.instance.inputs();
             let answers;
             let requirements = if call.instance.requirements.is_empty() {
                 answers = self.answers(id, &call.instance.generics, &call.instance.type_packs);
@@ -927,13 +975,10 @@ impl<'a> Cover<'a> {
                 self.record(result);
             }
             self.applications(instance.body());
-            instance.body()
+            let sites = instance.checked.parameter_sites.as_slice();
+            (instance.body(), instance.key(), sites)
         };
-        walk_nested_calls(&body.statements, &mut |expr| {
-            if let Some(next) = Call::read(program, expr) {
-                pending.push(next);
-            }
-        });
+        rounds::calls(program, caller, inputs.functions, sites, body, pending);
         Ok(())
     }
 
@@ -945,6 +990,7 @@ impl<'a> Cover<'a> {
     ) -> Option<BTreeSet<usize>> {
         let mut pending = roots.to_vec();
         let mut visits = HashMap::<Id, Visits>::new();
+        let mut graph = rounds::Graph::default();
         let mut reached = BTreeSet::new();
         loop {
             if let Some(id) = self.type_limit {
@@ -976,18 +1022,16 @@ impl<'a> Cover<'a> {
                 .selector
                 .as_ref()
                 .and_then(|ty| crate::canonical::canonical(self.program, ty));
-            match visits
-                .entry(id)
-                .or_default()
-                .enter(key, selector, call.body)
-            {
-                None => {
-                    past_the_limit(&[at], id, self.program, diagnostics);
-                    return None;
-                }
-                Some(false) => continue,
-                Some(true) => {}
+            let visit = visits.entry(id).or_default();
+            let Some((node, fresh)) = visit.enter(key, selector, call.body, graph.next()) else {
+                past_the_limit(&[at], id, self.program, diagnostics);
+                return None;
+            };
+            graph.connect(&mut call, node, fresh);
+            if !fresh {
+                continue;
             }
+            let start = pending.len();
             if call.body {
                 if let Err((site, adaptor)) = self.follow(&call, &mut pending) {
                     past_the_limit(&[site], adaptor, self.program, diagnostics);
@@ -995,8 +1039,13 @@ impl<'a> Cover<'a> {
                 }
             } else if let Some(index) = self.choose(&call, &mut pending) {
                 reached.insert(index);
+                graph.table(node, index);
+            }
+            for child in &mut pending[start..] {
+                child.caller = Some(node);
             }
         }
+        graph.finish(self);
         Some(reached)
     }
 }
@@ -1008,7 +1057,8 @@ fn root(program: &Program, module: &Module, expr: &Expr) -> Option<(Location, Ve
     let mut calls = Vec::new();
     expr.walk(&mut |part| {
         crate::instance_set::visit_anonymous_bodies(part, &mut |value| {
-            calls.extend(Call::read(program, value));
+            let call = Call::read(program, value);
+            calls.extend(call.map(|call| call.given(None, value.at)));
         });
     });
     Some((name_at(module, expr.at, id), calls))
@@ -1104,6 +1154,15 @@ fn check_view(
                     cover.tables[index].report(program, at, diagnostics);
                 }
             }
+            for site in std::mem::take(&mut cover.recursive) {
+                diagnostics.emit(error(
+                    Category::Operator,
+                    codes::DISPATCH_RECURSIVE,
+                    site,
+                    "a dispatch on a round must take a part of the enclosing selector".into(),
+                    "GEN-39g",
+                ));
+            }
             let judged = std::mem::take(&mut cover.tables);
             let mut tables: Vec<_> = judged.into_iter().map(|item| item.table).collect();
             // GEN-39e: the later passes ask for the instances walked here.
@@ -1113,6 +1172,7 @@ fn check_view(
             }
             return tables;
         }
+        cover.recursive.clear();
         cover.tables.clear();
         cover.by_instance.clear();
     }
@@ -1164,11 +1224,18 @@ fn selectors_do_not_consume_the_instance_budget() {
         )
     };
     let mut visits = Visits::default();
-    for n in 0..crate::INSTANCES {
-        assert_eq!(visits.enter(key(n), None, false), Some(true));
+    let mut enter = |key, selector, body, n| {
+        visits
+            .enter(key, selector, body, NodeIndex::new(n))
+            .map(|(_, fresh)| fresh)
+    };
+    let limit = crate::INSTANCES;
+    for n in 0..limit {
+        assert_eq!(enter(key(n), None, false, n), Some(true));
     }
-    assert_eq!(visits.enter(key(0), Some("A".into()), false), Some(true));
-    assert_eq!(visits.enter(key(0), None, true), Some(true));
-    assert_eq!(visits.enter(key(0), None, false), Some(false));
-    assert_eq!(visits.enter(key(crate::INSTANCES), None, false), None);
+    let concrete = Some("A".into());
+    assert_eq!(enter(key(0), concrete, false, limit), Some(true));
+    assert_eq!(enter(key(0), None, true, limit + 1), Some(true));
+    assert_eq!(enter(key(0), None, false, limit + 2), Some(false));
+    assert_eq!(enter(key(limit), None, false, limit + 2), None);
 }

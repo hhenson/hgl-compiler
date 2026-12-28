@@ -165,12 +165,12 @@ pub use store_keys::StoreKeys;
 pub use substitution::substitute_within;
 pub use type_values::TypeValues;
 pub use values::dispatch::{
-    DispatchArm, DispatchChoice, checked_graph, dispatch_choices, dispatch_selector,
+    DispatchArm, DispatchChoice, DispatchRound, dispatch_choices, dispatch_round, dispatch_selector,
 };
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
 pub use values::{
-    dispatch_signature, infer_struct_from_parent, interface_signature, interface_value,
+    dispatch_signature, held_type, infer_struct_from_parent, interface_signature, interface_value,
     response_reply,
 };

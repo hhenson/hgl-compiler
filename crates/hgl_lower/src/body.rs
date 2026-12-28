@@ -15,7 +15,6 @@ use hgl_analyser::{Constant, DeclarationKind, Detail, LocalKind, Phase, Program,
 
 use crate::each::expand_returning_loops;
 use crate::instances::Instances;
-use crate::rounds::Rounds;
 use crate::selection::{Captures, Graph, Output, Site, Unwritten};
 use crate::services::{AdaptorBody, BodyId, Services};
 use crate::sinks::Sinks;
@@ -191,8 +190,6 @@ pub struct Graphs {
     adaptors: BTreeMap<BodyId, AdaptorBody>,
     /// Graph instances that hold a sink (FN-3).
     sinks: Sinks,
-    /// Where each graph leads (GEN-39g).
-    rounds: Rounds,
 }
 
 impl Graphs {
@@ -227,7 +224,7 @@ impl Graphs {
             };
             graphs.bodies.insert(id, lowered);
         }
-        graphs.rounds = Rounds::mark(program, instances, &mut graphs.bodies);
+        crate::rounds::mark(program, instances, &mut graphs.bodies);
         graphs.sinks = crate::sinks::compute(program, instances, &mut graphs.bodies);
         graphs
     }
@@ -261,16 +258,6 @@ impl Graphs {
     /// what its dispatch calls can choose there.
     pub fn holds_sink_in(&self, body: BodyId, program: ProgramId) -> bool {
         self.sinks.in_program(body, program)
-    }
-
-    /// GEN-39g.6: marks the calls of `runs` that lead into a round.
-    pub(crate) fn enter_runs(
-        &mut self,
-        program: &Program,
-        instances: &Instances,
-        runs: &mut crate::runs::Runs,
-    ) {
-        self.rounds.mark_runs(program, instances, runs);
     }
 
     /// Propagates [`Self::holds_sink`] onto child and anonymous graphs inside

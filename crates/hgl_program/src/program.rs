@@ -270,6 +270,15 @@ pub struct DispatchTable {
     pub choices: Vec<(Type, DispatchTarget)>,
     /// The block for an unknown struct, if the dispatch declares one.
     pub default: Option<DispatchTarget>,
+    /// GEN-39g.4: calls on rounds need a switch even for a concrete selector.
+    /// A single expression can be on a round in just one caller specialization.
+    pub rounds: Vec<(crate::InstanceKey, Location)>,
+    /// GEN-39g.2: such a call in a function given to another graph, with the
+    /// instance of that graph, which is where the call is wired.
+    pub given: Vec<(crate::InstanceKey, Location)>,
+    /// GEN-39g.6: calls that lead into a round from outside it, by caller
+    /// instance. A run's own call has none.
+    pub entries: Vec<(Option<crate::InstanceKey>, Location)>,
 }
 
 /// Every module found in the files analysed, in order of module path.

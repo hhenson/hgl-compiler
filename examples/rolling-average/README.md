@@ -209,6 +209,17 @@ fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
 }
 ```
 
+A function that reads the whole dictionary waits until every valid
+window has two readings ([FN-12][functions]). The function receives each window as
+a list. With readings from hall, lab, hall, lab, the hall average first
+appears on the fourth tick, when the lab window is ready too.
+
+```hgl
+const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hall"])
+
+fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
