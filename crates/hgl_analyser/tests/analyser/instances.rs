@@ -274,7 +274,7 @@ fn a_request_evaluates_a_computed_requirement() {
     assert_eq!(summary.len(), 1, "{}", checked.report);
     assert!(summary[0].contains("requires.unmet"), "{}", checked.report);
     assert_eq!(
-        requested_values(&checked.modules()[0]),
+        requested_values(checked.modules()[0]),
         [vec![Some(1), Some(2)]]
     );
 }
