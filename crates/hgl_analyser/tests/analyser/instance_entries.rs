@@ -674,16 +674,14 @@ const fn scalar<const N: str, ...Us>(tag: tuple<...Us>) -> bool => take<N>(tag)
 /// tuple position once the forwarded pack is instantiated.
 #[test]
 fn a_literal_takes_the_type_of_a_fixed_position_beside_a_forwarded_pack() {
-    assert_eq!(
-        findings(
-            "\
+    let checked = module(
+        "\
 const fn take<const M: tuple<f64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
 const fn wrapper<...Us{1}>(tag: tuple<...Us>) -> bool => take<(1, \"x\"), ...Us>(tag)
 const fn run_it() -> bool => wrapper<str>((\"x\",))
-"
-        ),
-        [] as [&str; 0]
+",
     );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 /// GEN-7, GEN-10, GEN-13a, EXPR-5: a value that depends only on the

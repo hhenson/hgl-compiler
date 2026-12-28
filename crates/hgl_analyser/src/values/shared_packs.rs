@@ -914,6 +914,26 @@ impl Typer<'_> {
         }
     }
 
+    /// GEN-10: keep a written splice in the declaration and expand it
+    /// when the caller's instance supplies its sequence.
+    pub(super) fn written_type_pack(&self, index: usize, types: Vec<Type>) -> TypePackArgument {
+        let mut written = TypePackArgument::positional(index, types);
+        let enclosing = &self.env.signature.generics;
+        for ty in &written.types {
+            if let Some(source) = expanded_pack(ty, enclosing) {
+                let at = enclosing[source].at;
+                if !written.tuple_sources.contains(&at) {
+                    written.tuple_sources.push(at);
+                }
+            }
+        }
+        written.forwarded_from = written.tuple_sources.first().copied();
+        if let Some(packs) = self.env.inputs.type_packs {
+            packs.place_forwarded(&mut written);
+        }
+        written
+    }
+
     /// GEN-10, EXPR-5: compare the fixed positions of a tuple with a
     /// forwarded pack in the caller's scope. Preserve the source constant
     /// while the remaining positions depend on that caller's arguments.

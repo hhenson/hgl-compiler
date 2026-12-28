@@ -1223,22 +1223,7 @@ impl<'a> Typer<'a> {
                     }
                 })
                 .collect();
-            let mut written = hir::TypePackArgument::positional(index, types);
-            // GEN-29a (proposed): a pack of the caller's among the written
-            // types is a marker its types take the place of (GEN-10).
-            let enclosing = &self.env.signature.generics;
-            for ty in &written.types {
-                if let Type::Parameter { at, .. } = ty
-                    && enclosing.iter().any(|generic| {
-                        generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
-                    })
-                    && !written.tuple_sources.contains(at)
-                {
-                    written.tuple_sources.push(*at);
-                }
-            }
-            written.forwarded_from = written.tuple_sources.first().copied();
-            pack = Some(written);
+            pack = Some(self.written_type_pack(index, types));
         }
         // GEN-7, GEN-8: what the declared body settled for the result of
         // this call is its argument in the instance, as if written there.
