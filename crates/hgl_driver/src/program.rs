@@ -4,6 +4,7 @@
 
 use std::process::ExitCode;
 
+use hgl_analyser::denied::{self, Denied};
 use hgl_analyser::{ParsedFile, Program};
 use hgl_diagnostics::Diagnostics;
 use hgl_parser::Limits;
@@ -69,9 +70,11 @@ pub struct PreparedProgram {
 
 /// Checks a program and, for a run or a named application, applies
 /// the requested overrides before writing the program (RUN-2, RUN-6).
+/// The checks of `denied` reject it as its own errors do.
 pub fn prepare_program(
     inputs: &ProgramSources,
     limits: Limits,
+    denied: &[Denied],
     replacements: &Replacements<'_>,
     running: bool,
     debug: bool,
@@ -102,7 +105,7 @@ pub fn prepare_program(
     // nothing (#1940).
     let CheckedProgram {
         mut program,
-        diagnostics,
+        mut diagnostics,
         ..
     } = checked::check(
         &sources,
@@ -111,6 +114,7 @@ pub fn prepare_program(
         &example_diagnostics,
         analysis,
     );
+    denied::check(&program, denied, &mut diagnostics);
     if diagnostics.has_errors() {
         if running && !debug {
             crate::progress::end();

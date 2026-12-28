@@ -81,6 +81,18 @@ fn collect_constructions(expr: &hir::Expr, spans: &mut HashSet<Span>) {
     }
 }
 
+/// The SDOC-4 header: from its first token up to the first excluded byte.
+pub(super) fn span(body: &OwnerBody, at: OriginId, end: u32) -> Span {
+    let start = body
+        .written_subtree(at)
+        .take_while(|(_, origin)| origin.span.start < end)
+        .flat_map(|(_, origin)| origin.tokens.iter())
+        .map(|(_, token)| token.span.start)
+        .min()
+        .map_or(end, |start| start.min(end));
+    Span::new(start, end)
+}
+
 /// Collect SDOC-4 name sites up to the first excluded byte.
 pub(super) fn header(
     body: &OwnerBody,
@@ -88,7 +100,7 @@ pub(super) fn header(
     binding: Span,
     end: u32,
     constructs: &dyn Fn(Span) -> bool,
-) -> (Span, Vec<Name>) {
+) -> Vec<Name> {
     let mut tokens = Vec::new();
     let bindings = Bindings::header(body, at, end);
     let mut fields = HashSet::new();
@@ -119,7 +131,6 @@ pub(super) fn header(
         );
     }
     tokens.sort_unstable_by_key(|(_, token)| token.span.start);
-    let start = tokens.first().map_or(end, |(_, token)| token.span.start);
     let mut names = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
@@ -170,7 +181,7 @@ pub(super) fn header(
         });
         index = after;
     }
-    (Span::new(start, end), names)
+    names
 }
 
 #[derive(Default)]

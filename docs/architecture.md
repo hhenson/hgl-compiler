@@ -112,7 +112,9 @@ applications of one program would give different values. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
 a program report two of their own for its rejection cases
 (`hgl_driver::checked`): `annotation.invalid` (TST-12, TST-14), and
-`annotation.unmet` (TST-13), in the annotation's category.
+`annotation.unmet` (TST-13), in the annotation's category. One more,
+`denied.debug_print`, is reported only where
+[`--deny debug-print`](architecture/cli.md#checks-a-project-can-switch-on) asks for it.
 An expression that takes its type from its place is read again as
 each candidate's parameter it is tried as, and those readings nest.
 Each statement read where no expression is, each

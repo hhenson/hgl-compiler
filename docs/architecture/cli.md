@@ -359,6 +359,32 @@ second one of any run, end the run at once with no output.
 Not written: outside events in real time, and a view of the output
 while the run goes.
 
+## Checks a project can switch on
+
+`check`, `test`, `run`, `emit` and `build` take `--deny NAME`, which may be
+repeated. It is there so that a project can keep out of its code what the
+language allows and the project does not want to ship. An unknown name exits 2
+and lists the names there are:
+
+| Name | What it rejects |
+| --- | --- |
+| `debug-print` | Each call of core's `debug_print`, and each place that gives it to a call as a function: `denied.debug_print`, at that place |
+
+- The checks are the compiler's and no rule of the language. Without the option
+  nothing changes. `denied.debug_print` is a local code, so no `# expect-error`
+  names it.
+- Every call is reported, and the command rejects the program as for any error:
+  status 1, with nothing written, built or run. `check --json` lists each.
+- A call is found by what its name is bound to (UNIT-10): through an alias of
+  core, a selective import or a `let`, and in a generic function whether or not
+  it is used. A function of the program's own named `debug_print` is another one.
+- All sources of the program are asked, those of its libraries too, but not
+  the core the compiler supplies. A rejection case is no part of the program
+  (TST-13), and is not asked.
+- `test` and a test build report what the check finds once the source is
+  otherwise accepted.
+- A build made without the option is not reused with it.
+
 ## Calls a program could redirect
 
 `hgl check --open-calls ROOT...` is for a library whose own calls no program

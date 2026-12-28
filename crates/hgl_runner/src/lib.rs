@@ -47,6 +47,7 @@ pub use site::{CaseSite, Place};
 
 use std::collections::{HashMap, HashSet};
 
+use hgl_analyser::denied::{self, Denied};
 use hgl_analyser::{ParsedFile, Program, analyse_for_rejections};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_parser::SyntaxNode;
@@ -342,6 +343,23 @@ pub struct PreparedRun {
     pub report: Report,
     /// The surviving program, if it was accepted and the selection is valid.
     pub program: Option<Program>,
+}
+
+impl PreparedRun {
+    /// Runs the checks `--deny` asked for over the accepted program. What
+    /// they report rejects the surviving source, so no case is left to run
+    /// (TST-14).
+    pub fn deny(mut self, denied: &[Denied]) -> PreparedRun {
+        if let Some(program) = &self.program {
+            denied::check(program, denied, &mut self.report.surviving);
+            if self.report.prevented() {
+                self.report.surviving.sort_by_location();
+                self.report.cases.clear();
+                self.program = None;
+            }
+        }
+        self
+    }
 }
 
 /// Checks the surviving program and its selected rejections, and lists

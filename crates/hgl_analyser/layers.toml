@@ -248,6 +248,7 @@ results_writers = 1
 "obligations" = 14
 # 15 Whole-program checks
 "cycles" = 15
+"denied" = 15
 "values/dispatch" = 15
 "channel_sites" = 15
 "pools" = 15

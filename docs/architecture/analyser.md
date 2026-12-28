@@ -144,7 +144,9 @@ each deferred query.
 
 The documentation stage and RUN-6 replacement read `written(&Program)`
 on a declaration, test, module file or store statement. It returns spans
-and classified names. For declarations and tests, `written_slice` reads the source
+and classified names. `written_unclassified` gives a declaration's or test's view
+without the names, for the JSON model, which shows no signature (#2004).
+For declarations and tests, `written_slice` reads the source
 with SDOC-9's mapped spelling, including synthetic example headers and
 helpers. SDOC-4 keeps the written scope of an anonymous function even
 when GEN-14 selects a shorter arrow for resolution. Qualified names
