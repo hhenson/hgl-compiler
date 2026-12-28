@@ -113,7 +113,8 @@ pub(super) fn infer_with_parts(
             if !generics.iter().any(|generic| {
                 generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
             }) {
-                if whole(actual) {
+                // An open size leaves a type partial, as an open type does.
+                if !actual.any_part(&|part| matches!(part, Type::Unknown), &is_unsaid) {
                     find(*at, Argument::Type(actual.clone()), generics, found);
                 } else {
                     partial(*at, actual);
