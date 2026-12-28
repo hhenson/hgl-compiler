@@ -1869,6 +1869,7 @@ const fn insert(what: Deal) {
     let basket: set<Instrument> = {what,}
     let book: dict<Instrument, i64> = {what: 1}
     let nested: set<tuple<str, Instrument>> = {("deal", what),}
+    let listed: set<list<Instrument>> = {[what],}
 }
 const fn lookup(what: Deal, book: dict<Instrument, i64>) -> i64 => book[what]
 const fn edit(what: Deal) {
@@ -1883,7 +1884,7 @@ fn client(what: atomic<Deal>) -> f64 => marks(what)
         .iter()
         .filter(|finding| finding.code == "type/key.unstable")
         .collect();
-    assert_eq!(failures.len(), 6, "{}", checked.report);
+    assert_eq!(failures.len(), 7, "{}", checked.report);
     for failure in failures {
         assert_eq!(failure.primary, "what");
         assert!(failure.message.contains("Deal.terms"));
@@ -1893,7 +1894,7 @@ fn client(what: atomic<Deal>) -> f64 => marks(what)
         .iter()
         .filter(|finding| finding.code.ends_with("key.unstable_struct"))
         .collect();
-    assert_eq!(warnings.len(), 6, "{}", checked.report);
+    assert_eq!(warnings.len(), 7, "{}", checked.report);
     assert!(
         warnings
             .iter()
@@ -1902,7 +1903,7 @@ fn client(what: atomic<Deal>) -> f64 => marks(what)
 }
 
 /// TYPE-1 and GEN-39f: inference can make a generic descendant known in a
-/// different module from the written key type.
+/// callback in a different module from the written key type.
 #[test]
 fn inferred_generic_descendant_warns_at_a_written_key() {
     let checked = check(&[
@@ -1921,7 +1922,9 @@ export const fn count(asset: Asset) -> i64 {
             r#"module m
 use assets::{Asset, count}
 struct Priced<T> : Asset { price: T }
-const fn total() -> i64 => count(Priced(symbol: "GBP", price: 0.0))
+const fn run_value(f: const fn(i64) -> i64) -> i64 => f(1)
+const fn total() -> i64 =>
+    run_value(fn(x: i64) -> i64 { x + count(Priced(symbol: "GBP", price: 0.0)) })
 "#,
         ),
     ]);
@@ -1933,5 +1936,29 @@ const fn total() -> i64 => count(Priced(symbol: "GBP", price: 0.0))
         .collect();
     assert_eq!(warnings.len(), 1, "{}", checked.report);
     assert!(warnings[0].at.starts_with("assets.hgl:"));
+    assert!(warnings[0].message.contains("Priced<f64>.price"));
+}
+
+/// TYPE-1 and GEN-39f: a specialized field makes its descendant application known.
+#[test]
+fn specialized_member_makes_a_generic_descendant_known() {
+    let checked = module(
+        r#"abstract struct Asset { symbol: str }
+struct Priced<T> : Asset { price: T }
+struct Wrapper<T> { item: Priced<T>? }
+const fn observe(wrapper: Wrapper<f64>) {}
+const fn count(asset: Asset) -> i64 {
+    let held: set<Asset> = {asset,}
+    return len(held)
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", checked.report);
     assert!(warnings[0].message.contains("Priced<f64>.price"));
 }

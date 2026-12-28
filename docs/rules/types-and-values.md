@@ -28,6 +28,7 @@ hgraph: partial
 - The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). See TYPE-24 for `const` arguments (FN-1). Tests include `bytes_in_blocks`, `demo.octets` and `constant_arguments`.
 - The full blocks of `+=` are buffers of the run's own pool, and a value shorter than a buffer has memory of its own; a constant's come from no pool (TIME-13, core's CAP-9, #2825).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
+- Whole abstract-struct keys are checked at collection operations, including lookups in empty collections. A concrete field holding an `f64` raises `key.unstable` and names the field. Subscription keys are checked on each valid publication before membership changes (SVC-42, #3878).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
 

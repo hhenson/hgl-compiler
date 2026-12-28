@@ -15,7 +15,9 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
-use crate::layout_queries::LayoutChecks;
+use crate::layout_queries::{
+    AppliedStructs, LayoutChecks, body_types, program_types, signature_types,
+};
 use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
@@ -262,16 +264,63 @@ pub(crate) fn check_key_value(
         Type::Nullable(inner) => inner.as_ref(),
         other => other,
     };
-    if let (Type::Tuple(types), ExprKind::Tuple(entries)) = (expected, &value.kind) {
-        for (ty, entry) in types.iter().zip(entries) {
-            check_key_value(program, ty, entry, rule, diagnostics);
-        }
-        return;
-    }
-    let Some(field) = widened_float_field(program, expected, actual) else {
-        return;
+    let mut check = |ty: &Type, part: &crate::hir::Expr| {
+        check_key_value(program, ty, part, rule, diagnostics);
     };
-    let at = value.at;
+    match (expected, &value.kind) {
+        (Type::Tuple(types), ExprKind::Tuple(entries)) => {
+            for (ty, entry) in types.iter().zip(entries) {
+                check(ty, entry);
+            }
+        }
+        (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+            for entry in entries {
+                check(element, entry);
+            }
+        }
+        (Type::List { element, .. }, ExprKind::ListComprehension { entry, .. }) => {
+            check(element, entry);
+        }
+        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+            for (index, entry) in entries {
+                check(key, index);
+                check(value, entry);
+            }
+        }
+        (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+            check(if *success { value } else { error }, payload);
+        }
+        (_, ExprKind::Construct { arguments, .. }) if expected == actual => {
+            if let Some(fields) = program.field_types(expected) {
+                for argument in arguments {
+                    if let Some(ty) = argument.parameter.and_then(|index| fields.get(index)) {
+                        check(ty, &argument.value);
+                    }
+                }
+            }
+        }
+        (_, kind) => {
+            if let Some(parts) = kind.branch_values() {
+                for part in parts {
+                    check(expected, part);
+                }
+                return;
+            }
+            let Some(field) = widened_float_field(program, expected, actual) else {
+                return;
+            };
+            report_unstable_struct(diagnostics, value.at, actual, field, rule);
+        }
+    }
+}
+
+fn report_unstable_struct(
+    diagnostics: &mut Diagnostics,
+    at: Location,
+    actual: &Type,
+    field: &str,
+    rule: &'static str,
+) {
     if !diagnostics.as_slice().iter().any(|report| {
         report.primary == at
             && report.code == hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE)
@@ -381,8 +430,6 @@ pub(crate) fn warn_unstable_keys(program: &Program, diagnostics: &mut Diagnostic
 
 /// One concrete floating-point witness per applied abstract parent.
 fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
-    use std::cell::RefCell;
-
     let candidates: HashSet<_> = program
         .modules
         .iter()
@@ -411,106 +458,53 @@ fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
         return HashMap::new();
     }
 
-    let known = RefCell::new((HashSet::new(), Vec::new()));
-    let collect = |root: &Type| {
-        root.any_part(
-            &|ty| {
+    let mut known = Vec::new();
+    let mut seen = HashSet::new();
+    let mut applications = AppliedStructs::default();
+    let mut collect = |root: &Type| {
+        applications.visit(
+            program,
+            root,
+            &mut |ty| {
                 if let Type::Named {
                     module,
                     declaration,
-                    kind: NamedKind::Struct,
                     ..
                 } = ty
                     && candidates.contains(&(*module, *declaration))
                     && let Some(identity) = ty.identity()
+                    && seen.insert(identity)
                 {
-                    let mut known = known.borrow_mut();
-                    if known.0.insert(identity) {
-                        known.1.push(ty.clone());
-                    }
+                    known.push(ty.clone());
                 }
-                false
             },
-            &|_| false,
+            &mut |ty| ty,
         );
     };
-    let expression_types = |expr: &crate::hir::Expr| {
-        use crate::hir::{ExprKind, Value};
-
-        collect(&expr.ty);
-        let callee = match &expr.kind {
-            ExprKind::Call { callee, .. } => callee,
-            ExprKind::StaticCallable(callee) => callee.as_ref(),
-            ExprKind::Literal(Value::Type(ty)) => return collect(ty),
-            _ => return,
-        };
-        for argument in callee.generics() {
-            match argument {
-                Argument::Type(ty) => collect(ty),
-                Argument::Constant(crate::Constant {
-                    value: ConstantValue::Type(ty),
-                    ..
-                }) => collect(ty),
-                _ => {}
-            }
-        }
-        for pack in callee.type_packs() {
-            for ty in &pack.types {
-                collect(ty);
-            }
-        }
-    };
-    let body_types = |body: &crate::hir::Body| {
-        for local in &body.locals {
-            collect(&local.ty);
-        }
-        walk_statements(&body.statements, &mut &expression_types);
-    };
-    for (module, unit) in program.modules.iter().enumerate() {
-        for (index, detail) in unit.details.iter().enumerate() {
-            if let Detail::Struct(read) = detail
-                && read.generics.is_empty()
-                && !read.parents.is_empty()
-            {
-                collect(&Type::Named {
-                    module,
-                    declaration: index,
-                    name: unit.declarations[index].name.clone(),
-                    kind: NamedKind::Struct,
-                    arguments: Vec::new(),
-                });
-            }
-        }
-        for written in unit.annotations() {
-            collect(&written.ty);
-        }
-        for body in unit.bodies.iter().flatten().chain(unit.statement_bodies()) {
-            body_types(body);
-        }
-        for default in unit
-            .constants
-            .iter()
-            .flatten()
-            .chain(unit.defaults.iter().flatten().flatten())
+    let mut ordered: Vec<_> = candidates.iter().copied().collect();
+    ordered.sort_unstable();
+    for (module, index) in ordered {
+        let unit = &program.modules[module];
+        if let Detail::Struct(read) = &unit.details[index]
+            && read.generics.is_empty()
         {
-            default.value.walk(&mut &expression_types);
-        }
-        if let Some(run) = &unit.run_body {
-            run.call.walk(&mut &expression_types);
+            collect(&Type::Named {
+                module,
+                declaration: index,
+                name: unit.declarations[index].name.clone(),
+                kind: NamedKind::Struct,
+                arguments: Vec::new(),
+            });
         }
     }
+    program_types(program, &mut collect);
     for instance in program.instances().instances() {
-        for parameter in &instance.signature().parameters {
-            collect(&parameter.ty);
-        }
-        if let Some(ty) = &instance.signature().result {
-            collect(ty);
-        }
-        body_types(instance.body());
+        signature_types(instance.signature(), &mut collect);
+        body_types(instance.body(), &mut collect);
     }
 
     let mut descendants = HashMap::new();
-    for concrete in known.into_inner().1 {
+    for concrete in known {
         if !matches!(program.holds_unstable_float(&concrete), Ok(true)) {
             continue;
         }

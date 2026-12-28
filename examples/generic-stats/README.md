@@ -756,7 +756,7 @@ passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 passed   executable  examples.generic_stats::keys_check_the_concrete_quote
 rejection cases: 1 passed, 0 failed
-executable cases: 18 passed, 0 failed, 0 not run
+executable cases: 19 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
