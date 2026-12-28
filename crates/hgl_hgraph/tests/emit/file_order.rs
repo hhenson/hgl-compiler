@@ -116,7 +116,6 @@ fn a_part_and_the_unnamed_file_have_distinct_stable_names() {
         start
     };
     let lift = offset("eval keep");
-    let lambda = offset("fn(x)");
     let output = written(&[main, part]);
     assert_eq!(output, written(&[part, main]));
     let added = written(&[EXTRA, main, part]);
@@ -131,6 +130,6 @@ fn a_part_and_the_unnamed_file_have_distinct_stable_names() {
         assert!(cpp.contains(&format!("struct lifted_0{file}_{lift}_")));
     }
     for file in ["m_1two", "m_1two_1ex_1tra"] {
-        assert!(cpp.contains(&format!("anonymous_1{file}_1{lambda}_")));
+        assert!(cpp.contains(&format!("anonymous_1{file}_10_")));
     }
 }

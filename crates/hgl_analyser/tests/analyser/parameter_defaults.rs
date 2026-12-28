@@ -996,6 +996,24 @@ fn a_generic_default_that_names_no_member_is_rejected() {
     );
 }
 
+/// TYPE-7, ERR-12, GEN-2d: the enum default reads its ordinal
+/// when the call supplies it. A substituted null fails the default.
+#[test]
+fn an_enum_default_reads_a_substituted_nullable_ordinal() {
+    let checked = module(concat!(
+        "enum Side { buy = 1 }\n",
+        "const fn pick<const n: i64?, const s: Side = Side(n)>() -> Side => s\n",
+        "const fn p1() -> Side => pick<1>()\n",
+        "const fn u1() -> Side => pick<null>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 type/generic.argument_constant GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
 /// EXPR-5, UNIT-8: the arithmetic of a default whose type the call decides
 /// is that type's: `9223372036854775807 + 1` is an `f64` and no `i64`. So
 /// the call that takes it judges it.

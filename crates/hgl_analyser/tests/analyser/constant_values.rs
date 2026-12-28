@@ -1887,9 +1887,8 @@ fn a_boolean_connective_short_circuits() {
     );
 }
 
-/// TYPE-7: a construction "takes one argument, by position, that is an
-/// `i64` or a `str`": one of another type, a `T?` among them (TYPE-14),
-/// constructs no member, and a member's number is no `T?` either.
+/// TYPE-7, ERR-12: a constructor takes an `i64` or `str`, reading a
+/// nullable argument's payload. An enum member number requires an `i64`.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_enum_construction_takes_an_integer_or_a_string() {
@@ -1910,14 +1909,13 @@ fn an_enum_construction_takes_an_integer_or_a_string() {
     expect(
         &format!(
             "{shared}const fn a(x: Box<Mode(A)>) -> Box<Mode.fast> => x\n\
-             const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n\
-             const fn c<const N: i64?>(x: Box<Mode(N)>) -> i64 => 1\n"
+             const fn c<const N: i64?>(x: Box<Mode(N)>) -> Box<Mode(N)> => x\n"
         ),
-        &[
-            "6 generic.argument_constant",
-            "7 generic.argument_constant",
-            "8 generic.argument_constant",
-        ],
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n"),
+        &["6 generic.argument_constant"],
     );
     // An enum member's number is an `i64`, and no `i64?`.
     expect(

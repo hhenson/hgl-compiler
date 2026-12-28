@@ -3433,7 +3433,8 @@ pub(crate) fn skipping(operator: BinaryOperator) -> Option<bool> {
 /// TYPE-7: the name of the one of `members` that an enum constructed from
 /// `from` is: "`Side(1)` is the member whose number is 1, and
 /// `Side("buy")` the member of that exact name". `Some(None)` where it
-/// names none, and `None` where that is not known.
+/// names no member or the ERR-12 read fails on null, and `None` where
+/// the member is not known.
 fn constructed<'m>(
     members: &'m [(String, Option<i64>)],
     from: &ConstantValue,
@@ -3443,6 +3444,7 @@ fn constructed<'m>(
             members.iter().find(|(_, value)| *value == Some(*number))
         }
         ConstantValue::Str(text) => members.iter().find(|(name, _)| name == text),
+        ConstantValue::Null => return Some(None),
         _ => return None,
     };
     Some(named.map(|(name, _)| name.as_str()))
@@ -3539,7 +3541,7 @@ pub(crate) fn fails_when_given(
                     parts::Selected::Outside
                 )
         }
-        // TYPE-7: an enum constructed from what names none of its members.
+        // TYPE-7, ERR-12: the constructor fails on a missing member or null.
         ConstantValue::Constructed { from, members, .. } => {
             fails_when_given(from, given)
                 || matches!(constructed(members, &from.substituted(given)), Some(None))

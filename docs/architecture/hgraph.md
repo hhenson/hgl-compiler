@@ -1010,6 +1010,19 @@ it leaves stale, a valid example that it refuses or a stated rejection that
 it misses is found at night, unless another test sees it. `--pins` and `--no-pins` compare no
 layer table: the recipe has its own step for that.
 
+For a source tree with `spec/` populated but no Git store, run the static
+checks from the workspace root. Give exact names from `--list` to build
+only their packages and dependencies.
+
+```sh
+cargo run -p hgl_build_tool -- check-source-lists
+cargo run -p hgl_build_tool -- check-source-lists --list
+cargo run -p hgl_build_tool -- check-source-lists every_kind_of_node_is_reached
+```
+
+This skips the tracked Python file check, pin verification, the pin-specific
+tests and the comparison with the base. The train still needs `check-lists`.
+
 **Release bundles** runs its `hgraph-macos` job after verifying the
 macOS packages, with the release deployment target. The job runs on pushes
 to `main` and on manual dispatches of branches in this repository when
