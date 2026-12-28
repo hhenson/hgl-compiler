@@ -136,8 +136,7 @@ fn a_tuple_capture_keeps_the_keys_of_a_forwarded_callback() {
         "}\n",
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
-    // The instance is found by its keys: `currency` and `minor`, not 0 and 1.
-    instance_with_keys(
+    let instance = instance_with_keys(
         &checked,
         "column_names",
         &[
@@ -145,6 +144,10 @@ fn a_tuple_capture_keeps_the_keys_of_a_forwarded_callback() {
             ("minor", Type::Scalar(Scalar::I64)),
         ],
     );
+    // Each pass gives `format` its pattern and the key: a name, not 0 or 1.
+    let mut keys = string_literals(&instance);
+    keys.retain(|text| text != "{};");
+    assert_eq!(keys, ["currency", "minor"]);
 }
 
 /// UNIT-2 and GEN-17: an import alias used bare rejects at the callee,

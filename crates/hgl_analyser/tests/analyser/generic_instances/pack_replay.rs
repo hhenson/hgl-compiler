@@ -737,6 +737,33 @@ fn settled_pack_leaves_a_callback_to_decide_another() {
     );
 }
 
+/// GEN-2, GEN-10, FN-17: so does one that supplies the other pack through its
+/// result, whose width is the callback's own (#2100).
+#[test]
+fn settled_pack_leaves_a_callback_result_to_decide_another() {
+    let declaration = "const fn whole(u: tuple<i64>) -> tuple<f64, f64> => (1.5, 2.5)\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>) -> tuple<...Ps>, b: tuple<...Ps>) -> bool => true";
+    for call in [
+        "f((1,), whole, (1, 2))",
+        "f((1,), fn(u) => (1.5, 2.5), (1, 2))",
+    ] {
+        let early = early_pack_call(declaration, "1", call);
+        assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);
+        assert_eq!(
+            pack_types(body(&early, "run_it")),
+            [vec!["i64"], vec!["f64", "f64"]],
+            "{call}"
+        );
+    }
+    check_both_codes(
+        declaration,
+        &[
+            ("1", "f((chosen,), whole, (1, 2))", &[]),
+            ("1", "f((1,), whole, (1, true))", &[MISMATCH]),
+        ],
+    );
+}
+
 /// GEN-2, GEN-7, GEN-17, FN-17: the instance holds a callback to the pack
 /// that a graph value settles, as the direct call does, and selects a generic
 /// function or an operator by it (#2103).

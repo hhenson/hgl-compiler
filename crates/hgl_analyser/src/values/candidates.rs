@@ -4337,12 +4337,6 @@ fn add_value_packs(
     width: &dyn Fn(&hir::TypePackArgument) -> Option<u64>,
     packs: &mut Vec<hir::TypePackArgument>,
 ) {
-    let key = |position: usize, argument: &Given| {
-        let name = argument.key.name();
-        name.map_or(hir::PackKey::Position(position), |name| {
-            hir::PackKey::Name(name.to_string())
-        })
-    };
     let parameters = public
         .parameters
         .iter()
@@ -4356,16 +4350,14 @@ fn add_value_packs(
         }
         if let Some(pack) = packs.iter_mut().find(|pack| pack.parameter == generic) {
             if parameter.pack == Some(Pack::Named) {
-                let keys: Vec<_> = given
+                let names: Vec<_> = given
                     .iter()
                     .zip(bound)
                     .filter(|(_, place)| place.parameter() == slot)
-                    .enumerate()
-                    .map(|(position, (argument, _))| key(position, argument))
+                    .map(|(argument, _)| argument.key.name())
                     .collect();
-                if width(pack) == Some(keys.len() as u64) {
-                    pack.keys = keys;
-                    pack.keys_from_arguments = true;
+                if width(pack) == Some(names.len() as u64) {
+                    super::arguments::capture_named_pack_keys(pack, names.into_iter());
                 }
             }
             continue;
@@ -4381,7 +4373,13 @@ fn add_value_packs(
                 let ty = (argument.spelled.as_ref())
                     .or_else(|| parameter_type(taken, type_packs, place))
                     .filter(|ty| whole(ty))?;
-                Some((key(position, argument), ty.clone()))
+                let key = argument
+                    .key
+                    .name()
+                    .map_or(hir::PackKey::Position(position), |name| {
+                        hir::PackKey::Name(name.to_string())
+                    });
+                Some((key, ty.clone()))
             })
             .collect();
         if let Some(entries) = entries {

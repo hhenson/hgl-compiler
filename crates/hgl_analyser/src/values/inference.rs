@@ -36,7 +36,7 @@ use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
-    open_callback_inputs, open_pack, packed_value_pattern, partial_packs, reopen, waiting_for_part,
+    open_callback_places, open_pack, packed_value_pattern, partial_packs, reopen, waiting_for_part,
     without_later_parts, without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
@@ -95,7 +95,7 @@ impl<'a> Typer<'a> {
         let Type::Function(mut template) = self.callback_template(pattern, generics, found) else {
             return None;
         };
-        open_callback_inputs(pattern, generics, found, &mut template);
+        open_callback_places(pattern, generics, found, &mut template);
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let fn_node = node.ungrouped();
@@ -2927,7 +2927,10 @@ impl<'a> Typer<'a> {
                     && pack.reflected.is_none()
                     && Some(sites.len() as u64) == length
                 {
-                    super::arguments::capture_named_pack_keys(&mut pack, entries());
+                    super::arguments::capture_named_pack_keys(
+                        &mut pack,
+                        entries().map(Assigned::name_text),
+                    );
                 }
                 if input.pack == Some(Pack::Named)
                     && !callback_names

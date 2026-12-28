@@ -33,20 +33,19 @@ use crate::types::{
 use crate::{codes, error};
 
 /// GEN-32: record the keys supplied to a named pack while a tuple
-/// expansion still stands for its types.
+/// expansion still stands for its types. `names` has one entry for each
+/// argument, which is under its position where it has no name.
 pub(super) fn capture_named_pack_keys<'a>(
     pack: &mut hir::TypePackArgument,
-    entries: impl Iterator<Item = &'a Assigned>,
+    names: impl Iterator<Item = Option<&'a str>>,
 ) {
     pack.keys_from_arguments = true;
-    pack.keys = entries
+    pack.keys = names
         .enumerate()
-        .map(|(position, entry)| {
-            entry
-                .name_text()
-                .map_or(hir::PackKey::Position(position), |name| {
-                    hir::PackKey::Name(name.to_string())
-                })
+        .map(|(position, name)| {
+            name.map_or(hir::PackKey::Position(position), |name| {
+                hir::PackKey::Name(name.to_string())
+            })
         })
         .collect();
 }
