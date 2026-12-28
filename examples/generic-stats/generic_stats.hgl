@@ -117,6 +117,12 @@ impl const fn batch_total(values: list<f64>?) -> f64 {
     return batch_total(present)
 }
 
+/** Say what a fixed batch holds. A pair is an opening and a closing reading. */
+operator batch_kind<T>(values: T) -> str
+
+impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
+impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
+
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
@@ -164,6 +170,11 @@ test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+}
+
+test a_pair_of_readings_has_its_own_candidate {
+    assert batch_kind([2.0, 5.0]) == "open and close"
+    assert batch_kind([1.0, 2.0, 6.0]) == "series"
 }
 
 test changed_fields_compares_each_field_by_name {

@@ -25,18 +25,7 @@ fn selects(before: &str, candidates: [&str; 2], calls: &str, expected: &[&str]) 
 #[track_caller]
 fn ambiguous(before: &str, candidates: [&str; 2], calls: &str) {
     for checked in either_order(before, candidates, calls) {
-        let errors: Vec<_> = checked
-            .findings
-            .iter()
-            .filter(|finding| !finding.code.starts_with("warning/"))
-            .map(|finding| finding.code.as_str())
-            .collect();
-        assert_eq!(
-            errors,
-            ["operator/operator.ambiguous"],
-            "{}",
-            checked.report
-        );
+        checked.assert_ambiguous(1);
     }
 }
 

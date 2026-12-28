@@ -166,18 +166,7 @@ fn labels(types: &[&str], calls: &[(&str, Option<&str>)]) {
             "operator label<T>(v: T) -> i64\n{}{functions}",
             candidates.concat()
         ));
-        let errors: Vec<_> = checked
-            .findings
-            .iter()
-            .filter(|finding| !finding.code.starts_with("warning/"))
-            .map(|finding| finding.code.as_str())
-            .collect();
-        assert_eq!(
-            errors,
-            vec!["operator/operator.ambiguous"; ties],
-            "{}",
-            checked.report
-        );
+        checked.assert_ambiguous(ties);
         for (index, (call, expected)) in calls.iter().enumerate() {
             if let Some(expected) = expected {
                 // The symbols among its entries, `-1` say, come after it.
@@ -240,6 +229,14 @@ fn the_candidate_that_widens_every_differing_literal_entry_wins() {
             ("label(([1 + 2], if n > 0 { 1 } else { 2 }))", Some(nested)),
         ],
     );
+    // An operand that is no literal keeps its type: `add_(i64, f64)`.
+    labels(
+        &[mixed, real],
+        &[
+            ("label((1, n + 1))", Some(real)),
+            ("label((1, n * n + 1))", Some(real)),
+        ],
+    );
     let dictionary = "tuple<dict<str, f64>, f64>";
     labels(
         &[
@@ -248,5 +245,25 @@ fn the_candidate_that_widens_every_differing_literal_entry_wins() {
             dictionary,
         ],
         &[("label(([\"a\": 1], 1))", Some(dictionary))],
+    );
+}
+
+/// GEN-5h.4, TYPE-14: a null beside a literal in one list takes no part, and
+/// a place that holds a null alone has no literal for R7 to compare.
+#[test]
+fn a_null_entry_leaves_the_choice_to_the_literals_beside_it() {
+    let whole = "tuple<f64, list<i64?>>";
+    let real = "tuple<f64, list<f64?>>";
+    labels(
+        &[whole, real],
+        &[
+            ("label((1, [1, null]))", Some(real)),
+            ("label((1, [null, 1]))", Some(real)),
+            ("label((1, [null]))", None),
+        ],
+    );
+    labels(
+        &["tuple<f64, i64?, i64>", "tuple<f64, f64?, f64>"],
+        &[("label((1, null, 1))", None)],
     );
 }

@@ -369,6 +369,22 @@ test batch_totals_accept_missing_readings {
 }
 ```
 
+`batch_kind` has a candidate for a list of two readings and one for a
+list of any fixed size. Both take a pair, and the call selects the one
+that writes the size ([GEN-5][generics], [GEN-12][generics]).
+
+```hgl
+impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
+impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
+```
+
+```hgl
+test a_pair_of_readings_has_its_own_candidate {
+    assert batch_kind([2.0, 5.0]) == "open and close"
+    assert batch_kind([1.0, 2.0, 6.0]) == "series"
+}
+```
+
 `changed_fields` is instantiated for `Money`, whose fields are compared
 in declaration order. Each audit row starts with the names of the
 changed fields. The pack `...Ts` supplies the types of the remaining
@@ -745,12 +761,13 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:258 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:276 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
+passed   executable  examples.generic_stats::a_pair_of_readings_has_its_own_candidate
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
 passed   executable  examples.generic_stats::audit_rows_are_published_for_each_change
@@ -768,7 +785,7 @@ passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_pu
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 rejection cases: 1 passed, 0 failed
-executable cases: 20 passed, 0 failed, 0 not run
+executable cases: 22 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

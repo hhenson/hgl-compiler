@@ -46,80 +46,106 @@ pub(super) fn widens_an_entry(value: &Expr) -> bool {
 }
 
 /// GEN-5h.4 (R7) in a value written out: keep in `widest` the candidates
-/// that take as an `f64` every integer literal of `value` whose place the
-/// candidates differ in. `types` holds what each candidate expects of
-/// `value`. False where they differ in anything but such literals.
-fn retain_float_entries(value: &Expr, types: &[&Type], widest: &mut Vec<usize>) -> bool {
+/// that take as an `f64` every integer literal whose place the candidates
+/// differ in. `values` are those that stand at one place, as the entries of
+/// a list share the place of its element, and `types` holds what each
+/// candidate expects there. False where they differ in anything but such
+/// literals, so also where no literal stands at a place they differ in.
+fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<usize>) -> bool {
     if types.iter().all(|ty| *ty == types[0]) {
         return true;
     }
-    if is_integer_literal(value) {
+    let mut literal = false;
+    let mut aggregates = Vec::new();
+    // Each value yet to look at, and whether it is an operand of core's own
+    // arithmetic, which is read in its entry's place (`widens_an_entry`).
+    let mut open: Vec<_> = values.into_iter().map(|value| (value, false)).collect();
+    while let Some((value, operand)) = open.pop() {
+        if is_integer_literal(value) {
+            literal = true;
+        } else if let Some(values) = value.kind.branch_values() {
+            // CTRL-10: each branch has the place of the whole.
+            open.extend(values.into_iter().map(|value| (value, operand)));
+        } else if let Some(inner) = negated(value) {
+            open.push((inner, true));
+        } else if let Some((_, left, right)) = arithmetic(value) {
+            open.extend([(left, true), (right, true)]);
+        } else {
+            match &value.kind {
+                // A null takes any `T?`, so it tells nothing of the place.
+                ExprKind::Literal(hir::Value::Null) => {}
+                ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_) => {
+                    aggregates.push(value);
+                }
+                // The `n` of `n + 1` stays the type it has, whichever
+                // candidate of `add_` the place selects.
+                _ if operand && whole(&value.ty) => {}
+                _ => return false,
+            }
+        }
+    }
+    if literal {
         widest.retain(|&index| accepts_float(types[index]));
-        return true;
     }
-    // CTRL-10: each branch has the place of the whole. A null takes any `T?`.
-    if let Some(values) = value.kind.branch_values() {
-        return values.into_iter().all(|value| {
-            matches!(value.kind, ExprKind::Literal(hir::Value::Null))
-                || retain_float_entries(value, types, widest)
-        });
-    }
-    // Core's own arithmetic over literals is read in its entry's place,
-    // as in `widens_an_entry`.
-    if let Some((_, left, right)) = arithmetic(value) {
-        return retain_float_entries(left, types, widest)
-            && retain_float_entries(right, types, widest);
+    if aggregates.is_empty() {
+        return literal;
     }
     // A dictionary written out: pairs, or a sequence read as them.
     let keys = parts(types, |ty| match ty {
         Type::Dict { key, .. } => Some(key),
         _ => None,
     });
-    let values = parts(types, |ty| match ty {
+    let items = parts(types, |ty| match ty {
         Type::Dict { value, .. } => Some(value),
         _ => None,
     });
-    if let (Some(keys), Some(values)) = (keys, values) {
-        // With no entry, there is no literal for the types to differ in.
-        let mut entries = dictionary_entries(value).peekable();
-        return entries.peek().is_some()
-            && entries.all(|(key, value)| {
-                retain_float_entries(key, &keys, widest)
-                    && retain_float_entries(value, &values, widest)
-            });
+    if let (Some(keys), Some(items)) = (keys, items) {
+        let (own_keys, own_items) = aggregates.into_iter().flat_map(dictionary_entries).unzip();
+        return retain_float_entries(own_keys, &keys, widest)
+            && retain_float_entries(own_items, &items, widest);
     }
-    match &value.kind {
-        ExprKind::Tuple(entries) => entries.iter().enumerate().all(|(index, entry)| {
-            parts(types, |ty| match ty {
-                Type::Tuple(places) if places.len() == entries.len() => places.get(index),
+    if let Some(Type::Tuple(places)) = not_null(Some(types[0])) {
+        return (0..places.len()).all(|index| {
+            let types = parts(types, |ty| match ty {
+                Type::Tuple(other) if other.len() == places.len() => other.get(index),
                 _ => None,
-            })
-            .is_some_and(|types| retain_float_entries(entry, &types, widest))
-        }),
-        // An empty sequence has no literal for its types to differ in.
-        ExprKind::Sequence(entries) if !entries.is_empty() => {
-            let first = match not_null(Some(types[0])) {
-                Some(Type::List { size, .. }) => size.as_ref(),
-                _ => None,
-            };
-            let elements = parts(types, |ty| match ty {
-                Type::List { element, size } if size.as_ref() == first => Some(element),
-                _ => None,
-            })
-            .or_else(|| {
-                parts(types, |ty| match ty {
-                    Type::Set(element) => Some(element),
-                    _ => None,
-                })
             });
-            elements.is_some_and(|elements| {
-                entries
-                    .iter()
-                    .all(|entry| retain_float_entries(entry, &elements, widest))
-            })
-        }
-        _ => false,
+            let entries = aggregates.iter().map(|value| match &value.kind {
+                ExprKind::Tuple(entries) => entries.get(index),
+                _ => None,
+            });
+            // Collecting options stops at the first `None`.
+            let entries: Option<Vec<_>> = entries.collect();
+            types
+                .zip(entries)
+                .is_some_and(|(types, entries)| retain_float_entries(entries, &types, widest))
+        });
     }
+    let extent = match not_null(Some(types[0])) {
+        Some(Type::List { size, .. }) => size.as_ref(),
+        _ => None,
+    };
+    let elements = parts(types, |ty| match ty {
+        Type::List { element, size } if size.as_ref() == extent => Some(element),
+        _ => None,
+    })
+    .or_else(|| {
+        parts(types, |ty| match ty {
+            Type::Set(element) => Some(element),
+            _ => None,
+        })
+    });
+    let entries: Option<Vec<_>> = aggregates
+        .into_iter()
+        .map(|value| match &value.kind {
+            ExprKind::Sequence(entries) => Some(entries),
+            _ => None,
+        })
+        .collect();
+    elements.zip(entries).is_some_and(|(elements, entries)| {
+        let entries = entries.into_iter().flatten().collect();
+        retain_float_entries(entries, &elements, widest)
+    })
 }
 
 /// The part of each of `types` that `of` gives, a `?` around the type left
@@ -238,9 +264,9 @@ impl<'a> Typer<'a> {
             } else if argument.by_place && argument.explicit.is_none() {
                 // GEN-5h.2,4: each entry of a value written out is a place.
                 let types: Option<Vec<&Type>> = types.into_iter().collect();
-                if !types
-                    .is_some_and(|types| retain_float_entries(&argument.value, &types, &mut widest))
-                {
+                if !types.is_some_and(|types| {
+                    retain_float_entries(vec![&argument.value], &types, &mut widest)
+                }) {
                     return;
                 }
             } else {
