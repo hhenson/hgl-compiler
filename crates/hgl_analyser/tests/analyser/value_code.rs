@@ -1047,6 +1047,27 @@ fn instance() -> i64 => read(1) #! name/member.unknown EXPR-7
     )]);
 }
 
+/// GEN-20e, GEN-7: a deferred getter needs a setter even when the
+/// assignment reaches through a read-only string position.
+#[test]
+fn deferred_member_assignment_checks_for_a_setter_through_a_string_index() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn getattr_(value: i64, const name: str) -> str => name
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn assign_inside<T>(const input: T) -> i64 {
+    var held = if predicate(input) { 5 }
+    held.foo[0] = "x"
+    return 1
+}
+fn instance() -> i64 => assign_inside(1) #! name/member.unknown EXPR-7
+"#,
+    )]);
+}
+
 /// GEN-5, GEN-7, GEN-20e: a deferred read keeps its output request,
 /// while a plain assignment asks for a setter without selecting a getter.
 #[test]

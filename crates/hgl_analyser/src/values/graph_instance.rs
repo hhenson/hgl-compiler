@@ -1473,11 +1473,20 @@ fn check_control(
             Node::Statement(Stmt::AssignPlace {
                 place, value, at, ..
             }) => {
-                // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
-                // when it was read is checked for what it settled to.
-                // One whose root is no `var` was rejected on its root
-                // when it was read in source, and keeps that one report.
-                if let Some((what, rule)) = Typer::read_only_inside(place) {
+                // GEN-20e: a getter result needs a setter even when a
+                // subplace of that result is also read-only.
+                if let Some(report) = typer.candidate_member_place(place) {
+                    let reported = typer.results.diagnostics.as_slice().iter().any(|earlier| {
+                        earlier.code == report.code && earlier.primary == report.primary
+                    });
+                    if !reported {
+                        typer.results.diagnostics.emit(report);
+                    }
+                } else if let Some((what, rule)) = Typer::read_only_inside(place) {
+                    // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
+                    // when it was read is checked for what it settled to.
+                    // One whose root is no `var` was rejected on its root
+                    // when it was read in source, and keeps that one report.
                     typer.retract_unproven_reads(0, place);
                     let writable = matches!(
                         Typer::root_through_parts(place).kind,
@@ -1501,13 +1510,6 @@ fn check_control(
                             ),
                             rule,
                         ));
-                    }
-                } else if let Some(report) = typer.candidate_member_place(place) {
-                    let reported = typer.results.diagnostics.as_slice().iter().any(|earlier| {
-                        earlier.code == report.code && earlier.primary == report.primary
-                    });
-                    if !reported {
-                        typer.results.diagnostics.emit(report);
                     }
                 } else if let ExprKind::Local(local) | ExprKind::Narrowed(local) =
                     Typer::root_through_parts(place).kind
