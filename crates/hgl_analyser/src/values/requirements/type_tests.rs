@@ -289,7 +289,10 @@ impl Typer<'_> {
                 .and_then(|parent| parent.guard())
                 .is_some_and(|guard| guard.ungrouped().predicate() == Some(Predicate::Membership));
             let asked = admit
-                || loops && part.operations().any(|inner| inner.iteration_domain().is_some())
+                || loops
+                    && part
+                        .operations()
+                        .any(|inner| inner.iteration_domain().is_some())
                 || (part.operations())
                     .any(|inner| key_branch && inner.callee().is_some() || tests_value(inner));
             // CORE-11: the calls of a part no instance has read yet are asked

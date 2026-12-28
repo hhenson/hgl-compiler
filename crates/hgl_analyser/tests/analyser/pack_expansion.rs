@@ -1523,7 +1523,8 @@ fn a_structs_requires_over_a_pack_passed_on_is_judged_in_each_instance() {
 /// the application gives it the body's own parameter as one type.
 #[test]
 fn a_body_proves_the_requires_over_a_pack_of_known_width() {
-    let declared = "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n";
+    let declared =
+        "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n";
     assert_eq!(
         codes_by_line(&format!("{declared}const fn f<T>(x: S<T>) -> i64 => 1\n")),
         ["3 constraint/requires.unmet"]
