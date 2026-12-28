@@ -109,6 +109,32 @@ fn a_modules_body_is_judged_for_each_application() {
     );
 }
 
+/// UNIT-14, GEN-7: a generic function of a module is judged where it is
+/// declared as each application sees it, whether or not a call makes an
+/// instance of it: `o(1)` names no `T` (#2514).
+#[test]
+fn a_modules_generic_body_is_judged_for_each_application() {
+    let lib = format!("{LIB}export const fn h<T>(x: T) -> i64 => o(1)\n");
+    let missing = ["lib.hgl:3:38 operator/operator.no_candidate GEN-5"];
+    let answered = "use lib::{o}\nimpl const fn o(x: i64) -> i64 => x";
+    assert_eq!(found(&lib, answered, "use lib::{o}"), missing);
+    assert_eq!(found(&lib, "use lib::{o}", answered), missing);
+    assert_eq!(found(&lib, answered, &times(7)), NONE);
+}
+
+/// FN-3: a round of the module's own graphs is the module's, as it is
+/// released: an application's candidate that a call selects there, whichever
+/// application comes first, hides none (#2514).
+#[test]
+fn an_applications_candidate_hides_no_round_of_the_module() {
+    let lib = "module lib\nexport operator o<T>(x: T) -> i64\n\
+               impl fn o<T>(x: T) -> i64 => w(1)\nfn w(x: i64) -> i64 => o(x)\n";
+    let own = "use lib::{o}\nimpl fn o(x: i64) -> i64 => x";
+    let round = ["lib.hgl:3:30 type/graph.recursive FN-3"];
+    assert_eq!(found(lib, own, "use lib::{o}"), round);
+    assert_eq!(found(lib, "use lib::{o}", own), round);
+}
+
 /// GEN-6: an option may differ in kind between two applications.
 #[test]
 fn option_kinds_are_held_within_one_application() {

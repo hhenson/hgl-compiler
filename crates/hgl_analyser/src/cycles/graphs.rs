@@ -42,9 +42,11 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
 use super::Declared;
+use crate::TestCandidateScope;
 use crate::codes;
 use crate::hir::{Body, Callee, Expr, ExprKind, Node, Stmt, ValueCategory, walk_block_nodes_if};
 use crate::program::{Phase, Program};
+use crate::values::declared_in_view;
 
 /// The always-wired calls of graphs each graph makes, in source order.
 type Wired = HashMap<Declared, Vec<(Location, Declared)>>;
@@ -59,16 +61,29 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
 
 /// The calls of graphs of its own module that each graph makes. The body of
 /// a declaration is read in the view of the place it is written in, so a
-/// call there has the candidate that place selects.
+/// call there has the candidate that place selects. The typed program has a
+/// module's bodies with the candidates of the first application, so a body
+/// that calls an operator an application has a candidate of is read again as
+/// the module is released.
 fn wired(program: &Program) -> Wired {
     let mut found = Wired::new();
+    let selecting = program.private_operator_uses.borrow().clone();
     for (module, unit) in program.modules.iter().enumerate() {
+        let released = TestCandidateScope::released(program, module);
         for (declaration, body) in unit.bodies.iter().enumerate() {
             let graph = (module, declaration);
             let Some(body) = body.as_ref().filter(|_| is_graph(program, graph)) else {
                 continue;
             };
-            let calls = always_wired(body)
+            let declared = &unit.declarations[declaration];
+            let reread = released
+                .filter(|_| !declared.test_only && selecting.contains(&declared.typing_owner()))
+                .and_then(|view| {
+                    // What it reports is told where each application's view
+                    // of the module is judged.
+                    declared_in_view(program, graph, view, &mut Diagnostics::new())
+                });
+            let calls = always_wired(reread.as_ref().unwrap_or(body))
                 .into_iter()
                 .filter(|&(_, called)| called.0 == module && is_graph(program, called))
                 .collect();

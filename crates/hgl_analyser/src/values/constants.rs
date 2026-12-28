@@ -70,6 +70,21 @@ pub(super) fn equal_operands(
     crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
 }
 
+/// The report of a required constant at `at`, which `what` names, whose
+/// evaluation fails (ERR-9).
+fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Type,
+        codes::CONSTANT_FAILURE,
+        at,
+        format!(
+            "evaluating {what} fails: an operation in it is out of its type's range, divides by \
+             zero, or reads what a list or a dictionary does not hold"
+        ),
+        "ERR-9",
+    )
+}
+
 impl<'a> Typer<'a> {
     /// ERR-9: "Required constant failures reject where specified": reports
     /// `node`, a constant its place requires, where evaluating it fails.
@@ -86,16 +101,25 @@ impl<'a> Typer<'a> {
             .typed_value(node, Some(expected))
             .is_ok_and(|constant| constant.evaluation_failed())
         {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::CONSTANT_FAILURE,
-                at,
-                format!(
-                    "evaluating {what} fails: an operation in it is out of its type's range, \
-                     divides by zero, or reads what a list or a dictionary does not hold"
-                ),
-                "ERR-9",
-            ));
+            self.results.diagnostics.emit(failed_constant(at, what));
+        }
+    }
+
+    /// [`Self::report_failed_constant`], where the constant may also be
+    /// computed by calls of value functions (UNIT-13).
+    pub(super) fn report_failed_computation(
+        &mut self,
+        node: Written<'_>,
+        expected: &Type,
+        at: Location,
+        what: &str,
+    ) {
+        let expected = Some(expected).filter(|expected| whole(expected));
+        let failed = self
+            .computed_value(node, expected)
+            .is_ok_and(|constant| constant.evaluation_failed());
+        if failed {
+            self.results.diagnostics.emit(failed_constant(at, what));
         }
     }
 
@@ -168,6 +192,46 @@ impl<'a> Typer<'a> {
             .map(|(at, value)| (*at, value))
             .collect();
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
+    }
+
+    /// [`Self::typed_value`], with the value functions the constant calls
+    /// evaluated (UNIT-13): what a call gives a generic value parameter may
+    /// be written so (GEN-8c).
+    fn computed_value(&self, node: Written<'_>, expected: Option<&Type>) -> Result<Typed, Fault> {
+        let arguments: Vec<_> = self
+            .flow
+            .field_passes()
+            .iter()
+            .chain(self.env.instance())
+            .map(|(at, value)| (*at, value))
+            .collect();
+        let scope = Scope {
+            program: self.env.program,
+            file: node.at().file,
+            parameter: &|at| self.value_parameter(at),
+            arguments: &arguments,
+            type_packs: &[],
+            constants: &self.constants,
+        };
+        crate::constant::computed((node.owner, node.used), expected, &scope)
+    }
+
+    /// [`Self::source_constant`] of what a call gives a function's generic
+    /// value parameter by its name (GEN-8c), as the same argument written
+    /// after the function's name is read.
+    pub(super) fn given_constant(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+    ) -> Result<ConstantValue, Fault> {
+        match self.source_constant(node, expected) {
+            Err(Fault::NotConstant) => {
+                let expected = expected.filter(|expected| whole(expected));
+                self.computed_value(node.view(), expected)
+                    .and_then(|read| crate::constant::fit(read, expected, self.env.program))
+            }
+            read => read,
+        }
     }
 
     /// [`Self::typed_value`] as the declaration writes it: a generic
@@ -523,6 +587,7 @@ impl<'a> Typer<'a> {
                 let expected = expected.filter(|expected| whole(expected));
                 let failed = self
                     .typed_value(node, expected)
+                    .or_else(|_| self.computed_value(node, expected))
                     .is_ok_and(|read| read.evaluation_failed());
                 let used = (node.owner, node.used);
                 Some(Refused::unvalued(self.env.program, used, failed))

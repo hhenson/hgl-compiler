@@ -54,7 +54,8 @@
 //! written without its offset, which LEX-12 has the run's provider find
 //! ([`left_out`]). That is "not valued": equal to
 //! nothing and unequal to nothing. What is no compile-time constant at
-//! all, a local or a call, is [`Fault::NotConstant`].
+//! all, a local or a call, is [`Fault::NotConstant`]. Where a call gives a
+//! generic value argument, [`computed`] follows a call of a value function.
 
 use crate::constant::parts::ConstantParts;
 use crate::substitution::Specialization;
@@ -88,8 +89,10 @@ use crate::types::{
     Type,
 };
 
+mod computed;
 mod left_out;
 mod parts;
+pub(crate) use computed::computed;
 pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
 pub(crate) use parts::position;
 
@@ -135,6 +138,8 @@ pub(crate) struct Constants {
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
+    /// Set where a call of a value function is followed ([`computed`]).
+    calls: Option<computed::Calls>,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
     types: RefCell<HashMap<Location, QueryType>>,
     /// The constants being worked out, so that one whose value depends
@@ -147,6 +152,9 @@ pub(crate) struct Constants {
     /// The fields and entries of constants worked out, by the owner and
     /// the use of each read ([`parts`]).
     parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
+    /// The reads of parts being worked out that name what an instance or a
+    /// constructor gives, which `parts` does not keep.
+    open_parts: RefCell<Vec<(OwnerId, Use)>>,
     /// The constant that each one which only names another comes down to.
     first_names: RefCell<HashMap<(usize, usize), (usize, usize)>>,
     /// The octets of the `str` constants that a `bytes` is made of, shared by
@@ -757,7 +765,10 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         arms,
     } = at.term()
     {
-        return boolean_conditional(at, arms, scope);
+        return match boolean_conditional(at, arms, scope) {
+            Err(Fault::NotConstant) => computed::conditional(at, arms, expected, scope),
+            read => read,
+        };
     }
     match at.form() {
         WrittenForm::Integer
@@ -848,7 +859,10 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Member => qualified_member(at, scope),
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => parts::part(at, scope),
-        WrittenForm::Call => constructed_member(at, scope),
+        WrittenForm::Call => match constructed_member(at, scope) {
+            Err(Fault::NotConstant) => computed::call(at, scope),
+            read => read,
+        },
         WrittenForm::PackKeyMembership if !scope.type_packs.is_empty() => {
             pack_key_membership(at, scope)
         }
@@ -1235,7 +1249,18 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 Some(Typed::of(pending, Some(ty)))
             })
             .ok_or(Fault::NotConstant),
-        Binding::Local { .. } => Err(Fault::NotConstant),
+        // A parameter or a `let` of a function that is followed has the
+        // value its call gives it ([`computed`]).
+        Binding::Local { at, .. } => scope
+            .arguments
+            .iter()
+            .find_map(|(local, argument)| match argument {
+                Argument::Constant(given) if local == at => {
+                    Some(Typed::of(given.value.clone(), (scope.parameter)(*at)))
+                }
+                _ => None,
+            })
+            .ok_or(Fault::NotConstant),
         // "a constant (UNIT-13)".
         Binding::Declarations {
             module,

@@ -1177,8 +1177,8 @@ fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
 /// FN-20, GEN-7p: a fault only the target finds, of an instance two
 /// calls outside every instance make through one shared relay, is
 /// reported at each of them, the failing expression and the relay's
-/// call related. The checks do not make `summed<Money>` here: only a
-/// line of `guard` asks for it (#1901).
+/// call related. Only a line of `guard` asks for `summed<Money>`: the
+/// checks tell it at that line's call, and a target does too (#1901, #1915).
 #[test]
 fn a_shared_relay_tells_each_outside_call() {
     let checked = check(&[(
@@ -1205,7 +1205,15 @@ fn a_shared_relay_tells_each_outside_call() {
             "}\n",
         ),
     )]);
-    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+    assert_eq!(
+        checked.judged(),
+        [
+            "m.hgl:14:12 operator/operator.no_candidate OPS-2",
+            "m.hgl:15:12 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
         depth: 512,
@@ -1456,4 +1464,160 @@ fn a_line_with_no_condition_keeps_no_text() {
     )]);
     assert!(checked.front_end_errors > 0, "{}", checked.report);
     assert_eq!(written_of(&checked.program, "g"), [""]);
+}
+
+/// FN-20, GEN-7: a call an `expect` line makes makes its instance as a call
+/// of the body does, so a fault in it is told at the line's call, in a
+/// declaration that is not generic and through a generic one (#1915).
+#[test]
+fn the_checks_follow_the_calls_of_a_line() {
+    let shared = concat!(
+        "struct Money { cents: i64 }\n",
+        "struct Total { cents: i64 }\n",
+        "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+        "const fn summed<T>(value: T, zero: T) -> T\n",
+        "    requires add_(T, T)\n",
+        "=> {\n",
+        "    let s = value + zero == value\n",
+        "    value\n",
+        "}\n",
+    );
+    let checked = check(&[(
+        "m.hgl",
+        &module(&format!(
+            "{shared}{}",
+            concat!(
+                "const fn guard(x: Money) -> Money\n",
+                "    expect summed(x, x).cents >= 0 raises \"order.floor\"\n",
+                "=> x\n",
+                "test t { assert guard(Money(cents: 1)).cents == 1 }\n",
+            )
+        )),
+    )]);
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:13:12 operator/operator.no_candidate OPS-2"],
+        "{}",
+        checked.report
+    );
+    // The line's own generic argument makes the instance, once for each
+    // call outside every generic body.
+    let checked = check(&[(
+        "m.hgl",
+        &module(&format!(
+            "{shared}{}",
+            concat!(
+                "const fn guard<T>(x: T) -> T\n",
+                "    requires add_(T, T)\n",
+                "    expect {\n",
+                "        let held = summed(x, x)\n",
+                "        true\n",
+                "    } raises \"order.floor\"\n",
+                "=> x\n",
+                "test good { assert guard(1) == 1 }\n",
+                "test bad { assert guard(Money(cents: 1)).cents == 1 }\n",
+            )
+        )),
+    )]);
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:20:19 operator/operator.no_candidate OPS-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, GEN-7: what only a line leaves to an instance is judged there by
+/// the checks, at the call that makes it: a generic failure that is no
+/// `error` (`result.propagation_type`), and two labels one value gives
+/// (CTRL-6). An instance that meets them is accepted (#1915).
+#[test]
+fn the_checks_judge_what_only_a_line_leaves_to_an_instance() {
+    let source = |calls: &str| {
+        module(&format!(
+            "{}{calls}",
+            concat!(
+                "const fn guarded<E>(value: i64, failure: E) -> result<i64, E>\n",
+                "    expect value > 0 raises \"order.floor\"\n",
+                "=> ok(value)\n",
+                "const fn picked<const A: i64, const B: i64>(x: i64) -> i64\n",
+                "    expect {\n",
+                "        var hit = false\n",
+                "        switch x {\n",
+                "            case A: hit = true\n",
+                "            case B: hit = true\n",
+                "        }\n",
+                "        hit\n",
+                "    } raises \"order.floor\"\n",
+                "=> x\n",
+                "const fn shown<const P: str, T>(x: T) -> T\n",
+                "    expect format(P, x) != \"\" raises \"order.floor\"\n",
+                "=> x\n",
+            )
+        ))
+    };
+    let checked = check(&[(
+        "m.hgl",
+        &source(concat!(
+            "test bad_result { assert is_ok(guarded(1, \"x\")) }\n",
+            "test bad_labels { assert picked<1, 1>(1) == 1 }\n",
+            "test bad_pattern { assert shown<\"{:q}\">(1) == 1 }\n",
+        )),
+    )]);
+    let found: Vec<_> = checked
+        .judged()
+        .into_iter()
+        .map(|found| found.rsplit_once(' ').expect("a rule").0.to_string())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "m.hgl:19:32 type/result.propagation_type",
+            "m.hgl:20:26 type/switch.duplicate_label",
+            "m.hgl:21:27 type/format.specifier",
+        ],
+        "{}",
+        checked.report
+    );
+    let checked = check(&[(
+        "m.hgl",
+        &source(concat!(
+            "test good_result { assert is_ok(guarded(1, error(message: \"x\"))) }\n",
+            "test good_labels { assert picked<1, 2>(1) == 1 }\n",
+            "test good_pattern { assert shown<\"{}\">(1) == 1 }\n",
+        )),
+    )]);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+}
+
+/// FN-20, TIME-12: a generic helper that only a condition calls uses a key
+/// of the store with the instance's type, and is compared with the key's
+/// other uses (#1915, from the review of #2419).
+#[test]
+fn a_store_key_behind_a_line_has_one_type() {
+    let source = |second: &str| {
+        module(&format!(
+            "{}{second}}}\n",
+            concat!(
+                "const fn read<T>(s: GlobalState) -> T => get<T>(s, \"k\")\n",
+                "const fn held<T>(s: GlobalState, x: T) -> T\n",
+                "    expect {\n",
+                "        let r = read<T>(s)\n",
+                "        true\n",
+                "    } raises \"numeric.out_of_range\"\n",
+                "    => x\n",
+                "const fn f(s: GlobalState) {\n",
+                "    let a = held(s, 1)\n",
+            )
+        ))
+    };
+    let checked = check(&[("m.hgl", &source("    let b = held(s, \"a\")\n"))]);
+    assert_eq!(
+        checked.judged(),
+        ["m.hgl:12:13 injectable/store.key_type TIME-12"],
+        "{}",
+        checked.report
+    );
+    let checked = check(&[("m.hgl", &source("    let b = held(s, 2)\n"))]);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
 }

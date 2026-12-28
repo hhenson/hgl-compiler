@@ -114,6 +114,52 @@ fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut V
     }
 }
 
+/// The calls in the defaults that the declaration at `position` of `module`
+/// writes, whose generic parameters are `declared`, added to `made`.
+fn calls_in_defaults(
+    program: &Program,
+    (module, position): (usize, usize),
+    declared: &[Location],
+    made: &mut Vec<Made>,
+) {
+    let unit = &program.modules[module];
+    for (slot, default) in unit
+        .defaults
+        .get(position)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let Some(default) = default else { continue };
+        if !unit.declarations[position].declares_default(default) {
+            continue;
+        }
+        let checks_on_omission = match unit.details.get(position) {
+            Some(Detail::Callable(signature)) => {
+                signature.parameters.get(slot).is_some_and(|parameter| {
+                    values::operator_defaults::follows_omitted_default(parameter, default, declared)
+                })
+            }
+            Some(Detail::Struct(_)) => !declared.is_empty(),
+            _ => false,
+        };
+        if checks_on_omission {
+            // UNIT-8, TYPE-5: name resolution and dependencies have
+            // already checked the written default. A generic-dependent
+            // helper is made only where this default is used.
+            let mut default_calls = Vec::new();
+            made_by(program, &default.value, &mut default_calls);
+            made.extend(
+                default_calls
+                    .into_iter()
+                    .filter(|call| !default_passes_arguments(call, declared)),
+            );
+        } else {
+            made_by(program, &default.value, made);
+        }
+    }
+}
+
 /// Checks `GEN-7` body obligations for the adaptor instantiations in `calls`,
 /// such as applied generic bindings whose instances lowering did not make
 /// (SVC-35, GEN-7).
@@ -209,6 +255,8 @@ pub(in crate::values) fn instances_hold(
     // (GEN-13), and two labels of one value reject there (CTRL-6).
     // Each concrete call of one is a root to check.
     let mut generic_value_labels = std::collections::HashSet::new();
+    // The `expect` lines of each declaration that writes some (FN-20).
+    let mut declared_lines: HashMap<(usize, usize), LineCalls> = HashMap::new();
     for (index, module) in program.modules.iter().enumerate() {
         for position in 0..module.declarations.len() {
             let mut made = Vec::new();
@@ -238,43 +286,14 @@ pub(in crate::values) fn instances_hold(
                     .collect::<HashSet<_>>()
             });
             let declared = own((index, position));
-            for (slot, default) in module
-                .defaults
-                .get(position)
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                let Some(default) = default else { continue };
-                if !module.declarations[position].declares_default(default) {
-                    continue;
-                }
-                let checks_on_omission = match module.details.get(position) {
-                    Some(Detail::Callable(signature)) => {
-                        signature.parameters.get(slot).is_some_and(|parameter| {
-                            values::operator_defaults::follows_omitted_default(
-                                parameter, default, &declared,
-                            )
-                        })
-                    }
-                    Some(Detail::Struct(_)) => !declared.is_empty(),
-                    _ => false,
-                };
-                if checks_on_omission {
-                    // UNIT-8, TYPE-5: name resolution and dependencies have
-                    // already checked the written default. A generic-dependent
-                    // helper is made only where this default is used.
-                    let mut default_calls = Vec::new();
-                    made_by(program, &default.value, &mut default_calls);
-                    made.extend(
-                        default_calls
-                            .into_iter()
-                            .filter(|call| !default_passes_arguments(call, &declared)),
-                    );
-                } else {
-                    made_by(program, &default.value, &mut made);
-                }
+            // FN-20, GEN-7: a call an `expect` line makes makes its instance
+            // as a call of the body does.
+            let lines = LineCalls::of(program, (index, position));
+            if let Some(lines) = &lines {
+                made_in(program, Some((index, position)), &lines.body, &mut made);
             }
+            let line_calls = body_calls..made.len();
+            calls_in_defaults(program, (index, position), &declared, &mut made);
             // A struct a type written in it applies, a field's or a
             // parameter's (GEN-3: "an application of a struct whose
             // `requires` does not hold with its arguments").
@@ -325,7 +344,13 @@ pub(in crate::values) fn instances_hold(
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk
                 // finds the call there with its type.
-                if forwarding && call_index < body_calls && reads_pending_entry(&call) {
+                let of_line = lines.as_ref().filter(|_| line_calls.contains(&call_index));
+                let forwards = if call_index < body_calls {
+                    forwarding
+                } else {
+                    of_line.is_some_and(|lines| lines.forwarding)
+                };
+                if forwards && reads_pending_entry(&call) {
                     continue;
                 }
                 // ERR-9: a generic argument the body works out from its
@@ -338,10 +363,13 @@ pub(in crate::values) fn instances_hold(
                 {
                     computing.insert((index, position));
                 }
-                let needs_instance = call_index < body_calls
-                    && independent
+                let needs_instance = if call_index < body_calls {
+                    independent
                         .as_ref()
-                        .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)));
+                        .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)))
+                } else {
+                    !declared.is_empty() && of_line.is_some_and(|lines| lines.provisional(call.at))
+                };
                 if call.required.is_some()
                     || needs_instance
                     || passes_on(&call.generics, &declared)
@@ -363,7 +391,10 @@ pub(in crate::values) fn instances_hold(
                         || !call.constants.values.is_empty();
                     // A concrete reread checks the calls whose inputs changed.
                     // This call already has its own independent checking root.
-                    if call_index < body_calls && (independent.is_some() || checks_const_inputs) {
+                    // An instance reads its lines again wherever it is made.
+                    if of_line.is_some()
+                        || call_index < body_calls && (independent.is_some() || checks_const_inputs)
+                    {
                         independent_roots
                             .entry((index, position))
                             .or_default()
@@ -373,6 +404,9 @@ pub(in crate::values) fn instances_hold(
                         given.push(call);
                     }
                 }
+            }
+            if let Some(lines) = lines {
+                declared_lines.insert((index, position), lines);
             }
         }
         if whole_program {
@@ -767,6 +801,13 @@ pub(in crate::values) fn instances_hold(
                 } else if recheck_graph || recheck_indices {
                     made_after_inference(program, declared_body, instance, &mut instance_calls);
                 }
+            }
+            if let Some(instance) = &instance
+                && let Some(lines) = declared_lines.get(&made.callee)
+            {
+                let independent = independent_roots.get(&made.callee);
+                let found = (&mut replaced, &mut instance_calls);
+                lines.in_instance(program, instance, independent, found);
             }
             if recheck_graph || recheck_endpoints {
                 body_reports = line_reports::tell_line_reports(
@@ -1976,12 +2017,11 @@ fn resolved_key(
 }
 
 /// GEN-7: whether the admission of `declaration` left a use to each
-/// of its instances ([`Program::defer_to_instances`]): each instance
+/// of its instances ([`Program::defer_to_instances`]), or an `expect`
+/// line one that only an instance settles (FN-20): each instance
 /// reads it, and reports what it finds at the call that makes it.
-fn defers_to_instances(program: &Program, (module, declaration): (usize, usize)) -> bool {
-    !program
-        .deferred_in(program.modules[module].declarations[declaration].typing_owner())
-        .is_empty()
+fn defers_to_instances(program: &Program, declaration: (usize, usize)) -> bool {
+    program.leaves_uses(declaration)
 }
 
 /// The declarations whose admission left a use to their instances.
@@ -2417,6 +2457,79 @@ fn made_in(
     });
 }
 
+/// The `expect` lines of one declaration, as the instance walk reads
+/// them (FN-20, GEN-7).
+struct LineCalls {
+    /// Each condition as a statement, in the order written.
+    body: hir::Body,
+    /// Whether a line reads or forwards a pack's entries (FN-19).
+    forwarding: bool,
+    /// The conditions with a call whose candidate, and so whose result,
+    /// each instance selects (GEN-7 I3): the types of any other call in one
+    /// can follow from that result.
+    selecting: Vec<Location>,
+}
+
+impl LineCalls {
+    /// The lines of `declaration`, or `None` where it writes none.
+    fn of(program: &Program, (module, declaration): (usize, usize)) -> Option<Self> {
+        let unit = &program.modules[module];
+        let lines = unit
+            .expectations
+            .get(declaration)
+            .filter(|lines| !lines.lines.is_empty())?;
+        let sites = unit
+            .expect_selecting
+            .get(declaration)
+            .map_or(&[][..], Vec::as_slice);
+        let selecting = lines
+            .lines
+            .iter()
+            .map(|line| line.condition.at)
+            .filter(|&line| sites.iter().any(|site| contains_location(line, site.at)))
+            .collect();
+        let body = lines.as_body();
+        Some(Self {
+            forwarding: crate::instance_set::has_forwarded_calls(&body),
+            body,
+            selecting,
+        })
+    }
+
+    /// FN-20, GEN-7: `instance` read its `expect` lines again, and the calls
+    /// it made there, added to `made`, stand for the declared ones, whose
+    /// places are added to `replaced`. Where it did not settle the lines, a
+    /// declared call stands unless its types follow from a result the
+    /// instance selects.
+    fn in_instance(
+        &self,
+        program: &Program,
+        instance: &crate::instance::CheckedInstance,
+        independent: Option<&HashSet<(Location, InstanceKey)>>,
+        (replaced, made): (&mut HashSet<Location>, &mut Vec<Made>),
+    ) {
+        let placed = instance.expectations.as_ref();
+        crate::instance_set::walk_body_calls(&self.body, &mut |call| {
+            if placed.is_some() || self.provisional(call.at) {
+                replaced.insert(call.at);
+            }
+        });
+        if let Some(placed) = placed {
+            let mut calls = Vec::new();
+            made_in(program, None, &placed.as_body(), &mut calls);
+            settled_calls(program, calls, independent, made);
+        }
+    }
+
+    /// Whether the call at `at` can have other types in an instance than
+    /// where its generic declaration is.
+    fn provisional(&self, at: Location) -> bool {
+        self.selecting
+            .iter()
+            .any(|&line| contains_location(line, at))
+    }
+}
+
 /// True where a generic graph deferred a tail `switch` return-coverage
 /// check to its instances (FN-7, CTRL-6).
 fn has_graph_return_check(program: &Program, (module, declaration): (usize, usize)) -> bool {
@@ -2430,7 +2543,7 @@ fn has_graph_return_check(program: &Program, (module, declaration): (usize, usiz
 /// generic value parameter (CTRL-12), itself or in a constant
 /// expression of it (GEN-8): what it comes to is only an instance's
 /// (GEN-13), where two labels of one value reject (CTRL-6).
-fn has_generic_value_label(body: &hir::Body) -> bool {
+pub(crate) fn has_generic_value_label(body: &hir::Body) -> bool {
     let mut found = false;
     hir::walk_statement_nodes(&body.statements, &mut |node| {
         if found {
@@ -2659,6 +2772,17 @@ fn concrete_body_calls(
 ) {
     let mut calls = Vec::new();
     instance.walk_calls(&mut |expression| made_at(program, expression, &mut calls));
+    settled_calls(program, calls, independent, made);
+}
+
+/// Adds to `made` those of `calls`, read in one instance, whose arguments
+/// it settles and that are no root of their own (`independent`).
+fn settled_calls(
+    program: &Program,
+    calls: Vec<Made>,
+    independent: Option<&HashSet<(Location, InstanceKey)>>,
+    made: &mut Vec<Made>,
+) {
     made.extend(calls.into_iter().filter(|call| {
         call.required.is_none()
             && !independent.is_some_and(|calls| calls.contains(&source_call_key(program, call)))

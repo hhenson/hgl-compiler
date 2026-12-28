@@ -4,12 +4,32 @@
 //! FN-8, FN-17, #1871). The SDK cases run them (`hgl_cli`'s
 //! `expect_guards`).
 
-use super::{Emitted, emit_with};
+use super::input::read_bundled_program;
+use super::{Emitted, emit_analysed, emit_with};
 
 /// [`emit_with`] for a runtime library that defines every native: what
 /// is checked here is the guards, and not which natives are provided.
 fn emit(files: &[(&str, &str)]) -> Emitted {
     emit_with(files, &|_| true)
+}
+
+/// [`emit`] for a program the checks reject: their errors, each as
+/// `file:line:column message`, and what the target makes of the program all
+/// the same. No driver asks a target for one.
+fn emit_rejected(files: &[(&str, &str)]) -> (Vec<String>, Emitted) {
+    let (sources, program, diagnostics) = read_bundled_program(files);
+    let faults = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|report| report.severity == hgl_diagnostics::Severity::Error)
+        .map(|report| {
+            let source = sources.file(report.primary.file);
+            let place = source.line_col(report.primary.span.start);
+            format!("{}:{place} {}", source.name(), report.message)
+        })
+        .collect();
+    let emitted = emit_analysed((sources, program, diagnostics), &|_| true, false);
+    (faults, emitted)
 }
 
 /// The module's unit, as the target wrote it.
@@ -385,11 +405,11 @@ fn an_instance_writes_its_lines() {
 /// of a `Total` and a `Money`, is reported at each call outside every
 /// instance that makes it, through a relay too (GEN-7p), and the
 /// instance is declined, so no line is left unchecked. The calls are a
-/// line's of a function that is not generic, which only a target
-/// follows (#1915): the checks judge one a body writes (#1882).
+/// line's of a function that is not generic: the checks follow them as they
+/// follow a body's (#1882, #1915).
 #[test]
 fn a_line_that_does_not_read_in_an_instance_is_declined() {
-    let emitted = emit(&[(
+    let (faults, emitted) = emit_rejected(&[(
         "demo.expects.hgl",
         concat!(
             "module demo.expects\n",
@@ -424,15 +444,20 @@ fn a_line_that_does_not_read_in_an_instance_is_declined() {
     )]);
     let declined = "demo.expects.hgl:12:5 the hgraph target does not write an `expect` line that \
                     does not read in its instance of a generic declaration yet";
-    // GEN-7p: at each call outside every instance that makes it.
+    // GEN-7p: the checks tell it at each call outside every instance that
+    // makes it.
     let fault = "`==` takes no `Total` and `Money` to give `bool`";
     assert_eq!(
-        emitted.reported,
+        faults,
         [
             format!("demo.expects.hgl:18:12 {fault}"),
             format!("demo.expects.hgl:21:12 {fault}"),
-            declined.to_string(),
         ]
+    );
+    assert!(
+        emitted.reported.iter().any(|report| report == declined),
+        "{:?}",
+        emitted.reported
     );
     assert_eq!(emitted.blocked("reaches_it").as_deref(), Some(declined));
     assert_eq!(emitted.blocked("relays_it").as_deref(), Some(declined));
@@ -543,7 +568,7 @@ fn an_instance_reads_its_lines_with_its_inputs() {
 /// call that makes the instance (GEN-7p), which is declined.
 #[test]
 fn an_instance_judges_its_lines() {
-    let emitted = emit(&[(
+    let (faults, emitted) = emit_rejected(&[(
         "demo.expects.hgl",
         concat!(
             "module demo.expects\n",
@@ -575,17 +600,13 @@ fn an_instance_judges_its_lines() {
              does not read in its instance of a generic declaration yet"
         )
     };
-    let reported: Vec<&str> = emitted.reported.iter().map(String::as_str).collect();
-    assert!(
-        reported.contains(
-            &"demo.expects.hgl:17:18 `guarded` gives `result<i64, str>`, whose failure is `str`, \
-              and an `expect` raises an `error`"
-        ),
-        "{reported:?}"
-    );
-    assert!(
-        reported.contains(&"demo.expects.hgl:20:12 this label has the value of an earlier one"),
-        "{reported:?}"
+    assert_eq!(
+        faults,
+        [
+            "demo.expects.hgl:17:18 `guarded` gives `result<i64, str>`, whose failure is `str`, \
+             and an `expect` raises an `error`",
+            "demo.expects.hgl:20:12 this label has the value of an earlier one",
+        ]
     );
     assert_eq!(
         emitted.blocked("bad_result").as_deref(),

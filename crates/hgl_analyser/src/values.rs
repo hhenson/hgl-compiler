@@ -65,8 +65,8 @@ pub(crate) use control::{
 };
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
-    MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
-    warn_unmatched,
+    MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
+    instance_name, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
@@ -74,6 +74,7 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
+pub(crate) use application_views::declared_in_view;
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -184,6 +185,7 @@ pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
 use written::Written;
 mod modes;
+pub(crate) use expectations::has_dependent_failure;
 #[cfg(test)]
 pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;

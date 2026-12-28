@@ -774,3 +774,220 @@ const fn good() -> i64 => read<-1>() + divided<1>() + given<-1>() + read<0, 7>()
 "#,
     )]);
 }
+
+/// ERR-9, UNIT-13: an index whose evaluation fails fails the read that takes
+/// it, wherever it stands (#2514).
+#[test]
+fn an_index_that_fails_fails_the_read() {
+    assert_eq!(
+        found(
+            "const BAD: i64 = XS[XS[2]]\n\
+             const fn a() -> i64 => sized<f64, XS[XS[2]]>(1.0)\n\
+             const fn b(t: tuple<i64, str>) -> str => t[XS[XS[2]]]\n\
+             const fn c(i: i64) -> i64 => sized<f64, XS[i]>(1.0)\n"
+        ),
+        [
+            "24 type/constant.failure",
+            "25 type/constant.failure",
+            "26 type/constant.failure",
+            "27 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// UNIT-9: a field's default is the last one its struct is given, reading
+/// the parents in list order and then the struct's own (#2514).
+#[test]
+fn an_inherited_default_is_the_last_parents() {
+    let shared = "abstract struct Fast {\n    speed: i64 = 2\n}\n\
+                  abstract struct Slow {\n    speed: i64 = 1\n}\n\
+                  abstract struct Plain {\n    speed: i64\n}\n";
+    for (cruise, taken) in [
+        ("struct Cruise : Fast, Slow {}", 1),
+        ("struct Cruise : Slow, Fast {}", 2),
+        // A parent with no default removes none.
+        ("struct Cruise : Fast, Slow, Plain {}", 1),
+        ("struct Cruise : Fast, Slow {\n    speed = 0\n}", 0),
+    ] {
+        assert_eq!(
+            found(&format!(
+                "{shared}{cruise}\nconst c: Cruise = Cruise()\n\
+                 const fn known<const n: i64>() -> i64 requires n == {taken} => n\n\
+                 const fn a() -> i64 => known<c.speed>()\n"
+            )),
+            [""; 0],
+            "{cruise}"
+        );
+    }
+}
+
+/// TYPE-5, GEN-2, GEN-8: a default that names its struct's generic value
+/// parameter has the value the constructor gives that, or the type of its
+/// place where the constructor writes none, or a child its parent (#2514).
+#[test]
+fn a_default_reads_the_constructors_generic_argument() {
+    let shared = "struct S<const N: i64> {\n    x: i64 = N\n    y: i64 = 0\n}\n\
+                  abstract struct Base<const N: i64> {\n    x: i64 = N\n}\n\
+                  struct Low<const M: i64> : Base<(M + 1)> {}\n\
+                  const one: S<1> = S<1>()\n\
+                  const two: S<2> = {y: 1}\n\
+                  const three: Low<2> = Low<2>()\n\
+                  const fn same<const n: i64, const m: i64>() -> i64 requires n == m => n\n";
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => \
+             same<one.x, 1>() + same<two.x, 2>() + same<three.x, 3>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a(v: i64) -> i64 {{\n    switch v {{\n        \
+             case one.x: return 1\n        case 1: return 2\n        default: return 0\n    }}\n}}\n"
+        )),
+        ["39 type/switch.duplicate_label"]
+    );
+}
+
+/// UNIT-13: a constant that names another has its value however many names
+/// are between them, alone and as a part of a struct, and a cycle is still
+/// one (#2514).
+#[test]
+fn a_chain_of_names_is_of_any_length() {
+    use std::fmt::Write;
+    for last in [66, 4097] {
+        let mut text = String::from("const C0: i64 = 1\n");
+        for link in 1..=last {
+            writeln!(text, "const C{link}: i64 = C{}", link - 1)
+                .expect("a String takes what is written");
+        }
+        writeln!(text, "const fn a(t: tuple<i64, str>) -> str => t[C{last}]")
+            .expect("a String takes what is written");
+        assert_eq!(found(&text), [""; 0], "{last}");
+    }
+    // Each default reads the one before it.
+    let mut text = String::from("struct L0 {\n    v: i64 = 1\n}\nconst P0: L0 = L0()\n");
+    for link in 1..=200 {
+        let before = link - 1;
+        writeln!(
+            text,
+            "struct L{link} {{\n    v: i64 = P{before}.v\n}}\nconst P{link}: L{link} = L{link}()"
+        )
+        .expect("a String takes what is written");
+    }
+    text.push_str("const fn a(t: tuple<i64, str>) -> str => t[P200.v]\n");
+    assert_eq!(found(&text), [""; 0]);
+    assert_eq!(
+        found(
+            "const A: i64 = B\nconst B: i64 = A\nconst fn a(t: tuple<i64, str>) -> str => t[A]\n"
+        ),
+        ["24 name/constant.cycle"]
+    );
+}
+
+/// The value functions the cases of a computed argument call, and what takes
+/// one.
+const COMPUTED: &str = "const K: i64 = 2\n\
+    const fn double(x: i64) -> i64 => x * 2\n\
+    const fn over(x: i64) -> i64 => 1 // x\n\
+    const fn size(x: i64, least: i64 = 1) -> i64 {\n    let twice = double(x)\n    \
+    if twice < least { return least }\n    return twice\n}\n\
+    const fn down(x: i64) -> i64 => if x <= 0 { 0 } else { down(x - 1) }\n\
+    const fn wide<T, const n: i64>(value: T) -> list<T, n> => [for i in 0..<n: value]\n\
+    const fn pick(const n: i64) -> i64 => n\n\
+    const fn depth_of(const c: Settings) -> i64 => c.width\n";
+
+/// GEN-8c, UNIT-13, and the owner's answer O1 on hgl-compiler#2233: a generic
+/// value argument may be what a value function or an `if` computes of
+/// constants, and is that value: `wide<f64, double(K)>` gives a `list<f64,
+/// 4>` (#2414).
+#[test]
+fn a_generic_argument_may_be_computed() {
+    // The cases start on line 36.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 4> => wide<f64, double(K)>(1.0)\n\
+             const fn b() -> list<f64, 1> => wide<f64, (if K > 0 {{ 1 }} else {{ 2 }})>(1.0)\n\
+             const fn c() -> list<f64, 9> => wide<f64, size(least: 9, x: 1)>(1.0)\n\
+             const fn d() -> list<f64, 6> => wide<f64, size(3)>(1.0)\n\
+             const fn e<const m: i64>() -> i64 => sized<f64, double(m)>(1.0)\n\
+             const fn f() -> list<f64, 4> => wide(1.0, n: double(K))\n\
+             const fn g() -> list<f64, 0> => wide<f64, down(3)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 5> => wide<f64, double(K)>(1.0)\n\
+             const fn b(x: i64) -> i64 => sized<f64, double(x)>(1.0)\n\
+             const fn c() -> i64 => sized<f64, 4 // 0>(1.0)\n\
+             const fn d() -> i64 => sized<f64, over(0)>(1.0)\n\
+             const fn e() -> i64 => sized<f64, down(100000)>(1.0)\n"
+        )),
+        [
+            "36 type/type.mismatch",
+            "37 type/generic.argument_constant",
+            "38 type/constant.failure",
+            "39 type/constant.failure",
+            "40 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// FN-1, UNIT-13, and the same ruling: a `const` parameter takes a call of a
+/// value function, a constructor and an `if`, of constants and of the
+/// enclosing function's own `const` parameters, in a value function and in a
+/// hook. What reads a value of one evaluation is still refused, and what
+/// fails whatever the call is made with is `constant.failure` (ERR-9, #2414).
+#[test]
+fn a_const_parameter_takes_what_constants_compute() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> i64 => pick(double(K))\n\
+             const fn b() -> i64 => pick(if K > 0 {{ 1 }} else {{ 2 }})\n\
+             const fn c() -> i64 => depth_of(Settings(width: 1))\n\
+             const fn d(const n: i64) -> i64 => pick(10 // n) + pick(double(n))\n\
+             fn e(tick: i64, const n: i64) -> i64 {{\n    \
+             when modified(tick) {{ return pick(double(n)) + pick(double(K)) }}\n}}\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a(x: i64) -> i64 => pick(double(x))\n\
+             const fn b(x: i64) -> i64 => pick(if x > 0 {{ 1 }} else {{ 2 }})\n\
+             const fn c(x: i64) -> i64 => depth_of(Settings(width: x))\n\
+             const fn d() -> i64 => pick(4 // 0)\n\
+             const fn e() -> i64 => pick(over(0))\n\
+             fn f(tick: i64) -> i64 {{\n    when modified(tick) {{ return pick(4 // 0) }}\n}}\n"
+        )),
+        [
+            "36 type/argument.constant",
+            "37 type/argument.constant",
+            "38 type/argument.constant",
+            "39 type/constant.failure",
+            "40 type/constant.failure",
+            "42 type/constant.failure",
+        ]
+    );
+}
+
+/// FN-1, LEX-12: an operator on a part of a date and time constant is a
+/// constant expression too. One whose offset is left out is worked out as the
+/// program runs, and so is its failure, which is no `constant.failure`
+/// (#2414).
+#[test]
+fn a_part_of_a_time_stands_in_a_constant_expression() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const opens: zoned_datetime = @2026-09-03T09:30[Europe/London]\n\
+             const closes: zoned_datetime = @2026-09-03T17:30+01:00[Europe/London]\n\
+             const fn a() -> i64 => pick(closes.hour + 1)\n\
+             const fn b() -> i64 => pick(opens.hour + 1)\n\
+             const fn c() -> i64 => pick(1 // (opens.hour - 9))\n\
+             fn d(tick: i64) -> i64 {{\n    \
+             when modified(tick) {{ return pick(1 // (opens.hour - 9)) }}\n}}\n"
+        )),
+        [""; 0]
+    );
+}

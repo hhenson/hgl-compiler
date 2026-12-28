@@ -72,7 +72,9 @@ pub(in crate::values) use instances::{
     made_forwarded_callee, passes_value_on, past_pack_growth_limit, past_the_limit,
     rejected_instance, report_instance_result_uses, unmet_within,
 };
-pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
+pub(crate) use instances::{
+    MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
+};
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
 use std::borrow::Cow;

@@ -7606,3 +7606,22 @@ struct Saved { change: delta<Recent> }
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-3, GEN-7, TYPE-7: two generic value parameters of one enum that the
+/// `requires` equates are one member, so a type of the one is a type of the
+/// other in the body, as with `i64` (#2514). Without it they are two.
+#[test]
+fn equated_enum_parameters_are_one_member() {
+    let source = |condition: &str| {
+        module(&format!(
+            "enum Mode {{ fast, slow }}\n\
+             struct Tag<const m: Mode> {{ v: i64 }}\n\
+             const fn same<const a: Mode, const b: Mode>(x: Tag<a>) -> Tag<b>{condition} => x\n"
+        ))
+    };
+    let checked = source(" requires a == b");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let checked = source("");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}

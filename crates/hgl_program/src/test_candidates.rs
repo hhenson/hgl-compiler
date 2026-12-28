@@ -80,6 +80,20 @@ impl TestCandidateScope {
             .filter_map(|module| Self::of(program, module, false))
     }
 
+    /// The view of the module at `module` as it is released: the candidates
+    /// of the modules, and no application's or test's. `None` where the
+    /// ordinary view is that one.
+    pub fn released(program: &Program, module: usize) -> Option<Self> {
+        let first = first_application(program)?;
+        // `sees` admits an application's candidate to that application's
+        // own view alone, and `module` is none.
+        (!program.modules[module].application && declares_candidates(&program.modules[first]))
+            .then_some(Self {
+                module,
+                view: View::Application,
+            })
+    }
+
     /// Whether a call read in the view `scope` sees `candidate`, a
     /// candidate that the module at `module` declares.
     pub fn sees(

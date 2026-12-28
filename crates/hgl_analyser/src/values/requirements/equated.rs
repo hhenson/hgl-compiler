@@ -21,7 +21,7 @@ use crate::hir::TypePackArgument;
 use crate::program::{Binding, Declaration};
 use crate::type_facts::mentions_any;
 use crate::types::{
-    Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type,
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Scalar, Type,
 };
 use crate::values::{SourceUse, Typer};
 
@@ -503,12 +503,18 @@ impl Typer<'_> {
                 continue;
             };
             // `==` of these types holds of one constant alone.
+            // TYPE-7: two members of one enum are equal where they are the
+            // same member.
             if left.kind != right.kind
                 || !matches!(
                     left.kind,
-                    GenericKind::Value(Type::Scalar(
-                        Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration
-                    ))
+                    GenericKind::Value(
+                        Type::Scalar(Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration)
+                            | Type::Named {
+                                kind: NamedKind::Enum,
+                                ..
+                            }
+                    )
                 )
             {
                 continue;

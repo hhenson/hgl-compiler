@@ -16,9 +16,9 @@ use super::slots::Takes;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
 use crate::declared::substitute_within;
-use crate::hir::{Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
+use crate::hir::{Callee, Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
-use crate::types::{Argument, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, ConstantValue, Detail, NamedKind, Parameter, Scalar, Type};
 use crate::{codes, error};
 
 impl<'e> Selected<'e> {
@@ -107,6 +107,7 @@ impl<'a> Typer<'a> {
                 sites
             }
         };
+        self.failing_constants(&selected, &sites);
         self.wake_durations(&selected, &sites);
         self.service_options(&selected, &sites);
         if self.reserved_format_keys(kind, &sites) {
@@ -726,7 +727,10 @@ impl<'a> Typer<'a> {
     /// in a value function it is a constant expression: of literals,
     /// enum members, constants (UNIT-13), generic value parameters, and
     /// the enclosing function's own `const` parameters." It also admits
-    /// field and constant-index reads from the stated fixed values.
+    /// field and constant-index reads from the stated fixed values. What
+    /// a constant may be computed by may be written in its place: a call of
+    /// a value function, a constructor and an `if` (UNIT-13; the owner's
+    /// answer O1 on hgl-compiler#2233).
     ///
     /// A graph's own rule, that a `const` parameter is given no
     /// connection, is `constants_of`'s. This is the other half: where
@@ -746,6 +750,16 @@ impl<'a> Typer<'a> {
         let Some(signature) = signature else {
             return;
         };
+        // FMT-1: a format's pattern is read where the program is compiled,
+        // so it takes no expression that this compiler does not read there.
+        let core = Some(selected.module) == self.env.program.core();
+        let constant = |parameter: &Parameter, value: &Expr| {
+            if core && parameter.name == "fmt_str" {
+                self.is_fixed(value, &[])
+            } else {
+                self.is_constant_expression(value)
+            }
+        };
         let given: Vec<(Location, String)> = arguments
             .iter()
             .filter_map(|argument| {
@@ -754,7 +768,7 @@ impl<'a> Typer<'a> {
                 // later part (ERR-9).
                 let judged = parameter.constant
                     && !matches!(argument.value.kind, ExprKind::Unread)
-                    && !self.is_fixed(&argument.value, &[]);
+                    && !constant(parameter, &argument.value);
                 judged.then(|| (argument.value.at, parameter.name.clone()))
             })
             .collect();
@@ -773,10 +787,130 @@ impl<'a> Typer<'a> {
                 .with_note(
                     "a literal or an enum member is fixed, as is a constant, a generic value \
                      parameter, or a `const` parameter of the enclosing function, including \
-                     fields and entries at constant indexes of the last three",
+                     fields and entries at constant indexes of the last three, and what a value \
+                     function, a constructor or an `if` makes of those",
                 ),
             );
         }
+    }
+
+    /// ERR-9: "Required constant failures reject where specified": what a
+    /// call gives a `const` parameter outside composition is one, and is
+    /// reported where evaluating it fails whatever the call is made with. One
+    /// that reads the enclosing function's `const` parameter, or a value only
+    /// a run finds (LEX-12), fails as it runs.
+    fn failing_constants(&mut self, selected: &Selected, sites: &[Option<Site>]) {
+        if self.modes.graph() || self.modes.value_code() || !self.env.instance().is_empty() {
+            return;
+        }
+        let &Selected {
+            arguments,
+            generics,
+            signature: Some(signature),
+            ..
+        } = selected
+        else {
+            return;
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        for (index, argument) in arguments.iter().enumerate() {
+            let Some(parameter) = argument
+                .parameter
+                .and_then(|slot| signature.parameters.get(slot))
+                .filter(|parameter| parameter.constant)
+            else {
+                continue;
+            };
+            if matches!(
+                argument.value.kind,
+                ExprKind::Literal(_)
+                    | ExprKind::EnumMember { .. }
+                    | ExprKind::Constant { .. }
+                    | ExprKind::Local(_)
+                    | ExprKind::Unread
+            ) {
+                continue;
+            }
+            let Some(source) = self
+                .carried_site(sites.get(index).copied().flatten())
+                .and_then(|site| self.env.program.at_site(site))
+            else {
+                continue;
+            };
+            let expected = substitute_within(&parameter.ty, &map);
+            let what = format!("what the `const` parameter `{}` is given", parameter.name);
+            self.report_failed_computation(source, &expected, argument.value.at, &what);
+        }
+    }
+
+    /// Whether `value` is a constant expression where a constant is
+    /// required of a call (FN-1, UNIT-13): a fixed value ([`Self::is_fixed`]),
+    /// or what a value function, a constructor or an `if` makes of such.
+    fn is_constant_expression(&self, value: &Expr) -> bool {
+        if self.is_fixed(value, &[]) {
+            return true;
+        }
+        let constant = |part: &Expr| self.is_constant_expression(part);
+        match &value.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => {
+                self.calls_a_value_function(callee)
+                    && arguments.iter().all(|argument| constant(&argument.value))
+            }
+            // A function given by its name; one written in place can read
+            // what is around it.
+            ExprKind::StaticCallable(callee) => self.calls_a_value_function(callee),
+            ExprKind::Construct { arguments, .. } => {
+                arguments.iter().all(|argument| constant(&argument.value))
+            }
+            ExprKind::If {
+                condition,
+                then,
+                otherwise: Some(otherwise),
+                ..
+            } => constant(condition) && constant(then) && constant(otherwise),
+            ExprKind::Block {
+                statements,
+                value: Some(value),
+                ..
+            } => statements.is_empty() && constant(value),
+            ExprKind::Widen(inner) => constant(inner),
+            ExprKind::EnumFrom { value, .. } | ExprKind::NullRead { value, .. } => constant(value),
+            ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => constant(result),
+            ExprKind::Unary { operand, .. } => constant(operand),
+            ExprKind::Binary { left, right, .. } => constant(left) && constant(right),
+            ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().all(constant),
+            ExprKind::Pairs(entries) => entries
+                .iter()
+                .all(|(key, value)| constant(key) && constant(value)),
+            // The parts of a date or a time among them. A native
+            // type's property is the runtime's to give (NATIVE-6).
+            ExprKind::Field { base, .. } => {
+                !matches!(
+                    base.ty,
+                    Type::Named {
+                        kind: NamedKind::Native,
+                        ..
+                    }
+                ) && constant(base)
+            }
+            ExprKind::Index { base, index } => constant(base) && constant(index),
+            _ => false,
+        }
+    }
+
+    /// Whether `callee` is a value function or a value candidate.
+    fn calls_a_value_function(&self, callee: &Callee) -> bool {
+        callee.declaration().is_some_and(|(module, declaration)| {
+            let declared = &self.env.program.modules[module].declarations[declaration];
+            declared.kind.role() == Some(Role::Value)
+        })
     }
 
     /// True when `value` is a constant expression (FN-1): "of literals,

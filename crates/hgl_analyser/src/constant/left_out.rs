@@ -220,15 +220,17 @@ fn keyed_labels<'b>(body: &'b OwnerBody, term: &'b Term) -> Vec<&'b str> {
 }
 
 /// The defaults of the fields of the struct `of` and its parents that
-/// `labels` leaves out: of each field, the one nearest below (TYPE-6).
+/// `labels` leaves out. UNIT-9: a struct's own default is its field's, and
+/// otherwise the last of its parents, in list order, that has one gives it.
 fn omitted_defaults(program: &Program, of: (usize, usize), labels: &[&str]) -> Vec<Pending> {
     let mut found = Vec::new();
     let mut settled: HashSet<&str> = labels.iter().copied().collect();
-    let mut seen = HashSet::from([of]);
+    let mut seen = HashSet::new();
     let mut structs = vec![of];
-    let mut next = 0;
-    while let Some(&of) = structs.get(next) {
-        next += 1;
+    while let Some(of) = structs.pop() {
+        if !seen.insert(of) {
+            continue;
+        }
         let Some((owner, body)) = program.modules[of.0].declarations[of.1]
             .owner
             .and_then(|owner| Some((owner, body_of(program, owner)?)))
@@ -258,7 +260,6 @@ fn omitted_defaults(program: &Program, of: (usize, usize), labels: &[&str]) -> V
             if matches!(slot, Slot::Base(_))
                 && let Some(parent) = walk::references(body, *parent)
                     .find_map(|used| struct_named(program, owner, used))
-                && seen.insert(parent)
             {
                 structs.push(parent);
             }
