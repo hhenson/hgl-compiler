@@ -439,9 +439,10 @@ analyser: done
 - In a graph `invalid: .identity`, by symbol or by name, selects core's temporal candidate of `add_` or `sub_` for two operands of one type, where the value operations it requires exist for that type (GEN-16); without the option the value candidate is selected and lifted
 - Core's candidates are graphs over nodes: one for two operands of one type, and one with a single type parameter where a literal takes its type from the other operand. They are read as any graph and node are
 - Left to core: a struct and a tuple part by part (hgl_core#747)
-- The hgraph target writes the selected candidate as it writes any node, alternate admission
-  when one input is invalid included. No hgraph code or test cites OPS-9, so it has no
-  `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- Writes the selected candidate as it writes any node. Neither operand need be valid: the node asks for both, then the left, then the right, and otherwise invalidates its output. Tests: `lifted_observations::an_identity_sum_admits_one_operand`.
 
 ## OPS-10
 
@@ -461,8 +462,10 @@ hgl-rust: partial
 analyser: done
 
 - Selects `join` for one list of strings or for a positional pack of strings. Its `separator` configuration defaults to one space. A connection as the separator rejects (FN-18, EXPR-14).
-- The hgraph target writes core's HGL loops over the list or the fitted pack's entries in
-  order. No hgraph code or test cites OPS-11, so it has no `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- Writes core's HGL loops over the list or the fitted pack's entries in order. The separator is the first argument, one space where it is left out. Tests: `collection_operations::join_visits_its_pieces_in_order`.
 
 ## OPS-12
 
@@ -668,7 +671,7 @@ analyser: done
 analyser: partial
 
 - A slice of a `str`, a `bytes`, a list or a window selects core's candidate of `slice`, and one of a tuple is written out (EXPR-35, GEN-19f). A call by name on connections waits as FN-11 says. Tests: `slices`, and core's `slices`.
-- Brackets on connections wait for the parts written (GEN-21h, #3720).
+- Brackets on connections wait for each begin, end or step written as a connection of a type with no `?`. A begin or an end of `i64?` that is not valid is a null, and does not hold the call back (GEN-21h, condition 4, #3720).
 - Left: a slice of a connection of an `atomic<list<T, N>>` finds no candidate, as any call of a function of a `list<T>` with one does not (#2455).
 
 hgraph: done
@@ -1569,7 +1572,10 @@ analyser: done
 analyser: done
 
 - An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`). A map with no result has that of its first split dictionary (#3149).
-- No hgraph code or test cites MAP-4, so it has no `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- The child takes its key as a K. A map whose children give nothing but hold a client is keyed by the K of its first split dictionary. Tests: `no_result_maps::a_map_has_the_key_type_of_its_split_dictionary`.
 
 ## MAP-5
 
@@ -1711,10 +1717,6 @@ hgl-rust: partial
   whole-input checks remain open.
 
 ## RED-3
-
-analyser: planned
-
-- With the pinned Core, `reduce` in a local binding rejects an untyped callback beside an integer zero when the input list holds `f64` (GEN-5h, #3745).
 
 hgraph: partial
 

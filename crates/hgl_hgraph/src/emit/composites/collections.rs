@@ -212,6 +212,8 @@ impl Emitter<'_> {
 
     /// CTRL-12: bind a list or set member, or a dictionary entry, for one
     /// pass. Hold the collection where it could change or outlive its source.
+    /// Core's `join` visits its list so, and the list of its pack's entries
+    /// in argument order (OPS-11).
     pub(in crate::emit) fn collection_header(
         &mut self,
         scope: &mut Scope,

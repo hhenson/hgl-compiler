@@ -714,8 +714,9 @@ impl<'a> Typer<'a> {
         self.check_connection_read(base, Projection::Children)
     }
 
-    /// GEN-7e: the type may already be known while the operator giving
-    /// this row or step can still select a value or a temporal candidate.
+    /// GEN-7e, GEN-7g: the type may already be known while the operator giving
+    /// this row or part can still select a value or a temporal candidate. The
+    /// instance reads the brackets again (GEN-21h, condition 4).
     fn defer_category(&self, value: &Expr, node: Written<'_>) {
         if self.in_composition()
             && self.category(value) == ValueCategory::Unsettled

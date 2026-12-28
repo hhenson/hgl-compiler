@@ -81,3 +81,20 @@ fn a_map_with_no_result_that_holds_a_client_is_named() {
     );
     assert!(!text.contains("published_map_"), "{text}");
 }
+
+/// MAP-4: K is the key type of the split dictionary. The child takes its key
+/// as one, and the map's result is keyed by it.
+#[test]
+fn a_map_has_the_key_type_of_its_split_dictionary() {
+    let text = unit(
+        "fn dated(key: date, value: i64) { when { debug_print(\"{}\", value) } }\n\
+         fn by_date(items: dict<date, i64>) { map(dated, items) }\n\
+         fn told_by_date(items: dict<date, i64>) { map(audit, items) }\n",
+    );
+    for written in [
+        "compose(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Date>> input_0_",
+        "holding_sink<::hgraph::TSD<::hgraph::Date, ::hgraph::TS<::hgraph::Bool>>>(wiring_, ",
+    ] {
+        assert_eq!(text.matches(written).count(), 1, "{written}\n{text}");
+    }
+}

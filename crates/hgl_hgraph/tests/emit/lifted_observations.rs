@@ -142,7 +142,7 @@ fn a_struct_in_part_holds_the_helper_back() {
     assert!(held < bound, "{node}");
 }
 
-/// TADD-1, TADD-2, TADD-3: with the option, core's node takes both operands though
+/// OPS-9, TADD-1, TADD-2, TADD-3: with the option, core's node takes both operands though
 /// neither need be valid, asks for both, the left and the right in that
 /// order, and otherwise invalidates its output. Without it the value addition
 /// is lifted, over two inputs that must be valid.

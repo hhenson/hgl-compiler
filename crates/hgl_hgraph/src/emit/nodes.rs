@@ -1370,7 +1370,9 @@ impl Emitter<'_> {
     /// each temporal one an `hgraph::In` of its temporal form, `Passive`
     /// where no handler subscribes to it and `Unchecked` where the node
     /// does not require it (`active`, `valid`), and each `const` one an
-    /// `hgraph::Scalar`. `None` where a type is not written yet, which is
+    /// `hgraph::Scalar`. Core's nodes for `invalid: .identity` run with one
+    /// operand alone because both are `Unchecked` (OPS-9). A configuration
+    /// parameter stands before those of the parentheses (FN-18). `None` where a type is not written yet, which is
     /// reported.
     pub(super) fn node_parameters(
         &mut self,

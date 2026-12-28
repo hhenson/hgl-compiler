@@ -1,2 +1,3 @@
 # For a correction to existing release notes, add a new line with the version,
 # a space, and a reason for the correction.
+2026.12.18 Limit the Ts[k] channel warning to empty packs and to nullable inputs with no ordinary choice

@@ -128,6 +128,7 @@ impl Emitter<'_> {
                 );
             }
             match &input.source {
+                // MAP-4: of the type K that the analyser gave the callback's key.
                 MapSource::Key => key_parameter = Some(parameter),
                 MapSource::Split(source) | MapSource::Whole(source) => {
                     parents.push((source, "auto".into(), position));
