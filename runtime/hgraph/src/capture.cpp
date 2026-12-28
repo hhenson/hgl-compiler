@@ -403,11 +403,60 @@ std::optional<hgraph::WiringPortRef> crossed_designation(const hgraph::WiringPor
     return std::nullopt;
 }
 
+/// Whether `name` is that of a node that designates an element of its first
+/// input: at a live index (`FixedElement`), or one that the compiler writes for
+/// an index of a growing list or a dictionary's key, `MODULE:element` and
+/// `MODULE:entry`. A function of either name is `MODULE::entry`.
+bool selects_element(const hgraph::NodeTypeMetaData& type) {
+    if (!type.display_name || !type.output_schema || type.output_schema->kind != hgraph::TSTypeKind::REF) {
+        return false;
+    }
+    const std::string_view name{type.display_name};
+    const auto written = [name](std::string_view suffix) {
+        return name.ends_with(suffix) && !name.substr(0, name.size() - suffix.size()).ends_with(':');
+    };
+    return name == "hgl.list_element" || written(":element") || written(":entry");
+}
+
+/// EXPR-7, FN-16: where `port` is of an element that a node selects from a
+/// connection that has a designation apart, the same element of that one. A
+/// second such node selects it, by the same index or key.
+std::optional<hgraph::WiringPortRef> selected_designation(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    if (!port.is_peered_source() || port.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
+        return std::nullopt;
+    }
+    const auto& selector = *port.peered_node();
+    const auto* schema = selector.builder.type().schema();
+    if (!schema || !selects_element(*schema) || selector.inputs.size() == 0) {
+        return std::nullopt;
+    }
+    const auto& container = selector.inputs[0].source;
+    auto designation = captured_designation(wiring, container);
+    if (!designation) {
+        return std::nullopt;
+    }
+    std::vector<hgraph::WiringPortRef> inputs;
+    inputs.push_back(
+        hgraph::graph_wiring_detail::adapt_source_for_input(wiring, container.schema, std::move(*designation)));
+    for (std::size_t i = 1; i < selector.inputs.size(); ++i) {
+        inputs.push_back(selector.inputs[i].source);
+    }
+    struct DesignatedElement {};
+    auto builder = selector.builder;
+    builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(schema->input_schema, inputs));
+    const auto* element =
+        wiring.add_unique_node(typeid(DesignatedElement), std::move(builder), inputs, hgraph::Value{});
+    return hgraph::WiringPortRef::peered_source(element, port.peered_path(), port.schema);
+}
+
 } // namespace
 
-std::optional<hgraph::WiringPortRef> captured_designation(const hgraph::WiringPortRef& port) {
+std::optional<hgraph::WiringPortRef> captured_designation(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
     if (auto crossed = crossed_designation(port)) {
         return crossed;
+    }
+    if (auto selected = selected_designation(wiring, port)) {
+        return selected;
     }
     const auto named = [](const hgraph::WiringPortRef& source, std::string_view name) {
         if (!source.is_peered_source() || source.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {

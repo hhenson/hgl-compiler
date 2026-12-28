@@ -192,7 +192,9 @@ hgraph: partial
 - An argument of which the call returns only a part, or one through a selection,
   serves the call by one port. That is its value where it may have ticks of its own
   (`hglrt::has_own_ticks`), and a part of it is designated through the same part of
-  the designation that crossed beside it (`hglrt::captured_argument`).
+  the designation that crossed beside it (`hglrt::captured_argument`). An element at
+  a live index or key, of it or of `.value`, is designated by a second selection
+  from that designation.
 - Left: such an argument with ticks of its own that the call returns through a
   selection is designated as the part's copy of it (#4108). A branch that gives
   `.value` on gives the ordinary connection, so a reader that saves the branch's
