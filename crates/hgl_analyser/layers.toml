@@ -250,6 +250,7 @@ results_writers = 1
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
+"denied" = 15
 "values/dispatch" = 15
 "values/dispatch/rounds" = 15
 "channel_sites" = 15
