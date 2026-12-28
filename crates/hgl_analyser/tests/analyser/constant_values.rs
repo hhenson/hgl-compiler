@@ -2321,6 +2321,83 @@ fn a_default_that_names_its_own_parameter_gives_no_value() {
     );
 }
 
+/// GEN-8c, EXPR-5, EXPR-9: a dictionary written for a generic value
+/// parameter is held to the parameter's type in brackets and in braces, for
+/// a function and a struct, and one that fits says that its value is not
+/// worked out (#2266). A module constant of either form is taken.
+#[test]
+fn a_written_dictionary_argument_is_held_to_its_type() {
+    let shared = concat!(
+        "const LISTED: dict<str, i64> = [\"a\": 1]\n",
+        "const BRACED: dict<str, i64> = {\"a\": 1}\n",
+        "const ROW: list<i64> = [1]\n",
+        "struct Box<const D: dict<str, i64>> { v: i64 }\n",
+        "const fn first<const D: dict<str, i64>>() -> i64 => 1\n",
+        "const fn typed<T, const D: dict<str, T>>(x: T) -> i64 => 1\n",
+    );
+    let refused = "generic.argument_constant";
+    let mismatch = "type.mismatch";
+    let cases = [
+        ("LISTED", None),
+        ("BRACED", None),
+        ("ROW", Some(mismatch)),
+        ("[\"a\": 1]", Some(refused)),
+        ("{\"a\": 1}", Some(refused)),
+        ("{:}", Some(refused)),
+        ("[]", Some(refused)),
+        ("[\"a\": \"b\"]", Some(mismatch)),
+        ("{\"a\": \"b\"}", Some(mismatch)),
+        ("[1: 1]", Some(mismatch)),
+        ("[1, 2]", Some(mismatch)),
+        ("{1, 2}", Some(mismatch)),
+        ("[(\"a\", 1)]", Some(mismatch)),
+        ("[\"a\": 1, \"a\": 2]", Some("dict.duplicate_key")),
+        ("{\"a\": 1, \"a\": 2}", Some("dict.duplicate_key")),
+        ("[\"a\": 1 // 0]", Some("constant.failure")),
+    ];
+    // One module for each place, a case on each line from line 8.
+    let wanted: Vec<String> = (8..)
+        .zip(&cases)
+        .filter_map(|(line, (_, code))| Some(format!("{line} {}", (*code)?)))
+        .collect();
+    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let places: [fn(usize, &str) -> String; 3] = [
+        |at, argument| format!("const fn call{at}() -> i64 => first<{argument}>()\n"),
+        |at, argument| format!("const fn call{at}() -> i64 => typed<i64, {argument}>(1)\n"),
+        |at, argument| format!("const fn take{at}(x: Box<{argument}>) -> i64 => 1\n"),
+    ];
+    for place in places {
+        let written: String = cases
+            .iter()
+            .enumerate()
+            .map(|(at, (argument, _))| place(at, argument))
+            .collect();
+        expect(&format!("{shared}{written}"), &wanted);
+    }
+    let written = module(&format!(
+        "{shared}const fn a() -> i64 => first<[\"a\": 1]>()\nconst fn b() -> i64 => first<{{\"a\": 1}}>()\n"
+    ));
+    assert_eq!(
+        written
+            .report
+            .matches("this compiler does not work out its value")
+            .count(),
+        2,
+        "{}",
+        written.report
+    );
+    // One that reads a parameter is no constant.
+    expect(
+        &format!("{shared}const fn a(x: i64) -> i64 => first<[\"a\": x]>()\n"),
+        &["8 generic.argument_constant"],
+    );
+    // A default is held to the type where it is declared.
+    expect(
+        &format!("{shared}const fn a<const D: dict<str, i64> = [\"a\": \"b\"]>() -> i64 => 1\n"),
+        &["8 type.mismatch"],
+    );
+}
+
 /// The types of the parameters of the function `name` of `m`.
 fn parameter_types(checked: &Checked, name: &str) -> Vec<Type> {
     let module = checked.program.module("m").expect("the module exists");

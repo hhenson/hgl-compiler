@@ -205,6 +205,9 @@ pub(crate) enum Fault {
     /// A member of a written string set is the same constant as one
     /// before it (EXPR-9).
     DuplicateSetMember { first: Location, again: Location },
+    /// A key of a written dictionary is the same constant as one before
+    /// it (EXPR-9).
+    DuplicateKey { first: Location, again: Location },
     /// Something in it has been reported already: a name nothing binds,
     /// a literal the lexer rejected, a constant in a cycle (ERR-9).
     Reported,
@@ -327,27 +330,35 @@ impl Fault {
                 ),
                 "TYPE-7",
             ),
-            Fault::DuplicateSetMember { .. } => return self.set_duplicate_report(),
+            Fault::DuplicateSetMember { .. } | Fault::DuplicateKey { .. } => {
+                return self.duplicate_report();
+            }
             Fault::NotConstant | Fault::Reported | Fault::Failed => return None,
         })
     }
 
-    /// EXPR-9: report a duplicate at the later member, with the first
-    /// written member as its related location.
-    pub(crate) fn set_duplicate_report(&self) -> Option<Diagnostic> {
-        let Self::DuplicateSetMember { first, again } = *self else {
-            return None;
-        };
-        Some(
-            crate::error(
-                Category::Type,
+    /// EXPR-9: report a duplicate at the later member or key, with the
+    /// first written one as its related location.
+    fn duplicate_report(&self) -> Option<Diagnostic> {
+        let (code, first, again, what, related) = match *self {
+            Self::DuplicateSetMember { first, again } => (
                 codes::SET_DUPLICATE_MEMBER,
+                first,
                 again,
-                "this member of the set is the same constant as an earlier member".to_string(),
-                "EXPR-9",
-            )
-            .with_related(first, "the first member"),
-        )
+                "this member of the set is the same constant as an earlier member",
+                "the first member",
+            ),
+            Self::DuplicateKey { first, again } => (
+                codes::DICT_DUPLICATE_KEY,
+                first,
+                again,
+                "this dictionary key is the same constant as an earlier key",
+                "first written here",
+            ),
+            _ => return None,
+        };
+        let report = crate::error(Category::Type, code, again, what.to_string(), "EXPR-9");
+        Some(report.with_related(first, related))
     }
 }
 
@@ -594,11 +605,29 @@ pub(crate) fn fit(
                 .collect::<Result<Vec<ConstantValue>, Fault>>()?;
             return Ok(ConstantValue::Tuple(values));
         }
-        // A sequence read without a set or dictionary type cannot give
-        // a value of that type afterwards (`sequence`).
-        (ConstantValue::List(_), Type::Set(_) | Type::Dict { .. }) => {
+        // Brackets read before a dictionary was known to be expected:
+        // each pair is held to its types now, and a list of anything
+        // else is no dictionary (EXPR-9). Its value is not worked out.
+        (ConstantValue::List(values), Type::Dict { key, value }) => {
+            let pair = |entry: &ConstantValue| match entry {
+                ConstantValue::Tuple(sides) => sides.len() == 2,
+                // What has been reported says nothing more (ERR-9).
+                ConstantValue::Unknown => true,
+                _ => false,
+            };
+            if !values.iter().all(pair) {
+                return Err(Fault::Mismatch(read.ty.map(Box::new)));
+            }
+            for entry in read.parts {
+                for (side, expected) in entry.parts.into_iter().zip([key, value]) {
+                    fit(side, Some(expected), program)?;
+                }
+            }
             return Ok(ConstantValue::Unevaluated);
         }
+        // A sequence read without a set type cannot give a value of that
+        // type afterwards (`sequence`).
+        (ConstantValue::List(_), Type::Set(_)) => return Ok(ConstantValue::Unevaluated),
         _ => read,
     };
     sizes_hold(&read.value, expected)?;
@@ -666,6 +695,16 @@ fn fits(ty: &Type, expected: &Type) -> bool {
             };
             sizes && fits(element, other)
         }
+        // A set's and a dictionary's types can name a parameter the call
+        // has yet to give a type: `dict<str, T>` (GEN-13a).
+        (Type::Set(left), Type::Set(right)) => fits(left, right),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other_value,
+            },
+        ) => fits(key, other_key) && fits(value, other_value),
         (Type::Tuple(left), Type::Tuple(right)) => {
             left.len() == right.len()
                 && left
@@ -860,7 +899,15 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
                 string_set(at, ty, scope)
             }
             Some(ty @ Type::Set(_)) => Ok(Typed::unevaluated(Some(ty.clone()))),
+            Some(Type::Dict { .. }) => Err(not_a_dictionary(at, true, scope)),
             _ => Ok(Typed::unevaluated(None)),
+        },
+        // EXPR-9: "Ordinary set and dictionary literals may specify their
+        // kind with braces." Where no dictionary is expected, braces may
+        // construct a struct, which is no constant here.
+        WrittenForm::Keyed => match expected {
+            Some(ty @ Type::Dict { key, value }) => dictionary(at, (ty, key, value), scope),
+            _ => Err(Fault::NotConstant),
         },
         // TYPE-10: "`unbounded` is the size sentinel."
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
@@ -1712,6 +1759,14 @@ fn constant_expression(
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
         Ok(read) => match fit(read, ty.as_ref(), program) {
+            // A written dictionary is held by its name, in brackets as in
+            // braces (EXPR-9, UNIT-13): its entries are of its type.
+            Ok(ConstantValue::Unevaluated)
+                if matches!(ty.as_ref().map(non_null), Some(Type::Dict { .. })) =>
+            {
+                parts::work_out(expression, &inner);
+                Ok(named(ty))
+            }
             // One this reader does not work out is not taken as known:
             // it is no value a generic value argument may be given
             // (GEN-8), as the same expression written in place is not.
@@ -1744,8 +1799,8 @@ fn constant_expression(
 
 /// The type a constant's declaration, or a generic value parameter's,
 /// writes, as far as it can be read before the program's types are:
-/// a scalar, an enum, a generic parameter, and a nullable, list, set
-/// or tuple of those. `None` for any other. A constant's place is given
+/// a scalar, an enum, a generic parameter, and a nullable, list, set,
+/// dictionary or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
 /// written type: its owner, that owner's body and its use there.
 pub(crate) fn written_type(
@@ -1775,6 +1830,20 @@ pub(crate) fn written_type(
         },
         WrittenForm::NullableType => Some(Type::Nullable(Box::new(part(at)?))),
         WrittenForm::SetType => Some(Type::Set(Box::new(part(at)?))),
+        WrittenForm::DictType => {
+            let sides: Vec<Type> = written_inputs(at)
+                .into_iter()
+                .map(|side| {
+                    let side = (owner, body, side.value);
+                    written_type(side, program, file, constants)
+                })
+                .collect::<Option<_>>()?;
+            let [key, value] = <[Type; 2]>::try_from(sides).ok()?;
+            Some(Type::Dict {
+                key: Box::new(key),
+                value: Box::new(value),
+            })
+        }
         WrittenForm::ListType => {
             // TYPE-10: a size is an `i64` constant, or `unbounded`.
             let size = written_inputs(at)
@@ -2135,8 +2204,9 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
         Some(ty @ Type::Set(element)) if **element == Type::Scalar(Scalar::Str) => {
             return string_set(at, ty, scope);
         }
-        // Other sets and dictionaries are not worked out here.
-        Some(Type::Set(_) | Type::Dict { .. }) => return Ok(Typed::unevaluated(None)),
+        Some(ty @ Type::Dict { key, value }) => return dictionary(at, (ty, key, value), scope),
+        // Other sets are not worked out here.
+        Some(Type::Set(_)) => return Ok(Typed::unevaluated(None)),
         _ => None,
     };
     let mut values = Vec::new();
@@ -2175,6 +2245,81 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
             }),
         )
     })
+}
+
+/// EXPR-9: `["a": 1]` or `{"a": 1}` where a dictionary of type `ty`, from
+/// `key` to `of`, is expected. Each key and value is held to its type and
+/// a repeated constant key is a fault. The dictionary itself is not worked
+/// out here.
+fn dictionary(at: At, (ty, key, of): (&Type, &Type, &Type), scope: &Scope) -> Result<Typed, Fault> {
+    let entries = written_inputs(at);
+    let mut known = BTreeMap::new();
+    // The keys that name a generic parameter, which have no text of their own.
+    let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
+    let mut fault = None;
+    let mut failed = false;
+    for entry in entries {
+        // What a spread holds is not looked into.
+        if matches!(entry.role, Role::Spread) {
+            return Ok(Typed::unevaluated(Some(ty.clone())));
+        }
+        let entry = at.to(entry.value);
+        let (Some(left), Some(right)) =
+            (operand(entry, Operand::Key), operand(entry, Operand::Value))
+        else {
+            return Err(not_a_dictionary(at, false, scope));
+        };
+        let mut side = |used: Use, expected: &Type| {
+            let read = value(at.to(used), Some(expected), scope)?;
+            failed |= read.failed;
+            fit(read, Some(expected), scope.program)
+        };
+        match side(left.value, key) {
+            Ok(read) => {
+                let span = at.body.origin(at.to(left.value).own().used.at).span;
+                let again = Location::new(scope.file, span);
+                let first = if let Some(text) = read.key() {
+                    known.insert(text, again)
+                } else {
+                    let same =
+                        |(old, _): &&(ConstantValue, Location)| old.same(&read) == Some(true);
+                    let first = symbolic.iter().find(same).map(|(_, first)| *first);
+                    symbolic.push((read, again));
+                    first
+                };
+                if let Some(first) = first {
+                    fault.get_or_insert(Fault::DuplicateKey { first, again });
+                }
+            }
+            Err(why) => {
+                fault.get_or_insert(why);
+            }
+        }
+        if let Err(why) = side(right.value, of) {
+            fault.get_or_insert(why);
+        }
+    }
+    match fault {
+        Some(fault) => Err(fault),
+        None => Ok(Typed {
+            failed,
+            ..Typed::unevaluated(Some(ty.clone()))
+        }),
+    }
+}
+
+/// Why the list, or in `braces` the set, written at `at` is no dictionary
+/// (EXPR-9): what is wrong inside it, or its own type.
+fn not_a_dictionary(at: At, braces: bool, scope: &Scope) -> Fault {
+    match sequence(at, None, scope) {
+        Ok(read) => Fault::Mismatch(read.ty.map(|ty| {
+            Box::new(match ty {
+                Type::List { element, .. } if braces => Type::Set(element),
+                ty => ty,
+            })
+        })),
+        Err(fault) => fault,
+    }
 }
 
 /// FN-8: a written `set<str>` gives the names its members hold. EXPR-9

@@ -263,7 +263,9 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/packs.rs", 1),
     ("read/scan.rs", 5),
     ("hgl_program/types.rs", 0),
-    ("constant.rs", 49),
+    // EXPR-9: braces with pairs are a dictionary where its type,
+    // `dict<K, V>`, is expected (#2266).
+    ("constant.rs", 51),
     ("constant/parts.rs", 18),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
