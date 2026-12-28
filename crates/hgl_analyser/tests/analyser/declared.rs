@@ -1504,6 +1504,7 @@ fn an_enum_number_whose_evaluation_fails_rejects() {
     for (number, numbers) in [
         ("(2 + 1)", ["a=3", "b=4", "c=5"]),
         ("6 //{zero: .fail} 2", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: (.fail)} 2", ["a=3", "b=4", "c=5"]),
         ("(7 %{zero: .fail} 3) + 1", ["a=2", "b=3", "c=4"]),
         ("Z", ["a=0", "b=1", "c=2"]),
         (

@@ -2298,13 +2298,27 @@ fn integer_zero_policy<'b>(
     let [_, option, _] = inputs.as_slice() else {
         return None;
     };
-    let policy = at.to(option.value);
-    if !matches!(&option.role, Role::Configuration(label) if label.text.as_ref() == "zero")
-        || policy.form() != WrittenForm::ImpliedMember
-    {
+    if !matches!(&option.role, Role::Configuration(label) if label.text.as_ref() == "zero") {
         return None;
     }
-    Some(walk::tokens(policy.body, policy.used).last()?.text.as_ref())
+    // TYPE-7, EXPR-1: an implied member is a projection with a key
+    // and no base, even when parentheses surround it.
+    let policy = at.to(option.value);
+    let Term::Apply {
+        head: Head::Identity(CoreName::GetAttr),
+        ..
+    } = policy.term()
+    else {
+        return None;
+    };
+    if operand(policy, Operand::Base).is_some() {
+        return None;
+    }
+    let key = operand(policy, Operand::Key)?;
+    match policy.to(key.value).term() {
+        Term::Atom(Literal::Member(name)) => Some(name.as_ref()),
+        _ => None,
+    }
 }
 
 /// What a symbol given configuration is, as a constant: no constant
