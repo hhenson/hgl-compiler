@@ -88,6 +88,8 @@ pub(super) struct Flow {
     undriven: Vec<Location>,
     /// Active computed-pack passes, from the outermost to the current one.
     pack_passes: Vec<(String, PackKey)>,
+    /// GEN-17: loop binding and pack during a declaration admission read.
+    symbolic_keys: Vec<(Location, Location)>,
     /// CTRL-16 field names in the currently expanded struct loop passes.
     field_passes: Vec<(Location, Argument)>,
     /// The loops being read over a value of a generic struct parameter
@@ -440,6 +442,19 @@ impl Flow {
     /// The local names a pack (FN-19).
     pub(super) fn record_pack(&mut self, local: LocalId, pack: BoundPack) {
         self.bound_packs.insert(local, pack);
+    }
+
+    /// GEN-7b: this read represents any pass of the pack key loop.
+    /// The surrounding speculative read restores the enclosing bindings.
+    pub(super) fn bind_symbolic_key(&mut self, key: Location, pack: Location) {
+        self.symbolic_keys.push((key, pack));
+    }
+
+    /// The pack whose key this iteration binding represents (GEN-17).
+    pub(super) fn symbolic_pack(&self, key: Location) -> Option<Location> {
+        self.symbolic_keys
+            .iter()
+            .find_map(|(at, pack)| (*at == key).then_some(*pack))
     }
 
     /// A guard assumption holds until its admission read is taken back.

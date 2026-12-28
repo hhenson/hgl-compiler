@@ -864,9 +864,11 @@ impl<'a> Typer<'a> {
                 &|_| false,
             )
         };
-        given
-            .iter()
-            .any(|given| mentions(given.ty(), own) || reflects_own(given.ty()))
+        given.iter().any(|given| {
+            mentions(given.ty(), own)
+                || reflects_own(given.ty())
+                || self.listed_value(&given.value).is_some()
+        })
     }
 
     /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
@@ -1076,9 +1078,12 @@ impl<'a> Typer<'a> {
             .iter()
             .copied()
             .filter(|parameter| {
-                supplied
+                given
                     .iter()
-                    .any(|value| value.names_one_of(&[*parameter]))
+                    .any(|arg| self.listed_value(&arg.value) == Some(*parameter))
+                    || supplied
+                        .iter()
+                        .any(|value| value.names_one_of(&[*parameter]))
                     || passes_value_on(operator_generics, *parameter)
             })
             .collect();
@@ -1092,7 +1097,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships: Vec<_> = domains
+        let mut memberships: Vec<_> = domains
             .memberships()
             .into_iter()
             .filter(|(parameter, choices)| {
@@ -1100,8 +1105,20 @@ impl<'a> Typer<'a> {
                     || (!choices.is_empty() && member_dependencies.contains(parameter))
             })
             .collect();
-        let admits_without_membership =
-            memberships.is_empty() && (provisional.is_some() || !untold && !uses_member);
+        // GEN-13b: select once per type of N, sharing that choice
+        // across all its occurrences. An actual value domain already
+        // supplies the type and must not be multiplied by it.
+        for at in given.iter().filter_map(|arg| self.listed_value(&arg.value)) {
+            if !memberships.iter().any(|(slot, _)| *slot == at) {
+                let types = self.untyped_parameter_types(at);
+                memberships.push((at, types.into_iter().map(Argument::Type).collect()));
+            }
+        }
+        let mut ordinary_trials = self.admitted_trials(&domains, &memberships);
+        // GEN-3b.5: an empty domain supplies no evidence. A candidate
+        // already known to take the generic operands needs none.
+        let admits_without_membership = ordinary_trials.is_empty()
+            && (provisional.is_some() || memberships.is_empty() && !untold && !uses_member);
         if admits_without_membership && (provisional.is_none() || !generic_operands && !untold) {
             return Settled::Elsewhere;
         }
@@ -1173,9 +1190,14 @@ impl<'a> Typer<'a> {
                     Err(Fault::NotConstant)
                 )
         });
-        let mut ordinary_trials = domains.ordinary_trials(&memberships);
         if memberships.is_empty() && uses_member {
             ordinary_trials.push(Vec::new());
+        }
+        if !memberships.is_empty() && ordinary_trials.is_empty() {
+            return Settled::Rejected(
+                unresolved(self)
+                    .with_note("no combination satisfies the stated finite requirements (GEN-3b)"),
+            );
         }
         if !can_try || ordinary_trials.is_empty() {
             return Settled::Rejected(unsettled(self));
@@ -1300,13 +1322,19 @@ impl<'a> Typer<'a> {
             let mut members: Vec<String> = combination
                 .iter()
                 .map(|(at, member)| {
-                    let parameter = self
+                    let generic = self
                         .env
                         .signature
                         .generics
                         .iter()
-                        .find(|generic| generic.at == *at)
-                        .map_or("_", |generic| generic.name.as_str());
+                        .find(|generic| generic.at == *at);
+                    let parameter = generic.map_or("_", |generic| generic.name.as_str());
+                    if let Argument::Type(ty) = member
+                        && generic
+                            .is_some_and(|generic| matches!(generic.kind, GenericKind::Value(_)))
+                    {
+                        return format!("`type({parameter})` = `{ty}`");
+                    }
                     let member = match member {
                         Argument::Type(ty) => ty.to_string(),
                         Argument::Constant(constant) => constant.text.clone(),

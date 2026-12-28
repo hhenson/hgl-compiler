@@ -323,6 +323,7 @@ impl<'a> Typer<'a> {
             !given.by_place
                 && !given.by_function
                 && open(given.ty())
+                && self.listed_value(&given.value).is_none()
                 && !self.forwarded_function(given)
         });
         if self.modes.graph()
@@ -331,6 +332,7 @@ impl<'a> Typer<'a> {
             && given.iter().any(|given| {
                 !given.by_function
                     && !self.forwarded_function(given)
+                    && self.listed_value(&given.value).is_none()
                     && if given.by_place {
                         self.contextual_operator_argument_pending(&given.value, false)
                     } else {

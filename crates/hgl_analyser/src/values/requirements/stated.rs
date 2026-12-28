@@ -7,8 +7,8 @@
 //! be given where an S is expected (GEN-7d).
 
 use super::{
-    Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
-    forwarded_parameter, guaranteed_member, identity, pack_view, required,
+    Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement_with_types,
+    field_view, forwarded_parameter, guaranteed_member, identity, pack_view, required,
     strip_null_where_resolved,
 };
 use crate::body::Site;
@@ -225,18 +225,26 @@ impl Typer<'_> {
         let Some(own) = own else {
             return true;
         };
+        let mut value_types = Vec::new();
         let arguments: Vec<_> = generics
             .iter()
-            .map(|generic| {
-                trial
+            .enumerate()
+            .map(|(slot, generic)| {
+                let given = trial
                     .iter()
                     .chain(self.flow.bound())
                     .find(|(at, _)| *at == generic.at)
-                    .map(|(_, given)| given.clone())
-                    .unwrap_or_else(|| match generic.kind {
-                        GenericKind::Value(_) => Argument::Constant(unsaid()),
-                        _ => Argument::Type(Type::Unknown),
-                    })
+                    .map(|(_, given)| given);
+                match (&generic.kind, given) {
+                    // GEN-13b: a trial of type(N) does not bind N.
+                    (GenericKind::Value(_), Some(Argument::Type(ty))) => {
+                        value_types.push((slot, ty.clone()));
+                        Argument::Constant(unsaid())
+                    }
+                    (_, Some(argument)) => argument.clone(),
+                    (GenericKind::Value(_), None) => Argument::Constant(unsaid()),
+                    (_, None) => Argument::Type(Type::Unknown),
+                }
             })
             .collect();
         let map: Vec<_> = generics
@@ -259,7 +267,7 @@ impl Typer<'_> {
             type_packs: &[],
             constants: &self.constants,
         };
-        declared_requirement(&scope, own, &arguments) != Some(false)
+        declared_requirement_with_types(&scope, own, &arguments, &value_types) != Some(false)
     }
 
     /// The parts of `condition`, the `requires` of `callee`, that the body's

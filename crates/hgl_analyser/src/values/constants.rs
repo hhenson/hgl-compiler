@@ -200,6 +200,8 @@ impl<'a> Typer<'a> {
                         .into_iter()
                         .collect()
                 }
+                // GEN-13b: an operator trial can supply only the type.
+                Argument::Type(ty) if self.modes.trying_member() => vec![ty.clone()],
                 Argument::Type(_) | Argument::NoResult => Vec::new(),
             };
         }
@@ -702,6 +704,38 @@ impl<'a> Typer<'a> {
         let Type::Tuple(elements) = atomic_payload(base) else {
             return Type::Unknown;
         };
+        // GEN-7b, GEN-17: in a pass over exactly this tuple's pack,
+        // the key denotes an existing entry even with no minimum length.
+        if self.modes.admitting_branch()
+            && let [element] = elements.as_slice()
+            && let ExprKind::Local(local) = index.kind
+            && let Some(binding) = self.flow.locals().get(local)
+            && let Some(pack) = self.flow.symbolic_pack(binding.at)
+        {
+            let pattern = match element {
+                Type::Expansion { pack: at, pattern } if *at == pack => Some(pattern.as_ref()),
+                Type::Parameter { at, .. } if *at == pack => Some(element),
+                _ => None,
+            };
+            if let Some(pattern) = pattern
+                && let Some(name) = crate::pack_types::pack_name(pattern, pack)
+            {
+                let member = Type::PackMember {
+                    pack,
+                    name,
+                    key: Constant {
+                        text: binding.name.clone(),
+                        value: ConstantValue::Parameter {
+                            name: binding.name.clone(),
+                            at: binding.at,
+                        },
+                    },
+                    by_position: false,
+                    sequence: None,
+                };
+                return crate::declared::expand_pattern(pattern, pack, &member);
+            }
+        }
         match self.constant_index(index, written) {
             Ok(ConstantValue::Int(position)) => {
                 if let Some(ty) = tuple_element(self.env.program, elements, position) {

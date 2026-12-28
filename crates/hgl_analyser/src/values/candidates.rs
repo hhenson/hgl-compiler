@@ -3551,7 +3551,24 @@ impl<'a> Typer<'a> {
                         ty: in_place(&given.value.ty),
                         ..given.value.clone()
                     });
-                given.retried &= given.by_function;
+                // GEN-13b: a type-only trial leaves the value symbolic.
+                if let Some(at) = self.listed_value(&given.value)
+                    && let Some((_, argument)) = arguments.iter().find(|(slot, _)| *slot == at)
+                {
+                    given.value.ty = match argument {
+                        Argument::Type(ty) => ty.clone(),
+                        Argument::Constant(value) => {
+                            crate::constant::given_type(program, &value.value)
+                                .unwrap_or(Type::Unknown)
+                        }
+                        Argument::NoResult => Type::Unknown,
+                    };
+                }
+                // GEN-7b, FN-17: a formal callback already has the
+                // projected type. Rereading its name loses that projection.
+                let formal = matches!(&given.value.kind, ExprKind::StaticCallable(target)
+                    if matches!(target.as_ref(), Callee::Parameter { .. }));
+                given.retried &= given.by_function && !formal;
                 if let Some(callback) = &mut given.dependent_callback {
                     if let Type::Function(template) =
                         in_place(&Type::Function(Box::new(callback.template.clone())))
@@ -3661,11 +3678,18 @@ impl<'a> Typer<'a> {
             // calls that the instance walk specializes in turn. A trial of
             // a stated membership has no such expression: its argument
             // written out is read again as the parameter (GEN-3, GEN-7).
-            for (given, &place) in given.iter_mut().zip(&chosen.bound) {
+            for ((given, &place), written) in given
+                .iter_mut()
+                .zip(&chosen.bound)
+                .zip(&selecting.arguments)
+            {
                 if !given.by_function {
-                    given.retried = given.by_place
+                    // EXPR-9: the public type controls selection, but the
+                    // literal itself can still have its preliminary type.
+                    let read = &given.value.ty;
+                    given.retried = written.by_place
                         && parameter_type(&chosen.taken, &chosen.type_packs, place)
-                            .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
+                            .is_some_and(|ty| ty != read || !whole(read));
                 }
             }
             return AtInstance::Selected(Box::new(chosen), given, place);
@@ -5462,13 +5486,8 @@ mod tests {
         }
     }
 
-    // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
-    #[test]
-    fn selection_result_read_overwrites_are_rolled_back_in_order() {
-        let mut sources = SourceMap::new();
-        let file = sources.add("m.hgl", "check(v)").unwrap();
-        let at = Location::new(file, Span::new(0, 8));
-        let selection = Selecting {
+    fn pending_call(at: Location) -> Selecting {
+        Selecting {
             at,
             name: at,
             operator: OperatorRef {
@@ -5486,7 +5505,40 @@ mod tests {
             result: Some(Type::Scalar(Scalar::I64)),
             result_read: None,
             tag_test: None,
-        };
+        }
+    }
+
+    /// GEN-7: doubling the prefix doubles the work of replaying one
+    /// nested call and a plain operand per selection (#2230).
+    #[test]
+    fn membership_lookup_visits_only_the_requested_records() {
+        for count in [64, 128] {
+            let mut sources = SourceMap::new();
+            let file = sources.add("m.hgl", "x".repeat(256)).unwrap();
+            let selecting = RefCell::new(Vec::new());
+            let mut diagnostics = Diagnostics::new();
+            let mut results = Results::new(&selecting, &mut diagnostics);
+            for i in 0..count {
+                let at = Location::new(file, Span::new(i, i + 1));
+                results.record_selection(pending_call(at));
+                assert!(results.trial_selection(at).is_some());
+                assert!(
+                    results
+                        .trial_selection(Location::new(file, Span::new(200, 201)))
+                        .is_none()
+                );
+            }
+            assert_eq!(results.trial_visits, count as usize + 1);
+        }
+    }
+
+    // ERR-12 and GEN-7: a probe may reread a result selected before its mark.
+    #[test]
+    fn selection_result_read_overwrites_are_rolled_back_in_order() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "check(v)").unwrap();
+        let at = Location::new(file, Span::new(0, 8));
+        let selection = pending_call(at);
         let read = |scalar| InstanceResultRead {
             expected: Some((
                 Type::Nullable(Box::new(Type::Scalar(scalar))),
@@ -5502,6 +5554,8 @@ mod tests {
         let mut diagnostics = Diagnostics::new();
         let mut results = Results::new(&selecting, &mut diagnostics);
         let outer = results.mark();
+        assert_eq!(results.trial_selection(at).as_ref(), Some(&selection));
+        let other = Location::new(file, Span::new(6, 7));
         let original = read(Scalar::I64);
         results.record_result_read(0, original.clone());
 
@@ -5517,10 +5571,24 @@ mod tests {
             results.record_result_read(0, read(Scalar::Bool));
             results.record_selection(selection.clone());
             results.record_result_read(1, read(Scalar::Str));
+            results.record_selection(Selecting {
+                at: other,
+                ..selection.clone()
+            });
+            assert!(results.trial_selection(other).is_some());
+            assert_eq!(
+                results.trial_selection(at).unwrap().result_read,
+                Some(read(Scalar::Bool))
+            );
             results.record_selection_scope(0, &[]);
 
             rollback(&mut results, &probe);
 
+            assert!(results.trial_selection(other).is_none());
+            assert_eq!(
+                results.trial_selection(at).unwrap().result_read.as_ref(),
+                Some(&original)
+            );
             let selections = results.selections();
             assert_eq!(selections.len(), 1, "{kind}");
             assert_eq!(

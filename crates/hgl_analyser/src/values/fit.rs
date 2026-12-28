@@ -182,6 +182,21 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-7b, GEN-13b: an operand awaiting a finite choice of value
+    /// type can participate in selection before an instance supplies N.
+    pub(super) fn listed_value(&self, value: &Expr) -> Option<Location> {
+        if value.ty != Type::Unknown {
+            return None;
+        }
+        let at = self.untyped_parameter(value)?;
+        self.env
+            .signature
+            .generics
+            .iter()
+            .any(|generic| generic.at == at && generic.stated_types.is_some())
+            .then_some(at)
+    }
+
     /// Fits a value with an optional read context from a required call
     /// that the analyser is now specializing (GEN-16, EXPR-5).
     pub(super) fn fit_with(

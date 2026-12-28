@@ -440,3 +440,42 @@ test t {
         instance_with_keys(&checked, "collect_pack_labels", &keys);
     }
 }
+
+/// GEN-7b.3, GEN-10, GEN-17: an arbitrary key exists in its own pass.
+/// Its entry needs a stated operation or candidates for all types (#2687).
+#[test]
+fn a_key_loop_requires_the_operation_on_every_entry() {
+    for (condition, admitted) in [
+        ("", false),
+        ("requires each T in types(Ts) { shown(T) -> str }", true),
+        (
+            "requires each k in arg_keys(Ts) { shown(Ts[k]) -> str }",
+            true,
+        ),
+        ("requires each T in types(Ts) { T in {i64} }", true),
+        ("requires each T in types(Ts) { T in {i64, str} }", false),
+    ] {
+        let checked = module(&format!(
+            "operator shown<T>(value: T) -> str\n\
+             impl const fn shown(value: i64) -> str => \"i64\"\n\
+             const fn all<...Ts>(value: tuple<...Ts>) -> str {condition} {{\n\
+                 var out = \"\"\n\
+                 for i in arg_keys(Ts) {{ out += shown(value[i]) }}\n\
+                 return out\n}}\n"
+        ));
+        if admitted {
+            assert!(
+                checked.judged().is_empty(),
+                "{condition}: {}",
+                checked.report
+            );
+        } else {
+            assert_eq!(checked.judged().len(), 1, "{condition}: {}", checked.report);
+            assert!(
+                checked.judged()[0].starts_with("m.hgl:6:32 operator/operator.no_candidate"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}

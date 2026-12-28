@@ -174,6 +174,7 @@ impl<'a> Typer<'a> {
             && !faulty
             && let Some(identity) = identity
             && matches!(only.value.ty, Type::Unknown)
+            && self.listed_value(&only.value).is_none()
         {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
             return (
@@ -192,7 +193,9 @@ impl<'a> Typer<'a> {
         // A nullable operand is an operand as another is: no candidate
         // takes one unless the usual read supplies it (ERR-12).
         let identity = identity.filter(|_| {
-            matches!(only.value.ty, Type::Nullable(_)) || !unjudged_operand(&only.value.ty)
+            matches!(only.value.ty, Type::Nullable(_))
+                || !unjudged_operand(&only.value.ty)
+                || self.listed_value(&only.value).is_some()
         });
         let Some(identity) = identity else {
             if !configured {
@@ -1262,6 +1265,7 @@ impl<'a> Typer<'a> {
         let as_written = |operand: &Given| {
             stands_alone(operand)
                 || !operand.by_place
+                    && self.listed_value(&operand.value).is_none()
                     && match &operand.value.ty {
                         Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
                         Type::Nullable(_) => equality,

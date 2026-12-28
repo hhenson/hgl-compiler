@@ -2336,7 +2336,9 @@ impl<'a> Typer<'a> {
                         by_position,
                         ..
                     } = part
-                        && guaranteed_member(program, *pack, key, *by_position)
+                        && (guaranteed_member(program, *pack, key, *by_position)
+                            || matches!(key.value, ConstantValue::Parameter { at, .. }
+                                if self.flow.symbolic_pack(at) == Some(*pack)))
                         && !members.contains(part)
                     {
                         members.push(part.clone());
@@ -2621,6 +2623,9 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut stating = self.stating(operator, given, (requested, expected), written);
+        // A quantified use has no fixed slot. Let stated_use defer
+        // the actual selection to each instance (GEN-7e).
+        stating.retain(|said| said.required.index != usize::MAX);
         // GEN-16g, condition 3: where the candidate that an instance selects
         // takes a place, what the body gives it is one (FN-15). A `var` mark
         // is the candidate's, so the instance tells.
@@ -2727,7 +2732,8 @@ impl<'a> Typer<'a> {
                 stating
                     .iter()
                     .map(|said| (said.required.index, true))
-                    .chain(unmatched.iter().map(|said| (said.required.index, false))),
+                    .chain(unmatched.iter().map(|said| (said.required.index, false)))
+                    .filter(|(index, _)| *index != usize::MAX),
             );
         }
         let gives = said_result(&stating)
@@ -2763,7 +2769,13 @@ impl<'a> Typer<'a> {
         else {
             return Vec::new();
         };
-        let requirements = self.requirements();
+        let mut requirements = self.requirements();
+        // GEN-7b, GEN-10: the speculative loop pass has no fixed
+        // requirement slot. Its each evidence lasts only for this read.
+        if self.modes.admitting_branch() {
+            let types: Vec<_> = given.iter().map(|argument| argument.ty()).collect();
+            requirements.extend(self.member_requirements(&types));
+        }
         if !requirements
             .iter()
             .any(|requirement| requirement.operator == operator)
@@ -4137,6 +4149,16 @@ pub(super) fn declared_requirement(
     operator: (usize, usize),
     arguments: &[Argument],
 ) -> Option<bool> {
+    declared_requirement_with_types(scope, operator, arguments, &[])
+}
+
+/// GEN-13b: a membership trial may know a value's type alone.
+fn declared_requirement_with_types(
+    scope: &Scope,
+    operator: (usize, usize),
+    arguments: &[Argument],
+    value_types: &[(usize, Type)],
+) -> Option<bool> {
     let (_, condition) = required(scope.program, operator)?;
     requires_holds(
         scope.program,
@@ -4145,7 +4167,7 @@ pub(super) fn declared_requirement(
         &condition,
         &Told {
             stated: &[],
-            value_types: &[],
+            value_types,
             used_value_type: None,
             options: &[],
             constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),

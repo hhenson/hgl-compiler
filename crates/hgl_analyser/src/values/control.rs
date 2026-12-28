@@ -1087,9 +1087,16 @@ impl<'a> Typer<'a> {
         }
         // GEN-7: the passes exist only where the pack is known.
         let Some(pack) = self.iterable_pack(iterable) else {
-            self.name_pass_tests(name, node.iteration_body(), |typer, body| {
-                typer.loop_body(Some(body));
-            });
+            // GEN-7b.3: the instance unrolls the loop, but the declaration
+            // must already justify operations on an arbitrary entry.
+            if let Some(crate::program::Binding::Local { at: pack, .. }) = self.binding(&pack) {
+                let key = Location::new(self.env.file, name.span);
+                self.read_deferred_arms(node.iteration_body(), true, |typer, body| {
+                    typer.declare(&name.text, key, LocalKind::Iteration, Type::Unknown, true);
+                    typer.flow.bind_symbolic_key(key, *pack);
+                    typer.loop_body(Some(body));
+                });
+            }
             return Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackKeyLoop,
                 ty: Type::Unknown,

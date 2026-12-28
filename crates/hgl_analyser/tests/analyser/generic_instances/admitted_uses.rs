@@ -133,3 +133,189 @@ fn an_operator_given_as_a_function_is_settled_by_the_requires() {
         "{given:?}"
     );
 }
+
+/// GEN-3b, GEN-7b: the rest of the conjunction can exclude a listed
+/// type. With no exclusion the same comparison must fail (#2404).
+#[test]
+fn a_listed_comparison_uses_only_admissible_types() {
+    for exclusion in [" && T != P", " && !(T in {P})", ""] {
+        let checked = module(&format!(
+            "struct P {{ v: i64 }}\n\
+             const fn less<T>(a: T, b: T) -> bool requires T in {{i64, P}}{exclusion} => a < b\n\
+             const fn used() -> bool => less(1, 2)\n"
+        ));
+        if exclusion.is_empty() {
+            assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+            assert!(checked.report.contains("operator.no_candidate"));
+            assert!(checked.report.contains("for `T` = `P`"));
+        } else {
+            assert!(checked.judged().is_empty(), "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-3b.5, GEN-7b: only surviving options need candidates. If no
+/// choice survives, only independent evidence can justify the use (#2404).
+#[test]
+fn excluded_members_supply_no_evidence() {
+    let checked = module(concat!(
+        "enum Mode { fast, slow, exact }\n",
+        "operator paced(value: i64) -> i64\n",
+        "impl const fn paced<const mode: Mode>(value: i64) -> i64 requires mode == .fast => value + 1\n",
+        "impl const fn paced<const mode: Mode>(value: i64) -> i64 requires mode == .slow => value + 2\n",
+        "const fn trimmed<const M: Mode>(v: i64) -> i64 requires M in {.fast, .slow, .exact} && !(M == .exact) => paced(v, mode: M)\n",
+        "const fn empty<const M: Mode>(v: i64) -> i64 requires M in {.fast} && !(M == .fast) => paced(v, mode: M)\n",
+        "struct Tag { text: str }\n",
+        "const fn none_left<T>(a: T, b: T) -> bool requires T in {Tag} && !(T == Tag) => a < b\n",
+        "operator kind<T>(a: T) -> i64\n",
+        "impl const fn kind<T>(a: T) -> i64 => 1\n",
+        "const fn none_kind<T>(a: T) -> i64 requires T in {Tag} && !(T == Tag) => kind(a)\n",
+    ));
+    let errors = checked.judged();
+    assert_eq!(errors.len(), 2, "{}", checked.report);
+    for (error, line) in errors.iter().zip([7, 9]) {
+        assert!(error.starts_with(&format!("m.hgl:{line}:")), "{error}");
+        assert!(error.contains("operator.no_candidate"), "{error}");
+    }
+    assert!(
+        !checked
+            .report
+            .contains("which the declaration's `requires` admits")
+    );
+}
+
+/// GEN-7b, GEN-13b: both uses of N have one type per trial. A bad
+/// alternative rejects the declaration even without an instance (#2425).
+#[test]
+fn a_value_type_membership_checks_every_operator_operand() {
+    let checked = module(concat!(
+        "const fn numeric<N>() -> bool requires type(N) in {i64, f64} => N < N\n",
+        "const fn plus<N>() -> i64 requires type(N) in {i64, str} => N + 1\n",
+        "operator same<T>(a: T, b: T) -> bool\n",
+        "impl const fn same(a: i64, b: i64) -> bool => true\n",
+        "impl const fn same(a: str, b: str) -> bool => true\n",
+        "const fn paired<N>() -> bool requires type(N) in {i64, str} => same(N, N)\n",
+        "const fn narrowed<N>() -> i64 requires type(N) in {i64, str} && !(type(N) == str) => N + 1\n",
+    ));
+    assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+    assert!(checked.judged()[0].starts_with("m.hgl:3:"));
+    assert!(checked.report.contains("operator.no_candidate"));
+    assert!(
+        checked.report.contains("`type(N)` = `str`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7b, FN-17: a forwarded function parameter has the same T as its
+/// sibling operand. A candidate for just one member is insufficient (#2275).
+#[test]
+fn a_forwarded_callback_is_specialized_in_each_trial() {
+    for implementation in [
+        "impl const fn need<T>(f: const fn(T) -> T, a: T) -> T => f(a)",
+        "impl const fn need(f: const fn(i64) -> i64, a: i64) -> i64 => f(a)",
+    ] {
+        let checked = module(&format!(
+            "operator need<T>(f: const fn(T) -> T, a: T) -> T\n{implementation}\n\
+             const fn relay<T>(f: const fn(T) -> T, a: T) -> T\n\
+             requires T in {{i64, f64}} => need(f, a)\n"
+        ));
+        if implementation.contains("need<T>") {
+            assert!(checked.judged().is_empty(), "{}", checked.report);
+        } else {
+            assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+            assert!(
+                checked.report.contains("for `T` = `f64`"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// EXPR-5, EXPR-9, GEN-7e: a fixed public collection gives the literal
+/// its reading in the trial and in the selected body (#2228).
+#[test]
+fn a_listed_call_keeps_the_public_collection_context() {
+    for (ty, literal) in [
+        ("set<i64>", "[1, 2]"),
+        ("set<i64>", "[]"),
+        ("list<f64>", "[1, 2]"),
+        ("list<i64>", "[]"),
+        ("dict<str, i64>", "[]"),
+        ("set<i64>", "[true]"),
+    ] {
+        for form in ["const fn", "fn"] {
+            let checked = module(&format!(
+                "operator pick<B>(xs: {ty}, b: B) -> i64\n\
+                 impl const fn pick(xs: {ty}, b: i64) -> i64 => 1\n\
+                 impl const fn pick(xs: {ty}, b: str) -> i64 => 2\n\
+                 {form} wrap<T>(t: T) -> i64 requires T in {{i64, str}} => pick({literal}, t)\n\
+                 {form} first(t: i64) -> i64 => wrap(t)\n\
+                 {form} second(t: str) -> i64 => wrap(t)\n"
+            ));
+            if literal == "[true]" {
+                assert!(
+                    checked
+                        .judging()
+                        .any(|finding| finding.code == "type/type.mismatch"),
+                    "{}",
+                    checked.report
+                );
+                continue;
+            }
+            assert!(
+                checked.judged().is_empty(),
+                "{ty} {literal}: {}",
+                checked.report
+            );
+            for (caller, member) in [("first", "i64"), ("second", "str")] {
+                let instance = instance_called_by(&checked, body(&checked, caller));
+                assert_eq!(
+                    called(&checked, &instance),
+                    [format!("pick({ty}, {member})")]
+                );
+                let mut readings = Vec::new();
+                walk_statements(&instance.statements, &mut |expr| {
+                    if let ExprKind::Call {
+                        callee: Callee::Candidate { .. },
+                        arguments,
+                        ..
+                    } = &expr.kind
+                        && arguments.len() == 2
+                    {
+                        readings.push(arguments[0].value.ty.to_string());
+                    }
+                });
+                assert_eq!(readings, [ty], "{caller} {literal}");
+            }
+        }
+    }
+}
+
+/// GEN-7b: a long prefix of unrelated calls cannot affect the selection
+/// replayed for a nested operand, including a failing last trial (#2230).
+#[test]
+fn repeated_listed_calls_replay_only_their_own_nested_argument() {
+    let calls = "    x = pick(x, t)\n".repeat(64);
+    for last in ["pick", "limited"] {
+        let checked = module(&format!(
+            "operator pick<B>(a: i64, b: B) -> i64\n\
+             impl const fn pick(a: i64, b: i64) -> i64 => a + b\n\
+             impl const fn pick(a: i64, b: str) -> i64 => a\n\
+             operator limited<B>(a: i64, b: B) -> i64\n\
+             impl const fn limited(a: i64, b: i64) -> i64 => a\n\
+             const fn wrap<T>(t: T) -> i64 requires T in {{i64, str}} {{\n\
+                 var x: i64 = 0\n{calls}    return {last}(pick(x, t), t)\n}}\n"
+        ));
+        assert_eq!(
+            checked.judged().len(),
+            usize::from(last == "limited"),
+            "{}",
+            checked.report
+        );
+        if last == "limited" {
+            assert!(checked.report.contains("for `T` = `str`"));
+        }
+    }
+}
