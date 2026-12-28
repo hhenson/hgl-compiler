@@ -124,7 +124,7 @@ impl Parser<'_> {
                 self.start(ReturnStmt);
                 self.bump();
                 if !(self.nl()
-                    || matches!(self.current(), RBrace | Eof | Semicolon)
+                    || matches!(self.current(), RBrace | Eof | Semicolon | KwLet | KwVar)
                     || switch_arm && self.label_after_return())
                 {
                     self.expression();
@@ -224,6 +224,11 @@ impl Parser<'_> {
     pub(crate) fn inject_decl(&mut self) {
         self.start(InjectDecl);
         self.bump();
+        // LEX-5: the required first name may cross only one line break.
+        if !self.goes_on("a name") {
+            self.finish();
+            return;
+        }
         if self.at(Ident) {
             self.injected();
         } else {

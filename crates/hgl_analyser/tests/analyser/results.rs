@@ -188,6 +188,133 @@ fn a_constructor_takes_its_types_from_its_place() {
     );
 }
 
+/// ERR-2: neither an inferred binding nor an explicit any supplies the
+/// two types of a result. A complete result can still be stored in any.
+#[test]
+fn a_result_constructor_needs_a_result_context() {
+    let checked = module(concat!(
+        "const fn made() {\n",
+        "    let success: any = ok(1)\n",
+        "    let failure: any = err(\"bad\")\n",
+        "    let missing = err(\"bad\")\n",
+        "    let known: result<i64, str> = ok(1)\n",
+        "    let boxed: any = known\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:24 type/result.context_type ERR-2",
+            "m.hgl:4:24 type/result.context_type ERR-2",
+            "m.hgl:5:19 type/result.context_type ERR-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-2, GEN-5: a binary operator can supply a result parameter. Without
+/// a matching candidate each constructor needs its own diagnostic.
+#[test]
+fn a_symbol_can_supply_result_context() {
+    let checked = module(concat!(
+        "struct Quantity { amount: i64 }\n",
+        "impl const fn add_(lhs: Quantity, rhs: result<i64, str>) -> i64 => lhs.amount\n",
+        "const fn total(q: Quantity) -> i64 => q + ok(3)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        common::selected(&checked, "total"),
+        ["add_(Quantity, result<i64, str>)"]
+    );
+    let checked = module(concat!(
+        "const fn bad(quantity: i64) -> i64 => quantity + ok(\"three\")\n",
+        "const fn mixed() -> bool => ok(1) == err(\"a\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:50 type/result.context_type ERR-2",
+            "m.hgl:3:29 type/result.context_type ERR-2",
+            "m.hgl:3:38 type/result.context_type ERR-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-2, ERR-15, OPS-2: equality takes both results whole in either
+/// order. The constructor must check its payload against the selected side.
+#[test]
+fn a_compared_result_types_the_other_tag() {
+    for comparison in [
+        "r == ok(1)",
+        "ok(1) == r",
+        "r != err(\"a\")",
+        "err(\"a\") != r",
+    ] {
+        let checked = module(&format!(
+            "const fn same(r: result<i64, str>) -> bool => {comparison}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{comparison}: {}", checked.report);
+        let Stmt::Return {
+            value: Some(value), ..
+        } = &body(&checked, "same").statements[0]
+        else {
+            panic!("expected a return");
+        };
+        let (_, left, right) = value.kind.binary().expect("comparison");
+        assert_eq!(left.ty.to_string(), "result<i64, str>");
+        assert_eq!(right.ty, left.ty);
+    }
+    for comparison in ["r == ok(\"bad\")", "err(1) != r"] {
+        let checked = module(&format!(
+            "const fn same(r: result<i64, str>) -> bool => {comparison}\n"
+        ));
+        let summary = checked.summary();
+        assert!(
+            summary.len() == 1 && summary[0].ends_with("type/type.mismatch EXPR-5"),
+            "{comparison}: {}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-2, GEN-2: a sibling argument can complete the context. Without
+/// one, the payload alone cannot determine a generic result parameter.
+#[test]
+fn a_result_constructor_waits_for_argument_inference() {
+    let checked = module(concat!(
+        "const fn take<T>(r: result<T, str>) -> bool => is_ok(r)\n",
+        "const fn pair<T>(r: result<T, str>, other: T) -> bool => is_ok(r)\n",
+        "const fn good() -> bool => pair(ok(1), 2)\n",
+        "const fn fixed() -> bool => take<i64>(err(\"bad\"))\n",
+        "const fn missing() -> bool => take(ok(1))\n",
+        "const fn unknown() -> bool => take(err(\"bad\"))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:36 type/result.context_type ERR-2",
+            "m.hgl:7:36 type/result.context_type ERR-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-2, GEN-2d, GEN-7: in a generic graph a tag still takes its
+/// payload type from a binding supplied by the callee's requirement.
+#[test]
+fn a_requirement_completes_a_result_in_a_generic_graph() {
+    let checked = module(concat!(
+        "const fn failed<E>(r: result<i64, E>) -> bool requires E == str => is_err(r)\n",
+        "fn wrapper<T>(const input: T) -> bool => failed(err(\"missing\"))\n",
+        "fn use_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// ERR-3: "An immutable result binding, a `let`, a parameter, or an
 /// iteration binding, gains its tag fact from a direct `is_ok`/`is_err`
 /// guard on it by its name: where `is_ok` holds it is a success and
@@ -267,6 +394,85 @@ fn a_guard_proves_a_results_tag() {
             "either: bool",
         ]
     );
+}
+
+/// ERR-3: a tag holds where every path reaching the read has proved it.
+/// CTRL-11 counts the selector values omitted by a switch as a path.
+#[test]
+fn result_guards_survive_where_paths_meet() {
+    let read = |before: &str| {
+        module(&format!(
+            "enum Side {{ buy, sell }}\n\
+             enum Way {{ up, down, flat }}\n\
+             const fn price(q: result<i64, str>, retail: bool, side: Side, way: Way, xs: list<i64>) -> i64 {{\n\
+             {before}\nreturn q.value\n}}\n"
+        ))
+    };
+    for before in [
+        "if retail { if is_err(q) { return 0 } } else { if is_err(q) { return 1 } }",
+        "if retail { if is_err(q) { return 0 } } else if is_err(q) { return 1 }",
+        "if retail { return 5 } else { if is_err(q) { return 0 } }",
+        "if retail { if is_err(q) { return 0 } } else { return 5 }",
+        "{ if is_err(q) { return 0 } }",
+        "switch side { case .buy: if is_err(q) { return 0 }\n case .sell: if is_err(q) { return 1 } }",
+        "switch side { case .buy: if is_err(q) { return 0 }\n case .sell: if is_err(q) { return 1 }\n default: {} }",
+        "switch side { case .buy: if is_err(q) { return 0 }\n default: if is_err(q) { return 1 } }",
+        "switch is_ok(q) { case true: {}\n case false: return 0 }",
+        "while is_err(q) { return 0 }",
+    ] {
+        let checked = read(before);
+        assert_eq!(checked.summary(), NONE, "{before}: {}", checked.report);
+    }
+    for before in [
+        "if retail { if is_err(q) { return 0 } }",
+        "if retail { if is_err(q) { return 0 } } else { if is_ok(q) { return 1 } }",
+        "for x in xs { if is_err(q) { return 0 } }",
+        "while retail { if is_err(q) { return 0 } }",
+        "let both = retail && { if is_err(q) { return 0 }\n true }",
+        "let either = retail || { if is_err(q) { return 0 }\n true }",
+        "switch side { case .buy: if is_err(q) { return 0 }\n case .sell: {} }",
+        "switch side { case .buy: if is_err(q) { return 0 }\n default: {} }",
+        "switch way { case .up: if is_err(q) { return 0 }\n case .down: if is_err(q) { return 1 } }",
+        "switch way { case .up: if is_err(q) { return 0 }\n case .down: if is_err(q) { return 1 }\n default: {} }",
+        "let kept = [for x in xs: { if is_err(q) { return 0 }\n x }]",
+    ] {
+        let checked = read(before);
+        let summary = checked.summary();
+        assert!(
+            summary.len() == 1 && summary[0].ends_with("type/result.required_variant ERR-3"),
+            "{before}: {}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-3, ERR-12: the other tag, a nullable binding, a graph over constants
+/// and a node body follow the same paths.
+#[test]
+fn merged_guards_prove_failure_presence_and_success() {
+    let checked = module(concat!(
+        "const fn reason(q: result<i64, str>, retail: bool) -> str {\n",
+        "    if retail { if is_ok(q) { return \"\" } } else { if is_ok(q) { return \"x\" } }\n",
+        "    return q.error\n",
+        "}\n",
+        "const fn price(retail: bool, q: i64?) -> i64 {\n",
+        "    if retail { if q == null { return 0 } } else { if q == null { return 1 } }\n",
+        "    let known = q\n",
+        "    return known\n",
+        "}\n",
+        "fn graph(const q: result<i64, error>, const retail: bool) -> i64 {\n",
+        "    if retail { if is_err(q) { return 0 } } else { if is_err(q) { return 1 } }\n",
+        "    return q.value\n",
+        "}\n",
+        "fn node(q: result<i64, error>, retail: bool) -> i64 {\n",
+        "    when {\n",
+        "        if retail { if is_err(q) { return 0 } } else { if is_err(q) { return 1 } }\n",
+        "        return q.value\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(locals(&checked, "price")[2], "known: i64");
 }
 
 /// ERR-3: "Track ... terminating branches, and merges": a `switch` on a
@@ -779,6 +985,26 @@ fn a_capture_of_a_value_function_parameter_needs_a_connection() {
         "{}",
         checked.report
     );
+}
+
+/// ERR-7, FN-17: placing a callback parameter also settles captures
+/// of its calls inside a nested anonymous graph.
+#[test]
+fn a_capture_inside_an_anonymous_graph_is_checked_in_the_instance() {
+    let source = concat!(
+        "const fn ordinary(x: i64) -> i64 => x\n",
+        "fn invoke(step: fn() -> i64?) -> i64? => step()\n",
+        "fn wired(step: const fn(i64) -> i64) -> i64? =>\n",
+        "    invoke(fn() => capture(step, 3).value)\n",
+    );
+    let checked = module(source);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let used = "fn used() -> i64? => wired(ordinary)\n";
+    let checked = module(&format!("{source}{used}"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let code = &checked.findings[0].code;
+    assert_eq!(code, "phase/capture.phase", "{}", checked.report);
 }
 
 /// ERR-13: "`ok`, `err`, `is_ok`, `is_err`, and `capture` are contextual
@@ -1681,4 +1907,19 @@ fn capture_restart_option() {
             assert_eq!(named.span.end - named.span.start, 5); // share
         }
     }
+}
+
+/// EXPR-1, ERR-13, CTRL-10: the other arm gives a grouped tag its place.
+#[test]
+fn grouped_result_tags_take_the_other_arms_type() {
+    let checked = crate::common::module(
+        r#"
+const fn tagged(c: bool, other: result<i64, error>, e: error) -> result<i64, error> {
+    let yes = if c { (ok)(1) } else { other }
+    let no = if c { ((err))(e) } else { yes }
+    return no
+}
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }

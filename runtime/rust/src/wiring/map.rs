@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use super::refs::Leads;
 use super::{
-    Edge, Heard, Hooks, HostPlace, Kind, Kinds, NodeId, Sources, Uses, Wire, Wired, Wiring,
+    Edge, Heard, Hooks, HostPlace, Hosts, Kind, Kinds, NodeId, PendingHost, Sources, Uses, Wire,
+    Wired, Wiring,
 };
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, find_split};
@@ -239,15 +240,13 @@ impl<K: Key> Called for KeyRecord<K> {
                 start.make(self.0, Node { out, own });
             }
             Job::Describe(node) => *node = Some(DESC),
-            Job::Start(..) | Job::Run(..) | Job::Stop(..) | Job::Find(..) => {}
+            Job::Start(..) | Job::Run(..) | Job::Stop(..) | Job::Mesh(..) | Job::Find(..) => {}
         }
         Flow::Idle
     }
 }
 
 /// The hosts over keys of `K` whose members give a `V`.
-struct HostsOf<K, V>(Vec<HostOf<K, V>>);
-
 struct HostOf<K, V> {
     /// Taken when the record is made, as [`Typed::consts`](super::Typed) is.
     map: Cell<Option<Map>>,
@@ -261,27 +260,19 @@ struct Map {
     inner: Wiring,
 }
 
-impl<K, V> Default for HostsOf<K, V> {
-    fn default() -> Self {
-        HostsOf(Vec::new())
+impl<K: Key, V: Stored> PendingHost for HostOf<K, V> {
+    type Output = Dict<K, V>;
+    type State = State<K>;
+    type Record = Host<K, V>;
+    fn place(&mut self) -> &mut HostPlace<Self::Output, Self::State> {
+        &mut self.place
     }
-}
-
-impl<K: Key, V: Stored> Kind for HostsOf<K, V> {
-    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        self.0[node as usize]
-            .place
-            .reserve::<Host<K, V>>(readers, layout, room)
+    fn placed(&self) -> &HostPlace<Self::Output, Self::State> {
+        &self.place
     }
-
-    fn link(&self, node: u32, into: &mut dyn Any) {
-        self.0[node as usize].place.link(into);
-    }
-
-    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
-        let host = &self.0[node as usize];
-        let map = host.map.take().expect("a node has one record");
-        let at = host.place.at();
+    fn record(&self, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
+        let map = self.map.take().expect("a node has one record");
+        let at = self.place.at();
         let (template, result) = map.plan(from);
         let host = Host::new(at, result, readers.splitters, template);
         if let Some(hosts) = &from.kinds.nested {
@@ -448,8 +439,9 @@ impl Wiring {
             "the result of a member is a node of its own graph"
         );
 
+        let rank = self.child_rank(&member);
         let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
-        let (kind, HostsOf(hosts)) = self.kinds.of::<HostsOf<S::Key, V>>();
+        let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
             map: Cell::new(Some(Map {
@@ -459,7 +451,9 @@ impl Wiring {
             })),
             place: HostPlace::new(uses.stops),
         });
-        self.host(kind, of_kind, edges, uses)
+        let host = self.host(kind, of_kind, edges, uses);
+        self.graph.nodes[host.node.index as usize].rank = rank;
+        host
     }
 
     /// Begins a member, with the type of its key, or a branch. It borrows the outer graph's reference
@@ -491,8 +485,18 @@ impl Wiring {
         self.globals = std::mem::take(&mut child.globals);
     }
 
-    /// Leads the whole inputs of a branch in the same order as its edges.
-    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
+    /// TIME-2.3 counts every argument before FN-3 prunes unread ports.
+    pub(super) fn child_rank(&self, child: &Wiring) -> u32 {
+        child
+            .ports()
+            .iter()
+            .map(|port| self.graph.nodes[port.around as usize].rank + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Bind whole inputs in edge order, retaining the views each host needs.
+    fn whole_ports<T>(&mut self, around: &mut Sources<'_>, keep: impl Fn(Led) -> T) -> Box<[T]> {
         let ports = self.outer.as_ref().expect(NO_OUTER);
         ports
             .ports
@@ -500,9 +504,32 @@ impl Wiring {
             .enumerate()
             .map(|(nth, port)| {
                 let node = &self.graph.nodes[port.node as usize];
-                (port.lead)(nth, around, &mut self.kinds, node).seen
+                keep((port.lead)(nth, around, &mut self.kinds, node))
             })
             .collect()
+    }
+
+    /// An ended capture has no child frame, so keep the parent view too.
+    pub(super) fn capture_ports(
+        &mut self,
+        around: &mut Sources<'_>,
+    ) -> Box<[(Source, Tell, Tell)]> {
+        self.whole_ports(
+            around,
+            |Led {
+                 to,
+                 seen: (source, inside),
+             }| {
+                let (To::Whole(outside) | To::Dict(outside, _)) = to else {
+                    unreachable!("a capture has no splits")
+                };
+                (source, inside, outside)
+            },
+        )
+    }
+
+    pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
+        self.whole_ports(around, |led| led.seen)
     }
 
     /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
@@ -631,6 +658,17 @@ impl Wiring {
         split: usize,
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
+        self.child_edges(split, None, by_key)
+    }
+
+    /// ERR-8. A restartable capture reads every supplied argument
+    /// itself while ended, even if no live node in the child reads it.
+    pub(super) fn child_edges(
+        &mut self,
+        split: usize,
+        capture: Option<bool>,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
         let result = self.result.as_ref().map(|result| result.node);
         let ends = self.sinks.iter().copied().chain(result);
         let used = plan::used(&self.graph, ends);
@@ -646,6 +684,8 @@ impl Wiring {
         if let Some(result) = result {
             reads[result as usize].any = true;
             reads[result as usize].active = true;
+            // A capture can return a whole dictionary port (MAP-10).
+            reads[result as usize].keys = capture.is_some();
         }
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {
@@ -661,7 +701,7 @@ impl Wiring {
         let ports = self.outer.iter_mut().flat_map(|outer| {
             outer.ports.retain(|port| {
                 nth += 1;
-                nth <= split || reads[port.node as usize].any
+                capture == Some(true) || nth <= split || reads[port.node as usize].any
             });
             &outer.ports
         });

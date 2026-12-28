@@ -5,10 +5,13 @@
 //! Also whether a function fits the template of a callback (FN-17).
 //! Part of the typing pass ([`super`]).
 
+use crate::declared::MemberTypes;
+use crate::substitution::Specialization;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
+use crate::values::operands::DeclarationOperands;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +41,7 @@ use crate::{codes, error};
 /// given (`callback_operand`). An operand of a requirement has no
 /// expression either, but is taken as the type it is (GEN-16c); its
 /// category is not settled.
-fn is_callback_operand(value: &Expr) -> bool {
+pub(super) fn is_callback_operand(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
 }
 
@@ -346,6 +349,25 @@ impl<'a> Typer<'a> {
         (field || self.wires_constant(pattern, value)).then(|| field_value_type(pattern))
     }
 
+    /// END-3, TYPE-16: the type published by an endpoint in this cycle.
+    /// Signals, also when omissible, have no delta.
+    pub(super) fn endpoint_delta_type(&mut self, of: &Type, at: Location) -> Option<Type> {
+        if matches!(not_null(Some(of)), Some(Type::Signal)) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Shape,
+                    codes::DELTA_UNSUPPORTED_SHAPE,
+                    at,
+                    format!("`{of}` has no delta"),
+                    "TYPE-16",
+                )
+                .with_note("a `signal` has no payload, and publishes no value of its own"),
+            );
+            return None;
+        }
+        Some(Type::delta(of.clone()))
+    }
+
     /// ERR-14: a checked temporal read takes its form at this use.
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
@@ -437,12 +459,16 @@ impl<'a> Typer<'a> {
         takes: Takes,
     ) -> bool {
         let given = value.ty.omission_removed();
+        let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
         takes == Takes::Parameters
             && listed
             && (self.composes(value) || is_callback_operand(value))
-            && matches!(given, Type::RollingWindow { .. })
-            && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
-            && self.admits(ty, &window_value(given))
+            && given.any_part(&window, &|_| false)
+            && {
+                // FN-12: a window inside a collection is read the same way.
+                let read = super::held::held_type(self.env.program, given);
+                read != *given && self.admits(ty, &read)
+            }
     }
 
     /// Reports a value of type `ty` in a place that expects `expected`
@@ -466,9 +492,11 @@ impl<'a> Typer<'a> {
                 let condition = self.env.declaration.written_condition(self.env.program);
                 let own = self.env.generic_locations();
                 let has_bound = |part: &Type| {
-                    let stated_struct = self.flow.stated_structs().iter().any(
-                    |(of, _)| matches!(of, StatedOf::Type(of) if same_type(of, part) == Some(true)),
-                );
+                    let stated_struct = self
+                        .flow
+                        .stated_structs()
+                        .iter()
+                        .any(|(of, _)| Self::stated_subject(of, part, None));
                     let finite = match part {
                         Type::Parameter { at, .. } if own.contains(at) => {
                             condition.as_ref().is_some_and(|condition| {
@@ -490,7 +518,8 @@ impl<'a> Typer<'a> {
         }
     }
 
-    fn conformance_fault(
+    /// Reports a type that cannot stand in this place without conversion.
+    pub(super) fn conformance_fault(
         &self,
         ty: &Type,
         expected: &Type,
@@ -502,7 +531,22 @@ impl<'a> Typer<'a> {
         }
         let shown_actual = display_sized_type(ty);
         let shown_expected = display_sized_type(expected);
-        let message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        let mut message = format!("this is `{shown_actual}`, and {what} is `{shown_expected}`");
+        // GEN-39a.4, GEN-39g.7: an entry keeps its collection's element type.
+        if let Type::Atomic(inner) = expected
+            && matches!(
+                ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            )
+            && self.admits(inner, ty)
+        {
+            message.push_str(&format!(
+                ". Give a connection of `atomic<{shown_actual}>`. For a collection, declare its entries or positions as `atomic<{shown_actual}>`"
+            ));
+        }
         let diagnostic = if unsized_at_sized_pattern(expected, ty) {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "TYPE-10")
                 .with_note("a sized list pattern does not admit an unsized list")
@@ -598,13 +642,15 @@ impl<'a> Typer<'a> {
                 &self.without_empty_splices_in(ty),
             );
         }
-        // A delayed declaration query has no identity until this body is
-        // checked at its making call. Keep checking the known parts here.
+        // TYPE-18, GEN-17: a delayed query or forwarded struct pack
+        // member is decided when the making call supplies its arguments.
+        let deferred = |ty: &Type| {
+            crate::constant::type_has_instance_query(ty) || crate::declared::has_pack_projection(ty)
+        };
         if !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && self.env.inputs.pack_inputs.is_none()
-            && (crate::constant::type_has_instance_query(expected)
-                || crate::constant::type_has_instance_query(ty))
+            && (deferred(expected) || deferred(ty))
             && crate::declared::same_type(expected, ty) != Some(false)
         {
             self.results.defer_type_fit();
@@ -735,6 +781,7 @@ impl<'a> Typer<'a> {
         facts_met(
             &|ty, parent| self.is_or_stated(ty, parent),
             &|guard, child| self.path_may_admit(guard, child),
+            &|pack, found, wanted| gives_entry(found, wanted, self.pack_cardinality(pack)),
             paths,
         )
     }
@@ -745,15 +792,45 @@ impl<'a> Typer<'a> {
     pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
         let over = (self.flow.field_names().iter())
             .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
-        let stated_of = |of: &StatedOf| match (of, over) {
-            (StatedOf::Type(of), None) => same_type(of, ty) == Some(true),
-            (StatedOf::Fields(at), Some(Type::Parameter { at: over, .. })) => at == over,
+        self.flow.stated_structs().iter().any(|(of, stated)| {
+            Self::stated_subject(of, ty, over)
+                && is_or_inherits(self.env.program, stated, expected) == Some(true)
+        })
+    }
+
+    /// Match a retained struct fact to its subject, including a pack
+    /// element whose position is guaranteed by the minimum (GEN-10).
+    fn stated_subject(of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
+        match (of, over, ty) {
+            (StatedOf::Type(of), None, Type::Parameter { .. } | Type::PackMember { .. }) => {
+                same_type(of, ty) == Some(true)
+            }
+            (
+                StatedOf::Fields(at),
+                Some(Type::Parameter { at: over, .. }),
+                Type::Parameter { .. } | Type::PackMember { .. },
+            ) => at == over,
+            (
+                StatedOf::PackElements {
+                    pack,
+                    minimum,
+                    positional,
+                },
+                None,
+                Type::PackMember {
+                    pack: read,
+                    key,
+                    by_position,
+                    sequence: None,
+                    ..
+                },
+            ) if pack == read && (*by_position || *positional) => match key.value {
+                ConstantValue::Int(index) if index >= 0 => (index as u64) < *minimum,
+                ConstantValue::Int(index) => index.unsigned_abs() <= *minimum,
+                _ => false,
+            },
             _ => false,
-        };
-        matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
-            && self.flow.stated_structs().iter().any(|(of, stated)| {
-                stated_of(of) && is_or_inherits(self.env.program, stated, expected) == Some(true)
-            })
+        }
     }
 }
 
@@ -861,8 +938,20 @@ pub(super) fn is_or_inherits(program: &Program, ty: &Type, parent: &Type) -> Opt
 /// GEN-7a: a branch with an unresolved selector can support the other
 /// branch's specific entry. Keep that constraint for the instance. A
 /// fixed entry cannot give the same proof for every possible selector.
-fn gives_entry(found: Option<&EntryKey>, wanted: Option<&EntryKey>) -> bool {
-    found == wanted || matches!(found, None | Some(EntryKey::Parameter(_)))
+/// For opposite ends, keep the front position if the pack can have the
+/// length at which the two positions coincide.
+fn gives_entry(
+    found: Option<&EntryKey>,
+    wanted: Option<&EntryKey>,
+    bounds: (u64, Option<u64>),
+) -> bool {
+    found == wanted
+        || matches!(found, None | Some(EntryKey::Parameter(_)))
+        || matches!(
+            (found, wanted),
+            (Some(from_end @ EntryKey::FromEnd(_)), Some(front @ EntryKey::Key(_)))
+                if from_end.may_match(front, bounds)
+        )
 }
 
 /// GEN-7a: a parameter or an opposite-sign index can match a fixed
@@ -888,10 +977,13 @@ fn gives_path(guard: &[WrittenStep], path: &[WrittenStep]) -> bool {
         })
 }
 
+type EntryGives<'a> = dyn Fn(LocalId, Option<&EntryKey>, Option<&EntryKey>) -> bool + 'a;
+
 /// TIME-1, TIME-4: a branch guarding a whole collection with `all_valid`
 /// also admits the immediate child tested on another branch. Preserve
 /// just that child's validity when the two alternatives meet.
 fn gives_deferred_child(
+    entry_gives: &EntryGives<'_>,
     found: &Fact,
     pack: LocalId,
     key: Option<&EntryKey>,
@@ -904,11 +996,11 @@ fn gives_deferred_child(
             key: entry,
             path: guard,
             proof: given,
-        } if *input == pack && gives_entry(entry.as_ref(), key) => (guard.as_slice(), *given),
+        } if *input == pack && entry_gives(pack, entry.as_ref(), key) => (guard.as_slice(), *given),
         Fact::AllValid(parent)
             if parent.input == pack
                 && parent.steps.is_empty()
-                && gives_entry(parent.entry.as_ref(), key) =>
+                && entry_gives(pack, parent.entry.as_ref(), key) =>
         {
             (&[][..], DeferredProof::AllValid)
         }
@@ -1068,6 +1160,7 @@ fn sliced_children(paths: &[&[Fact]]) -> Vec<Fact> {
 fn facts_met(
     within: &dyn Fn(&Type, &Type) -> bool,
     one_child: &dyn Fn(&ChildPath, &ChildPath) -> bool,
+    entry_gives: &EntryGives<'_>,
     paths: &[&[Fact]],
 ) -> Vec<Fact> {
     let gives = |found: &Fact, fact: &Fact| match (found, fact) {
@@ -1080,14 +1173,15 @@ fn facts_met(
                 path,
                 proof,
             },
-        ) => gives_deferred_child(found, *pack, key.as_ref(), path, *proof),
+        ) => gives_deferred_child(entry_gives, found, *pack, key.as_ref(), path, *proof),
         (Fact::ChildValid(parent), Fact::ChildValid(child))
             if parent.entry.is_some()
                 && child.entry.is_some()
                 && parent.steps.is_empty()
                 && child.steps.is_empty() =>
         {
-            parent.input == child.input && gives_entry(parent.entry.as_ref(), child.entry.as_ref())
+            parent.input == child.input
+                && entry_gives(child.input, parent.entry.as_ref(), child.entry.as_ref())
         }
         (
             Fact::ChildValid(guard) | Fact::ChildAdmitted(guard),
@@ -1105,6 +1199,19 @@ fn facts_met(
                 guard.steps.push(last.clone());
                 gives_sliced(one_child, &guard, child)
             }) =>
+        {
+            true
+        }
+        // GEN-7a: keep the fixed selector and typed path when an
+        // alternative's constant parameter could select that same entry.
+        (
+            Fact::ChildValid(guard) | Fact::ChildAdmitted(guard),
+            Fact::ChildValid(child) | Fact::ChildAdmitted(child),
+        ) if matches!(guard.entry, Some(EntryKey::Parameter(_)))
+            && child.entry.is_some()
+            && !matches!(child.entry, Some(EntryKey::Parameter(_)))
+            && guard.input == child.input
+            && guard.steps == child.steps =>
         {
             true
         }
@@ -1288,17 +1395,6 @@ pub(super) fn window_value(window: &Type) -> Type {
     }
 }
 
-/// The value lifting passes for a temporal parameter of type `ty`, which
-/// a value function is lifted over (FN-12): an atomic's complete payload
-/// (TYPE-9) and a window's list (TYPE-11), through a `?`.
-pub(super) fn lifted_value(ty: &Type) -> Type {
-    match ty {
-        Type::Atomic(payload) => (**payload).clone(),
-        Type::Nullable(inner) => Type::Nullable(Box::new(lifted_value(inner))),
-        other => window_value(other),
-    }
-}
-
 /// True where `value` reads what an endpoint published in the cycle,
 /// `delta_value` of an input, of `out` or of a child, or what a window
 /// lost in it, core's `removed_value`: each takes its form from its place
@@ -1330,6 +1426,9 @@ fn reads_delta(value: &Expr) -> bool {
             operation: EndpointOperation::DeltaValue,
             ..
         } | ExprKind::ChildEndpoint {
+            operation: EndpointOperation::DeltaValue,
+            ..
+        } | ExprKind::PackedEndpoint {
             operation: EndpointOperation::DeltaValue,
             ..
         }
@@ -1418,6 +1517,117 @@ pub(super) fn as_tuple_delta(value: Expr, expected: &Type) -> Expr {
     }
 }
 
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, as the collection that `pattern` makes of what is written out, at any
+/// depth: `[1, 2]` for a `set<T>` is a `set<i64>`, and `["a": 1]` for a
+/// `dict<K, V>` a `dict<str, i64>`. EXPR-9: the type of a parameter or a
+/// field selects the collection "whether or not its element types are bound
+/// ... The entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
+/// What this says is held to the place when the value is read again there.
+pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    // Entries or branches share one type. An empty sequence can select
+    // a collection without supplying the shape of its nested entries.
+    fn each<'e>(pattern: &Type, entries: impl Iterator<Item = &'e Expr>, ty: Type) -> Type {
+        let selects = |part: &Type| matches!(part, Type::Set(_) | Type::Dict { .. });
+        if !pattern.any_part(&selects, &|_| false) {
+            return ty;
+        }
+        entries.fold(ty, |ty, entry| collected(pattern, entry, ty))
+    }
+    let dictionary = |key: Type, value: Type| Type::Dict {
+        key: Box::new(key),
+        value: Box::new(value),
+    };
+    match (pattern, &value.kind, actual) {
+        // TYPE-14: a `null` among the entries or the branches makes their
+        // type nullable, and says nothing of the collection.
+        (pattern, _, Type::Nullable(actual)) => nullable(collected(pattern, value, *actual)),
+        (Type::Nullable(pattern), _, actual) => collected(pattern, value, actual),
+        (
+            Type::Set(pattern),
+            ExprKind::Sequence(entries),
+            Type::List { element, .. } | Type::Set(element),
+        ) => Type::Set(Box::new(each(pattern, entries.iter(), *element))),
+        (
+            Type::List {
+                element: pattern, ..
+            },
+            ExprKind::Sequence(entries),
+            Type::List { element, size },
+        ) => Type::list(each(pattern, entries.iter(), *element), size),
+        // Pairs are read as a list's abbreviated tuples.
+        (Type::Dict { .. }, ExprKind::Sequence(_), Type::List { element, size }) => {
+            match *element {
+                Type::Tuple(sides) if sides.len() == 2 => {
+                    let [first, second] =
+                        <[Type; 2]>::try_from(sides).unwrap_or([Type::Unknown, Type::Unknown]);
+                    collected(pattern, value, dictionary(first, second))
+                }
+                element => Type::list(element, size),
+            }
+        }
+        (
+            Type::Dict { key, value },
+            ExprKind::Sequence(entries),
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => {
+            let pair = |side: usize| {
+                entries.iter().filter_map(move |entry| match &entry.kind {
+                    ExprKind::Tuple(sides) => sides.get(side),
+                    _ => None,
+                })
+            };
+            dictionary(each(key, pair(0), *first), each(value, pair(1), *second))
+        }
+        (
+            Type::Dict { key, value },
+            ExprKind::Pairs(entries),
+            Type::Dict {
+                key: first,
+                value: second,
+            },
+        ) => dictionary(
+            each(key, entries.iter().map(|(key, _)| key), *first),
+            each(value, entries.iter().map(|(_, value)| value), *second),
+        ),
+        // CTRL-10: a block is its value, and an `if` its branches.
+        (
+            _,
+            ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        ) => collected(pattern, value, actual),
+        (
+            _,
+            ExprKind::If {
+                then, otherwise, ..
+            },
+            actual,
+        ) => each(
+            pattern,
+            std::iter::once(&**then).chain(otherwise.as_deref()),
+            actual,
+        ),
+        (Type::Tuple(patterns), ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| collected(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
+    }
+}
+
 /// True when a type is known all the way down: no part of it is
 /// `Type::Unknown`.
 pub(super) fn whole(ty: &Type) -> bool {
@@ -1496,9 +1706,9 @@ pub(super) fn arithmetic(value: &Expr) -> Option<(BinaryOperator, &Expr, &Expr)>
     value.kind.binary().filter(|_| is_plain(&value.kind, 2))
 }
 
-/// True when two types are applications of one struct, whatever their
+/// True when two named types refer to one declaration, whatever their
 /// generic arguments.
-fn same_declaration(left: &Type, right: &Type) -> bool {
+pub(super) fn same_declaration(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (
             Type::Named {
@@ -1715,13 +1925,17 @@ fn rewrite_named_unbounded_sizes(ty: &Type) -> Type {
 impl<'a> Typer<'a> {
     /// The one type the values of two branches have, with nothing
     /// expected of them: the type of both; the wider of a `T` and a
-    /// `T?`; an `f64` for an integer literal and an `f64`, the literal
-    /// widened (EXPR-5). Two types are reported at the second branch.
+    /// `T?`; or the float branch's type for integer literal tails
+    /// beside an `f64` or `f64?` (EXPR-5). Two types are reported at
+    /// the second branch.
     pub(super) fn one_type(&mut self, then: &mut Expr, other: &mut Expr) -> Type {
         let (first, second) = (then.ty.clone(), other.ty.clone());
         // TYPE-14: `any?` is the wider of `any` and `any?`, though what
         // else an `any` is beside is open (TYPE-8).
         let any = Type::Scalar(Scalar::Any);
+        if first == any && second == any {
+            return any;
+        }
         if first == any && second == nullable(any.clone()) {
             widen_tail(then, &second);
             return second;
@@ -1741,18 +1955,8 @@ impl<'a> Typer<'a> {
             widen_tail(then, &second);
             return second;
         }
-        let float = Type::Scalar(Scalar::F64);
-        if second == float
-            && let Some(widened) = widened_block(then)
-        {
-            *then = widened;
-            return float;
-        }
-        if first == float
-            && let Some(widened) = widened_block(other)
-        {
-            *other = widened;
-            return float;
+        if let Some(ty) = fit_float_arms(then, other).or_else(|| fit_float_arms(other, then)) {
+            return ty;
         }
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -1802,35 +2006,77 @@ pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
     }
 }
 
-/// The block `branch` with its value, an integer literal, widened to an
-/// `f64` (EXPR-5); `None` when its value is no integer literal.
-pub(super) fn widened_block(branch: &Expr) -> Option<Expr> {
-    let ExprKind::Block {
-        statements,
-        value: Some(value),
-    } = &branch.kind
-    else {
+/// CTRL-10, EXPR-5: reconcile a float arm with integer literal tails,
+/// keeping the common type nullable if either arm can be null.
+fn fit_float_arms(float: &mut Expr, integer: &mut Expr) -> Option<Type> {
+    if not_null(Some(&float.ty)) != Some(&Type::Scalar(Scalar::F64)) {
         return None;
+    }
+    let mut widened = float_branch(integer)?;
+    let ty = if matches!(widened.ty, Type::Nullable(_)) {
+        widened.ty.clone()
+    } else {
+        float.ty.clone()
     };
-    if !is_integer_literal(value) {
+    widen_tail(float, &ty);
+    widen_tail(&mut widened, &ty);
+    *integer = widened;
+    Some(ty)
+}
+
+/// CTRL-10, EXPR-5: widen the integer literals at a branch's value
+/// tails. Build a replacement only when all value paths can widen.
+fn float_branch(branch: &Expr) -> Option<Expr> {
+    use crate::hir::IfInference;
+
+    if not_null(Some(&branch.ty)) != Some(&Type::Scalar(Scalar::I64)) {
         return None;
     }
     let float = Type::Scalar(Scalar::F64);
-    let widened = Expr {
-        kind: ExprKind::Widen(value.clone()),
-        ty: float.clone(),
-        at: value.at,
-        category: ValueCategory::Unsettled,
-        widened: false,
+    let ty = if matches!(branch.ty, Type::Nullable(_)) {
+        nullable(float)
+    } else {
+        float
+    };
+    let widen_arm = |arm: &Expr| {
+        let mut widened = float_branch(arm)?;
+        widen_tail(&mut widened, &ty);
+        Some(Box::new(widened))
+    };
+    let kind = match &branch.kind {
+        ExprKind::Block {
+            statements,
+            value: Some(value),
+        } => ExprKind::Block {
+            statements: statements.clone(),
+            value: Some(Box::new(float_branch(value)?)),
+        },
+        ExprKind::If {
+            condition,
+            then,
+            otherwise,
+            inference,
+        } if otherwise.is_none() || *inference != IfInference::None => ExprKind::If {
+            condition: condition.clone(),
+            then: if *inference == IfInference::Otherwise {
+                then.clone()
+            } else {
+                widen_arm(then)?
+            },
+            otherwise: match otherwise {
+                Some(otherwise) if *inference != IfInference::Then => Some(widen_arm(otherwise)?),
+                other => other.clone(),
+            },
+            inference: *inference,
+        },
+        _ if is_integer_literal(branch) => ExprKind::Widen(Box::new(branch.clone())),
+        _ => return None,
     };
     Some(Expr {
-        kind: ExprKind::Block {
-            statements: statements.clone(),
-            value: Some(Box::new(widened)),
-        },
-        ty: float,
+        kind,
+        ty,
         at: branch.at,
-        category: ValueCategory::Unsettled,
+        category: branch.category,
         widened: false,
     })
 }
@@ -1957,34 +2203,53 @@ pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
     }
 }
 
-/// What a lifted value function reads of an input of type `ty`, where that
-/// is another type (GEN-5d): "its value, an `atomic<S>` as its S, a window
-/// as the list it reads as".
-fn lifted_input(ty: &Type) -> Option<Type> {
-    let read = super::fit::hook_payload_type(ty);
-    (matches!(
-        ty.omission_removed(),
-        Type::Atomic(_) | Type::RollingWindow { .. }
-    ))
-    .then_some(read)
+/// GEN-5d, FN-17a/b: a lifted value callback infers from the held
+/// values of its inputs. The result stays as requested.
+pub(super) fn lifted_template<'t>(
+    program: &Program,
+    template: &'t FunctionType,
+    value: bool,
+) -> Cow<'t, FunctionType> {
+    if !value || template.value {
+        return Cow::Borrowed(template);
+    }
+    let mut lifted = template.clone();
+    for input in &mut lifted.parameters {
+        let given = input.ty().omission_removed();
+        *input.ty_mut() = super::held::held_type(program, given);
+    }
+    Cow::Owned(lifted)
 }
 
 /// FN-17's fixed input types, required names and phase. A `ref` mark on
 /// either result is no part of its type (FN-16), and is not compared. A
 /// value function given where `fn(...)` is expected is lifted there
 /// (FN-17a), and takes each input as lifting passes it.
-pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
-    template_agrees(expected, actual, false)
+pub(super) fn matches_template(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+) -> bool {
+    template_agrees(program, expected, actual, false)
 }
 
 /// FN-17a/b, GEN-7a D1: reject a fixed disagreement even before the
 /// template supplies the callback's generic arguments. A projected
 /// member or expansion still needs its pack.
-pub(super) fn possible_template(expected: &FunctionType, actual: &FunctionType) -> bool {
-    template_agrees(expected, actual, true)
+pub(super) fn possible_template(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+) -> bool {
+    template_agrees(program, expected, actual, true)
 }
 
-fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: bool) -> bool {
+fn template_agrees(
+    program: &Program,
+    expected: &FunctionType,
+    actual: &FunctionType,
+    possible: bool,
+) -> bool {
     let fits = |left: &Type, right: &Type| {
         if possible {
             same_type(left, right) != Some(false)
@@ -1993,10 +2258,15 @@ fn template_agrees(expected: &FunctionType, actual: &FunctionType, possible: boo
         }
     };
     let fits_input = |input: &FunctionParameter, parameter: &FunctionParameter| {
-        fits(input.ty(), parameter.ty())
-            || !expected.value
-                && actual.value
-                && lifted_input(input.ty()).is_some_and(|read| fits(&read, parameter.ty()))
+        if fits(input.ty(), parameter.ty()) {
+            return true;
+        }
+        if expected.value || !actual.value {
+            return false;
+        }
+        let given = input.ty().omission_removed();
+        let read = super::held::held_type(program, given);
+        read != *given && fits(&read, parameter.ty())
     };
     // FN-17b, GEN-10c: the two signatures must admit a common
     // input count, including mandatory entries in either suffix.

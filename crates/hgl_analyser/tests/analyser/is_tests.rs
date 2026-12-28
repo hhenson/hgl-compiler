@@ -25,8 +25,8 @@ fn a_test_that_never_holds_or_proves_nothing_is_refused() {
     );
 }
 
-/// EXPR-34, conditions 2 and 5: a connection and an endpoint of a struct are
-/// tested, and not proved. A `let` that reads one whole is.
+/// EXPR-34, TIME-9a: a node reads an atomic value, while a plain
+/// abstract endpoint has no whole value to test or bind.
 #[test]
 fn a_connection_is_tested_and_not_proved() {
     as_annotated(
@@ -42,7 +42,7 @@ fn a_connection_is_tested_and_not_proved() {
 fn a_test_of_a_type_selects_one_branch() {
     as_annotated(
         "is_tests.types.hgl",
-        include_str!("fixtures/is_tests.types.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.types.hgl"),
     );
 }
 
@@ -52,7 +52,7 @@ fn a_test_of_a_type_selects_one_branch() {
 fn a_test_of_a_type_selects_in_any_body() {
     as_annotated(
         "is_tests.bodies.hgl",
-        include_str!("fixtures/is_tests.bodies.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.bodies.hgl"),
     );
 }
 
@@ -74,7 +74,7 @@ fn the_selected_branch_is_judged_in_the_instance() {
 fn a_condition_selects_where_it_is_a_constant_expression() {
     as_annotated(
         "is_tests.conditions.hgl",
-        include_str!("fixtures/is_tests.conditions.hgl"),
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.conditions.hgl"),
     );
 }
 
@@ -112,13 +112,11 @@ fn the_branches_of_an_undecided_condition_are_judged() {
     );
 }
 
-/// CTRL-15, CTRL-16: a condition that also names what a loop binds selects in a
-/// pass, which the walk of the instances does not follow yet (#3166): it judges
-/// the keys and the deltas of both branches (TYPE-1, TYPE-16), and does not read
-/// the body for them. So the members of a pack stand (GEN-10), and an argument
-/// that the body leaves out hides nothing (GEN-2d) (#3057).
+/// CTRL-15, CTRL-16, GEN-7j: field names and pack keys select in each
+/// pass, and ordinary iteration values leave both arms to be checked.
+/// Value packs and calls through defaults and requirements use the same rules.
 #[test]
-fn both_branches_are_judged_where_a_condition_names_a_loop() {
+fn type_tests_can_select_by_a_loop_binding() {
     as_annotated(
         "is_tests.loops.hgl",
         include_str!("fixtures/is_tests.loops.hgl"),
@@ -332,7 +330,9 @@ fn anonymous_inputs_follow_call_inference() {
 fn configured_logic_restores_scalar_proofs() {
     as_annotated(
         "is_tests.configured_proofs.hgl",
-        include_str!("fixtures/is_tests.configured_proofs.hgl"),
+        include_str!(
+            "../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl"
+        ),
     );
 }
 
@@ -351,5 +351,53 @@ fn unrelated_locals_do_not_multiply_field_passes() {
     as_annotated(
         "is_tests.irrelevant_keys.hgl",
         include_str!("fixtures/is_tests.irrelevant_keys.hgl"),
+    );
+}
+
+/// EXPR-34.9, TYPE-12, GEN-7: an instance may introduce a window
+/// directly or through a generic field of the requested struct.
+#[test]
+fn a_cast_target_must_still_be_ordinary_after_substitution() {
+    for target in ["S", "Wrapper<S>"] {
+        let checked = common::module(&format!(
+            r#"
+abstract struct Shape {{ name: str }}
+struct Recent : Shape {{ samples: rolling_window<i64, 2> }}
+struct Wrapper<T> : Shape {{ item: T }}
+fn probe<S>(x: Shape, witness: S) -> bool => (x as {target}) != null
+fn use_recent(x: Shape, recent: Recent) -> bool => probe(x, recent)
+"#
+        ));
+        assert!(
+            checked.findings.iter().any(
+                |finding| finding.code == "type/type.not_ordinary" && finding.rule == "EXPR-34"
+            ),
+            "{target}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-19, TIME-9a.3: a heterogeneous pack has no declared entry type
+/// until the call supplies it. The fitted entry still has no whole Shape.
+#[test]
+fn a_fitted_pack_entry_is_checked_as_a_node_input() {
+    let checked = common::module(
+        r#"
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn inspect<...Ts>(xs: ...Ts) -> bool {
+    when all_valid(xs[0]) { return xs[0] is Round }
+}
+fn use_pack(shape: Shape) -> bool => inspect(shape)
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/type.mismatch" && finding.rule == "TIME-9a"),
+        "{}",
+        checked.report
     );
 }

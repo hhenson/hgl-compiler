@@ -17,6 +17,8 @@ use crate::declared::substitute_within;
 use crate::hir::ExprKind;
 use crate::program::{DeclarationKind, OperatorRef, Program};
 use crate::types::{Argument, Detail, Scalar, Signature, Type};
+use crate::values::call_terms::CallKeys;
+use crate::values::operands::SourceOperands;
 
 use super::candidates::Given;
 use super::fit::{fitted_input_pattern, matches_template, placed, whole};
@@ -86,7 +88,7 @@ impl Typer<'_> {
         let ty = given[argument].value.ty.clone();
         let is_whole = match (part, &ty) {
             (Type::Function(expected), Type::Function(actual)) => {
-                matches_template(expected, actual)
+                matches_template(program, expected, actual)
             }
             (part, ty) => part == ty,
         };

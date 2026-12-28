@@ -21,6 +21,8 @@
 //! out where it is core's `convert` of a constant `str`, or such joined
 //! with `+` ([`octets`]).
 
+use crate::constant::ConstantSubstitution;
+use easy_ext::ext;
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -401,7 +403,26 @@ fn step<'b>(at: At<'b>, scope: &Scope) -> Result<Option<(At<'b>, Step)>, Fault> 
             .ok_or(Fault::Reported)?;
         Step::Field(member.text.to_string())
     } else {
-        let key = value(key, None, scope)?;
+        // GEN-2d, GEN-8c: a default is also read from the caller's
+        // scope. Its index still has the type declared by the callee,
+        // so I + 2 can be retained until the call supplies I.
+        let parameter = |location| {
+            (scope.parameter)(location).or_else(|| {
+                let (binder, _, _) = generic_forms(at.body)
+                    .into_iter()
+                    .find(|(_, name, _)| Location::new(scope.file, name.span) == location)?;
+                let ty = crate::constant_terms::written_type(at.body, binder.annotation)?;
+                scalar(at.to(ty)).map(Type::Scalar)
+            })
+        };
+        let key = value(
+            key,
+            None,
+            &Scope {
+                parameter: &parameter,
+                ..*scope
+            },
+        )?;
         if key.failed {
             return Err(Fault::NotConstant);
         }
@@ -1083,12 +1104,14 @@ pub(crate) fn position(index: i64, length: usize) -> Option<usize> {
     usize::try_from(index).ok().filter(|_| index < length)
 }
 
+/// The entries and fields of a constant.
+#[ext(ConstantParts)]
 impl ConstantValue {
     /// What `self[key]` selects of a `str`, of a `bytes` whose octets are
     /// known, or of a list or a tuple whose
     /// elements are worked out. The type of a tuple's read has held its
     /// index within its length.
-    pub(super) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
+    pub(crate) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
         match (self, key) {
             (
                 ConstantValue::List(values) | ConstantValue::Tuple(values),
@@ -1146,7 +1169,7 @@ impl ConstantValue {
 
     /// True for a generic value parameter, a constant held by its name,
     /// and an expression of one.
-    fn unsettled(&self) -> bool {
+    pub(crate) fn unsettled(&self) -> bool {
         matches!(
             self,
             ConstantValue::Parameter { .. }

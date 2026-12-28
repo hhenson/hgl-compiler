@@ -1633,7 +1633,7 @@ test check_chain {{ assert chain(num, 3) == 0 }}
             checked.report.contains("no `i64` and `str`")
                 && checked
                     .report
-                    .contains("this call makes the instance `chain<[i64]>`"),
+                    .contains("this call makes the instance `chain<[item: i64]>`"),
             "{body}\n{}",
             checked.report
         );
@@ -3147,6 +3147,21 @@ fn positive_value_equalities_resolve_default_interactions() {
     );
 }
 
+/// GEN-2d.4, GEN-3c, GEN-7c: an equality copies a symbolic Boolean default.
+#[test]
+fn equality_binds_from_a_symbolic_boolean_default() {
+    let checked = module(concat!(
+        "struct Box<const flag: bool> { x: i64 }\n",
+        "const fn f<const m: bool, const j: bool, const k: bool = if m { true } else { false }>(x: Box<m>) -> i64 requires j == k => 1\n",
+        "const fn known<const m: bool>(x: Box<m>) -> i64 => f(x)\n",
+        "const fn inverse<const m: bool, const j: bool, const k: bool = if m { false } else { true }>(x: Box<m>) -> i64 requires j == k => 1\n",
+        "const fn known_inverse<const m: bool>(x: Box<m>) -> i64 => inverse(x)\n",
+        "const fn negated<const m: bool, const j: bool, const k: bool = if !m { true } else { false }>(x: Box<m>) -> i64 requires j == k => 1\n",
+        "const fn known_negated<const m: bool>(x: Box<m>) -> i64 => negated(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-2 and GEN-3: defaults of generic value parameters are taken together
 /// and last of all, so declared order never changes whether a call is
 /// admitted or what it resolves. Two defaults an equality ties reject in
@@ -3872,6 +3887,72 @@ fn a_recursive_candidate_requires_still_rejects_unmet_and_unsupplied() {
         "{}",
         shadowed.report
     );
+}
+
+/// GEN-7c, TYPE-9, TYPE-14: a nullable atomic payload can become the
+/// same nullable type as the other operand.
+#[test]
+fn a_nullable_atomic_payload_can_meet_a_nullable_type() {
+    for (ty, rejects) in [("i64?", true), ("list<i64>?", false)] {
+        for condition in ["A != B?", "B? != A"] {
+            let checked = module(&format!(
+                "fn keep<A, B>(b: B, a: A) -> i64 requires {condition} => 1\n\
+                 fn outer<U>(xs: atomic<U?>, n: {ty}) -> i64 => keep<{ty}, atomic<U?>>(xs, n)\n"
+            ));
+            assert_eq!(
+                checked.findings.len(),
+                if rejects { 1 } else { 0 },
+                "{}",
+                checked.report
+            );
+            if rejects {
+                assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+            }
+        }
+
+        let checked = module(&format!(
+            "operator keep<A, B>(b: B, a: A) -> i64\n\
+             impl fn keep<A, B>(b: B, a: A) -> i64 requires !(A in {{B?, str}}) => 1\n\
+             fn outer<U>(xs: atomic<U?>, n: {ty}) -> i64 => keep<{ty}, atomic<U?>>(xs, n)\n"
+        ));
+        assert_eq!(
+            checked.findings.len(),
+            if rejects { 1 } else { 0 },
+            "{}",
+            checked.report
+        );
+        if rejects {
+            assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+        }
+    }
+}
+
+/// GEN-7c, TYPE-9, TYPE-14: inferring A and B from the operands must
+/// preserve the possible overlap in both kinds of const call.
+#[test]
+fn inferred_nullable_atomic_arguments_do_not_prove_disjointness() {
+    let checked = module(concat!(
+        "const fn keep_fn<A, B>(a: A, b: B) -> i64 requires A != B? => 1\n",
+        "const fn outer_fn<U>(xs: atomic<U?>, n: i64?) -> i64 => keep_fn(n, xs)\n",
+        "operator keep_op<A, B>(a: A, b: B) -> i64\n",
+        "impl const fn keep_op<A, B>(a: A, b: B) -> i64 requires !(A in {B?, str}) => 1\n",
+        "const fn outer_op<U>(xs: atomic<U?>, n: i64?) -> i64 => keep_op(n, xs)\n",
+    ));
+    // FN-1 also rejects the atomic input in a value function. Check that
+    // the inferred call itself is rejected during declaration checking.
+    for (line, code) in [
+        ("m.hgl:3:", "constraint/requires.unmet"),
+        ("m.hgl:6:", "operator/operator.no_candidate"),
+    ] {
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.at.starts_with(line) && finding.code == code),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-3, GEN-7b, GEN-7c: a set member that names a parameter of the caller
@@ -6254,6 +6335,71 @@ fn a_pack_view_rejects_an_operand_that_is_no_pack() {
     }
 }
 
+/// GEN-17b.5: each resolves a key from the first pack against the second.
+#[test]
+fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
+    let source = |condition: &str, second: &str| {
+        format!(
+            "operator marked<T>(t: T) -> bool\n\
+             impl const fn marked(t: i64) -> bool => true\n\
+             operator via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n    \
+                 requires {condition}\n\
+             impl const fn via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n\
+             const fn use_it(u: tuple<i64, bool>, t: {second}) -> bool => via(u, t)\n"
+        )
+    };
+    let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(each, "tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    assert!(
+        finding.at.starts_with("m.hgl:7:") && checked.report.contains("pack `Ts` has no member"),
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&source(each, "tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let outer = concat!(
+        "operator outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n",
+        "    requires via(tuple<...Us>, tuple<...Ts>)\n",
+        "impl const fn outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n",
+        "const fn use_it",
+    );
+    let nested = |second| {
+        source(each, second)
+            .replace("const fn use_it", outer)
+            .replace("=> via(u, t)", "=> outer(u, t)")
+    };
+    let checked = module(&nested("tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    let checked = module(&nested("tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-15: the successful disjunct settles the left subtree. The
+    // unworked constant on the right cannot revive the pack fault.
+    let guard = "(via(tuple<...Us>, tuple<...Ts>) || marked(i64)) && FLAG == true";
+    let guarded = nested("tuple<i64>").replace("via(tuple<...Us>, tuple<...Ts>)", guard);
+    let checked = module(&format!(
+        "const fn flag() -> bool => true\nconst FLAG: bool = flag()\n{guarded}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/pack.name"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not
 /// an operand of a relation, a member of a set or a requirement's argument.
 #[test]
@@ -7483,4 +7629,45 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         "{}",
         deferred.report,
     );
+}
+
+/// GEN-16b.2, GEN-1a, TYPE-12: a node asks for a value candidate
+/// with the stated types, even when its hook never calls that candidate.
+#[test]
+fn a_value_requirement_checks_the_instantiated_positions() {
+    let declarations = r#"operator same<A, B>(value: A) -> B
+impl const fn same<T>(value: T) -> T => value
+operator taken<V>(value: V) -> bool
+impl fn taken<V>(value: V) -> bool
+    requires same(V) -> V
+{ when valid([]) { return true } }
+struct Recent { prices: rolling_window<i64, 2> }
+struct History { recent: Recent }
+struct Saved { change: delta<Recent> }
+"#;
+    for ty in [
+        "rolling_window<i64, 3, 2>",
+        "tuple<rolling_window<i64, 3, 2>, i64>",
+        "Recent",
+        "History",
+        "atomic<list<i64>>",
+        "tuple<atomic<list<i64>>, i64>",
+    ] {
+        let checked = module(&format!(
+            "{declarations}fn rejected(x: {ty}) -> bool =>\n    taken(x)\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:5 operator/operator.no_candidate GEN-5"],
+            "{ty}: {}",
+            checked.report
+        );
+    }
+    // TYPE-16: the operand of a delta is not an ordinary position.
+    let checked = module(&format!(
+        "{declarations}fn plain(x: list<i64>) -> bool => taken(x)\n\
+         fn saved(x: Saved) -> bool => taken(x)\n\
+         fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

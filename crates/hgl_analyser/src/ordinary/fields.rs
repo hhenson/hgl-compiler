@@ -18,24 +18,29 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use super::places::{ALL, Area, END, Line, Places, Run, Runs, solved};
-use super::{Id, RED_ZONE, STACK_GROWTH, Shape, structure};
+use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, may_be_own_atomic, structure};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
-use crate::substitution::substitute_within;
+use crate::substitution::{Specialization, substitute_within};
 use crate::types::{Argument, ConstantValue, NamedKind, Type};
 
 /// What a type written in a struct is, by the number and the places of the
 /// struct's arguments.
 #[derive(Clone, Default)]
 pub(super) struct Shown {
-    /// The numbers of arguments with which it has a window or a `signal` of
-    /// the declaration's own.
+    /// The numbers of arguments with which a window, a `signal`, or an
+    /// atomic passed through a keyed field makes the type nonordinary.
     pub(super) found: Runs,
     /// Those with which it is no type: an application in it does not fit
     /// (GEN-10c), or a pack has no member with a key it asks for (GEN-17).
     pub(super) lost: Runs,
     /// The places whose argument it shows outside any `delta`.
     pub(super) places: Places,
+    /// Places reached by a concrete trial of a symbolic key.
+    keyed: Places,
+    /// The numbers with which a symbolic key selects one member of the pack
+    /// outside any `delta` (GEN-17, TYPE-12).
+    pub(super) selected: Runs,
 }
 
 /// [`Shown`], of a type that may stand in the pattern of an expansion.
@@ -45,6 +50,8 @@ struct Part {
     /// The numbers of arguments with which it shows the one type that the
     /// pack's lone name is in a pattern (GEN-30).
     each: Runs,
+    /// Counts with a remaining atomic wrapper written in this argument.
+    atomic: Runs,
 }
 
 impl Shown {
@@ -57,6 +64,12 @@ impl Shown {
         for run in other.lost.iter() {
             new |= self.lost.add(run);
         }
+        for run in other.selected.iter() {
+            new |= self.selected.add(run);
+        }
+        for area in other.keyed.iter() {
+            new |= self.keyed.add(area);
+        }
         for area in other.places.iter() {
             new |= self.places.add(area);
         }
@@ -68,6 +81,9 @@ impl Part {
     /// Adds what `other` shows.
     fn add(&mut self, other: &Part) {
         self.shown.add(&other.shown);
+        for run in other.atomic.iter() {
+            self.atomic.add(run);
+        }
         for run in other.each.iter() {
             self.each.add(run);
         }
@@ -78,19 +94,25 @@ impl Part {
         if run == ALL {
             return self.clone();
         }
-        let mut places = Places::default();
-        for area in self.shown.places.iter() {
-            for left in solved(area, &[Line::count(run)]) {
-                places.add(left);
+        let restrict = |places: &Places| {
+            let mut restricted = Places::default();
+            for area in places.iter() {
+                for left in solved(area, &[Line::count(run)]) {
+                    restricted.add(left);
+                }
             }
-        }
+            restricted
+        };
         Part {
             shown: Shown {
                 found: self.shown.found.within(run),
                 lost: self.shown.lost.within(run),
-                places,
+                places: restrict(&self.shown.places),
+                keyed: restrict(&self.shown.keyed),
+                selected: self.shown.selected.within(run),
             },
             each: self.each.within(run),
+            atomic: self.atomic.within(run),
         }
     }
 }
@@ -214,6 +236,8 @@ struct Entry {
 /// Each answer on the way, and one cut short, shows nothing that is not so.
 pub(super) struct Fields<'p> {
     program: &'p Program,
+    trials: &'p [(Location, KeyTrial)],
+    next_key: Option<Location>,
     known: HashMap<String, usize>,
     entries: Vec<Entry>,
     /// The entries to read again.
@@ -223,14 +247,34 @@ pub(super) struct Fields<'p> {
 }
 
 impl<'p> Fields<'p> {
-    pub(super) fn new(program: &'p Program) -> Self {
+    pub(super) fn new(program: &'p Program, trials: &'p [(Location, KeyTrial)]) -> Self {
         Self {
             program,
+            trials,
+            next_key: None,
             known: HashMap::new(),
             entries: Vec::new(),
             waiting: Vec::new(),
             left: crate::INSTANCES,
         }
+    }
+
+    /// The first positional key whose value this walk has yet to try.
+    pub(super) fn next_key(&self) -> Option<Location> {
+        self.next_key
+    }
+
+    /// The trial shared by all positional uses of the value parameter.
+    pub(super) fn key_trial(&mut self, at: Location) -> Option<KeyTrial> {
+        let trial = self
+            .trials
+            .iter()
+            .find(|(key, _)| *key == at)
+            .map(|(_, trial)| *trial);
+        if trial.is_none() {
+            self.next_key.get_or_insert(at);
+        }
+        trial
     }
 
     /// What the struct `id` shows, with the constants among `given`.
@@ -337,31 +381,54 @@ impl<'p> Fields<'p> {
                 }
             }
             Type::PackMember { pack, key, .. } => {
-                let ConstantValue::Int(index) = key.value else {
-                    return part;
-                };
                 let Some((slot, _)) = scope.shape.pack else {
                     return part;
                 };
                 if scope.shape.read.generics[slot].at == *pack {
-                    let own = scope.taken(slot);
                     let fixed = scope.fixed();
-                    if let Ok(index) = u64::try_from(index) {
+                    let index = match key.value {
+                        ConstantValue::Int(index) => index,
+                        ConstantValue::Parameter { at, .. } => match self.key_trial(at) {
+                            Some(KeyTrial::Index(index)) => index,
+                            trial => {
+                                let offset = match trial {
+                                    Some(KeyTrial::Outside(offset)) => offset as u64,
+                                    _ => 0,
+                                };
+                                let last = fixed.saturating_add(offset);
+                                part.shown.lost = Runs::of((fixed, last));
+                                part.shown.selected = Runs::of((last.saturating_add(1), END));
+                                return part;
+                            }
+                        },
+                        _ => return part,
+                    };
+                    let own = scope.taken(slot);
+                    let (area, offset) = if let Ok(index) = u64::try_from(index) {
                         let front = own.front.0.saturating_add(index);
-                        part.shown.places.add(Area {
-                            front: (front, front),
-                            ..own
-                        });
-                        part.shown.lost = Runs::of((fixed, fixed.saturating_add(index)));
+                        (
+                            Area {
+                                front: (front, front),
+                                ..own
+                            },
+                            index,
+                        )
                     } else {
                         let from_end = index.unsigned_abs() - 1;
                         let back = own.back.0.saturating_add(from_end);
-                        part.shown.places.add(Area {
-                            back: (back, back),
-                            ..own
-                        });
-                        part.shown.lost = Runs::of((fixed, fixed.saturating_add(from_end)));
+                        (
+                            Area {
+                                back: (back, back),
+                                ..own
+                            },
+                            from_end,
+                        )
+                    };
+                    part.shown.places.add(area);
+                    if matches!(key.value, ConstantValue::Parameter { .. }) {
+                        part.shown.keyed.add(area);
                     }
+                    part.shown.lost = Runs::of((fixed, fixed.saturating_add(offset)));
                 }
             }
             Type::Tuple(elements) => {
@@ -370,10 +437,15 @@ impl<'p> Fields<'p> {
                     part.add(&shown.everywhere(scope));
                 }
             }
-            Type::Atomic(inner)
-            | Type::List { element: inner, .. }
-            | Type::Set(inner)
-            | Type::Nullable(inner) => return self.part(scope, inner, alone),
+            Type::Atomic(inner) => {
+                part = self.part(scope, inner, alone);
+                if !may_be_own_atomic(inner) {
+                    part.atomic = Runs::of(scope.counts());
+                }
+            }
+            Type::List { element: inner, .. } | Type::Set(inner) | Type::Nullable(inner) => {
+                return self.part(scope, inner, alone);
+            }
             Type::Dict {
                 key: one,
                 value: other,
@@ -503,15 +575,66 @@ impl<'p> Fields<'p> {
                 part.shown.lost.add(run);
             }
         }
+        if let Some((slot, _)) = shape.pack
+            && shown.selected.iter().next().is_some()
+        {
+            let mut selected = Runs::default();
+            for run in shown.selected.iter() {
+                if let Some(run) = scope.fitting(&[(whole, run)]) {
+                    selected.add(run);
+                }
+            }
+            let behind = read.generics.len() - slot - 1;
+            for (given, &(front, back)) in given.iter().zip(&sides) {
+                let reaches = [
+                    (front.with(given.spread), (slot as u64 + 1, END)),
+                    (back.with(given.spread), (behind as u64 + 1, END)),
+                ];
+                let Some(run) = scope.fitting(&reaches) else {
+                    continue;
+                };
+                let mut without_member = Runs::of(run);
+                for required in given.part.each.iter().chain(given.part.atomic.iter()) {
+                    without_member.remove(required);
+                }
+                for run in without_member.iter() {
+                    selected.remove(run);
+                }
+            }
+            // An ordinary nested choice must show an outer pack member
+            // when every eligible argument either shows one or is atomic.
+            let nonempty = (scope.fixed().saturating_add(1), END);
+            for run in selected.within(nonempty).iter() {
+                part.shown.selected.add(run);
+            }
+        }
         for (given, &(front, back)) in given.iter().zip(&sides) {
             if given.shows_nothing() {
                 continue;
             }
-            for area in shown.places.iter() {
+            let projection = |area: Area| {
                 if given.spread {
-                    part.add(&given.where_seen(scope, (front, back), area));
-                } else if let Some(run) = scope.fitting(&[(front, area.front), (back, area.back)]) {
-                    part.add(&given.part.within(run));
+                    given.where_seen(scope, (front, back), area)
+                } else {
+                    scope
+                        .fitting(&[(front, area.front), (back, area.back)])
+                        .map_or_else(Part::default, |run| given.part.within(run))
+                }
+            };
+            for area in shown.places.iter() {
+                // Keep atomics exposed by ordinary fields available to a
+                // surrounding keyed projection.
+                part.add(&projection(area));
+            }
+            for area in shown.keyed.iter() {
+                let projected = projection(area);
+                // TYPE-12: this atomic is passed to the nested field through
+                // its parameter. A declaration's own atomic remains ordinary.
+                for run in projected.atomic.iter() {
+                    part.shown.found.add(run);
+                }
+                for area in projected.shown.places.iter() {
+                    part.shown.keyed.add(area);
                 }
             }
         }
@@ -534,7 +657,9 @@ impl Given {
         let part = &self.part;
         part.shown.places.is_empty()
             && part.shown.found.iter().next().is_none()
+            && part.shown.selected.iter().next().is_none()
             && part.each.iter().next().is_none()
+            && part.atomic.iter().next().is_none()
     }
 
     /// What it shows where each type it is written for is seen, as those of

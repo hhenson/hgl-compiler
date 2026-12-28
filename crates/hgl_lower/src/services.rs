@@ -37,6 +37,8 @@
 //! [`flow`] stands beside these: which connections reach which in a graph
 //! that calls or serves services (SVC-23, SVC-25, SVC-39).
 
+use hgl_analyser::ConstInputs;
+use hgl_analyser::ServiceInstances;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
@@ -57,6 +59,7 @@ mod beside;
 mod bodies;
 mod connections;
 pub mod flow;
+pub(crate) mod ordinary;
 mod timing;
 mod unmade;
 

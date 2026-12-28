@@ -2,6 +2,9 @@
 //! while the graph is built, and the places that take no connection
 //! (FN-3, FN-6, CTRL-14, EXPR-14). Part of the typing pass ([`super`]).
 
+use crate::layout_queries::LayoutChecks;
+use crate::values::deltas::DeltaProperties;
+use crate::values::operands::SourceOperands;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -703,7 +706,7 @@ fn category_with_functions(
                     ..
                 } if matches!(
                     program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal)
+                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(Role::Temporal)
                         | DeclarationKind::Interface(_)
                 ) =>
@@ -769,7 +772,7 @@ fn category_with_functions(
                 Unsettled,
             )
         }
-        ExprKind::Widen(inner) => category(inner),
+        ExprKind::Widen(inner) | ExprKind::NullableValue(inner) => category(inner),
         // OPS-6: the list converted is what it is given, lifted
         // over a connection as a conversion is (FN-6).
         ExprKind::ParentList(inner) => category(inner),
@@ -780,7 +783,12 @@ fn category_with_functions(
         // function's call is (FN-6, ERR-3): what it gives is what it
         // is given.
         ExprKind::Tagged { payload, .. } => category(payload),
-        ExprKind::TagTest { value, .. } | ExprKind::StructTest { value, .. } => category(value),
+        ExprKind::CastPresence { .. } => Value,
+        // EXPR-34.8: the graph can ask the struct without reading a tick.
+        ExprKind::StructTest { value, .. } if super::held::plain_struct(&value.ty) => Value,
+        ExprKind::TagTest { value, .. }
+        | ExprKind::StructCast { value, .. }
+        | ExprKind::StructTest { value, .. } => category(value),
         ExprKind::Payload { result, .. } => category(result),
         ExprKind::ErrorPart { base, .. } => category(base),
         // ERR-15, ERR-12: a result's form and a `T?` read are what the
@@ -1094,6 +1102,7 @@ pub(super) fn record_with(
                         name,
                         at,
                         variant_proven,
+                        instance_name: None,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {
@@ -1476,8 +1485,8 @@ fn contextual_member(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
     (node.direct() && node.implied()).then_some(node)
 }
 
-/// The contextual leaf its read recorded at a tail's location (TYPE-7,
-/// TYPE-14, EXPR-9). Any other tail has no leaf to read again.
+/// The contextual expression retained at a tail's location (TYPE-5,
+/// TYPE-7, TYPE-14, EXPR-9).
 pub(super) fn contextual_tail_use(typer: &Typer<'_>, tail: &Expr) -> Option<SourceUse> {
     typer
         .retained_operand(super::Read::Tail, tail.at)

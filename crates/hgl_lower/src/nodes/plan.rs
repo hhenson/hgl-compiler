@@ -6,13 +6,11 @@ use hgl_analyser::hir::{
     Body, EndpointOperation, Expectation, Expectations, Expr, ExprKind, Header, Hook, LocalId,
     Stmt, walk_statements,
 };
-use hgl_analyser::{
-    DeclarationKind, Detail, Injectable, LocalKind, Phase, Program, Signature, Type,
-};
+use hgl_analyser::{DeclarationKind, Injectable, LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::{Timer, guard_inputs, is_input, is_reference};
-use crate::code::{Block, Calls, Lower, Pending, Value};
+use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
@@ -405,58 +403,30 @@ impl Nodes {
                 {
                     continue;
                 }
-                let mut add = |instance: Option<&str>,
-                               signature: &Signature,
-                               body: &Body,
-                               checks: Option<&Expectations>| {
+                for concrete in instances.concrete(program, module, index) {
                     let id = NodeId {
                         declaration: (module, index),
-                        instance: instance.map(str::to_owned),
+                        instance: concrete.instance.map(str::to_owned),
                         reads: None,
                     };
-                    let copies = Copies::of(program, body);
+                    let copies = Copies::of(program, concrete.body);
+                    let mut calls = Calls::of(instances, operations, &copies, &pending);
+                    calls.recorder = crate::store::recorder(program, module, index);
+                    let lower = Lower::of(program, &concrete, Returns::Publishes, calls);
                     let mut add_variant = |number, reads: &[Reading]| {
-                        let lower = Lower {
-                            program,
-                            signature,
-                            body,
-                            copies: &copies,
-                            reads,
-                            selected_empty: false,
-                            calls: Calls {
-                                instances,
-                                operations,
-                                copies: &copies,
-                                pending: &pending,
-                                recorder: crate::store::recorder(program, module, index),
-                                graph: false,
-                                written: None,
-                            },
-                        };
                         let of = NodeId {
                             reads: number,
                             ..id.clone()
                         };
+                        let lower = Lower { reads, ..lower };
+                        let checks = concrete.expectations;
                         nodes.push(Node::lower(of, written.at, &lower, checks));
                     };
                     add_variant(None, &[]);
-                    for (number, reads) in readers.declared(module, index, instance).enumerate() {
+                    let variants = readers.declared(module, index, concrete.instance);
+                    for (number, reads) in variants.enumerate() {
                         add_variant(Some(number), reads);
                     }
-                };
-                if !instances.instanced(program, module, index)
-                    && let Some(Detail::Callable(signature)) = unit.details.get(index)
-                    && let Some(Some(body)) = unit.bodies.get(index)
-                {
-                    add(None, signature, body, unit.expectations.get(index));
-                }
-                for instance in instances.declared(module, index) {
-                    add(
-                        Some(&instance.suffix),
-                        &instance.signature,
-                        &instance.body,
-                        instance.expectations.as_ref(),
-                    );
                 }
             }
         }

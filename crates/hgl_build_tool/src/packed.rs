@@ -1,0 +1,297 @@
+//! The plain SDK gate in a relocated test pack (#3791). Core, its
+//! documentation and the SDK harness share one compiler and runtime cache.
+//! Each command has its own working directory and its own result group.
+
+use std::env;
+use std::fs;
+use std::io::{self, Seek, Write};
+use std::path::Path;
+use std::process::Command;
+
+use hgl_driver::case_outcome::Status;
+use hgl_driver::case_results::CaseResult;
+use hgl_runner::CaseKind;
+use serde_json::{Value, json};
+
+use crate::Result;
+
+pub(crate) mod programs;
+
+#[cfg(unix)]
+pub(crate) mod children;
+
+#[cfg(not(unix))]
+pub(crate) mod children {
+    //! No test packs on Windows. The ordinary check-lists command runs Cargo.
+    use crate::Result;
+    use std::process::{Child, Command, ExitStatus};
+
+    pub(super) fn watch() -> Result<()> {
+        Err("test packs require a Unix host".into())
+    }
+
+    /// Start an ordinary test command.
+    pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
+        command.spawn()
+    }
+
+    pub(super) use spawn as spawn_sdk;
+
+    /// Wait for an ordinary test command.
+    pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
+        Ok(child.wait()?)
+    }
+}
+
+/// Which ignored SDK cases to run alongside Core.
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Suite {
+    Gate,
+    Full,
+}
+
+#[derive(Clone, Copy)]
+enum Job {
+    Harness(&'static str),
+    Core(Option<&'static str>),
+    Docs,
+}
+
+impl Job {
+    fn id(self) -> String {
+        match self {
+            Self::Harness(flag) => format!("sdk:{}", &flag[2..]),
+            Self::Core(module) => format!("core:{}", module.unwrap_or("all")),
+            Self::Docs => "core:docs".into(),
+        }
+    }
+}
+
+/// A standalone SDK harness has the full grant. The plain steps also
+/// check Core and (on Linux) its documentation in the same relocated pack.
+pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
+    let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<std::num::NonZeroUsize>()?
+        .get();
+    let report = programs::Report::from_env()?;
+    let mut plan = match suite {
+        Suite::Gate if report.enabled => {
+            vec![Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]
+        }
+        Suite::Gate => vec![Job::Harness("--gate")],
+        Suite::Full => vec![Job::Harness("--full")],
+    };
+    let split = plan.len();
+    if standalone.is_none() {
+        if report.enabled {
+            plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
+        } else {
+            plan.push(Job::Core(None));
+        }
+        if cfg!(target_os = "linux") {
+            plan.push(Job::Docs);
+        }
+    }
+    children::watch()?;
+    let run = |job, slots| run_job(job, slots, root, standalone, &report);
+    let group = |tasks: &[Job], slots| -> Result<u8> {
+        let mut code = 0;
+        for &job in tasks {
+            code = first_failure(code, run(job, slots)?);
+        }
+        Ok(code)
+    };
+    report.run(
+        io::stdout(),
+        &plan,
+        Job::id,
+        || {
+            if jobs == 1 || standalone.is_some() {
+                return group(&plan, jobs);
+            }
+            // Split only the first attempt. Join both groups even on cancellation.
+            std::thread::scope(|scope| {
+                let sdk = scope
+                    .spawn(|| group(&plan[..split], jobs.div_ceil(2)).map_err(|e| e.to_string()));
+                let core = group(&plan[split..], jobs / 2);
+                let sdk = sdk.join().expect("SDK group panicked")?;
+                Ok(first_failure(sdk, core?))
+            })
+        },
+        |job| run(job, jobs),
+    )
+}
+
+fn first_failure(first: u8, next: u8) -> u8 {
+    if first == 0 { next } else { first }
+}
+
+fn run_job(
+    job: Job,
+    jobs: usize,
+    root: &Path,
+    standalone: Option<&Path>,
+    report: &programs::Report,
+) -> Result<u8> {
+    let hgl = root.join("target/debug/hgl");
+    let core = root.join("spec/hgl_core");
+    let work = tempfile::tempdir()?;
+    let cases = work.path().join("cases.json");
+    let mut command = match job {
+        Job::Harness(mode) => {
+            let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
+            let threads = if cfg!(target_os = "macos") {
+                jobs
+            } else {
+                jobs.min(8)
+            };
+            let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
+            command
+                .current_dir(root)
+                .arg(jobs.to_string())
+                .arg(threads.to_string())
+                .args([mode, "--packed"])
+                .arg(harness);
+            command
+        }
+        Job::Core(module) => {
+            let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
+            command
+                .current_dir(work.path())
+                .arg("check-core")
+                .arg(&hgl)
+                .arg(&core);
+            if let Some(module) = module {
+                command.args(["--only-suite", module]);
+            }
+            command
+        }
+        Job::Docs => {
+            let mut command = Command::new(&hgl);
+            command
+                .current_dir(work.path())
+                .arg("test")
+                .arg(core.join("hgl"))
+                .args(["--target", "hgraph", "--results-json"])
+                .arg(&cases);
+            command
+        }
+    };
+    command
+        .env("TMPDIR", work.path())
+        .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
+    let mut log = programs::Report::capture(&mut command)?;
+    let child = if matches!(job, Job::Harness(_)) {
+        children::spawn_sdk(&mut command)?
+    } else {
+        children::spawn(&mut command)?
+    };
+    let status = children::wait(child);
+    // Keep each Cargo group together and replay partial output on cancellation.
+    log.rewind()?;
+    let mut out = io::stdout().lock();
+    report.replay(io::BufReader::new(log), &mut out)?;
+    let status = status?;
+    let mut passed = status.success();
+    if matches!(job, Job::Docs) {
+        // A failed command may leave no usable report. It still finished,
+        // so allow the tester to retry just the documentation.
+        let docs = || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
+        match docs().and_then(|results| report_docs(&results, &mut out)) {
+            Ok(ok) => passed &= ok,
+            Err(error) => {
+                writeln!(out, "error: Core documentation: {error}")?;
+                passed = false;
+            }
+        }
+    }
+    report.result(out, &job.id(), passed)?;
+    // Standalone packed sdk previously exec'd the script directly. Keep
+    // its status even when the tester also requests a Boolean record.
+    #[cfg(unix)]
+    if standalone.is_some() {
+        return Ok(crate::test_pack::exit_code(status));
+    }
+    Ok(u8::from(!passed))
+}
+
+#[test]
+fn sdk_batches_keep_the_first_failure_code() {
+    for (codes, expected) in [([0, 137], 137), ([101, 137], 101), ([137, 0], 137)] {
+        assert_eq!(codes.into_iter().fold(0, first_failure), expected);
+    }
+}
+
+/// TST-15: preserve the individual outcomes and their full explanations
+/// as libtest JSON. The harness summary belongs only to the SDK cases.
+fn report_docs(cases: &[CaseResult], mut log: impl io::Write) -> Result<bool> {
+    writeln!(log, "\n     Running core-doc-examples")?;
+    if cases.is_empty() {
+        return Err("no Core documentation cases selected".into());
+    }
+    for case in cases {
+        writeln!(log, "{}", event(case))?;
+    }
+    Ok(cases.iter().all(|case| case.outcome == Status::Passed))
+}
+
+fn event(case: &CaseResult) -> Value {
+    let site = &case.site;
+    let at = &site.place;
+    let name = match case.kind {
+        CaseKind::Executable => format!("executable {}::{}", site.module, site.name),
+        CaseKind::Rejection => format!(
+            "rejection {}:{}:{} {}",
+            at.file, at.line, at.column, site.name
+        ),
+    };
+    let event = match case.outcome {
+        Status::Passed => "ok",
+        Status::Failed => "failed",
+        Status::NotRun => "ignored",
+    };
+    json!({"type": "test", "name": name, "event": event, "stdout": case.reason})
+}
+
+/// TST-15: one event per case, including the explanation behind each failure.
+#[test]
+fn documentation_results_keep_the_cases_and_their_reasons() -> Result<()> {
+    let row = |outcome, reason: Option<&str>| CaseResult {
+        site: hgl_runner::CaseSite {
+            module: "demo".into(),
+            name: "Box#example-1".into(),
+            place: Default::default(),
+        },
+        kind: CaseKind::Executable,
+        outcome,
+        reason: reason.map(str::to_owned),
+        cause: None,
+    };
+    let reason = "box.hgl:5:9: assertion failed\n    expected 7";
+    let mut cases = [
+        row(Status::Passed, None),
+        row(Status::Failed, Some(reason)),
+        row(Status::NotRun, Some("target unavailable")),
+    ];
+    cases[0].site.name = "ordinary".into();
+    cases[2].site.name = "other".into();
+    let mut log = Vec::new();
+    assert!(!report_docs(&cases, &mut log)?);
+    let log = String::from_utf8(log)?;
+    let events = log
+        .lines()
+        .skip(2)
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<Vec<Value>>>()?;
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["event"], "ok");
+    assert_eq!(
+        events[1],
+        json!({"type":"test","event":"failed","name":"executable demo::Box#example-1","stdout": reason})
+    );
+    assert_eq!(events[2]["event"], "ignored");
+    assert!(report_docs(&cases[..1], io::sink())?);
+    assert!(report_docs(&[], io::sink()).is_err());
+    Ok(())
+}

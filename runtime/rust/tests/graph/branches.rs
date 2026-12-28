@@ -395,8 +395,8 @@ fn scalar_samples_and_fresh_state() {
 }
 
 /// CTRL-2, CTRL-13. The inner if loses its held true at 2us. At 3us
-/// the counter starts fresh with the held input. hgraph misses this
-/// last tick (#3524), so this case stays outside the shared baseline.
+/// the counter starts fresh with the held input. The hgraph SDK gate
+/// checks the same sequence separately (#3524).
 #[test]
 fn selector_returns() {
     shows("1 2 - 1", branches::returns);
@@ -515,7 +515,13 @@ fn flips_run_the_hooks_in_order() {
     assert!(run.walk(12, &[key], &[(1, Write(2))]).is_empty());
     assert_eq!(
         run.walk(13, &[key], &[(1, Write(3))]),
-        ["stop 4 at 13, out 11", "start 4 at 13", "run 4 7 new"]
+        // The region holds no image. Rebuild even the default's plain values.
+        [
+            "stop 4 at 13, out 11",
+            "init 4",
+            "start 4 at 13",
+            "run 4 7 new"
+        ]
     );
     assert_eq!(run.walk(14, &[key], &[(1, Lose)]), ["stop 4 at 14, out 13"]);
     assert_eq!(run.result(), None);

@@ -6,16 +6,16 @@
 //! rule.
 
 mod admitted_uses;
+mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
+mod pass_selection;
 mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
 
-use crate::common;
-
-use common::{Checked, body, module};
+use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
 use hgl_analyser::{Argument, ConstantValue, Detail};
 
@@ -5230,6 +5230,23 @@ fn settled_pack_gives_a_late_ordinary_input_priority_over_a_written_value() {
     );
 }
 
+/// GEN-2b, GEN-13a: replay fits a generic value placed in a result struct.
+#[test]
+fn settled_pack_refits_a_value_placed_in_a_struct() {
+    let checked = late_written_call(
+        "struct Held<T, const n: T> { v: T }\nconst fn f<U, x, ...Ps>(tag: tuple<...Ps>, a: U) -> Held<U, x> => Held<U, x>(v: a)",
+        "2.5",
+        "f((1,), chosen, x: 1)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(1.0))),
+        "{arguments:?}"
+    );
+}
+
 /// GEN-10b, GEN-13: a variadic witness decides the type of the
 /// written constant and the default that copies it.
 #[test]
@@ -5361,8 +5378,7 @@ fn settled_pack_fits_a_sized_constant_after_an_ordinary_input() {
     );
 }
 
-/// GEN-2, TYPE-5, ERR-2 and EXPR-9: a contextual aggregate can
-/// supply a generic through its fields, keys, or selected payload.
+/// GEN-2, TYPE-5, ERR-2, EXPR-9: infer a generic from a field, key or selected payload.
 #[test]
 fn settled_pack_infers_from_contextual_children() {
     for (ty, value) in [
@@ -5372,6 +5388,7 @@ fn settled_pack_infers_from_contextual_children() {
         ),
         ("dict<U, tuple<...Ps>?>", "[chosen: null]"),
         ("result<U, tuple<...Ps>>", "ok(chosen)"),
+        ("result<tuple<...Ps>, U>", "err(chosen)"),
         ("set<tuple<U, tuple<...Ps>?>>", "{(chosen, null),}"),
     ] {
         let declaration = format!(
@@ -6267,7 +6284,8 @@ fn graph_instances_check_dependent_function_defaults() {
         "const fn choose<U, const Fallback: U = 1>(value: U) -> U => Fallback\n",
         "fn real<T>(const input: T) -> f64 {\n",
         "    let chosen = if predicate(input) { 2.5 }\n",
-        "    let copied = choose(chosen)\n",
+        // EXPR-1: late recovery follows the grouped callee to its declaration.
+        "    let copied = (choose)(chosen)\n",
         "    return copied\n",
         "}\n",
         "fn wrong<T>(const input: T) -> bool {\n",
@@ -7614,4 +7632,54 @@ fn a_settled_conditional_marks_the_branch_widened_to_it() {
         }
     });
     assert_eq!(tails, [true]);
+}
+
+/// FN-15, GEN-7: a dependent member's type waits for an instance,
+/// while the declaration can already check the argument's root place.
+#[test]
+fn a_dependent_member_argument_requires_a_place_at_declaration() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Counter { count: i64 }
+const fn set_count(var n: i64) { n = 1 }
+
+export const fn immutable_base<T>(counter: T) requires T == Counter {
+    set_count(counter.count) #! name/binding.immutable FN-15
+}
+export const fn rvalue_base<T>(var counter: T) requires T == Counter {
+    set_count((if true { counter } else { counter }).count) #! type/argument.place FN-15
+}
+const fn mutable_base<T>(var counter: T) requires T == Counter {
+    set_count(counter.count)
+}
+const fn update(var counter: Counter) { mutable_base<Counter>(counter) }
+"#,
+    )]);
+}
+
+/// EXPR-1, GEN-5, GEN-7: replay a grouped operator once the type of
+/// the conditional settles. A valid instance must have a candidate.
+#[test]
+fn grouped_operators_settle_in_graph_instances() {
+    let checked = common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn good<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { 1 }
+    return ((add_))(chosen, 1)
+}
+fn bad<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { 1 }
+    return (add_)(chosen, true)
+}
+fn admitted() -> i64 => good(1)
+fn rejected() -> i64 => bad(1) #! operator/operator.no_candidate GEN-5
+"#,
+    )]);
+    let instance = instance_called_by(&checked, body(&checked, "admitted"));
+    assert!(called(&checked, &instance).contains(&"add_(i64, i64)".to_string()));
 }

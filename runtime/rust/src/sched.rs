@@ -7,16 +7,24 @@
 //! gives its time. Only where a node reads how long a cycle takes is the clock of the run
 //! read as each begins.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
 use crate::failure::{Failure, Phase};
 use crate::given::Given;
-use crate::hints::{Hint, Hints};
+use crate::hints::{Hint, RunHints};
 use crate::instance::Instance;
 use crate::plan::Plan;
 use crate::views::{NEVER, Time};
 use crate::wakes::Found;
 
+static IDENTITIES: AtomicU64 = AtomicU64::new(0);
+
 /// The time after every cycle, core's `forever`: 2262-04-11T00:00:00Z.
 pub const FOREVER: Time = 9_223_286_400_000_000;
+
+/// CRUN-2, CRUN-3. The exclusive ceiling even without an explicit end.
+const LATEST_END: Time = FOREVER - 1;
 
 /// The number of an instance. A run never gives one twice, so what was meant
 /// for an instance that ended does not reach the one in its place. The members
@@ -84,10 +92,12 @@ pub enum Refusal {
 /// `earliest` the first time that a cycle may have (CRUN-3), and `end` the
 /// first that none may have (CRUN-2).
 fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next {
+    // Keep FOREVER as the real-time driver's "wait for an arrival" sentinel.
+    let limit = end.min(LATEST_END);
     // A wake that is late comes as soon as it can.
     let hint = hint
         .map(|hint| hint.max(earliest))
-        .filter(|hint| *hint < end);
+        .filter(|hint| *hint < limit);
     match driver {
         Driver::Simulation => hint.map_or(Next::End, Next::Cycle),
         Driver::RealTime { clock, arrival } => {
@@ -97,7 +107,7 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
             let now = clock.max(earliest);
             match hint {
                 Some(hint) if hint <= clock => Next::Cycle(hint),
-                _ if now >= end => Next::End,
+                _ if now >= limit => Next::End,
                 _ if arrival && now <= clock => Next::Cycle(now),
                 _ if arrival => Next::Wait(now),
                 _ => Next::Wait(hint.unwrap_or(end)),
@@ -105,7 +115,7 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
         }
         Driver::Step { to } => match hint {
             _ if to < earliest => Next::Refused(Refusal::Past),
-            _ if to >= end => Next::Refused(Refusal::End),
+            _ if to >= limit => Next::Refused(Refusal::End),
             Some(hint) if hint < to => Next::Refused(Refusal::WakeBefore(hint)),
             _ => Next::Cycle(to),
         },
@@ -115,7 +125,8 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
 /// What the instances of a run share: the time, the hints of all wakes, and what the run
 /// is given.
 pub struct Sched {
-    hints: Hints,
+    identity: u64,
+    hints: OnceLock<Arc<RunHints>>,
     /// How many instances have a number.
     numbered: u64,
     /// The first time that the next cycle may have.
@@ -139,8 +150,12 @@ impl Sched {
         assert!(NEVER < start, "a graph starts at a time above 0");
         assert!(start < FOREVER, "a graph starts before `forever`");
         assert!(end <= FOREVER, "a run ends before `forever`");
+        let identity = IDENTITIES
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("scheduler number overflow");
         Sched {
-            hints: Hints::new(),
+            identity,
+            hints: OnceLock::new(),
             numbered: 0,
             earliest: start,
             end,
@@ -164,10 +179,14 @@ impl Sched {
         }
     }
 
-    /// How many hints it holds. A node has at most one that counts. One that
-    /// is out of date is still held here until its time comes.
+    /// How many hints it holds. A live timer holds at most one.
     pub fn hints(&self) -> usize {
-        self.hints.len()
+        self.hints.get().map_or(0, |hints| hints.lock().len())
+    }
+
+    /// Identifies the scheduler even before its first hint.
+    pub(crate) fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// The number of a new instance.
@@ -211,8 +230,8 @@ impl Sched {
 
     /// What the nodes of an instance use: the queue, for their wakes, and what the run is
     /// given.
-    pub(crate) fn shared(&mut self) -> (&mut Hints, &Given) {
-        (&mut self.hints, &self.given)
+    pub(crate) fn shared(&self) -> (&OnceLock<Arc<RunHints>>, &Given) {
+        (&self.hints, &self.given)
     }
 
     /// What follows. The cycle before is over with this. It changes nothing that a program can see: hints that are
@@ -220,8 +239,32 @@ impl Sched {
     /// CRUN-4).
     pub fn next(&mut self, held: &mut impl Instances, driver: Driver) -> Next {
         self.began = None;
-        let hint = self.hints.first_wake(|at, hint| find(held, at, hint));
-        choose(driver, hint, self.earliest, self.end)
+        let Some(queue) = self.hints.get() else {
+            return choose(driver, None, self.earliest, self.end);
+        };
+        let first = loop {
+            // The holder can drop an instance, so call it outside the queue lock.
+            let candidate = queue.lock().first();
+            let Some((at, hint)) = candidate else {
+                break None;
+            };
+            if find(held, at, hint) == Found::Due {
+                break Some(at);
+            }
+            let mut hints = queue.lock();
+            if hints.first() == candidate {
+                hints.drop_first();
+            }
+        };
+        choose(driver, first, self.earliest, self.end)
+    }
+
+    /// CRUN-2, CRUN-3. The same exclusive ceiling applies to a direct walk.
+    pub(crate) fn check_end(&self, now: Time) {
+        assert!(
+            now < self.end.min(LATEST_END),
+            "a cycle lies at the end of the run or after"
+        );
     }
 
     /// Begins the cycle at `now`: makes each node due whose wake has come. The
@@ -232,15 +275,21 @@ impl Sched {
     #[inline]
     pub fn begin(&mut self, held: &mut impl Instances, now: Time) -> Result<(), Failure> {
         assert!(self.earliest <= now, "a cycle lies before the last one");
-        assert!(
-            now < self.end,
-            "a cycle lies at the end of the run or after"
-        );
+        self.check_end(now);
         self.earliest = now + 1;
         self.began = Some(now);
         self.given.begins(Phase::Run)?;
-        while let Some(hint) = self.hints.take_due(now, |at, hint| find(held, at, hint)) {
-            if let Some(instance) = held.instance(hint.instance) {
+        let Some(queue) = self.hints.get() else {
+            return Ok(());
+        };
+        loop {
+            let due = queue.lock().pop_due(now);
+            let Some((at, hint)) = due else {
+                break;
+            };
+            if let Some(instance) = held.instance(hint.instance)
+                && instance.find(at, hint.node) == Found::Due
+            {
                 instance.add_due(hint.node);
             }
         }

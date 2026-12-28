@@ -2,12 +2,20 @@
 //! makes, the `requires` of every instance they reach, and the reports at
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
+use crate::const_inputs::ConstInputReads;
+use crate::obligations::ObligationReads;
+use crate::substitution::Specialization;
+use crate::values::inference::ContextualPacks;
+use crate::values::instance_requests::InstanceRequests;
+use crate::values::operands::DeclarationOperands;
+use crate::values::tables::BranchTables;
 use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
 use super::*;
 use crate::body::TermKey;
 use crate::instance_set::called_or_referenced;
+use crate::values::law_calls::{LexicalLaws, callback_law, function_laws};
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -27,6 +35,8 @@ pub(in crate::values) struct Made {
     /// What answers each requirement the callee states at this call
     /// (`hir::Answer`), with the call's generic arguments in place.
     pub(super) answers: Vec<hir::Answer>,
+    /// Callback laws established where the call was written (GEN-18).
+    pub(super) laws: Vec<LawAnswer>,
     /// The module whose test candidates are in scope while making this call.
     pub(super) test_candidates: Option<crate::TestCandidateScope>,
     /// For a call of an operation the enclosing declaration requires
@@ -82,7 +92,7 @@ use crate::INSTANCES;
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
     for body in module.statement_bodies() {
-        made_in(program, body, given);
+        made_in(program, None, body, given);
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -212,7 +222,7 @@ pub(in crate::values) fn instances_hold(
                 } else {
                     body
                 };
-                made_in(program, roots, &mut made);
+                made_in(program, Some((index, position)), roots, &mut made);
                 forwarding = values::has_forwarded_calls(body);
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
@@ -221,7 +231,7 @@ pub(in crate::values) fn instances_hold(
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
-                made_in(program, body, &mut calls);
+                made_in(program, Some((index, position)), body, &mut calls);
                 calls
                     .iter()
                     .map(|call| source_call_key(program, call))
@@ -387,6 +397,8 @@ pub(in crate::values) fn instances_hold(
                 .filter(move |&position| {
                     module.selects_per_instance(position)
                         || program.has_contextual_pack((index, position))
+                        || matches!(&module.details[position], Detail::Struct(read)
+                            if !read.field_agreements.is_empty())
                 })
                 .map(move |position| (index, position))
         })
@@ -799,12 +811,7 @@ pub(in crate::values) fn instances_hold(
                 }
             }
             if recheck_endpoints {
-                lifting::report_instance_checks(
-                    &body_reports,
-                    &from,
-                    diagnostics,
-                    "this endpoint read in the generic hook is checked for this instance",
-                );
+                chain.report_endpoint_reads(program, &body_reports, diagnostics);
             }
             // TIME-12: an instance not read, or read for its keys alone and
             // not typed, still gives the declared body's uses their types.
@@ -837,6 +844,7 @@ pub(in crate::values) fn instances_hold(
                     type_packs: call.type_packs,
                     constants: call.constants,
                     forwarded: false,
+                    laws: Vec::new(),
                     answers: call.answers,
                     test_candidates: call.test_candidates,
                     at: call.at,
@@ -937,6 +945,7 @@ pub(in crate::values) fn instances_hold(
                     type_packs,
                     constants: call.constants.clone(),
                     forwarded,
+                    laws: call.laws.clone(),
                     answers,
                     test_candidates: call.test_candidates.or(made.test_candidates),
                     at: call.at,
@@ -1063,6 +1072,7 @@ pub(in crate::values) fn instances_hold(
                                 type_packs,
                                 constants,
                                 forwarded: false,
+                                laws: Vec::new(),
                                 answers,
                                 test_candidates: typer.env.test_candidates,
                                 at: call.at,
@@ -1084,6 +1094,7 @@ pub(in crate::values) fn instances_hold(
                 type_packs,
                 constants,
                 forwarded,
+                laws,
                 answers,
                 test_candidates,
                 at,
@@ -1128,11 +1139,13 @@ pub(in crate::values) fn instances_hold(
                     let before = typer.results.diagnostics.len();
                     for (&root, call) in from.iter().zip(&root_calls) {
                         if forwarded {
-                            let reported = typer.results.diagnostics.len();
-                            typer.check_forwarded_packs(root, callee, &generics, &type_packs);
-                            if typer.results.diagnostics.len() == reported {
-                                typer.pack_requires_met(root, callee, &generics, &type_packs);
-                            }
+                            check_forwarded_call(
+                                &mut typer,
+                                root,
+                                callee,
+                                (&generics, &type_packs),
+                                &laws,
+                            );
                         } else {
                             typer.instance_met((call.outermost(), at), callee, &generics);
                         }
@@ -1181,6 +1194,7 @@ pub(in crate::values) fn instances_hold(
                             defaulted: Vec::new(),
                             constants,
                             answers,
+                            laws: Vec::new(),
                             test_candidates,
                             required: None,
                             at,
@@ -1198,6 +1212,21 @@ pub(in crate::values) fn instances_hold(
         }
     }
     rejected_calls.emit(diagnostics);
+}
+
+/// GEN-7: check a forwarded pack before reading the callee's requirements.
+fn check_forwarded_call(
+    typer: &mut Typer<'_>,
+    at: Location,
+    callee: (usize, usize),
+    (generics, packs): Given<'_>,
+    laws: &[LawAnswer],
+) {
+    let reported = typer.results.diagnostics.len();
+    typer.check_forwarded_packs(at, callee, generics, packs);
+    if typer.results.diagnostics.len() == reported {
+        typer.pack_requires_met_with_laws(at, callee, generics, packs, laws);
+    }
 }
 
 /// Whether a call's generic arguments hold a type not yet known: in a
@@ -1315,9 +1344,9 @@ struct InstanceChain<'a> {
 }
 
 impl InstanceChain<'_> {
-    /// Reports what makes a type that the declaration writes none in this
-    /// instance: its deltas (TYPE-16), of the terms that `judged` admits, or
-    /// else [`written_type_reports`]. True where something does.
+    /// Checks inherited field agreement (TYPE-4), deltas (TYPE-16) of the
+    /// terms that `judged` admits, and other written types in this instance.
+    /// Returns true if any check rejects the instance.
     fn rejects_types(
         &self,
         program: &Program,
@@ -1326,6 +1355,20 @@ impl InstanceChain<'_> {
         diagnostics: &mut Diagnostics,
     ) -> bool {
         let callee = self.made.callee;
+        if let Detail::Struct(read) = &program.modules[callee.0].details[callee.1]
+            && !read.field_agreements.is_empty()
+        {
+            let mut reports = Diagnostics::new();
+            crate::declared::instance_field_agreements(
+                program,
+                read,
+                &self.made.generics,
+                &mut reports,
+            );
+            if self.rejects(program, &reports, diagnostics) {
+                return true;
+            }
+        }
         let mut deltas = Diagnostics::new();
         crate::type_values::instance_deltas(program, callee, judged, &project, &mut deltas);
         if deltas.has_errors() {
@@ -1359,6 +1402,31 @@ impl InstanceChain<'_> {
             }
         }
         reports.has_errors()
+    }
+
+    /// GEN-7p: name the instance path from each outside call to an
+    /// endpoint read that rejects in the generic hook.
+    fn report_endpoint_reads(
+        &self,
+        program: &Program,
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) {
+        if reports.as_slice().is_empty() {
+            return;
+        }
+        let paths = self.paths(program, self.from);
+        let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+        for report in reports.as_slice() {
+            if !diagnostics.as_slice().contains(report) {
+                emit_labeled_instance_report(
+                    report.clone(),
+                    &paths,
+                    diagnostics,
+                    "this endpoint read in the generic hook is checked for this instance",
+                );
+            }
+        }
     }
 
     /// One path per supplying call, starting at the innermost instance.
@@ -1966,6 +2034,7 @@ struct Resolved {
     type_packs: Vec<hir::TypePackArgument>,
     constants: ConstArguments,
     forwarded: bool,
+    laws: Vec<LawAnswer>,
     answers: Vec<hir::Answer>,
     test_candidates: Option<crate::TestCandidateScope>,
     at: Location,
@@ -2177,6 +2246,7 @@ pub(super) fn applied_in(
                 defaulted: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates,
                 required: None,
                 at,
@@ -2329,10 +2399,41 @@ pub(super) fn given_in(
     }
 }
 
-/// The calls of generic declarations `statements` make, at any depth.
-fn made_in(program: &Program, body: &hir::Body, made: &mut Vec<Made>) {
+/// The calls a body makes at any depth, with its lexical callback laws.
+fn made_in(
+    program: &Program,
+    caller: Option<(usize, usize)>,
+    body: &hir::Body,
+    made: &mut Vec<Made>,
+) {
+    let caller = caller.and_then(|(module, declaration)| {
+        let unit = &program.modules[module];
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            return None;
+        };
+        Some(LexicalLaws {
+            module: unit,
+            declaration: &unit.declarations[declaration],
+            signature,
+        })
+    });
     crate::instance_set::walk_body_calls(body, &mut |expression| {
-        made_at(program, expression, made)
+        let first = made.len();
+        made_at(program, expression, made);
+        let ExprKind::Call { arguments, .. } = &expression.kind else {
+            return;
+        };
+        for call in &mut made[first..] {
+            if call
+                .type_packs
+                .iter()
+                .any(|pack| pack.forwarded_from.is_some())
+            {
+                call.laws = function_laws(program, call.callee, arguments, |law, callback| {
+                    callback_law(program, caller.as_ref(), law, callback)
+                });
+            }
+        }
     });
 }
 
@@ -2487,7 +2588,19 @@ pub(crate) fn instance_name(
     let mut arguments = generics.iter().map(Argument::to_string).collect::<Vec<_>>();
     for pack in packs {
         if let Some(argument) = arguments.get_mut(pack.parameter) {
-            let types = pack.types.iter().map(Type::to_string).collect::<Vec<_>>();
+            let types = pack
+                .types
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| {
+                    // GEN-17, GEN-39d.2: named keys can change admission even
+                    // when every entry has the same type.
+                    match pack.keys.get(index) {
+                        Some(hir::PackKey::Name(name)) => format!("{name}: {ty}"),
+                        _ => ty.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>();
             *argument = format!("[{}]", types.join(", "));
         }
     }
@@ -2674,6 +2787,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
                 defaulted: defaulted.clone(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates: None,
                 required: None,
                 at: expression.at,
@@ -2726,6 +2840,7 @@ fn make_call(
                 defaulted: defaulted.clone(),
                 constants,
                 answers: requirements.clone(),
+                laws: Vec::new(),
                 test_candidates: callee.test_candidates(),
                 required: None,
                 at,
@@ -2742,6 +2857,7 @@ fn make_call(
             defaulted: Vec::new(),
             constants: ConstArguments::default(),
             answers: Vec::new(),
+            laws: Vec::new(),
             test_candidates: None,
             required: Some(*requirement),
             at,

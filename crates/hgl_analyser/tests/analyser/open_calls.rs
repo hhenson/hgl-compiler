@@ -868,7 +868,7 @@ export operator merged<T>(x: T, y: T) -> T
     }
 }
 
-/// EXPR-6, EXPR-33, FN-17, FN-20, TYPE-7, UNIT-8: the calls that no
+/// EXPR-6, EXPR-33, COLL-7, FN-17, FN-20, TYPE-7, UNIT-8: the calls that no
 /// operator's name or no body shows.
 #[test]
 fn calls_with_no_name_or_no_body() {

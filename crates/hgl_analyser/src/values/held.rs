@@ -1,13 +1,14 @@
-//! The type of the value a connection holds, read whole or written whole
-//! in a hook: an `atomic<V>` inside it is its V, and a window that is
+//! The type of the value a connection holds, passed by lifting or read
+//! or written whole in a hook: an `atomic<V>` inside it is its V, and a window that is
 //! read the list of its values (TYPE-9, TYPE-11); and what a trace holds
 //! (TST-3). Part of the typing pass ([`super`]).
 
 use crate::declared::names_parameter;
 use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
+use crate::layout_queries::LayoutChecks;
 use crate::types::{
-    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, StructType, Type,
+    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, StructType, Type,
 };
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
@@ -29,7 +30,7 @@ use crate::type_facts::stays_atomic;
 /// A `Box<atomic<Order>>` holds a `Box<Order>`, as each field, so read, is
 /// the field of one. A struct with a `delta<T>` field keeps the argument
 /// it has for T: `delta<atomic<Order>>` and `delta<Order>` are two types.
-pub(super) fn held_type(program: &Program, ty: &Type) -> Type {
+pub fn held_type(program: &Program, ty: &Type) -> Type {
     Reading {
         program,
         purpose: Purpose::Value,
@@ -56,17 +57,39 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
     Cow::Borrowed(ty)
 }
 
-/// GEN-1a, TYPE-12: true where `ty` has an `atomic` in an ordinary position
-/// of its own: at any depth, but inside a `delta`, which asks what TYPE-16
-/// asks. A struct's argument stands where its fields have the parameter.
-///
-/// An `atomic<U>` that may yet be a U, as `atomic<U?>` is for an `i64`
-/// (TYPE-9), is not told while U is not known.
-pub(super) fn atomic_in_ordinary(program: &Program, ty: &Type) -> bool {
+/// GEN-16b, GEN-1a: a requirement supplies types without a hook read
+/// to turn a connection into its held value. Does any ordinary position
+/// of the substituted value candidate still hold a connection?
+pub(super) fn candidate_holds_connection<'a>(
+    program: &Program,
+    signature: &'a Signature,
+    pack_entries: impl Iterator<Item = &'a Type>,
+) -> bool {
+    signature
+        .result
+        .iter()
+        .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
+        // GEN-10: a heterogeneous pack keeps its entries separately.
+        .chain(pack_entries)
+        .filter(|ty| !matches!(ty, Type::Endpoint(_)))
+        .any(|ty| {
+            connection_in_ordinary(program, ty) || struct_with_a_window(program, ty).is_some()
+        })
+}
+
+/// GEN-1a, TYPE-12: true where a window or an `atomic` stands outside a
+/// `delta`, which asks what TYPE-16 asks. A struct's argument stands where
+/// its fields have the parameter. An `atomic<U>` that may yet normalize
+/// to U is left to the caller that knows U (TYPE-9).
+pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
     outside_a_delta(
         program,
         ty,
-        &|part| matches!(part, Type::Atomic(payload) if stays_atomic(payload)),
+        &|part| match part {
+            Type::RollingWindow { .. } => true,
+            Type::Atomic(payload) => stays_atomic(payload),
+            _ => false,
+        },
         &|asked| has_outside_a_delta(program, asked),
     )
 }
@@ -99,6 +122,52 @@ fn outside_a_delta(
     ty.any_part_within(&found, &|_| false, &|part| {
         !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
     })
+}
+
+/// EXPR-34.8: only a bare struct connection carries a build-time shape.
+pub(super) fn plain_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
+/// TIME-9a.3: follow only endpoint children. A set member, a dictionary
+/// key, an atomic payload and a window entry are already whole values.
+pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
+    let mut pending = vec![ty.clone()];
+    let mut visited = Vec::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::Nullable(inner)
+            | Type::List { element: inner, .. }
+            | Type::Dict { value: inner, .. } => pending.push(*inner),
+            Type::Tuple(parts) => pending.extend(parts),
+            Type::Named {
+                module,
+                declaration,
+                ref arguments,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let owner = program.modules[module].declarations[declaration].typing_owner();
+                if program.body_tree.owner(owner).declaration.abstract_struct {
+                    return true;
+                }
+                if !visited.contains(&ty)
+                    && bounded_instance_key((module, declaration), arguments, &[], &[]).is_some()
+                {
+                    pending.extend(program.field_types(&ty).unwrap_or_default());
+                    visited.push(ty);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The first struct inside `ty` with a window in a field, at any depth but

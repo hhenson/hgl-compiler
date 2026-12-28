@@ -4,11 +4,16 @@
 //! `requires` checks ([`super`]).
 
 use crate::body::terms::Predicate;
+use crate::constant::ConstantTypes;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::Declaration;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
+use crate::values::fit::whole;
 use crate::values::inference::defaulted_argument;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer, quantifiers};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
@@ -99,7 +104,7 @@ impl Typer<'_> {
     /// default that it comes before, nor taken from one that is replaced.
     ///
     /// An argument still to settle may decide a parameter at one of `late`
-    /// (GEN-12): no type is bound to that one before it has.
+    /// (GEN-12): leave its type binding open while reading the pending argument.
     pub(in crate::values) fn settle_omitted(
         &self,
         declaration: &Declaration,
@@ -141,12 +146,9 @@ impl Typer<'_> {
                 if held.contains(&generics[index].at) {
                     return None;
                 }
-                let argument = defaults
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .and_then(|default| {
-                        defaulted_argument(self.env.program, default.clone(), index, &own, found)
-                    });
+                let default = defaults.get(index)?.as_ref()?;
+                let argument =
+                    defaulted_argument(self.env.program, default.clone(), index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -162,6 +164,80 @@ impl Typer<'_> {
             resolved,
             fallback,
             defaulted,
+        }
+    }
+
+    /// GEN-2d, FN-17d: apply defaults together after inference. A
+    /// list size may still come from a late argument. A member lookup
+    /// consumes its key without supplying a binding for it.
+    pub(in crate::values) fn callback_defaults(
+        &mut self,
+        at: Location,
+        declared: &Declaration,
+        generics: &[GenericParameter],
+        equations: &[(&Type, &Type)],
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+    ) -> Option<(HashSet<Location>, Vec<usize>)> {
+        // GEN-2d: infer_value binds a parameter at a value position,
+        // including inside lists and tuples. An expression such as N * 2
+        // only reads N, so it cannot postpone the default.
+        fn binds(value: &ConstantValue, at: Location) -> bool {
+            match value {
+                ConstantValue::Parameter { at: named, .. } => *named == at,
+                ConstantValue::Tuple(items) | ConstantValue::List(items) => {
+                    items.iter().any(|item| binds(item, at))
+                }
+                _ => false,
+            }
+        }
+
+        let mut late = HashSet::new();
+        let mut defaults = vec![None; generics.len()];
+        for (index, generic) in generics.iter().enumerate() {
+            if found[index].is_some() {
+                continue;
+            }
+            let at = generic.at;
+            if equations.iter().any(|(pattern, actual)| {
+                !whole(actual)
+                    && pattern.any_part_within(
+                        &|part| matches!(part, Type::Parameter {at: named, ..} if *named == at),
+                        &|constant| binds(&constant.value, at),
+                        &|part| !matches!(part, Type::PackMember { .. }),
+                    )
+            }) {
+                late.insert(at);
+            } else {
+                defaults[index] = self.default_constant(declared, generic);
+            }
+        }
+        // Resolve dependencies in either declaration order, then check
+        // the defaults actually taken at their resolved types (GEN-8c).
+        let defaulted = self
+            .settle_omitted(declared, generics, packs, (&defaults, &late), found)
+            .defaults();
+        if !defaulted.is_empty() {
+            let reported = self.results.diagnostics.len();
+            self.generic_defaults(at, declared, generics, &defaulted, found);
+            if self.results.diagnostics.len() != reported {
+                return None;
+            }
+        }
+        // A default that reads a late argument also waits for it. A
+        // cycle with no such source supplies no value (GEN-2d.3).
+        loop {
+            let before = late.len();
+            for (generic, default) in generics.iter().zip(&defaults) {
+                if let Some(default) = default
+                    && late.iter().any(|at| default.value.names_one_of(&[*at]))
+                {
+                    late.insert(generic.at);
+                }
+            }
+            if late.len() == before {
+                return Some((late, defaulted));
+            }
         }
     }
 
@@ -276,6 +352,10 @@ impl Typer<'_> {
             held,
             typer: Some(self),
         };
+        let fitted = quantifiers::Witnesses {
+            packs: known,
+            ..search
+        };
         search.settle(&condition, found, &close, &|term, state| {
             let Some(callee) = *target else { return false };
             let holds = |trial: &[Option<Argument>]| {
@@ -284,7 +364,7 @@ impl Typer<'_> {
             match holds(state) {
                 Some(verdict) => !verdict,
                 None => self
-                    .trial_defaults(declaration, generics, held, state, &close)
+                    .trial_defaults(&fitted, state, &close)
                     .is_some_and(|trial| holds(&trial) == Some(false)),
             }
         })
@@ -296,13 +376,13 @@ impl Typer<'_> {
     /// with the caller, after the witnesses agree.
     fn trial_defaults(
         &self,
-        declaration: &Declaration,
-        generics: &[GenericParameter],
-        held: &[Location],
+        witnesses: &quantifiers::Witnesses<'_, '_>,
         state: &[Option<Argument>],
         close: &dyn Fn(&mut [Option<Argument>]),
     ) -> Option<Vec<Option<Argument>>> {
         let program = self.env.program;
+        let declaration = witnesses.declaration;
+        let generics = witnesses.generics;
         let any = quantifiers::positive_anys(program, declaration);
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         let mut trial = state.to_vec();
@@ -314,16 +394,16 @@ impl Typer<'_> {
                 let GenericKind::Value(ty) = &generic.kind else {
                     return None;
                 };
-                if held.contains(&generic.at) {
+                if witnesses.held.contains(&generic.at) {
                     return None;
                 }
                 let default =
                     crate::values::operands::generic_default(program, declaration, generic)?;
                 // A pending view can still bind this slot before a default.
-                if any
-                    .iter()
-                    .any(|term| self.witness_can_supply_value(term, generics, index))
-                {
+                if any.iter().any(|term| {
+                    self.witness_can_supply_value(term, generics, index)
+                        && !witnesses.membership_rules_out_binding(term, state, index)
+                }) {
                     return None;
                 }
                 let place = crate::values::inference::generic_value_place(ty, &own, found);
@@ -499,7 +579,7 @@ impl Typer<'_> {
         self.instance_value_with_keys(constant.view(), expected, bindings, keys)
             .ok()
             .filter(|value| {
-                !matches!(value, crate::types::ConstantValue::Unknown)
+                !crate::constant::contains_unknown(value)
                     && crate::constant::worked_out(value)
                     && !value.names_one_of(own)
             })

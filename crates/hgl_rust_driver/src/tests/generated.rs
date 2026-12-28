@@ -11,6 +11,35 @@ use super::*;
 
 mod arithmetic;
 mod nodes;
+mod sinks;
+
+/// Builds and runs a native probe over emitted graph functions.
+fn run_probe(directory: &Path, output: &mut Output, source: &str) {
+    let main = output
+        .files
+        .iter_mut()
+        .find(|file| file.path == MAIN)
+        .unwrap();
+    main.text = source.into();
+    let program = output
+        .crates
+        .iter_mut()
+        .find(|made| made.name == hgl_rust::PROGRAM)
+        .unwrap();
+    program.uses.push("hgl_engine".into());
+
+    let workspace = Workspace::open(Some(directory), &[]).unwrap();
+    let built = workspace.build(output, None).unwrap();
+    let ran = std::process::Command::new(built.executable)
+        .output()
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&ran.stdout));
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}
 
 /// Names that Rust or the generated code has a use for, as functions,
 /// parameters, locals and tests; a function, a parameter and a local that
@@ -262,6 +291,26 @@ fn a_failure_names_the_right_eval_on_one_line() {
         );
         assert_eq!(*ending, format!("failed {line}"));
     }
+}
+
+/// CTRL-15, FN-3, CTRL-5: a trailing `for` loop after `return` in a
+/// value-returning graph compiles cleanly and matches hgraph's record.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
+    let source = "module m\n\
+        fn after_return(x: i64, const n: i64) -> i64 {\n    \
+            return x\n    \
+            for k in 0..<n { }\n\
+        }\n\
+        test t { eval after_return([1], 3) }\n";
+    let directory = scratch();
+    assert_eq!(
+        record(directory.path(), &[("m.hgl", source)]),
+        "target hgl-rust\n\
+         test m::t\neval 6\ncell 0 1\nended\npassed\n"
+    );
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// Run a generated program and keep both the reports and the full record.

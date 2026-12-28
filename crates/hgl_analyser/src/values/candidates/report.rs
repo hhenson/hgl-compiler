@@ -4,6 +4,8 @@
 use super::*;
 use crate::selections as out;
 use crate::values::Written;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
 use crate::values::forms::Taken;
 use crate::values::lifting::join_categories;
 use crate::values::read_results::Event;
@@ -253,6 +255,7 @@ impl<'a> Typer<'a> {
         out::Selected {
             candidate,
             lifted,
+            core_slice: self.slices_a_row(operator, public, given),
             preferred: role.or_else(|| self.preferred_role(given)),
             generics: self.generics_report(given, chosen),
             result: out::Output {

@@ -10,7 +10,13 @@ use super::Written;
 use super::inference::mentions;
 use crate::body::terms::Predicate;
 use crate::body::{Slot, walk};
+use crate::constant::ConstantSubstitution;
 use crate::declared::same_type;
+use crate::layout_queries::LayoutChecks;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
@@ -30,6 +36,23 @@ use crate::{codes, error};
 
 /// EXPR-7: lists and tuples both take an `i64` index.
 pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
+
+/// The type of a constant bound at this location, including a pack key (GEN-17).
+pub(super) fn bound_constant_type<'a>(
+    program: &Program,
+    at: Location,
+    arguments: impl IntoIterator<Item = (Location, &'a Argument)>,
+) -> Option<Type> {
+    arguments.into_iter().find_map(|(binding, argument)| {
+        if binding == at
+            && let Argument::Constant(constant) = argument
+        {
+            crate::constant::given_type(program, &constant.value)
+        } else {
+            None
+        }
+    })
+}
 
 /// The type of the generic value parameter declared at `at`, one of
 /// `generics`, with the arguments `given` in place (GEN-13).
@@ -152,12 +175,13 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         // GEN-7: an instance read gives each generic value parameter its
-        // argument, as a field pass gives the field it is given; a
-        // lexical read has neither.
+        // argument. CTRL-16 and GEN-17: an active pass supplies its
+        // field name or pack key.
         let arguments: Vec<_> = self
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .chain(self.env.instance())
             .map(|(at, value)| (*at, value))
             .collect();
@@ -176,6 +200,7 @@ impl<'a> Typer<'a> {
             .flow
             .field_passes()
             .iter()
+            .chain(self.flow.bound())
             .map(|(at, value)| (*at, value))
             .collect();
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
@@ -253,6 +278,10 @@ impl<'a> Typer<'a> {
                 self.pending_field_names()
                     .any(|declared| declared == at)
                     .then_some(Type::Scalar(Scalar::Str))
+            })
+            .or_else(|| {
+                let arguments = self.flow.bound().iter().map(|(at, value)| (*at, value));
+                bound_constant_type(self.env.program, at, arguments)
             })
     }
 
@@ -526,10 +555,12 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// The defaults of a struct's fields.
+#[ext(FieldDefaults)]
 impl Program {
     /// TYPE-5: true where the arguments a struct is applied to can decide
     /// something of the default of `field`: its type, or its value.
-    pub(super) fn field_default_depends(&self, field: FieldRef) -> bool {
+    pub(crate) fn field_default_depends(&self, field: FieldRef) -> bool {
         let Some(Detail::Struct(read)) = self
             .modules
             .get(field.module)
@@ -928,19 +959,25 @@ impl<'a> Typer<'a> {
     /// GEN-3 and GEN-7: the one concrete type a positive requirement allows
     /// for a generic parameter of this declaration.
     pub(super) fn singleton_type_bound(&self, ty: &Type) -> Option<Type> {
-        let Type::Parameter { at, .. } = ty else {
-            return None;
-        };
-        let own: Vec<Location> = self.env.generic_locations();
-        if !own.contains(at) {
-            return None;
-        }
-        let condition = self.env.declaration.written_condition(self.env.program)?;
-        let bound = self.type_bound(&condition, *at, &own)?;
+        let bound = self.declared_type_bound(ty)?;
         let [only] = bound.as_slice() else {
             return None;
         };
         Some(only.clone())
+    }
+
+    /// GEN-7 D1: the finite set of types a positive requirement allows
+    /// for a generic parameter of this declaration.
+    pub(super) fn declared_type_bound(&self, ty: &Type) -> Option<Vec<Type>> {
+        let Type::Parameter { at, .. } = ty else {
+            return None;
+        };
+        let own = self.env.generic_locations();
+        if !own.contains(at) {
+            return None;
+        }
+        let condition = self.env.declaration.written_condition(self.env.program)?;
+        self.type_bound(&condition, *at, &own)
     }
 
     /// A positive bound on `parameter` in `condition`. A conjunction

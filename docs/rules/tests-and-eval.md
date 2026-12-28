@@ -4,13 +4,16 @@
 
 ## TST-1
 
-parser: done
+parser: partial
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, dispatches, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them) and declarations after statements reject.
+- Mesh declarations in a named test remain pending (MESH-1, #3899).
 
-analyser: done
+analyser: partial
 
+- Dispatches bind in their named test. A named test adds its structs to its own dispatch tables. Its candidates count in all tests of the module (GEN-39d).
+- Binding meshes declared in a named test remains pending (MESH-1, #3899).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
@@ -63,6 +66,10 @@ analyser: partial
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator; the other side is a trace of the same cells
 
+lowering: done
+
+- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality.
+
 hgraph: done
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
@@ -82,9 +89,10 @@ parser: done
 
 - `eval_expression`: `eval`, a configuration in braces where one is written, and a call of a name (`run_target`); no call after the word is `syntax.expected_token`
 
-analyser: done
+analyser: partial
 
-- An eval calls a module function or a helper of the named test where it stands, the temporal definition where there are both (`eval.target`: an operator, a struct)
+- An eval calls a module function, a helper of its test, a service or a dispatch in scope. It selects the temporal definition where both roles exist (`eval.target`: an operator, a struct).
+- A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
@@ -97,14 +105,20 @@ analyser: done
 - A typed struct cell, a growing-list cell or a dictionary cell written as pairs
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
+- Rejects whole expected cells of types containing a plain abstract struct. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
+- Mesh declarations and asks are pending (#3899).
 
 lowering: partial
 
+- A direct service target uses temporal call wiring, which resolves its instance (SVC-3, SVC-3a, #3919).
 - An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
+- The choice of implementation for a direct dispatch is pending (#3846).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
+- Runs a direct `feed`, `subscribe`, `publish`, or `request` against the bound service instance. A `publish` runs the sink without recording a result (TST-8). A direct `request` records the complete response and uses its declared timeout when omitted (SVC-7, #3919).
+- Running a direct dispatch (#3848) or mesh (#3899) is pending.
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
@@ -193,6 +207,10 @@ analyser: done
 
 - `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16): an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
 
+lowering: done
+
+- The test plan keeps the expected code and the block's statement order, including each copy of a field loop (CTRL-12).
+
 hgraph: done
 
 - Emits an assertion and its `raises` block. A matching escaping failure passes after
@@ -266,7 +284,8 @@ runner: done
 hgraph: done
 
 - Registers executable cases by module and name and reports their execution status to
-  the runner.
+  the runner. Partial native builds track registered identities separately from
+  the complete case list (#3790).
 
 ## TST-16
 
@@ -300,17 +319,19 @@ parser: done
 - `integration_test name { ... }` is a `TestDecl`; `run`, a reserved word, begins a `RunExpr` wherever an operand is due
 - `@timeout(5s)` on the line before an integration test is a `TimeoutAnnotation`: its argument is a duration, and it stands before nothing else
 
-analyser: done
+analyser: partial
 
 - An integration test is a test, marked as one, with the limit `@timeout(...)` gives it
 - Its `run call` is read as an eval is, in real time; in a test that is none it is `run.position`
 - It may inject `run_config` before its other statements, and read it in its value code (RUN-6)
+- See TST-5 for the pending target forms.
 
-hgraph: done
+hgraph: partial
 
 - Emits integration test runs in both modes and passes inherited run configuration and
   timeouts to the host.
 - Maps integration test statements to their HGL lines in debugger builds.
+- See TST-5 for the pending target forms.
 
 runner: done
 

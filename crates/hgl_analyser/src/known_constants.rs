@@ -4,6 +4,8 @@
 //! helpers and configured labels. `const_inputs`, the pattern reader and
 //! the typer ask it.
 
+use crate::constant::ConstantLiterals;
+use easy_ext::ext;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -51,6 +53,8 @@ pub(crate) fn known_store_key_in(
     }
 }
 
+/// Bindings whose value is known.
+#[ext(KnownBindings)]
 impl Program {
     /// Every parameter this reified expression reads is fixed on this route.
     pub(crate) fn proven_store_input(&self, value: &Expr) -> bool {
@@ -118,6 +122,7 @@ pub(crate) struct Reader<'a> {
     /// Only switch labels may follow configured value implementations.
     read_configured: bool,
     /// Selected ordinary results in the HIR currently being walked (SVC-13).
+    /// This read may keep collections with unread entries for projection.
     composed: Option<&'a HashMap<*const Expr, Expr>>,
 }
 
@@ -187,7 +192,7 @@ fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
     let operands = match form {
         Form::Binary(_) => 2,
         Form::Unary(_) => 1,
-        Form::Named => return None,
+        Form::Named | Form::Slice => return None,
     };
     (arguments.len() > operands).then_some((callee.declaration()?, arguments))
 }
@@ -403,7 +408,7 @@ impl<'a> Reader<'a> {
             {
                 let parts = parts
                     .iter()
-                    .map(|part| self.read(part, next, generics))
+                    .map(|part| self.collection_part(part, next, generics))
                     .collect::<Result<Vec<_>, _>>()?;
                 if matches!(expression.kind, ExprKind::Tuple(_)) {
                     ExprKind::Tuple(parts)
@@ -416,8 +421,8 @@ impl<'a> Reader<'a> {
                     .iter()
                     .map(|(key, value)| {
                         Ok((
-                            self.read(key, next, generics)?,
-                            self.read(value, next, generics)?,
+                            self.collection_part(key, next, generics)?,
+                            self.collection_part(value, next, generics)?,
                         ))
                     })
                     .collect::<Result<_, _>>()?;
@@ -512,6 +517,7 @@ impl<'a> Reader<'a> {
                     entries.into_iter().nth(position).ok_or(Unread)?.kind
                 }
             }
+            ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
                 _ => return Err(Unread),
@@ -546,6 +552,9 @@ impl<'a> Reader<'a> {
             }
             _ => return self.operation(expression, next, generics),
         };
+        if matches!(kind, ExprKind::Unread) {
+            return Err(Unread);
+        }
         Ok(Expr {
             kind,
             at: expression.at,
@@ -553,6 +562,26 @@ impl<'a> Reader<'a> {
             category: ValueCategory::Value,
             widened: false,
         })
+    }
+
+    /// EXPR-7, SVC-13: after the channel walk counts the operands, retain a
+    /// collection's shape and known entries without retaining unread code.
+    fn collection_part(
+        &mut self,
+        part: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        match self.read(part, depth, generics) {
+            Err(ConstInputFault::Unread) if self.composed.is_some() => Ok(Expr {
+                kind: ExprKind::Unread,
+                at: part.at,
+                ty: part.ty.clone(),
+                category: ValueCategory::Value,
+                widened: false,
+            }),
+            result => result,
+        }
     }
 
     /// EXPR-13, GEN-7 I8: evaluate the arguments in the caller's instance.
@@ -914,8 +943,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// A known ordinary dictionary supplies its last entry for a key
-    /// (EXPR-7, EXPR-9). Missing or unknown keys supply no fixed value.
+    /// An ordinary dictionary supplies its last entry for a key (EXPR-7,
+    /// EXPR-9). An unread key could replace earlier entries.
     fn dictionary_entry(
         &mut self,
         base: &Expr,
@@ -936,6 +965,9 @@ impl<'a> Reader<'a> {
         key_value(&index, &mut wanted)?;
         let mut read = String::new();
         for (key, value) in entries.into_iter().rev() {
+            if matches!(key.kind, ExprKind::Unread) {
+                return Err(Unread);
+            }
             if key.ty == index.ty {
                 read.clear();
                 key_value(&key, &mut read)?;
@@ -1032,7 +1064,7 @@ pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
             let arity = match form {
                 Form::Binary(_) => 2,
                 Form::Unary(_) => 1,
-                Form::Named => return false,
+                Form::Named | Form::Slice => return false,
             };
             if arguments.len() != arity {
                 return false;
@@ -1755,7 +1787,7 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
 
 #[cfg(test)]
 mod tests {
-    use crate::body::tests::analyse_files;
+    use crate::tests::analyse_files;
     use hgl_diagnostics::Diagnostics;
     use hgl_source::SourceMap;
 

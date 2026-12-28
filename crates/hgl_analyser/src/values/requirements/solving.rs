@@ -2,11 +2,15 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::GivenOperands;
 use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
-    Unjudged,
 };
 
 /// How near the end of its stack a thread may be before a requirement's
@@ -254,6 +258,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
+        member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         // GEN-3d, TYPE-9: an argument is read as the types written in the
         // condition are, so that a relation compares its two sides alike:
@@ -262,7 +267,7 @@ impl<'a> Typer<'a> {
         self.requires_for_trial(
             (module, declaration),
             (&generics, type_packs),
-            None,
+            member_fault,
             TrialFacts {
                 laws,
                 options,
@@ -279,7 +284,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (operator, operands, result, asking): Read,
         node: &SourceUse,
-        unvalued: &Cell<Option<Unvalued>>,
+        (unvalued, nested_member): (&Cell<Option<Unvalued>>, &Cell<Option<Unjudged>>),
     ) -> Option<bool> {
         let earlier = self.solver.replace_unjudged(None);
         let held = self.callable(
@@ -292,7 +297,11 @@ impl<'a> Typer<'a> {
             if why.unvalued == Some(Unvalued::FailedOption) {
                 unvalued.set(why.unvalued);
             }
-            self.solver.note_unjudged(why);
+            if why.member_report.is_some() {
+                nested_member.set(Some(why));
+            } else {
+                self.solver.note_unjudged(why);
+            }
         }
         held
     }
@@ -330,6 +339,7 @@ impl<'a> Typer<'a> {
         // never reach, or an option's relation that settles the
         // condition first, tests nothing (GEN-15, GEN-6).
         let unvalued = Cell::new(None);
+        let nested_member = Cell::new(None);
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = trial.laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
@@ -356,7 +366,9 @@ impl<'a> Typer<'a> {
                 };
                 read_requirement(&typer, owner, node, &written, (parameters, &map))
             }?;
-            typer.borrow_mut().test_required_call(read, node, &unvalued)
+            typer
+                .borrow_mut()
+                .test_required_call(read, node, (&unvalued, &nested_member))
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
@@ -402,7 +414,7 @@ impl<'a> Typer<'a> {
             let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
-            let held = typer.test_required_call(read, call, &unvalued);
+            let held = typer.test_required_call(read, call, (&unvalued, &nested_member));
             typer.nullable_ties.ask_on_passes(&[]);
             if let (Some(true), Some(member), Some(read)) = (held, kept, retained) {
                 member.reads.borrow_mut().push((call.clone(), read));
@@ -429,12 +441,17 @@ impl<'a> Typer<'a> {
                 type_packs,
                 caller_pack: &caller_pack,
                 member_fault,
+                nested_member: Some(&nested_member),
             },
         );
         // ERR-9: a later alternative cannot undo a failure in an option
         // that this reading actually evaluated.
         let held = held.filter(|_| unvalued.get() != Some(Unvalued::FailedOption));
-        typer.borrow_mut().condition_read(before, held);
+        let mut typer = typer.borrow_mut();
+        if let Some(why) = nested_member.take() {
+            typer.solver.note_unjudged(why);
+        }
+        typer.condition_read(before, held);
         Some((condition, held, unvalued.get()))
     }
 
@@ -1356,7 +1373,9 @@ impl<'a> Typer<'a> {
         };
         if !unmet_reported(self.results.diagnostics, at) {
             let report = unjudged_candidate(self.env.program, unjudged, at);
-            self.results.diagnostics.emit(report);
+            if !self.results.diagnostics.as_slice().contains(&report) {
+                self.results.diagnostics.emit(report);
+            }
         }
         true
     }
@@ -1815,9 +1834,15 @@ pub(in crate::values) fn unjudged_candidate(
     Unjudged {
         candidate: (module, declaration),
         unvalued,
+        member_report,
     }: Unjudged,
     at: Location,
 ) -> Diagnostic {
+    if let Some(report) = member_report {
+        let mut report = Rc::unwrap_or_clone(report);
+        report.primary = at;
+        return report;
+    }
     let condition = program.modules[module].declarations[declaration].requirement(program);
     // ERR-9: an option can fail before the candidate's guard is tested,
     // including when it has no guard to supply a related location.

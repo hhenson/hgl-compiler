@@ -48,9 +48,9 @@ designation(const In& input) {
     return input.valid() ? input.value() : ::hgraph::TimeSeriesReference::empty();
 }
 
-/// FN-16, END-4, END-10: mirror a followed reference, including its
-/// withdrawal. The node retains the selected path so that its next
-/// binding reaches readers even if no handler runs (MAP-8, TIME-10).
+/// MAP-2, END-4, END-10: relay a map whole input, preserving whether it
+/// holds a reference. An executed designation write uses designation()
+/// to publish an empty reference when its source holds none (TIME-7).
 template <class In, class Out>
 void follow_designation(const In& input, const Out& out) {
     if (input.valid()) {
@@ -366,7 +366,7 @@ namespace detail {
 template <class Out>
 void publish_element(const hgraph::TSLInputView& list, i64 position, const Out& out) {
     hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
-    if (static_cast<std::size_t>(position) < list.size()) {
+    if (position >= 0 && static_cast<std::size_t>(position) < list.size()) {
         reference = list.at(static_cast<std::size_t>(position)).reference();
     }
     if (!out.valid() || !(out.value().template checked_as<hgraph::TimeSeriesReference>() == reference)) {
@@ -416,13 +416,17 @@ void designate_element(const List& list, i64 index, i64& held, const Out& out) {
 /// designate the child `index` names, an index below zero counted from
 /// the list's current end (EXPR-7, GEN-21), and an ordinary reader of it
 /// observes that child, moving with the position as the list changes.
-/// Where the list does not reach the position the result designates
+/// Where the index is invalid or the list does not reach the position the result designates
 /// nothing, and its reader is not valid, until the list comes to have it
 /// (TIME-1). A result given the designation it holds is not published
 /// again (TIME-10).
 template <class List, class Index, class Out>
 void select_element(const List& list, const Index& index, const Out& out) {
     const hgraph::TSLInputView& view = list;
+    if (!index.valid()) {
+        detail::publish_element(view, -1, out);
+        return;
+    }
     detail::select_element(view, index.value(), out);
 }
 

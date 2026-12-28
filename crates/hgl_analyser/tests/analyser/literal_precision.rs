@@ -211,3 +211,19 @@ fn a_required_default_that_fails_rejects_in_either_literal_reading() {
     let (checked, errors) = calls(READS, WHOLE, read, &body(0));
     assert_eq!(errors, failed, "{}", checked.report);
 }
+
+/// GEN-5i, GEN-5j: only a condition that rules out the integer regardless
+/// of the option lets the other candidate widen it (#3745, #2329).
+#[test]
+fn a_type_condition_beside_an_option_can_exclude_the_integer_reading() {
+    let candidate = "<T, const on: bool = false>(r: result<i64, error>, n: T) requires";
+    for condition in ["on && T in {str}", "T in {str} && on"] {
+        let guarded = format!("{candidate} {condition}");
+        assert_eq!(
+            picks(&[&guarded, WHOLE], "", "1"),
+            Ok("k(result<i64, error>, f64)".to_string())
+        );
+    }
+    let guarded = format!("{candidate} on || T in {{str}}");
+    assert_eq!(picks(&[&guarded, WHOLE], "", "1"), none());
+}

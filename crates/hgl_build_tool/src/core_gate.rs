@@ -46,6 +46,11 @@ const SUITES: [Suite; 4] = [
     },
 ];
 
+/// Each Core root can be checked independently in a packed step.
+pub(crate) fn modules() -> impl Iterator<Item = &'static str> {
+    SUITES.iter().map(|suite| suite.module)
+}
+
 #[derive(Deserialize)]
 struct KnownGaps {
     #[serde(default)]
@@ -100,14 +105,19 @@ fn verify(
     gaps: &Gaps<'_>,
     found: &mut BTreeMap<String, String>,
 ) -> Result<Vec<String>> {
-    let parsed = parse_program_as_written(
-        &[SourcePath::given(directory.into())],
-        Default::default(),
-        true,
-    )
-    .map_err(|_| "cannot parse core suite")?;
+    // UNIT-1, #2685: a file missed by the runner's directory walk must
+    // still contribute its cases to the gate.
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
+        let entry = entry?;
+        if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "hgl") {
+            files.push(SourcePath::given(entry.into_path()));
+        }
+    }
+    let parsed = parse_program_as_written(&files, Default::default(), true)
+        .map_err(|_| "cannot parse core suite")?;
     let mut inventory: HashSet<_> =
-        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics)
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
             .collect();
     let mut problems = Vec::new();
@@ -238,8 +248,34 @@ fn write_list(path: &Path, text: &str, gaps: &BTreeMap<String, String>) -> Resul
 
 /// The executable cases that `target` is not to run yet, by its list.
 pub(crate) fn pending_cases(target: CoreTarget) -> Result<BTreeSet<String>> {
-    let list: KnownGaps = toml::from_str(&fs::read_to_string(target.unsupported_cases())?)?;
-    Ok(list.executable.into_values().flatten().collect())
+    parse_pending_cases(target, &fs::read_to_string(target.unsupported_cases())?)
+}
+
+fn parse_pending_cases(target: CoreTarget, text: &str) -> Result<BTreeSet<String>> {
+    if target == CoreTarget::Hgraph {
+        let list: KnownGaps = toml::from_str(text)?;
+        // Core checks these tables against structured results. Records only
+        // use the unsupported executable cases.
+        return Ok(listed_cases(&list)?
+            .into_iter()
+            .filter(|(_, cause)| matches!(cause, Cause::Unsupported(_)))
+            .map(|(name, _)| name.to_owned())
+            .collect());
+    }
+    // A flat map rejects tables, including empty rejection and difference tables.
+    let executable: BTreeMap<String, Vec<String>> = toml::from_str(text)?;
+    let mut pending = BTreeSet::new();
+    for name in executable.into_values().flatten() {
+        if !name.split_once("::").is_some_and(|(module, case)| {
+            !module.is_empty() && !case.is_empty() && !case.contains("::")
+        }) {
+            return Err(format!("expected module::case in unsupported_cases.toml: {name}").into());
+        }
+        if !pending.insert(name.clone()) {
+            return Err(format!("duplicate case in unsupported_cases.toml: {name}").into());
+        }
+    }
+    Ok(pending)
 }
 
 /// Run and check the pinned core suites on `target` without making core a
@@ -250,7 +286,13 @@ pub(crate) fn check(
     target: CoreTarget,
     regenerate_list: bool,
     records: Option<&Path>,
+    only: Option<&str>,
 ) -> Result<bool> {
+    if let Some(module) = only
+        && (regenerate_list || !modules().any(|m| m == module))
+    {
+        return Err(format!("invalid single Core suite: {module}").into());
+    }
     let hgl = hgl.canonicalize().or_else(|_| std::path::absolute(hgl))?;
     let path = target.unsupported_cases();
     let list_text = fs::read_to_string(&path)?;
@@ -264,6 +306,9 @@ pub(crate) fn check(
     let mut found = BTreeMap::new();
     let mut complete = true;
     for suite in &SUITES {
+        if only.is_some_and(|module| module != suite.module) {
+            continue;
+        }
         let root = suite.module.replace('.', "/");
         let directory = core.join("tests").join(&root);
         println!("Running the {} pack: {root}", suite.pack);

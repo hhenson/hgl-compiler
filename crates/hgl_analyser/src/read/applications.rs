@@ -1,5 +1,6 @@
 //! Resolves named types and reads generic arguments and constants.
 
+use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
 use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
@@ -11,7 +12,7 @@ use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
 use crate::{codes, error, local_error};
 
-use super::declarations::{Form, Kind, generic_forms};
+use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
 use super::lengths::{Range as Beside, Stretch, Tries, Undecided, some_lengths_fit};
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
@@ -342,7 +343,9 @@ impl Slots {
 /// value parameter inside a size or generic argument (GEN-8, GEN-13).
 fn type_mentions_location(ty: &Type, target: Location) -> bool {
     ty.any_part(
-        &|part| matches!(part, Type::Parameter { at, .. } if *at == target),
+        &|part| {
+            matches!(part, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } if *at == target)
+        },
         &|constant| constant.value.names_one_of(&[target]),
     )
 }
@@ -1118,9 +1121,10 @@ impl Reader<'_> {
         let mut deferred: Vec<DeferredConstant> = Vec::new();
         // The types an application gives its pack, unless an expansion of
         // another pack or an argument that is no type is among them.
-        let mut held = target
-            .and(given.pack)
-            .and_then(|pack| Some((*places.get(slots[pack])?, Some(Vec::new()))));
+        // A callable may infer its pack from the call's operands (GEN-10).
+        let mut held = given
+            .pack
+            .and_then(|pack| Some((*places.get(slots[pack])?, target.map(|_| Vec::new()))));
         let mut before: Beside = (0, Some(0));
         for entry in self.entries(list) {
             let Entry {
@@ -1197,6 +1201,15 @@ impl Reader<'_> {
             let place = at
                 .zip(target.or(values_of))
                 .and_then(|(at, of)| self.parameter_place(of, &parameters, at));
+            // GEN-10, GEN-13a: a slot of a type that is read only with the
+            // program's types, `const K: dict<str, i64>`, still says
+            // whether a type fits it.
+            if raw_expected.is_none()
+                && let Some((at, of)) = at.zip(target.or(values_of))
+                && let Some(admits) = self.slot_admits(of, at)
+            {
+                self.note_admits(argument, Some(admits));
+            }
             // A pack of several types fills as many places as it holds
             // at least. Each after the first is a type given to that
             // parameter too, and a value parameter among them takes
@@ -1287,11 +1300,23 @@ impl Reader<'_> {
                         value: ConstantValue::Unevaluated,
                     }));
                 } else {
-                    arguments.push(Argument::Constant(self.constant(
-                        argument,
-                        expected.as_ref(),
-                        place.as_deref(),
-                    )));
+                    let read = self.typed_constant(argument, expected.as_ref());
+                    // GEN-13a, EXPR-5: a bare callable value slot may get
+                    // its type from a struct in the completed signature.
+                    let awaits_signature = target.is_none()
+                        && raw_expected.is_none()
+                        && known_at.is_some_and(|slot| given.parameters[slot].1 == Kind::Value)
+                        && read.as_ref().is_ok_and(Typed::evaluation_failed);
+                    let constant = if awaits_signature {
+                        Constant {
+                            text: self.text(argument),
+                            value: ConstantValue::Unevaluated,
+                        }
+                    } else {
+                        self.held(argument, read, expected.as_ref(), place.as_deref())
+                    };
+                    self.note_values_in(argument);
+                    arguments.push(Argument::Constant(constant));
                 }
             } else if let Some(found_name) =
                 self.resolve_value_name(argument, want, type_slot.is_some())
@@ -1812,6 +1837,7 @@ impl Reader<'_> {
                 }
             }
         }
+        self.note_held(node, expected);
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let forwarded = expected
             .filter(|_| place.is_some())
@@ -2016,6 +2042,23 @@ impl Reader<'_> {
                 Form::Plain | Form::Pack(..) => None,
             })
             .collect()
+    }
+
+    /// Whether a type can be the value of the value parameter at `slot` of
+    /// `target` (TYPE-18), by the form its type is written in; `None` for
+    /// another parameter, and where the form does not tell.
+    fn slot_admits(&self, (module, index): Id, slot: usize) -> Option<bool> {
+        let (owner, body) = self.body_of((module, index))?;
+        let (parameter, _, Form::Value) = generic_forms(body).into_iter().nth(slot)? else {
+            return None;
+        };
+        let written = written_type(body, parameter.annotation)?;
+        let declaration = &self.program.modules[module].declarations[index];
+        self.written_admits(
+            (owner, body, written),
+            declaration.at.file,
+            DescriptorUse::Destination,
+        )
     }
 
     /// The generic parameters of `target`, by where each is declared.

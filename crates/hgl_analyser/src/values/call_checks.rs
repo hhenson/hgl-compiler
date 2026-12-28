@@ -6,6 +6,8 @@
 //! the typing pass ([`super`]).
 
 use super::arguments::CheckedArguments;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Location};
 
 use super::fit::{placed, whole};
@@ -579,9 +581,8 @@ impl<'a> Typer<'a> {
                     format!("a constant cannot be assigned, as {takes} is"),
                     "FN-15",
                 )),
-                // A member awaiting its base type is checked with its
-                // instance. What is unread says nothing sure (ERR-9).
-                ExprKind::Unread | ExprKind::DeferredMember { .. } => {}
+                // What is unread says nothing sure (ERR-9).
+                ExprKind::Unread => {}
                 _ => reports.push(
                     error(
                         Category::Type,

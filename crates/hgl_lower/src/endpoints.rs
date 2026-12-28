@@ -3,6 +3,7 @@
 //! declaration follows the original types since a read can already have
 //! unwrapped a payload (TYPE-9, TYPE-11).
 
+use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId, Value};
 use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;

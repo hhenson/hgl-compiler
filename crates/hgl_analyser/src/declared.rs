@@ -16,22 +16,25 @@
 //! A type that is not known, or a parent already reported, is left out
 //! of what follows from it (ERR-9).
 
+use crate::constant::ConstantSubstitution;
+use crate::substitution::Specialization;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
-use crate::body::terms::{Aggregate, Head, Primitive};
-use crate::body::{OwnerId, Slot, Term, WrittenForm, walk};
+use crate::body::terms::{Aggregate, CoreName, Head, Primitive};
+use crate::body::{OwnerId, Slot, Term, Use, WrittenForm, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
-use crate::constant::{Constants, Scope};
+use crate::constant::{Constants, Fault, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
-use crate::substitution::substitute;
+use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldRef, GenericKind, Member,
-    Scalar, StructType, Type,
+    Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
+    GenericKind, Member, Scalar, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -123,10 +126,14 @@ fn populate_structs(
     }
     // What each struct has, for the passes that read constructors and
     // member accesses.
-    let members: Vec<(Id, Vec<Member>)> = ids.iter().map(|&id| (id, structs.members(id))).collect();
-    for ((module, declaration), members) in members {
+    let members: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, structs.members(id), structs.field_agreements(id)))
+        .collect();
+    for ((module, declaration), members, agreements) in members {
         if let Detail::Struct(read) = &mut program.modules[module].details[declaration] {
             read.members = members;
+            read.field_agreements = agreements;
         }
     }
     ids
@@ -220,34 +227,7 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
             .default
             .filter(|used| walk::form(body, *used) != WrittenForm::Missing);
         let value = match number {
-            // `buy = 1`: the number written. LEX-7: "Enum numbering
-            // admits the full signed minimum", which `fold` reads as a
-            // minus before 2^63.
-            // `buy = BASE + 1`: a constant expression (TYPE-7: `enum_member
-            // = member_name, [ "=", const_expression ]`), read as an `i64`.
-            Some(number) => {
-                let integer = Type::Scalar(Scalar::I64);
-                match crate::constant::typed((owner, number), Some(&integer), scope) {
-                    Ok(read) => match (&read.value, read.ty()) {
-                        // One of another type than `i64`, a `const A:
-                        // i64? = 0` among them (TYPE-14: "It does not
-                        // make null an admitted value of unqualified T").
-                        (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
-                            let what = crate::constant::kind_of(value, ty);
-                            not_an_integer(
-                                Location::new(file, body.origin(number.at).span),
-                                &what,
-                                diagnostics,
-                            );
-                            None
-                        }
-                        (ConstantValue::Int(value), _) => Some(*value),
-                        // A constant whose value is not worked out.
-                        _ => None,
-                    },
-                    Err(_) => None,
-                }
-            }
+            Some(number) => written_enum_number(owner, number, &name.text, scope, diagnostics),
             None => match previous {
                 None => Some(0),
                 Some(None) => None,
@@ -296,6 +276,86 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
         });
     }
     EnumType { members }
+}
+
+/// TYPE-7, LEX-7: read the written constant as an i64, including the
+/// signed minimum. ERR-9: a rejected number leaves its successors unknown.
+fn written_enum_number(
+    owner: OwnerId,
+    number: Use,
+    name: &str,
+    scope: &Scope,
+    diagnostics: &mut Diagnostics,
+) -> Option<i64> {
+    let body = scope.program.body_tree.owner(owner);
+    let integer = Type::Scalar(Scalar::I64);
+    let at = Location::new(scope.file, body.origin(number.at).span);
+    match crate::constant::typed((owner, number), Some(&integer), scope) {
+        // ERR-9: evaluation can fail even when the type is right.
+        Ok(read) if read.evaluation_failed() => {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::CONSTANT_FAILURE,
+                at,
+                format!("evaluating the number of `{name}` fails"),
+                "TYPE-7",
+            ));
+            None
+        }
+        Ok(read) if read.invalid_operands => {
+            not_an_integer(at, "an operation with invalid operands", diagnostics);
+            None
+        }
+        Ok(read) => match (&read.value, read.ty()) {
+            // One of another type than `i64`, a `const A:
+            // i64? = 0` among them (TYPE-14: "It does not
+            // make null an admitted value of unqualified T").
+            (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
+                let what = crate::constant::kind_of(value, ty);
+                not_an_integer(at, &what, diagnostics);
+                None
+            }
+            (ConstantValue::Int(value), _) => Some(*value),
+            (ConstantValue::Null, _) => {
+                not_an_integer(at, "`null`", diagnostics);
+                None
+            }
+            // Only an operator can await operator selection.
+            // A set literal also has no type in an integer place.
+            (_, None) => {
+                let operator = matches!(
+                    body.term(number.term),
+                    Term::Apply {
+                        head: Head::Identity(CoreName::Unary(_) | CoreName::Binary(_)),
+                        ..
+                    }
+                );
+                if !operator || !read.defers_to_expected_operator(Some(&integer)) {
+                    not_an_integer(at, "an invalid expression", diagnostics);
+                }
+                None
+            }
+            // A constant whose value is not worked out.
+            _ => None,
+        },
+        // ERR-9: a failed module constant is reported at its
+        // declaration. Calls can still await evaluation.
+        Err(Fault::Reported | Fault::Failed | Fault::NotConstant) => None,
+        Err(fault @ Fault::IntegerZeroPolicy(_)) => {
+            if let Some(report) = fault.report(at, "an enum number", &integer) {
+                diagnostics.emit(report);
+            }
+            None
+        }
+        Err(Fault::NoEnum) => {
+            not_an_integer(at, "a bare enum member", diagnostics);
+            None
+        }
+        Err(_) => {
+            not_an_integer(at, "an invalid constant expression", diagnostics);
+            None
+        }
+    }
 }
 
 fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
@@ -459,7 +519,7 @@ const APPLICATIONS: usize = 16;
 /// A struct's generic arguments bound to its parameters, once, for the
 /// projection of one member's type or all of them
 /// ([`Program::specialized_member`]).
-struct MemberBinding<'a> {
+pub(crate) struct MemberBinding<'a> {
     /// Each parameter that takes an argument one for one, and the ones
     /// after a pack, with the argument they take.
     map: Vec<(Location, &'a Argument)>,
@@ -514,6 +574,17 @@ struct PackBinding {
 }
 
 impl<'a> MemberBinding<'a> {
+    /// GEN-10: the types a pack takes between its neighbours.
+    fn pack_types(read: &StructType, slot: usize, arguments: &[Argument]) -> Option<Vec<Type>> {
+        arguments[read.taken(slot, arguments.len())]
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(ty) => Some(ty.clone()),
+                Argument::Constant(_) | Argument::NoResult => None,
+            })
+            .collect()
+    }
+
     /// Binds `arguments` to the parameters of `read`. A type pack takes the
     /// arguments its neighbours leave, in order; `None` where they are not
     /// all types, or are too few.
@@ -531,13 +602,7 @@ impl<'a> MemberBinding<'a> {
         if arguments.len() + 1 < generics.len() {
             return None;
         }
-        let types: Vec<Type> = arguments[read.taken(pack, arguments.len())]
-            .iter()
-            .map(|argument| match argument {
-                Argument::Type(ty) => Some(ty.clone()),
-                Argument::Constant(_) | Argument::NoResult => None,
-            })
-            .collect::<Option<_>>()?;
+        let types = Self::pack_types(read, pack, arguments)?;
         let mut map = read.single_arguments(arguments);
         // The arguments alone do not split between several packs: each after
         // the first stands for the one argument `taken` gives it.
@@ -572,6 +637,8 @@ impl<'a> MemberBinding<'a> {
     }
 }
 
+/// The members and parents of a struct for its arguments.
+#[ext(MemberTypes)]
 impl Program {
     /// The type of each member of the struct `read`, with the struct's
     /// generic `arguments` in place, in the members' order. See
@@ -627,7 +694,7 @@ impl Program {
 
     /// `ty`, a member's type or a parent, with `binding`'s arguments in
     /// place.
-    fn specialize_member(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+    pub(crate) fn specialize_member(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
         self.resolve_instance_type(self.placed(binding, ty))
     }
 
@@ -647,7 +714,7 @@ impl Program {
     }
 
     /// `ty` with `binding`'s arguments in place, its queries as they are.
-    fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+    pub(crate) fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
         let Some(pack) = &binding.pack else {
             return substitute_within(ty, &binding.map);
         };
@@ -657,7 +724,11 @@ impl Program {
             let names_pack = ty.any_part(
                 &|part| match part {
                     Type::Parameter { at, .. } => *at == pack.at,
-                    Type::PackMember { pack: at, .. } => *at == pack.at,
+                    Type::PackMember {
+                        pack: at,
+                        sequence: None,
+                        ..
+                    } => *at == pack.at,
                     _ => false,
                 },
                 &|_| false,
@@ -670,72 +741,91 @@ impl Program {
         }
         // `Ts[key]` (GEN-17): the member at the key the struct's
         // arguments give, as a read of the field finds it.
-        let indexed = |parameter: Location, _: &str, key: &Constant| match key.value {
-            ConstantValue::Int(position) if parameter == pack.at => self
-                .pack_position(position, &pack.types, Some)
-                .and_then(|position| pack.types.get(position).cloned()),
-            _ => None,
+        let sequence = self.passed_on(&pack.types);
+        let indexed = |parameter: Location, name: &str, key: &Constant| {
+            (parameter == pack.at).then(|| project_pack_member(parameter, name, key, &sequence))
         };
-        // Only a tuple expansion spends the sequence's combined weight;
-        // a lookup of one member by key keeps the single-element bound
-        // (as `dependent_packs` charges them).
-        let expands = ty.any_part(&|part| spreads(part, pack.at), &|_| false);
-        // GEN-13: a member that does not name the pack takes none of its
-        // types, so is not charged their weight.
-        let bound = if !mentions(ty, &[pack.at]) {
-            1
-        } else if expands {
+        // GEN-13: an unresolved lookup can retain the full sequence, as
+        // can a tuple expansion. A member that does not name the pack
+        // takes none of its types.
+        let uses_sequence = ty.any_part(
+            &|part| {
+                if let Type::PackMember {
+                    pack: at,
+                    key,
+                    sequence: None,
+                    ..
+                } = part
+                    && *at == pack.at
+                {
+                    // The bound uses the same value arguments as substitution.
+                    // A key that still needs a query keeps the sequence charge.
+                    let key = key.value.substituted(&|at| {
+                        binding
+                            .map
+                            .iter()
+                            .find_map(|(declared, argument)| match argument {
+                                Argument::Constant(given) if *declared == at => {
+                                    Some(given.value.clone())
+                                }
+                                _ => None,
+                            })
+                    });
+                    return fixed_pack_position(&key, &sequence).is_none();
+                }
+                spreads(part, pack.at)
+            },
+            &|_| false,
+        );
+        let bound = if uses_sequence {
             pack.heaviest.max(pack.sequence)
-        } else {
+        } else if mentions(ty, &[pack.at]) {
             pack.heaviest
+        } else {
+            1
         };
         substitute_with_packs(
             ty,
             &binding.map,
             &indexed,
-            &|parameter| (parameter == pack.at).then(|| self.passed_on(&pack.types)),
+            &|parameter| (parameter == pack.at).then(|| sequence.clone()),
             bound,
         )
     }
 
-    /// GEN-17a: a negative key counts from the end of the expanded pack.
-    /// A written expansion in that suffix can displace the selected type.
-    fn pack_position<'t, T>(
+    /// TYPE-16 and TYPE-18: project stored fields for either storage
+    /// traversal, with its existing aggregate weight bound.
+    pub(crate) fn project_storage(
         &self,
-        index: i64,
-        entries: &'t [T],
-        ty: impl Fn(&'t T) -> Option<&'t Type>,
-    ) -> Option<usize> {
-        let position = crate::hir::resolve_index(index, entries.len())?;
-        let unresolved_tail = index < 0
-            && entries[position..]
-                .iter()
-                .filter_map(ty)
-                .any(|ty| match ty {
-                    Type::Expansion { .. } => true,
-                    Type::Parameter { at, .. } => self.is_type_pack(*at),
-                    _ => false,
-                });
-        (!unresolved_tail).then_some(position)
-    }
-
-    /// GEN-17a: the member of a struct's positional type pack, if placed.
-    pub(crate) fn stored_pack_member(&self, index: i64, entries: &[Argument]) -> Option<Type> {
-        fn ty(entry: &Argument) -> Option<&Type> {
-            match entry {
-                Argument::Type(ty) => Some(ty),
-                _ => None,
-            }
-        }
-        let position = self.pack_position(index, entries, ty)?;
-        ty(&entries[position]).cloned()
+        read: &StructType,
+        arguments: &[Argument],
+    ) -> impl Iterator<Item = Option<Type>> {
+        let map = read.single_arguments(arguments);
+        let pack = move |at| {
+            let slot = read.generics.iter().position(|generic| {
+                generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
+            })?;
+            let types = MemberBinding::pack_types(read, slot, arguments)?;
+            Some(self.passed_on(&types))
+        };
+        let weight = arguments
+            .iter()
+            .map(argument_weight)
+            .fold(0, usize::saturating_add)
+            .max(1);
+        read.members.iter().map(move |field| {
+            let member = |at, name: &str, key: &Constant| {
+                Some(project_pack_member(at, name, key, &pack(at)?))
+            };
+            substitute_storage(&field.ty, &map, &member, &pack, weight)
+        })
     }
 
     /// GEN-30 (proposed): the types a struct's pack takes, where a pack of
     /// another declaration passed on among them, `...Us`, stands as its own
     /// expansion, so that a pattern written for it stays an expansion of
     /// it: `Columns<...Us>`'s `tuple<...list<Ts>>` is `tuple<...list<Us>>`.
-    fn passed_on(&self, types: &[Type]) -> Vec<Type> {
+    pub(crate) fn passed_on(&self, types: &[Type]) -> Vec<Type> {
         types
             .iter()
             .map(|ty| match ty {
@@ -1171,6 +1261,43 @@ impl Structs<'_> {
             None if names_parameter(ty) => Type::Unknown,
             None => ty.clone(),
         }
+    }
+
+    /// TYPE-4: retain comparisons that a projected field leaves open,
+    /// before the member table collapses declarations of the same name.
+    fn field_agreements(&self, id: Id) -> Vec<FieldAgreement> {
+        let Some(fields) = self.fields.get(&id) else {
+            return Vec::new();
+        };
+        if fields.inherited.is_empty()
+            || !fields
+                .all
+                .iter()
+                .any(|field| has_pack_projection(&field.ty))
+        {
+            return Vec::new();
+        }
+        let mut agreements = Vec::new();
+        for (index, later) in fields.all.iter().enumerate() {
+            let inherited = index < fields.inherited.len();
+            for earlier in &fields.inherited[..index.min(fields.inherited.len())] {
+                if earlier.name == later.name
+                    && (!inherited || earlier.via != later.via)
+                    && (has_pack_projection(&earlier.ty) || has_pack_projection(&later.ty))
+                    && !agree(&earlier.ty, &later.ty)
+                    && !differs(earlier, &later.ty)
+                {
+                    agreements.push(FieldAgreement {
+                        name: later.name.clone(),
+                        fields: [
+                            (earlier.at, earlier.ty.clone()),
+                            (later.at, later.ty.clone()),
+                        ],
+                    });
+                }
+            }
+        }
+        agreements
     }
 
     /// Every field the struct `id` has, its parents' first. A field
@@ -2252,6 +2379,91 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
     }
 }
 
+/// GEN-17: whether a type still has a bound struct pack to project.
+pub(crate) fn has_pack_projection(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(
+                part,
+                Type::PackMember {
+                    sequence: Some(_),
+                    ..
+                }
+            )
+        },
+        &|_| false,
+    )
+}
+
+/// TYPE-4: check deferred field agreement on a concrete struct application.
+pub(crate) fn instance_field_agreements(
+    program: &Program,
+    read: &StructType,
+    arguments: &[Argument],
+    diagnostics: &mut Diagnostics,
+) {
+    if read.field_agreements.is_empty() {
+        return;
+    }
+    let Some(binding) = MemberBinding::of(read, arguments) else {
+        return;
+    };
+    for agreement in &read.field_agreements {
+        let [(first_at, first), (second_at, second)] = &agreement.fields;
+        let before = crate::substitution::size_failures();
+        let first = program.specialize_member(&binding, first);
+        let second = program.specialize_member(&binding, second);
+        if crate::substitution::size_failures() != before {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::INSTANCE_LIMIT,
+                *second_at,
+                format!(
+                    "checking the inherited field `{}` exceeds the type-size bound",
+                    agreement.name
+                ),
+                "GEN-13",
+            ));
+            return;
+        }
+        // GEN-17a: a retained lookup with a concrete out-of-range key
+        // cannot agree with another declaration of the field.
+        let missing = |ty: &Type| {
+            ty.any_part_within(
+                &|part| {
+                    matches!(part, Type::PackMember { key, sequence: Some(sequence), .. }
+                if crate::substitution::missing_pack_position(&key.value, sequence))
+                },
+                &|_| false,
+                &|part| !matches!(part, Type::PackMember { .. }),
+            )
+        };
+        if let Some((at, ty)) = [(*first_at, &first), (*second_at, &second)]
+            .into_iter()
+            .find(|(_, ty)| missing(ty))
+        {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::PACK_NAME,
+                at,
+                format!(
+                    "the expanded pack has no member for `{ty}` in inherited field `{}`",
+                    agreement.name
+                ),
+                "GEN-17",
+            ));
+            continue;
+        }
+        if !agree_as(&first, &second, Agreement::Possible) {
+            diagnostics.emit(error(
+                Category::Type, codes::FIELD_CONFLICT, *second_at,
+                format!("this application gives inherited field `{}` the types `{first}` and `{second}`", agreement.name),
+                "TYPE-4",
+            ).with_related(*first_at, "the other declaration"));
+        }
+    }
+}
+
 /// True when a field of type `ty` is not the field `parent` introduces.
 /// A type that is not known, or a part of one that is not, differs from
 /// nothing: it has been reported, and what is known of the rest is
@@ -2475,6 +2687,9 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
     };
     match (left, right) {
         (Type::Unknown, _) | (_, Type::Unknown) => true,
+        (Type::PackMember { sequence: Some(_), .. }, _)
+        | (_, Type::PackMember { sequence: Some(_), .. })
+            if matches!(agreement, Agreement::Possible) => true,
         (_, Type::Scalar(Scalar::Any)) if matches!(agreement, Agreement::BraceInput) => true,
         (
             Type::Named {

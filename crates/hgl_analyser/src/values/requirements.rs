@@ -13,6 +13,14 @@ mod fields;
 mod finite;
 mod forwarded;
 mod identity;
+use crate::constant::ConstantSubstitution;
+use crate::declared::MemberTypes;
+use crate::substitution::Specialization;
+use crate::values::call_terms::CallKeys;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::tables::BranchTables;
+use easy_ext::ext;
 pub(crate) use identity::types_may_meet;
 mod instances;
 mod line_reports;
@@ -43,8 +51,10 @@ pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
-pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
-pub(super) use stated::abstract_struct;
+pub(super) use solving::{
+    strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
+};
+pub(super) use stated::{abstract_struct, matching_condition};
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
 pub(crate) use unmatched::warn_unmatched;
@@ -75,7 +85,7 @@ use type_pass::type_pass;
 
 use super::SourceUse;
 pub(super) use super::requirement_solver::Unvalued;
-use super::requirement_solver::{Asking, Tested};
+use super::requirement_solver::{Asking, Tested, Unjudged};
 use crate::body::{
     Term, TokenSite,
     terms::{
@@ -117,6 +127,8 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// The operands of a `requires`.
+#[ext(RequirementSource)]
 impl SourceUse {
     /// GEN-3: a comparison or membership between requirement operands.
     pub(super) fn relation(&self) -> bool {
@@ -143,7 +155,7 @@ impl SourceUse {
     }
 
     /// GEN-17: a direct pack index in a requirement.
-    fn index_operand(&self) -> bool {
+    pub(super) fn index_operand(&self) -> bool {
         self.direct()
             && matches!(
                 self.term(),
@@ -155,12 +167,12 @@ impl SourceUse {
     }
 
     /// GEN-3: a category literal on the right of a relation.
-    fn category_operand(&self) -> bool {
+    pub(super) fn category_operand(&self) -> bool {
         matches!(self.term(), Term::Atom(Literal::Category(_)))
     }
 
     /// GEN-13, EXPR-1: a type query, written inside any grouping.
-    fn type_query_operand(&self) -> bool {
+    pub(super) fn type_query_operand(&self) -> bool {
         self.ungrouped().direct()
             && matches!(
                 self.term(),
@@ -172,7 +184,7 @@ impl SourceUse {
     }
 
     /// GEN-13: the unqualified name in a direct type query.
-    fn queried_name(&self) -> Option<Self> {
+    pub(super) fn queried_name(&self) -> Option<SourceUse> {
         if !self.type_query_operand() {
             return None;
         }
@@ -181,7 +193,7 @@ impl SourceUse {
     }
 
     /// GEN-16: the written argument types, excluding the callee and result.
-    pub(super) fn requirement_operands(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn requirement_operands(&self) -> impl Iterator<Item = SourceUse> {
         self.view()
             .inputs()
             .iter()
@@ -207,7 +219,7 @@ impl SourceUse {
     }
 
     /// GEN-10 and GEN-15: the surrounding quantifiers and connectives.
-    fn enclosing_conditions(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn enclosing_conditions(&self) -> impl Iterator<Item = SourceUse> {
         self.body()
             .parents
             .ancestors(self.used.term)
@@ -250,16 +262,14 @@ impl<'a> Typer<'a> {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
-        let selected = sized && !super::tables::in_loop_named_branch(program, site);
-        if selected && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within)
-        {
+        if sized && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within) {
             return;
         }
         for (key, written) in written.types {
             if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
-                if selected {
+                if sized {
                     self.follow_branch_type(written.at, &ty);
                 }
             }
@@ -279,7 +289,7 @@ impl<'a> Typer<'a> {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
                     self.check_struct_applications(*at, &ty);
-                    if selected {
+                    if sized {
                         self.follow_branch_type(*at, &ty);
                     }
                 }
@@ -1076,6 +1086,7 @@ impl<'a> Typer<'a> {
                 type_packs: packs,
                 caller_pack: &caller_pack,
                 member_fault: None,
+                nested_member: None,
             },
         )
     }
@@ -1296,6 +1307,7 @@ impl<'a> Typer<'a> {
                 defaulted: self.defaulted_of(callee),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates: self.env.test_candidates,
                 required: None,
                 at,
@@ -2079,20 +2091,8 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         arguments: &[hir::Argument],
     ) -> Vec<LawAnswer> {
-        let module = &self.env.program.modules[callee.0];
-        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
-            return Vec::new();
-        };
-        let Detail::Callable(signature) = &module.details[callee.1] else {
-            return Vec::new();
-        };
-        super::law_calls::verdicts(&condition, &|node| {
-            self.law_call(callee, signature, node, &|parameter| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .map(|argument| &argument.value)
-            })
+        super::law_calls::function_laws(self.env.program, callee, arguments, |law, callback| {
+            self.law_value(law, callback)
         })
     }
 
@@ -2636,6 +2636,17 @@ impl<'a> Typer<'a> {
         if !asked.options.is_empty() {
             return None;
         }
+        if stating.iter().any(|said| said.asking.options.is_empty())
+            && let Some(at) = first_operand(public, given)
+        {
+            self.note_stated(
+                operator,
+                at,
+                stating
+                    .iter()
+                    .map(|said| (said.required.index, said.asking.options.is_empty())),
+            );
+        }
         stating.retain(|said| said.asking.options.is_empty());
         let result = said_result(&stating).ok()?;
         stating
@@ -2668,10 +2679,13 @@ impl<'a> Typer<'a> {
         let mut options = self.call_asking((operator, public), given).options;
         let mut named = HashSet::new();
         let mut incomplete = None;
+        let mut unmatched = Vec::new();
         // GEN-7b.7: an exact match takes precedence over a contextual fit.
         if stating.iter().any(|said| said.asking.options == options) {
             named.extend(options.iter().map(|option| option.name.clone()));
-            stating.retain(|said| said.asking.options == options);
+            unmatched = stating
+                .extract_if(.., |said| said.asking.options != options)
+                .collect();
         } else {
             // GEN-16i: fit each option once per requirement. Keep the first
             // requirement's fitting types for the suggested correction.
@@ -2704,8 +2718,20 @@ impl<'a> Typer<'a> {
                 }
                 incomplete = Incomplete::of(options, &stating);
             } else {
-                stating = matching;
+                unmatched = std::mem::replace(&mut stating, matching);
             }
+        }
+        // GEN-16i, conditions 3 and 4: credit the matches with the options
+        // given, or keep the incomplete requirements credited if none fits.
+        if let Some(at) = first_operand(public, &operands) {
+            self.note_stated(
+                operator,
+                at,
+                stating
+                    .iter()
+                    .map(|said| (said.required.index, true))
+                    .chain(unmatched.iter().map(|said| (said.required.index, false))),
+            );
         }
         let gives = said_result(&stating)
             .ok()
@@ -2927,9 +2953,6 @@ impl<'a> Typer<'a> {
         if found.iter().any(|said| said.gives) {
             found.retain(|said| said.gives);
         }
-        if let Some(at) = first_operand(public, given) {
-            self.note_stated(operator, at, found.iter().map(|said| said.required.index));
-        }
         found
     }
 
@@ -2962,8 +2985,17 @@ impl<'a> Typer<'a> {
                 gives: true,
             })
             .collect();
-        self.note_stated(operator, at, stating.iter().map(|said| said.required.index));
         let complete = stating.iter().any(|said| said.asking.options.is_empty());
+        self.note_stated(
+            operator,
+            at,
+            stating.iter().map(|said| {
+                (
+                    said.required.index,
+                    !complete || said.asking.options.is_empty(),
+                )
+            }),
+        );
         let incomplete = (!complete).then(|| Incomplete::of(Vec::new(), &stating));
         (!stating.is_empty(), incomplete.flatten())
     }
@@ -3268,7 +3300,7 @@ fn names_function(program: &Program, callee: &SourceUse) -> bool {
         Some(Binding::Declarations { module, declarations })
             if declarations.iter().any(|&named| matches!(
                 program.modules[*module].declarations[named].kind,
-                DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_)
+                DeclarationKind::Function(_) | DeclarationKind::Dispatch | DeclarationKind::NativeFunction(_)
             ))
     )
 }
@@ -4098,6 +4130,8 @@ struct Told<'t> {
     caller_pack: &'t CallerPack<'t>,
     /// A failed pack member lookup while judging this condition.
     member_fault: Option<&'t std::cell::RefCell<Option<super::dependent_packs::MemberFault>>>,
+    /// A nested admission fault whose answer the current subtree still needs.
+    nested_member: Option<&'t Cell<Option<Unjudged>>>,
 }
 
 /// GEN-6: what the operator's condition says of the types and values
@@ -4134,6 +4168,7 @@ pub(super) fn declared_requirement(
             type_packs: &[],
             caller_pack: &|_| StatedPack::default(),
             member_fault: None,
+            nested_member: None,
         },
     )
 }
@@ -4373,6 +4408,7 @@ fn requires_holds(
             takes_names: &takes_names,
             named: &named,
             value_type: &value_type,
+            nested_member: place.nested_member,
         }),
         &[],
     )
@@ -4512,6 +4548,20 @@ fn unmet(
         DeclarationKind::Struct => "application",
         _ => "call",
     };
+    unmet_at(program, (module, declaration), at, condition, what, "GEN-3")
+}
+
+/// Build a false-requirement diagnostic for a call, application, or request.
+pub(super) fn unmet_at(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    at: Location,
+    condition: &SourceUse,
+    what: &str,
+    rule: &'static str,
+) -> hgl_diagnostics::Diagnostic {
+    let declared_in = &program.modules[module];
+    let declared = &declared_in.declarations[declaration];
     error(
         Category::Constraint,
         codes::REQUIRES_UNMET,
@@ -4520,7 +4570,7 @@ fn unmet(
             "the `requires` of `{}` does not hold for this {what}",
             declared.name
         ),
-        "GEN-3",
+        rule,
     )
     .with_related(
         Location::new(declared_in.files[declared.file].file, condition.span()),
@@ -4743,6 +4793,8 @@ struct PackScope<'a> {
     named: &'a dyn Fn(&SourceUse) -> Option<Type>,
     /// GEN-7c: read a forwarded value's type using the caller's trial.
     value_type: &'a dyn Fn(&SourceUse) -> Option<Type>,
+    /// See [`Told::nested_member`].
+    nested_member: Option<&'a Cell<Option<Unjudged>>>,
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
@@ -4831,6 +4883,24 @@ fn category_membership(
 
 /// The verdict for a condition with any resolved type packs in scope.
 fn holds_with_packs(
+    node: &SourceUse,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let Some(member) = scope.and_then(|scope| scope.nested_member) else {
+        return holds_subtree(node, of, scope, keys);
+    };
+    // Preserve a sibling's fault, but keep this subtree's fault only
+    // while its own answer is still needed (GEN-15, GEN-17b.5).
+    let earlier = member.take();
+    let held = holds_subtree(node, of, scope, keys);
+    let nested = member.take();
+    member.set(earlier.or(nested.filter(|_| held.is_none())));
+    held
+}
+
+fn holds_subtree(
     node: &SourceUse,
     of: &Condition,
     scope: Option<&PackScope<'_>>,

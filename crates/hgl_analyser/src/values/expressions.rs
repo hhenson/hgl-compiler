@@ -6,13 +6,24 @@
 
 use super::candidates::Given;
 use super::deltas::listed;
+use super::endpoints::EndpointShapes;
 use super::modes::Modes;
 use super::null_tests::proof_binding;
 use super::read_state::{self, Expected};
 use super::readings::plain;
 use crate::RESULT_FORMS;
 use crate::hir;
+use crate::instance::InstanceReads;
 use crate::program::OperatorRef;
+use crate::type_values::TypeValues;
+use crate::values::call_terms::GivenTerms;
+use crate::values::capabilities::KeyedFieldSource;
+use crate::values::deltas::DeltaProperties;
+use crate::values::evals::EvalSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::borrow::Cow;
 
 use super::lifting::sequence_element;
@@ -30,8 +41,10 @@ use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
     is_integer_literal, not_null, nullable, open, whole,
 };
-use super::held::{held_type, ordinary_place};
-use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::held::{
+    connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
+};
+use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
 use super::{Fact, Typer};
 use crate::hir::{
@@ -48,13 +61,15 @@ pub(super) use super::read_state::ExpressionFit;
 impl ExpressionFit {
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
-            Self::Value => None,
-            Self::ListParameter
+            Self::Value | Self::NullTest => None,
+            Self::ListParameter | Self::LiftedParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {
                 None
             }
-            Self::InputPattern | Self::ListParameter => fitted_input_pattern(supplied, expected),
+            Self::InputPattern | Self::ListParameter | Self::LiftedParameter => {
+                fitted_input_pattern(supplied, expected)
+            }
         }
     }
 }
@@ -96,7 +111,10 @@ impl<'a> Typer<'a> {
     ) -> (Expr, Use) {
         // EXPR-1, TYPE-10: a block or conditional passes its own
         // place through to the tail. Literal entries get ordinary places.
-        let fit = if fit == ExpressionFit::ListParameter {
+        let fit = if matches!(
+            fit,
+            ExpressionFit::ListParameter | ExpressionFit::LiftedParameter
+        ) {
             let inner = node.ungrouped();
             if inner.block() || inner.conditional() {
                 fit
@@ -184,6 +202,9 @@ impl<'a> Typer<'a> {
         }
         if self.results.diagnostics.len() == reported {
             self.check_whole_capture(&value, holding);
+            if self.reads_children() {
+                self.check_abstract_operands(&value.kind);
+            }
         }
         self.expressing -= 1;
         let read = node.view().to(source);
@@ -201,11 +222,15 @@ impl<'a> Typer<'a> {
         (value, source)
     }
 
-    /// TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
+    /// TYPE-5, TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
     /// the type of its place, including a `null` a CTRL-16 `if` gives.
     pub(super) fn record_leaf(&mut self, read: Written<'_>, value: &Expr) {
         if read.at() == value.at
-            && (contextual_leaf(read) || matches!(value.kind, ExprKind::Literal(Value::Null)))
+            && (contextual_leaf(read)
+                || matches!(value.kind, ExprKind::Literal(Value::Null))
+                || matches!(value.kind, ExprKind::Construct { .. })
+                    && whole(&value.ty)
+                    && read.ungrouped().keyed())
         {
             self.retain_read(Read::Leaf, value.at, read);
         }
@@ -377,7 +402,7 @@ impl<'a> Typer<'a> {
                 ..
             } => self.pack_key_membership(node),
             Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                head: Head::Primitive(Primitive::Predicate(Predicate::Is | Predicate::Cast)),
                 ..
             } => self.is_test(node),
             Term::Apply {
@@ -471,11 +496,12 @@ impl<'a> Typer<'a> {
             }
             // A block or an `if` whose value is used.
             _ if node.block() || node.conditional() => {
-                let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
+                let (value, outcome, source) =
+                    self.flow_for_expression(node, expected, value_use, fit);
                 // CTRL-10: "A block whose last statement is an
                 // expression has that expression's value and type; any
                 // other block has none."
-                if value_use == ValueUse::Required && matches!(outcome, Outcome::Nothing) {
+                if value_use == ValueUse::Required && matches!(outcome, Some(Outcome::Nothing)) {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
@@ -488,7 +514,7 @@ impl<'a> Typer<'a> {
                 }
                 // TYPE-14: what is null alone is of the type its place
                 // expects, and rejects where nothing gives it one.
-                if matches!(outcome, Outcome::Null) {
+                if matches!(outcome, Some(Outcome::Null)) {
                     let mut value = value;
                     match expected {
                         // An `any` place makes it an `any?` (TYPE-8), and a
@@ -509,6 +535,11 @@ impl<'a> Typer<'a> {
                 return (value, source);
             }
             _ => (ExprKind::Unread, Type::Unknown),
+        };
+        let kind = if self.in_composition() {
+            self.cast_presence(kind)
+        } else {
+            kind
         };
         if matches!(kind, ExprKind::Unread) && !node.lambda() {
             self.forget();
@@ -535,12 +566,46 @@ impl<'a> Typer<'a> {
         (value, node.used)
     }
 
+    /// EXPR-34.9: a mutable binding can later hold another connection.
+    pub(super) fn build_time_cast(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::StructCast { value, .. } => plain_struct(&value.ty),
+            ExprKind::Local(local) => self.flow.holds_cast(*local),
+            _ => false,
+        }
+    }
+
+    /// EXPR-34.9: ask the connection once, without reading its payload.
+    fn cast_presence(&self, kind: ExprKind) -> ExprKind {
+        if let ExprKind::Binary {
+            operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
+            left,
+            right,
+            ..
+        } = &kind
+        {
+            let tested = match (&left.kind, &right.kind) {
+                (_, ExprKind::Literal(Value::Null)) => left,
+                (ExprKind::Literal(Value::Null), _) => right,
+                _ => return kind,
+            };
+            if self.build_time_cast(tested) && self.composes(tested) {
+                return ExprKind::CastPresence {
+                    value: tested.clone(),
+                    present: *operator == BinaryOperator::NotEqual,
+                };
+            }
+        }
+        kind
+    }
+
     /// EXPR-34: `T is S` is "a compile-time `bool`", which an instance knows
     /// where it names a generic parameter. `x is S` asks the value that `x`
     /// holds, "and takes it as it is": no `T?` is read for its T.
     fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+        let cast = node.predicate() == Some(Predicate::Cast);
         let boolean = Type::Scalar(Scalar::Bool);
-        if self.tests_type(node) {
+        if !cast && self.tests_type(node) {
             self.resolve_tested_types(node);
             let kind = match self.type_condition(node).flatten() {
                 Some(holds) => ExprKind::Literal(Value::Bool(holds)),
@@ -548,24 +613,44 @@ impl<'a> Typer<'a> {
             };
             return (kind, boolean);
         }
+        let failed = if cast { Type::Unknown } else { boolean.clone() };
         let (Some(tested), Some(asked)) =
             (node.operand(Operand::Left), node.operand(Operand::Right))
         else {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         };
+        let before = self.results.diagnostics.len();
         let value = self.expression(&tested, None);
+        if self.results.diagnostics.len() == before && self.reject_abstract_read(&value) {
+            return (ExprKind::Unread, failed);
+        }
         if self.reject_given_value(&asked) {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         }
         let Some(of) = self.written_type_at(asked.owner, asked.used) else {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         };
         let of = self.project_pack_pass_type(&of, asked.at());
         let program = self.env.program;
         let held = &tested_type(program, &value.ty);
         let naming = self.test_naming(node.at(), held, &of);
         if !whole(held) || !whole(&of) {
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
+        }
+        // EXPR-34.9: even a successful cast must have an ordinary payload.
+        if cast
+            && (is_signal(&of)
+                || connection_in_ordinary(program, &of)
+                || struct_with_a_window(program, &of).is_some())
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_NOT_ORDINARY,
+                asked.at(),
+                format!("a cast requires an ordinary value type, found `{of}`"),
+                "EXPR-34",
+            ));
+            return (ExprKind::Unread, failed);
         }
         // Condition 3: "Where V or S names a generic parameter nothing
         // rejects, and in an instance in which it can never hold the test
@@ -578,19 +663,48 @@ impl<'a> Typer<'a> {
                 format!("this is `{held}`, which is never a `{of}`"),
                 "EXPR-34",
             ));
-            return (ExprKind::Unread, boolean);
+            return (ExprKind::Unread, failed);
         }
-        // GEN-13a, condition 4: the call says whether an S whose kind nothing
-        // determines is a type, and its instance judges that.
-        if let Type::Parameter { at, .. } = &of
-            && (self.env.signature.generics.iter())
-                .any(|generic| generic.at == *at && generic.kind == GenericKind::Plain)
-        {
+        // GEN-13a.4: the call decides the kind of an unconstrained S.
+        // EXPR-34.9, GEN-7: reread a dependent cast with its actual types.
+        // Even a parameter inside S can introduce a window. The input
+        // decides the result wrapper and whether null tests compose.
+        let connection_cast = cast && self.composes(&value);
+        let pending_input =
+            connection_cast && matches!(value.ty, Type::Parameter { .. } | Type::PackMember { .. });
+        let pending_target = cast && crate::type_facts::mentions_any(&of);
+        let pending_kind = matches!(&of, Type::Parameter { at, .. }
+            if self.env.signature.generics.iter()
+                .any(|generic| generic.at == *at && generic.kind == GenericKind::Plain));
+        if pending_input || pending_target || pending_kind {
             program.defer_to_instances(
                 self.env.declaration.typing_owner(),
                 (asked.owner, asked.used),
                 crate::obligations::Entry::ValueCheck,
                 asked.at(),
+            );
+        }
+        if cast {
+            // EXPR-34.9: a plain struct is known at composition. A lifted
+            // cast instead publishes a single nullable value on each tick.
+            let lifted = connection_cast && !pending_input && !plain_struct(&value.ty);
+            let result = nullable(of.clone());
+            // GEN-7 D1, TYPE-9: only defer the type if the two forms
+            // differ. A scalar cast gives the same nullable either way.
+            let result = if pending_input && Type::atomic(result.clone()) != result {
+                Type::Unknown
+            } else if lifted {
+                Type::atomic(result)
+            } else {
+                result
+            };
+            return (
+                ExprKind::StructCast {
+                    value: Box::new(value),
+                    of,
+                    lifted,
+                },
+                result,
             );
         }
         // Condition 5: not "a binding whose type is a type parameter".
@@ -601,6 +715,106 @@ impl<'a> Typer<'a> {
             proves,
         };
         (kind, boolean)
+    }
+
+    /// TIME-9a.3: judge a whole read at its consumer. An endpoint on
+    /// the way to a field or an iteration is still a connection.
+    fn check_abstract_operands(&mut self, kind: &ExprKind) {
+        if let Some((BinaryOperator::Equal | BinaryOperator::NotEqual, left, right)) = kind.binary()
+            && (matches!(left.kind, ExprKind::Literal(Value::Null))
+                || matches!(right.kind, ExprKind::Literal(Value::Null)))
+        {
+            return;
+        }
+        match kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => {
+                for argument in arguments {
+                    let value = &argument.value;
+                    if !value.ty.structure_only(self.env.program, callee) {
+                        self.reject_abstract_read(value);
+                    }
+                }
+            }
+            ExprKind::Construct { arguments, .. } => {
+                for argument in arguments {
+                    self.reject_abstract_read(&argument.value);
+                }
+            }
+            ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => {
+                for part in parts {
+                    self.reject_abstract_read(part);
+                }
+            }
+            ExprKind::Pairs(parts) => {
+                for (key, value) in parts {
+                    self.reject_abstract_read(key);
+                    self.reject_abstract_read(value);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.reject_abstract_read(left);
+                self.reject_abstract_read(right);
+            }
+            _ => {}
+        }
+    }
+
+    /// TIME-9a.3: a node can forward the declared fields of a plain
+    /// abstract endpoint, but cannot take an ordinary value from it.
+    pub(super) fn reject_abstract_read(&mut self, value: &Expr) -> bool {
+        if !self.reads_children() {
+            return false;
+        }
+        let Some(ty) = self.abstract_read_type(value) else {
+            return false;
+        };
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            value.at,
+            format!("this endpoint of type `{ty}` has no whole value to read"),
+            "TIME-9a",
+        ));
+        true
+    }
+
+    /// TIME-9a.3, CTRL-10: only result paths inherit whole-value demand.
+    /// Report a single failure at the consumer even if both arms need it.
+    fn abstract_read_type(&self, value: &Expr) -> Option<Type> {
+        let mut read = value;
+        while let ExprKind::CheckedChild { read: inner, .. }
+        | ExprKind::NullRead { value: inner, .. }
+        | ExprKind::PresentChild(inner)
+        | ExprKind::NullableValue(inner) = &read.kind
+        {
+            read = inner;
+        }
+        let ty = match &read.kind {
+            ExprKind::Block { value, .. } => return self.abstract_read_type(value.as_deref()?),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                return self
+                    .abstract_read_type(then)
+                    .or_else(|| self.abstract_read_type(otherwise.as_deref()?));
+            }
+            // FN-19: an entry with an empty path is the input itself.
+            // Its declared type retains an atomic wrapper a hook has read.
+            ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => self.packed_input(read)?,
+            _ => {
+                if let Some(local) = read.named_local()
+                    && self.is_temporal_input(local)
+                {
+                    self.flow.locals()[local].ty.clone()
+                } else {
+                    self.child_origin(read)?;
+                    self.child_type(read).unwrap_or_else(|| read.ty.clone())
+                }
+            }
+        };
+        super::held::has_abstract_child(self.env.program, &ty).then_some(ty)
     }
 
     /// EXPR-34, conditions 4 and 5: whether a test proves the binding that
@@ -622,8 +836,10 @@ impl<'a> Typer<'a> {
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(local)
                 && !matches!(binding.ty.omission_removed(), Type::Atomic(_));
-        // Nor "a connection in composition".
-        let connection = self.modes.graph() && binding.category != ValueCategory::Value;
+        // EXPR-34.8: only the plain struct test composes a branch.
+        let connection = self.modes.graph()
+            && binding.category != ValueCategory::Value
+            && !plain_struct(&binding.ty);
         // "That is so where S is V or inherits from V; of an S that is a type
         // parameter the `requires` states that".
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
@@ -1200,7 +1416,8 @@ impl<'a> Typer<'a> {
             );
         }
         let (ty, present) = self.flow.local_read_type(local);
-        let ty = self.membership_type(ty.clone());
+        let narrowed = present && *ty != self.flow.locals()[local].ty;
+        let ty = self.membership_type(ty.into_owned());
         if let Some((_, Argument::Constant(value))) = self
             .flow
             .field_passes()
@@ -1233,7 +1450,7 @@ impl<'a> Typer<'a> {
         // payload, which the read records (`ExprKind::Narrowed`).
         let kind = if present && !whole(&ty) && self.deferred_presence(local) {
             ExprKind::DeferredPresent(local)
-        } else if present && matches!(self.flow.locals()[local].ty, Type::Nullable(_)) {
+        } else if narrowed {
             ExprKind::Narrowed(local)
         } else {
             ExprKind::Local(local)
@@ -1274,7 +1491,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// EXPR-33: a set with an entry that is a connection, and a dictionary
+    /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
     /// with a key that is one, are calls of core's `make_set_` and
     /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
     /// which hold for it. Where core's own candidate is selected it stays
@@ -1895,10 +2112,14 @@ impl<'a> Typer<'a> {
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
+        // EXPR-9: defer empty brackets when another entry can supply a
+        // type. Otherwise read them now so the missing type is reported
+        // at the empty brackets, including in `[[]]`.
+        let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
             .map(|item| {
-                if branch_takes_its_type(item) {
+                if branch_takes_its_type(item) || has_typed_sibling && branch_needs_context(item) {
                     return None;
                 }
                 if !ordered {
@@ -2079,6 +2300,8 @@ pub(super) fn holds_block(node: &SourceUse) -> bool {
         .any(|(_, origin)| origin.form == crate::body::WrittenForm::Block)
 }
 
+/// The entries of a literal.
+#[ext(EntrySource)]
 impl SourceUse {
     /// EXPR-5, EXPR-9: literals, aggregates and prefix operations
     /// that can be read against the lifted payload of a delta.
@@ -2096,9 +2319,10 @@ impl SourceUse {
     }
 
     /// EXPR-5, EXPR-9: entries in the aggregate's written order.
-    fn entries(&self) -> Vec<Self> {
+    fn entries(&self) -> Vec<SourceUse> {
         self.view().entries().map(Written::retain).collect()
     }
+
     /// EXPR-9: the key of a pair entry. A non-pair, which recovery keeps
     /// after the parser rejects a mixed sequence, has no key (#1618).
     fn pair_key(&self) -> Option<Written<'_>> {
@@ -2109,6 +2333,7 @@ impl SourceUse {
             None
         }
     }
+
     /// GEN-14, LEX-27: a rejected generic application suppresses a second
     /// bare-name diagnostic. A function's opening angle must touch its name.
     fn before_less(&self, attached: bool) -> bool {

@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Lower, Reads};
+use super::{Block, Call, Calls, Lower, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -10,6 +10,18 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
+
+/// EXPR-34: the single input evaluated before a test, cast or proof.
+/// A target without struct operations still visits it for diagnostics.
+pub fn struct_operand(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::StructTest { value, .. }
+        | ExprKind::StructCast { value, .. }
+        | ExprKind::CastPresence { value, .. }
+        | ExprKind::ProvedStruct(value) => Some(value),
+        _ => None,
+    }
+}
 
 /// A value and its conservative effects, including conditional operands (EXPR-2).
 #[derive(Debug, Clone)]
@@ -26,6 +38,16 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
+}
+
+impl Value {
+    /// FMT-3, FMT-5. The typed leaf carries a checked formatter plan.
+    pub fn has_call_text(&self) -> bool {
+        matches!(
+            &self.kind,
+            ValueKind::Typed(expr) if matches!(expr.kind, ExprKind::Call { text: Some(_), .. })
+        )
+    }
 }
 
 /// An ordinary expression. Only unmoved forms retain a typed subtree.
@@ -106,25 +128,55 @@ impl Value {
             _ => test(self),
         }
     }
-}
 
-/// ERR-12. A test always sees a binding as declared, before refinement.
-pub(crate) fn tested_as(
-    local: Option<LocalId>,
-    ty: &Type,
-    null: bool,
-    nullable: impl Fn(LocalId) -> bool,
-) -> Tested {
-    if null {
-        Tested::Null
-    } else if let Some(id) = local
-        && nullable(id)
-    {
-        Tested::Binding(id)
-    } else if matches!(ty, Type::Nullable(_)) {
-        Tested::Optional
-    } else {
-        Tested::Present
+    /// CTRL-5, CTRL-10. Returning flow marks a possible exit. Check that every
+    /// path leaves, following only the left operand of a short circuit (EXPR-6).
+    pub(super) fn leaves(&self) -> bool {
+        use ValueKind as K;
+        match &self.kind {
+            K::Convert(of)
+            | K::Take(Taken::Nullable, of)
+            | K::TestNull(of, _, Tested::Optional | Tested::Null | Tested::Present)
+            | K::Not(of)
+            | K::And(of, _)
+            | K::Or(of, _) => of.leaves(),
+            // UNIT-7: a parameter default can only leave its own scope.
+            K::Call(call) => call.arguments.iter().any(|argument| {
+                !matches!(argument.source, Source::Default(_)) && argument.value.leaves()
+            }),
+            K::If(arms, Flow::Returning(_)) => {
+                arms.cond.leaves()
+                    || (arms.then.leaves() && arms.otherwise.as_ref().is_some_and(Self::leaves))
+            }
+            K::Do(block, tail, Flow::Returning(_)) => {
+                block.leaves() || tail.as_deref().is_some_and(Self::leaves)
+            }
+            _ => false,
+        }
+    }
+
+    /// ERR-12, CTRL-10. Test declared bindings before refinement. An
+    /// untyped compound operand can give null or exit the enclosing body.
+    /// TYPE-14. An omission marker leaves the held value's own nullability
+    /// to decide the test.
+    pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
+        if self.null_only
+            || (self.ty == Type::Unknown
+                && matches!(
+                    self.kind,
+                    ValueKind::If(_, Flow::Returning(_)) | ValueKind::Do(_, _, Flow::Returning(_))
+                ))
+        {
+            Tested::Null
+        } else if let Some(id) = self.local()
+            && matches!(declared(id).omission_removed(), Type::Nullable(_))
+        {
+            Tested::Binding(id)
+        } else if matches!(self.ty, Type::Nullable(_)) {
+            Tested::Optional
+        } else {
+            Tested::Present
+        }
     }
 }
 
@@ -157,7 +209,7 @@ impl Constant {
 /// What a comparison with null tests (ERR-12, TYPE-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tested {
-    /// Both sides are literal null.
+    /// Evaluate the operand, which gives null if it completes.
     Null,
     /// Test a binding as declared, even after narrowing.
     Binding(LocalId),
@@ -182,10 +234,10 @@ pub enum Taken {
     Error,
 }
 
-/// ERR-5, ERR-12. Propagation in a still-typed owner. Only a value
+/// ERR-5, ERR-12. Propagation in a value function or a still-typed owner. Only a value
 /// function can return an error. Its E can admit a result failure
 /// without admitting the built-in error of a null read.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Propagation {
     /// A checked result can return from this body.
     pub result: bool,
@@ -305,8 +357,13 @@ impl Values<'_> {
                 !block.statements.is_empty() || tail.as_ref().is_some_and(|v| v.changes)
             }
         };
+        let at = if matches!(kind, K::Call(_)) {
+            crate::wire::binary_symbol(self.program, expr).unwrap_or(expr.at)
+        } else {
+            expr.at
+        };
         Value {
-            at: expr.at,
+            at,
             null_only: null_only(expr),
             ty: expr.ty.clone(),
             fails: self.reads.may_fail_here(expr),
@@ -393,10 +450,9 @@ impl Values<'_> {
                     } else {
                         return None;
                     };
-                    let test = tested_as(tested.local_read(), &tested.ty, is_null(tested), |id| {
-                        matches!(self.locals[id].ty, Type::Nullable(_))
-                    });
-                    K::TestNull(part(tested), equal, test)
+                    let tested = part(tested);
+                    let test = tested.tested_as(|id| &self.locals[id].ty);
+                    K::TestNull(tested, equal, test)
                 }
                 _ => return None,
             },
@@ -449,6 +505,7 @@ pub fn null_only(value: &Expr) -> bool {
         ExprKind::Block {
             value: Some(tail), ..
         } => null_only(tail),
+        ExprKind::NullableValue(inner) => null_only(inner),
         ExprKind::If {
             then, otherwise, ..
         } => null_only(then) && otherwise.as_deref().is_none_or(null_only),

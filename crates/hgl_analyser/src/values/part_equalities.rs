@@ -24,6 +24,8 @@ use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
 };
+use crate::layout_queries::LayoutChecks;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use crate::program::Equality;
@@ -33,6 +35,8 @@ use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, co
 use super::fit::whole;
 use super::{Env, Typer};
 
+/// The equality of each part of a value.
+#[ext(PartEqualities)]
 impl Program {
     /// How `==` compares two values of the part's type `ty`, with the
     /// candidates of `test_candidates` in view (OPS-2, TST-1): see
@@ -81,6 +85,12 @@ impl Program {
     /// fields. An empty vector for any other type.
     pub fn equality_parts(&self, ty: &Type) -> Vec<Type> {
         parts(self, ty)
+    }
+
+    /// OPS-2, TYPE-9: structural equality reads a field as an ordinary
+    /// value. An atomic field contributes its payload to the comparison.
+    pub fn equality_field_type(&self, field: &Type) -> Type {
+        super::held::held_type(self, field)
     }
 
     /// Core's native `eq_<T>(lhs: T, rhs: T) requires !compare_(T, T)`,
@@ -829,9 +839,12 @@ pub(crate) fn parts(program: &Program, ty: &Type) -> Vec<Type> {
             module,
             declaration,
             ..
-        } if !abstract_struct(program, (*module, *declaration)) => {
-            program.field_types(ty).unwrap_or_default()
-        }
+        } if !abstract_struct(program, (*module, *declaration)) => program
+            .field_types(ty)
+            .unwrap_or_default()
+            .iter()
+            .map(|field| program.equality_field_type(field))
+            .collect(),
         _ => Vec::new(),
     }
 }

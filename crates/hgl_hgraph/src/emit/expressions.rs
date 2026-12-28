@@ -90,7 +90,19 @@ impl Emitter<'_> {
             }
             K::Literal(Constant::Written(literal)) => {
                 scope.acted |= value.fails;
-                self.literal(literal, &value.ty, at)
+                // GEN-8, TYPE-14: a present generic constant can already
+                // have nullable type, even though its literal is a scalar.
+                if let Type::Nullable(payload) = &value.ty
+                    && !matches!(literal, Value::Null)
+                {
+                    let Some(ty) = self.written_type(&value.ty, at) else {
+                        return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                    };
+                    let payload = self.literal(literal, payload, at);
+                    format!("{ty}{{{payload}}}")
+                } else {
+                    self.literal(literal, &value.ty, at)
+                }
             }
             K::Literal(Constant::Named(module, declaration)) => {
                 scope.read = true;
@@ -232,7 +244,7 @@ impl Emitter<'_> {
                 scope.conditional -= 1;
                 format!("({condition} ? {ty}({then}) : {ty}({otherwise}))")
             }
-            K::If(_, flow) | K::Do(_, _, flow) => self.evaluated(scope, value, *flow),
+            K::If(_, flow) | K::Do(_, _, flow) => self.evaluated(scope, value, *flow, &value.ty),
         }
     }
 
@@ -254,10 +266,23 @@ impl Emitter<'_> {
     /// ERR-12. The optional tested may live in a port or in configuration.
     fn test_null(&mut self, scope: &mut Scope, of: &Code, equal: bool, test: Tested) -> String {
         let name = match test {
-            Tested::Null => return equal.to_string(),
-            Tested::Present => {
-                let tested = self.code_value(scope, of);
-                return format!("(static_cast<void>({tested}), {})", !equal);
+            Tested::Null | Tested::Present => {
+                let result = (test == Tested::Null) == equal;
+                if let ValueKind::Literal(Constant::Written(Value::Null)) = of.kind {
+                    return result.to_string();
+                }
+                let tested = match &of.kind {
+                    ValueKind::If(_, flow) | ValueKind::Do(_, _, flow)
+                        if test == Tested::Null && of.ty == Type::Unknown =>
+                    {
+                        // A comparison needs only presence, so any optional
+                        // payload type fits a compound value that only gives null.
+                        let optional = Type::Nullable(Box::new(Type::Scalar(Scalar::Bool)));
+                        self.evaluated(scope, of, *flow, &optional)
+                    }
+                    _ => self.code_value(scope, of),
+                };
+                return format!("(static_cast<void>({tested}), {result})");
             }
             Tested::Optional => format!("({})", self.code_value(scope, of)),
             Tested::Binding(local) => {
@@ -336,14 +361,17 @@ impl Emitter<'_> {
         if let Some((place, written)) = &scope.read_as
             && place == value
         {
-            // EXPR-3: "A compound assignment reads its existing target",
-            // its left operand, first (EXPR-13); a read of a list's
-            // element is checked, and may fail (EXPR-7).
+            // EXPR-18: use the target bound after evaluating the right
+            // operand. Looking up a list element can fail (EXPR-7).
             scope.read = true;
             if reads_an_element(place) {
                 scope.acted = true;
             }
             return written.clone();
+        }
+        if let Some(inner) = hgl_lower::code::struct_operand(value) {
+            self.expression(scope, inner);
+            return self.missing_reason(value.at, &reasons::STRUCT_TEST);
         }
         // END-11: a part of `out`, whatever forms the way to it has.
         if let ExprKind::ChildEndpoint {
@@ -520,11 +548,6 @@ impl Emitter<'_> {
                     format!("(!({tested}).has_value())")
                 }
             }
-            // EXPR-34: not written yet (hgl-compiler#2779, part 4).
-            ExprKind::StructTest { value: inner, .. } | ExprKind::ProvedStruct(inner) => {
-                self.expression(scope, inner);
-                self.missing_reason(value.at, &reasons::STRUCT_TEST)
-            }
             // ERR-4: `error(message: text, code: code)`, with no context.
             // EXPR-2: the two in the order written, named arguments in
             // any order; where both may fail, or one runs statements,
@@ -600,6 +623,13 @@ impl Emitter<'_> {
             ExprKind::Delta { arguments } => self.delta(scope, value, arguments),
             ExprKind::Sequence(entries) => self.set_literal(scope, value, entries),
             ExprKind::Pairs(entries) => self.dict_literal(scope, value, entries),
+            ExprKind::NullableValue(inner) => {
+                let Some(ty) = self.written_type(&value.ty, value.at) else {
+                    return "0".to_string();
+                };
+                let inner = self.expression(scope, inner);
+                format!("{ty}({inner})")
+            }
             ExprKind::ParentList(inner) => self.parent_list(scope, value, inner),
             // TYPE-7: `Side(1)`, `Side("buy")`.
             ExprKind::EnumFrom {
@@ -649,19 +679,26 @@ impl Emitter<'_> {
     /// own, as a lambda called where it is written, which runs them and
     /// gives the value. One whose statements may return from the
     /// function stands before the statement instead ([`Self::hoisted`]).
-    fn evaluated(&mut self, scope: &mut Scope, value: &Code, flow: Flow) -> String {
+    fn evaluated(
+        &mut self,
+        scope: &mut Scope,
+        value: &Code,
+        flow: Flow,
+        expected: &Type,
+    ) -> String {
         if let Flow::Returning(outside) = flow {
-            return self.hoisted(scope, value, outside);
+            return self.hoisted(scope, value, outside, expected);
         }
-        if !value.complete() {
+        let complete = value.complete();
+        if !complete && expected == &value.ty {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
-        let Some(ty) = self.written_type(&value.ty, value.at) else {
+        let Some(ty) = self.written_type(expected, value.at) else {
             return "0".to_string();
         };
         let mut text = format!("[&]() -> {ty} {{\n");
         let before = std::mem::take(&mut scope.before);
-        let outer_result = scope.result.replace(value.ty.clone());
+        let outer_result = scope.result.replace(expected.clone());
         scope.conditional += 1;
         // CTRL-10: lowering gives the statements of one that wires.
         match self.wired_inside(value.at) {
@@ -671,6 +708,9 @@ impl Emitter<'_> {
         scope.conditional -= 1;
         scope.result = outer_result;
         scope.before = before;
+        if !complete {
+            text.push_str("    return ::std::nullopt;\n");
+        }
         text.push_str("}()");
         scope.acted = true;
         text
@@ -683,7 +723,13 @@ impl Emitter<'_> {
     /// evaluated there, so one that runs only sometimes, or after something
     /// that may fail, act or read what it changes (EXPR-2), is not written
     /// yet, nor is a graph's, whose `return` is a connection.
-    fn hoisted(&mut self, scope: &mut Scope, value: &Code, outside: bool) -> String {
+    fn hoisted(
+        &mut self,
+        scope: &mut Scope,
+        value: &Code,
+        outside: bool,
+        expected: &Type,
+    ) -> String {
         if self.kind() == Some(super::nodes::Kind::Graph)
             || scope.conditional > 0
             || scope.acted
@@ -691,7 +737,7 @@ impl Emitter<'_> {
         {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
         }
-        let Some(ty) = self.written_type(&value.ty, value.at) else {
+        let Some(ty) = self.written_type(expected, value.at) else {
             return "0".to_string();
         };
         let held = names::temporary("chosen", self.temporary());

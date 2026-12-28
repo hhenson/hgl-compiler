@@ -33,7 +33,8 @@
 //! * [`statement`]: what each statement of a graph's body is (FN-3, CTRL-1);
 //! * [`selection`]: graph steps for runtime branch selection (CTRL-2, CTRL-15);
 //! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
-//! * [`code`]: value bindings, branches and hook exits (EXPR-3, CTRL-10, FN-7);
+//! * [`code`]: value bindings, branches and exits of hooks and of value
+//!   functions, with a function's `expect` lines (EXPR-3, CTRL-10, FN-7, FN-20);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`operations`]: the checked list of core's native functions, by which
@@ -72,6 +73,7 @@ pub mod choice;
 pub mod code;
 pub mod codes;
 pub mod copies;
+mod dropped_calls;
 pub mod each;
 pub mod endpoints;
 pub mod graphs;
@@ -136,6 +138,8 @@ pub struct Lowered<'a> {
     pub graphs: Graphs,
     /// Written nodes, their instances and input variants (FN-2, GEN-2, ERR-15).
     pub nodes: nodes::Nodes,
+    /// Value functions with a body and their instances (FN-1, GEN-2, GEN-4).
+    pub functions: code::Functions,
     /// Which of core's operations each of its native functions is (NATIVE-7).
     pub operations: operations::Operations,
 }
@@ -164,15 +168,17 @@ pub fn lower<'a>(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
-    let (made, mut services) = Services::of(program, limits, diagnostics);
-    let instances = Instances::of(program, made);
-    services.time(program, &instances, diagnostics);
-    let readers = Collector::default();
-    let mut runs = Runs::of(program, &instances, &readers, passes);
-    let graphs = Graphs::of(program, &instances, &readers, &services, passes);
+    let GraphPlans {
+        instances,
+        services,
+        mut runs,
+        graphs,
+        readers,
+        operations,
+    } = graph_plans(program, limits, passes, false, diagnostics);
     let readers = readers.finish();
-    let operations = operations::Operations::of(program);
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
+    let functions = code::Functions::of(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
         program,
@@ -182,24 +188,88 @@ pub fn lower<'a>(
         services,
         graphs,
         nodes,
+        functions,
         operations,
     }
 }
 
-/// Admits each run of `program`, whose checks found no error (RUN-2): what
-/// [`lower`] reports of the services a run binds and calls (SVC-11), for a
-/// tool that checks a program and writes none. A program that declares no
-/// service, and binds no adaptor, has nothing to admit.
+/// Checks graph call statements (ERR-10) and admits each run (SVC-11)
+/// for a tool that checks a program and writes none.
+pub fn check_program(
+    program: &Program,
+    limits: CallableLimits,
+    passes: usize,
+    diagnostics: &mut Diagnostics,
+) {
+    graph_plans(program, limits, passes, true, diagnostics);
+}
+
+struct GraphPlans {
+    instances: Instances,
+    services: Services,
+    runs: Runs,
+    graphs: Graphs,
+    readers: Collector,
+    operations: operations::Operations,
+}
+
+fn graph_plans(
+    program: &Program,
+    limits: CallableLimits,
+    passes: usize,
+    checking: bool,
+    diagnostics: &mut Diagnostics,
+) -> GraphPlans {
+    let (made, mut services) = Services::of(program, limits, diagnostics);
+    let instances = Instances::of(program, made);
+    if checking {
+        admit_runs(program, &instances, &mut services, diagnostics);
+    } else {
+        services.time(program, &instances, diagnostics);
+    }
+    let readers = Collector::default();
+    let operations = operations::Operations::of(program);
+    let mut runs = Runs::of(program, &instances, &operations, &readers, passes);
+    let mut graphs = Graphs::of(program, &instances, &readers, &services, passes);
+    graphs.warn_dropped_calls(program, &instances, &mut runs, diagnostics);
+    GraphPlans {
+        instances,
+        services,
+        runs,
+        graphs,
+        readers,
+        operations,
+    }
+}
+
+/// Admits each run of `program` whose checks found no error (RUN-2, SVC-11).
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
-        let mut timed = Diagnostics::new();
-        services.time(program, &Instances::of(program, made), &mut timed);
-        // A run that is only not written yet is admitted.
-        let failures = timed.as_slice().iter();
-        for failure in failures.filter(|report| report.category != Category::Build) {
-            diagnostics.emit(failure.clone());
-        }
+        admit_runs(
+            program,
+            &Instances::of(program, made),
+            &mut services,
+            diagnostics,
+        );
+    }
+}
+
+fn admit_runs(
+    program: &Program,
+    instances: &Instances,
+    services: &mut Services,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut timed = Diagnostics::new();
+    services.time(program, instances, &mut timed);
+    // A run that is only not written yet is admitted.
+    for failure in timed
+        .as_slice()
+        .iter()
+        .filter(|report| report.category != Category::Build)
+    {
+        diagnostics.emit(failure.clone());
     }
 }
 

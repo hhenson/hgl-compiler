@@ -116,6 +116,40 @@ fn the_issue_example_unrolls_one_pass_per_key() {
     assert_eq!(increments, 2, "one `count += 1` per key");
 }
 
+/// GEN-17: a tuple that captures the caller's pack beside the function that
+/// names it keeps those names where the instance is made (#1976).
+#[test]
+fn a_tuple_capture_keeps_the_keys_of_a_forwarded_callback() {
+    let checked = module(concat!(
+        "const fn column_names<...Ps>(writer: const fn(...{Ps}{1:*}) -> str, cells: tuple<...Ps>) -> str {\n",
+        "    var names = \"\"\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        names += format(\"{};\", key)\n",
+        "    }\n",
+        "    return names\n",
+        "}\n",
+        "const fn money_columns<...Us>(writer: const fn(...{Us}{1:*}) -> str, cells: tuple<...Us>) -> str =>\n",
+        "    column_names(writer, cells)\n",
+        "const fn write_money(currency: str, minor: i64) -> str => format(\"{} {}\", currency, minor)\n",
+        "test labels {\n",
+        "    assert money_columns(write_money, (\"GBP\", 150)) == \"currency;minor;\"\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(
+        &checked,
+        "column_names",
+        &[
+            ("currency", Type::Scalar(Scalar::Str)),
+            ("minor", Type::Scalar(Scalar::I64)),
+        ],
+    );
+    // Each pass gives `format` its pattern and the key: a name, not 0 or 1.
+    let mut keys = string_literals(&instance);
+    keys.retain(|text| text != "{};");
+    assert_eq!(keys, ["currency", "minor"]);
+}
+
 /// UNIT-2 and GEN-17: an import alias used bare rejects at the callee,
 /// even when the argument is a valid type pack and the domain is grouped.
 #[test]
@@ -401,4 +435,42 @@ fn an_outer_var_carries_across_passes() {
         reads.iter().any(|name| name == "count"),
         "the return reads the carried var: {reads:?}",
     );
+}
+
+/// GEN-17a/b, CTRL-16: placement keeps the callback's keys through a
+/// tuple-forwarding relay, including when a single marker gives one key.
+#[test]
+fn placed_tuple_forwarding_keeps_callback_keys() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+const fn single(a: i64) -> i64 => a
+const fn pair(a: i64, b: i64) -> i64 => a + b
+
+const fn collect_pack_labels<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> str {
+    var out = ""
+    for key in arg_keys(Ts) {
+        if key == "a" { out += "first" }
+        else if key == "b" { out += "second" }
+    }
+    return out
+}
+
+const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{Us}) -> i64) -> str
+=> collect_pack_labels(rest, f)
+
+test t {
+    assert relay((1,), single) == "first"
+    assert relay((1, 2), pair) == "firstsecond"
+}
+"#,
+    )]);
+    assert!(!checked.rejected, "{}", checked.report);
+    let int = Type::Scalar(Scalar::I64);
+    for keys in [
+        vec![("a", int.clone())],
+        vec![("a", int.clone()), ("b", int)],
+    ] {
+        instance_with_keys(&checked, "collect_pack_labels", &keys);
+    }
 }

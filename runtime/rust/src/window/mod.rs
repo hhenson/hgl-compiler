@@ -1,18 +1,19 @@
 //! Rolling windows in the Rust engine (TYPE-11, END-9). [`CountWindow`]
-//! connects nodes in a graph. The underlying [`Window`] also supports
-//! durations, with the caller responsible for advancing it at exits.
-//! Only the storage layer lends raw values below the minimum.
+//! and [`TimeWindow`] connect nodes in a graph. Only the storage layer
+//! lends raw values below the minimum.
 
 mod endpoint;
 mod ring;
 #[cfg(test)]
 mod tests;
+mod timed;
 
 use crate::types::Value;
 use crate::{FOREVER, NEVER, Time};
-pub use endpoint::CountWindow;
+pub use endpoint::{CountWindow, TimeWindow};
 use ring::Ring;
 
+#[derive(Clone)]
 enum Bounds {
     Count { max: usize, min: usize },
     Duration { max: Time, min: Time },
@@ -20,6 +21,7 @@ enum Bounds {
 
 /// A window of ordinary values. The bounds are the resolved constants
 /// of TYPE-11. Times and durations are in microseconds (CRUN-3).
+#[derive(Clone)]
 pub struct Window<T: Value> {
     bounds: Bounds,
     ring: Ring<(Time, T)>,

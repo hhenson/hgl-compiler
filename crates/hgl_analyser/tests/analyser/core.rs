@@ -25,6 +25,17 @@ fn with_core(text: &str) -> Checked {
     check(&[("m.hgl", &format!("module m\n{text}"))])
 }
 
+/// EXPR-1, FMT-3: a grouped call supplies the same constant pattern.
+#[test]
+fn grouped_pattern_callees_fold_before_formatting() {
+    let checked = with_core(
+        r#"const fn pattern() -> str => "{}"
+fn show() -> str => format((pattern)(), 1)
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// FMT-4 excludes fmt's byte-oriented integer character specifier.
 #[test]
 fn formatting_rejects_integer_character_specifier() {
@@ -629,7 +640,7 @@ fn formatting_checks_const_patterns_forwarded_beside_packs() {
     for instance in [
         "both<[f64], []>",
         "both<[i64], []>",
-        "named<[i64]>",
+        "named<[a: i64]>",
         "positional<[i64, i64]>",
         "positional<[i64]>",
         "both<[], []>",
@@ -700,7 +711,7 @@ fn formatting_checks_const_patterns_forwarded_twice() {
     for instance in [
         "outer<[f64], []>",
         "inner<[f64], []>",
-        "inner<[i64], [str]>",
+        "inner<[i64], [name: str]>",
         "fixed<[f64]>",
         "by_name<[f64]>",
         "typed<f64>",

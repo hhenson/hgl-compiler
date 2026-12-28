@@ -2,6 +2,10 @@
 //! `while`, `for` and `switch`, and what is assigned on each path
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
+use crate::constant::ConstantSubstitution;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use super::SourceUse;
@@ -21,7 +25,7 @@ use super::lifting::{
     while_connection,
 };
 use super::modes::{CapturePlace, Modes};
-use super::operands::takes_its_type;
+use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -178,6 +182,32 @@ impl<'a> Typer<'a> {
         (value, outcome)
     }
 
+    /// ERR-12, TYPE-14. An intrinsic null test can accept a compound
+    /// operand that yields null or returns without inferring a payload.
+    /// No outcome is left to check when that reading suffices.
+    pub(super) fn flow_for_expression(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        value_use: ValueUse,
+        fit: ExpressionFit,
+    ) -> (Expr, Option<Outcome>, Use) {
+        let fit = if fit == ExpressionFit::NullTest {
+            let mark = self.mark();
+            let (value, outcome, source) =
+                self.flow_with_fit(node, Some(&Type::Unknown), value_use, fit);
+            if matches!(outcome, Outcome::Null | Outcome::Returns) {
+                return (value, None, source);
+            }
+            self.take_back(mark, false);
+            ExpressionFit::Value
+        } else {
+            fit
+        };
+        let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
+        (value, Some(outcome), source)
+    }
+
     /// CTRL-16: carry the selected occurrence through nested conditionals.
     pub(super) fn flow_with_fit(
         &mut self,
@@ -213,7 +243,12 @@ impl<'a> Typer<'a> {
                     typer.with_position(Modes::HOLDING_CAPTURE, holding, |typer| {
                         typer.expression_with_fit(node, expected, value_use, fit)
                     });
-                let outcome = if value_use == ValueUse::Inferred
+                let outcome = if fit == ExpressionFit::NullTest
+                    && matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+                    && value.ty == Type::Unknown
+                {
+                    Outcome::Null
+                } else if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
                     && typer.call_has_no_result(callee)
@@ -258,10 +293,20 @@ impl<'a> Typer<'a> {
         let at = node.at();
         // EXPR-34, condition 4: "The proof follows paths": what the block
         // proves of a value holds after it.
-        let frame = self.flow.present().len();
+        let frame = self.flow.proof_frame();
         let (expression, outcome) = self.block_read(node, expected, value_use, at, fit);
-        self.flow.end_block(frame);
+        let proved = self.flow.take_proofs(frame);
+        self.flow.prove(proved);
         (expression, outcome)
+    }
+
+    /// FN-12: the call reads this connection after the block selects it.
+    fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
+        use super::slots::Takes;
+        self.composes(value)
+            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
+                || self.lifted_window(expected, true, value, Takes::Parameters)
+                || self.lifted_fixed_list(expected, value))
     }
 
     /// The block `node`, read: see [`Typer::block`].
@@ -289,7 +334,14 @@ impl<'a> Typer<'a> {
                         // A branch of a graph's `if` or `switch` gives
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
-                        let pattern_type = fit.input_type(&value, expected);
+                        // FN-12: keep the physical type for admission at the call.
+                        let pattern_type = if fit == ExpressionFit::LiftedParameter
+                            && self.lifted_tail(&value, expected)
+                        {
+                            Some(value.ty.clone())
+                        } else {
+                            fit.input_type(&value, expected)
+                        };
                         let value = self.fit_input(
                             value,
                             pattern_type.as_ref().unwrap_or(expected),
@@ -382,9 +434,8 @@ impl<'a> Typer<'a> {
         fit: ExpressionFit,
     ) -> Branch {
         self.flow.resume(before, before_returned, true);
-        // ERR-12: what the condition proves holds in the branch, and no
-        // further.
-        let frame = self.flow.present().len();
+        // ERR-3: the arm starts with its side of the condition.
+        let frame = self.flow.proof_frame();
         self.flow.prove(proved.iter().cloned());
         let (value, outcome, _) = self.flow_with_fit(node, expected, value_use, fit);
         // CTRL-10, GEN-7 I3: a returning switch contributes no branch
@@ -399,14 +450,33 @@ impl<'a> Typer<'a> {
         } else {
             outcome
         };
-        let proved = self.flow.proved_since(frame);
-        self.flow.cut_facts(frame);
+        let proved = self.flow.take_proofs(frame);
         Branch {
             value,
             outcome,
             assigned: self.flow.assigned().to_vec(),
             returned: self.flow.returned(),
             proved,
+        }
+    }
+
+    /// CTRL-10, TYPE-10, FN-12: an input can supply the element type
+    /// while the branches decide the actual size or connection form.
+    fn keep_branch_input(
+        &self,
+        fit: ExpressionFit,
+        expected: Option<&Type>,
+        then: &Branch,
+        other: Option<&Branch>,
+    ) -> bool {
+        match fit {
+            ExpressionFit::ListParameter => true,
+            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
+                super::slots::takes_any_size(ty)
+                    || self.lifted_tail(&then.value, ty)
+                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+            }),
+            _ => false,
         }
     }
 
@@ -486,21 +556,15 @@ impl<'a> Typer<'a> {
                 return self.instance_branches(kind, branches, place, node, false);
             };
             Some(selected)
-        } else if self.instance_field_condition(&guard) || self.open_pass_condition(&guard) {
+        } else if self.instance_field_condition(&guard)
+            || self.defer_concrete_field_condition(&guard, &condition)
+            || self.open_pass_condition(&guard)
+        {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             // GEN-7j: start a declaration read where this field guard
             // encloses a pack guard, or continue one already in progress.
-            let admit = admit
-                && (self.modes.admitting_branch()
-                    || [Some(&then), otherwise.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .flat_map(SourceUse::operations)
-                        .any(|part| {
-                            part.guard()
-                                .is_some_and(|guard| Self::holds_pack_membership(&guard))
-                        }));
+            let admit = admit && self.admits_deferred_field_branches(branches);
             return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -510,7 +574,7 @@ impl<'a> Typer<'a> {
             // parts, the guard still makes (OPS-2, FN-17, #1788). The
             // operand is typed, not evaluated.
             if checked_condition.is_none()
-                && !self.flow.field_passes().is_empty()
+                && (!self.flow.field_passes().is_empty() || !self.flow.pack_passes().is_empty())
                 && holds_type_query(&condition)
             {
                 checked_condition = Some(self.condition(&condition));
@@ -652,7 +716,7 @@ impl<'a> Typer<'a> {
             Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
             _ => None,
         };
-        let by_place = |branch: &SourceUse| branch_takes_its_type(branch);
+        let by_place = branch_needs_context;
         let (mut then, mut other) = match &otherwise {
             None => (self.branch(&then, expected, value_use, in_then, fit), None),
             Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
@@ -679,27 +743,21 @@ impl<'a> Typer<'a> {
             }
         };
         self.flow.leave_runtime_branch(outer);
-        // ERR-12: "including after a terminating null branch". Where
-        // one branch returns, what follows the `if` is reached only
-        // through the other, and what that one's side of the condition
-        // proves holds to the end of the block the `if` stands in.
-        let else_returned = other
+        // ERR-3, ERR-12, TIME-4, EXPR-34: each arm carries its condition
+        // and its body's proofs. An omitted else carries just the false side.
+        let (of_else, else_returned) = other
             .as_ref()
-            .map_or(before_returned, |other| other.returned);
-        // EXPR-34, ERR-12: what is proved of a value is followed to the end
-        // of a branch, and "where paths meet" is what each has proved.
-        let of_else = other.as_ref().map(|other| other.proved.as_slice());
-        if then.returned && !else_returned {
-            self.flow.prove(when_false.iter().cloned());
-            self.flow
-                .prove(of_else.into_iter().flatten().cloned().collect::<Vec<_>>());
-        } else if else_returned && !then.returned && other.is_some() {
-            self.flow.prove(when_true.iter().cloned());
-            self.flow.prove(then.proved.iter().cloned());
-        } else if !then.returned && !else_returned {
-            let of_else = of_else.unwrap_or(&when_false);
-            let met = self.facts_met(&[&then.proved, of_else]);
-            self.flow.prove(met);
+            .map_or((when_false.as_slice(), before_returned), |other| {
+                (other.proved.as_slice(), other.returned)
+            });
+        match (then.returned, else_returned) {
+            (true, false) => self.flow.prove(of_else.iter().cloned()),
+            (false, true) => self.flow.prove(then.proved.iter().cloned()),
+            (false, false) => {
+                let met = self.facts_met(&[&then.proved, of_else]);
+                self.flow.prove(met);
+            }
+            (true, true) => {}
         }
 
         // What is assigned after: by every branch that does not return.
@@ -730,10 +788,7 @@ impl<'a> Typer<'a> {
             }
         }
 
-        // CTRL-10, TYPE-10: an unsized input gives each branch its
-        // element type. The branches still decide the actual list size,
-        // including when their types settle in the graph instance.
-        let fixed_place = told && fit != ExpressionFit::ListParameter;
+        let fixed_place = told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -765,8 +820,9 @@ impl<'a> Typer<'a> {
             (Outcome::Value(ty), None) if self.modes.graph() => {
                 Outcome::Value(no_else_type(ty, selects, self.category(&then.value)))
             }
-            // "With no `else` it is as if its `else` were null: its
-            // value is a `T?`".
+            // CTRL-10: with no `else` the conditional keeps its `T?`
+            // even when its place guides the branch's literal type.
+            // ERR-12: the enclosing fit takes the payload where needed.
             (Outcome::Value(ty), None) => Outcome::Value(nullable(ty)),
             // The same holds where the branch written returns: the `if`
             // is then null and nothing else.
@@ -896,10 +952,9 @@ impl<'a> Typer<'a> {
         self.flow.prove(when_true);
         let body = self.loop_body(node.iteration_body().as_ref());
         self.flow.cut_facts(frame);
-        // EXPR-34, ERR-12: the loop is left only where its condition does
-        // not hold, however often the body has run.
+        // ERR-3, ERR-12, EXPR-34, TIME-4: the condition is false on exit,
+        // even when the body never ran.
         self.flow.prove(when_false);
-        self.flow.end_block(frame);
         Stmt::While {
             condition,
             body,
@@ -1065,6 +1120,7 @@ impl<'a> Typer<'a> {
         };
         let name_at = Location::new(self.env.file, name.span);
         let mut passes = Vec::new();
+        let type_queries = self.type_query_locations.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = super::pack_entries::pack_key_argument(&key) else {
                 continue;
@@ -1079,6 +1135,8 @@ impl<'a> Typer<'a> {
                 at,
             ));
             self.flow.leave_pack_pass(outer);
+            // TYPE-18: the same query can name a different entry in the next pass.
+            self.restore_type_queries(type_queries);
         }
         pass_block(passes, at)
     }
@@ -1108,6 +1166,8 @@ impl<'a> Typer<'a> {
         // Each HIR binding keeps its own type. The module's written
         // table can store only one type at a source location.
         let outer_written = self.results.collect_written(None);
+        let selections = self.results.selections_recorded();
+        let reported = self.results.diagnostics.len();
         for field in members {
             let observed = self.results.reports().map_or(0, Reports::len);
             let name_ty = Type::Scalar(Scalar::Str);
@@ -1171,7 +1231,47 @@ impl<'a> Typer<'a> {
             statements.push(pass_block(pass, at));
         }
         self.results.collect_written(outer_written);
+        // GEN-7e, CTRL-16: reread each pass with its own field binding when
+        // an instance must select a call. ERR-9: keep declaration rejections here.
+        if self.results.selections_recorded() != selections
+            && self.results.diagnostics.len() == reported
+        {
+            self.results.defer_field_loop();
+        }
         pass_block(statements, at)
+    }
+
+    /// GEN-7j: preserve declaration admission in a deferred field branch
+    /// that encloses a pack guard or is already being checked for admission.
+    fn admits_deferred_field_branches(
+        &self,
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
+    ) -> bool {
+        self.modes.admitting_branch()
+            || [Some(then), otherwise]
+                .into_iter()
+                .flatten()
+                .flat_map(SourceUse::operations)
+                .any(|part| {
+                    part.guard()
+                        .is_some_and(|guard| Self::holds_pack_membership(&guard))
+                })
+    }
+
+    /// CTRL-16, GEN-7j: a known field name can be compared with a generic
+    /// constant that only the instance supplies.
+    fn defer_concrete_field_condition(&mut self, guard: &SourceUse, condition: &SourceUse) -> bool {
+        if self.flow.field_passes().is_empty()
+            || !super::tables::loop_name_guard(self.env.program, guard.owner, guard.used)
+            || !self
+                .source_constant(guard, Some(&BOOL))
+                .is_ok_and(|value| self.left_to_instances(&value))
+        {
+            return false;
+        }
+        self.condition(condition);
+        self.results.defer_field_loop();
+        true
     }
 
     /// GEN-7j: hold projected arm types until the instance has checked the
@@ -1892,13 +1992,12 @@ impl<'a> Typer<'a> {
         let (when_true, when_false) = self.null_tests(&selector);
         let before = self.flow.assigned().to_vec();
         let before_returned = self.flow.returned();
-        // What is assigned at the end of each case, whether it has
-        // returned, and what the selector proves in it (ERR-3).
+        // What is assigned at the end of each case and whether it returned.
         let mut ends: Vec<(Vec<bool>, bool)> = Vec::new();
         // The switches each case's return waits for, `None` where one does
         // not return whatever they cover (CTRL-14).
         let mut tails: Vec<Option<Vec<Location>>> = Vec::new();
-        // The case's body adds what it proves of values (EXPR-34, ERR-12).
+        // ERR-3: each case's proofs and whether it is the default.
         let mut end_facts: Vec<(Vec<Fact>, bool)> = Vec::new();
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         // The labels that reject for repeating one of `seen`.
@@ -2035,11 +2134,10 @@ impl<'a> Typer<'a> {
                     // What a case proves holds in no other case, and
                     // after the `switch` where each surviving path has
                     // proved it (ERR-3, EXPR-34).
-                    let frame = self.flow.present().len();
+                    let frame = self.flow.proof_frame();
                     self.flow.prove(case_facts.iter().cloned());
                     let body = self.read_statements(inside);
-                    let proved = [case_facts, &self.flow.proved_since(frame)].concat();
-                    self.flow.cut_facts(frame);
+                    let proved = self.flow.take_proofs(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
                     end_facts.push((proved, false));
@@ -2060,14 +2158,13 @@ impl<'a> Typer<'a> {
                         (true, false) => &when_false,
                         _ => &[],
                     };
-                    let frame = self.flow.present().len();
+                    let frame = self.flow.proof_frame();
                     self.flow.prove(default_facts.iter().cloned());
                     let body = self.read_statements(part.statements());
-                    let proved = [default_facts, &self.flow.proved_since(frame)].concat();
-                    self.flow.cut_facts(frame);
+                    let proved = self.flow.take_proofs(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
-                    end_facts.push((proved, true_taken && false_taken));
+                    end_facts.push((proved, true));
                     default = Some(body);
                 }
                 _ => {}
@@ -2132,15 +2229,8 @@ impl<'a> Typer<'a> {
             .flatten()
             .map(|inner| (inner.into_iter().flatten().chain(waits.then_some(at))).collect());
         self.flow.record_returning_tail(at, pending);
-        // ERR-3: "Track ... terminating branches, and merges": what the
-        // selector proves holds after the `switch` where every path
-        // that survives it has the fact: through a case or a `default`
-        // that does not return, and with no `default` through the side
-        // no case names, which fails the run when selected (CTRL-6)
-        // and so is reached only with that side's value. A returning
-        // case and an unreachable `default` are no surviving paths,
-        // nor is an unmatched selector once the cases name both sides
-        // of a `bool`.
+        // ERR-3, CTRL-11: merge the proofs of each surviving case, including
+        // its body. A missing Boolean side carries only its selector facts.
         let (true_taken, false_taken) = bool_sides(&seen);
         let unmatched: Option<&[Fact]> = match (default.is_some(), true_taken, false_taken) {
             (false, false, true) => Some(&when_true),
@@ -2149,14 +2239,23 @@ impl<'a> Typer<'a> {
         };
         // EXPR-34, condition 4: "Where paths meet". A selector that no case
         // names is a path that proves no more than its side does.
-        let left_out = match (exhaustive, true_taken && false_taken) {
+        // An enum or Boolean covered by the named cases never takes the
+        // default, even though its body is checked (CTRL-6, ERR-3).
+        // GEN-7 I8: pending labels must also be distinct in every valid
+        // instance. A default already made the switch exhaustive above.
+        let covered = left_out == Some(0)
+            || true_taken && false_taken
+            || default.is_some()
+                && declared
+                && covers_every_value(self.env.program, &selector, &cases, declared);
+        let omitted = match (exhaustive, covered) {
             (true, _) | (_, true) => None,
             _ => Some(unmatched.unwrap_or_default()),
         };
         let survivors: Vec<&[Fact]> = (end_facts.iter().zip(&ends))
-            .filter(|((_, unreachable), (_, returned))| !unreachable && !returned)
+            .filter(|((_, default), (_, returned))| !(*returned || *default && covered))
             .map(|((proved, _), _)| proved.as_slice())
-            .chain(left_out)
+            .chain(omitted)
             .collect();
         let met = self.facts_met(&survivors);
         self.flow.prove(met);
@@ -2297,17 +2396,20 @@ fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
     })
 }
 
+/// The statements of a block.
+#[ext(StatementSource)]
 impl SourceUse {
     /// CTRL-5: all statements in a discarded block, including its tail.
-    pub(super) fn statements(&self) -> impl Iterator<Item = Self> {
+    pub(super) fn statements(&self) -> impl Iterator<Item = SourceUse> {
         let steps = match self.term() {
             Term::Region { steps, tail } => Some(steps.iter().chain(tail.iter())),
             _ => None,
         };
         steps.into_iter().flatten().map(|step| self.to(*step))
     }
+
     /// CTRL-15: the names introduced by this iteration.
-    fn iteration_names(&self) -> Vec<TokenSite> {
+    pub(super) fn iteration_names(&self) -> Vec<TokenSite> {
         let Term::Iterate { binders, .. } = self.term() else {
             return Vec::new();
         };
@@ -2315,21 +2417,10 @@ impl SourceUse {
     }
 }
 
-/// True when a branch's value takes its type from its place: `null` or
-/// `.member`, as the value of a block, of a branch of the `if` of an
-/// `else if`, or in parentheses.
+/// True when a branch's value is `null`, `.member` or another operand
+/// that needs its place (TYPE-7, TYPE-14, ERR-2).
 pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
-    let branch = &ungrouped(branch.clone());
-    match branch.term() {
-        Term::Region { .. } if branch.block() => branch
-            .tail()
-            .is_some_and(|value| branch_takes_its_type(&value)),
-        Term::Select { .. } if branch.conditional() => [true, false]
-            .into_iter()
-            .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_takes_its_type(&inner)),
-        _ => takes_its_type(branch),
-    }
+    branch_has_tail(branch, takes_its_type)
 }
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds
@@ -2423,45 +2514,49 @@ pub(crate) fn covers_every_value(
     covered.len() + pending >= size
 }
 
-/// CTRL-6, EXPR-13: the configured symbols a switch label can need.
-/// Follow the labels' input edges once per owner, including nested uses.
-pub(super) fn label_symbols(tree: &crate::body::BodyStore) -> HashMap<&'static str, usize> {
+/// CTRL-6: the label roots in an owner's switches.
+pub(super) fn switch_labels(owner: &crate::body::OwnerBody) -> impl Iterator<Item = Use> + '_ {
+    owner
+        .terms
+        .iter()
+        .flat_map(|term| match term {
+            Term::Select { arms, .. } => arms.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|arm| match arm.test {
+            Match::Label(label) => Some(label),
+            _ => None,
+        })
+}
+
+/// CTRL-6, GEN-5, EXPR-13: configured symbols reachable through input edges,
+/// with the number of operands before configuration.
+pub(super) fn configured_symbols(
+    owner: &crate::body::OwnerBody,
+    roots: impl IntoIterator<Item = Use>,
+) -> impl Iterator<Item = (&'static str, usize)> + '_ {
     use crate::body::terms::{CoreName, Role};
-    let mut symbols = HashMap::new();
-    for owner in &tree.owners {
-        let labels = owner
-            .terms
-            .iter()
-            .flat_map(|term| match term {
-                Term::Select { arms, .. } => arms.as_slice(),
-                _ => &[],
-            })
-            .filter_map(|arm| match arm.test {
-                Match::Label(label) => Some(label),
-                _ => None,
-            });
-        for reached in crate::body::walk::reached(owner, labels) {
+
+    crate::body::walk::reached(owner, roots)
+        .into_iter()
+        .filter_map(|reached| {
             let Term::Apply {
                 head: Head::Identity(symbol),
                 inputs,
             } = owner.term(reached.term)
             else {
-                continue;
+                return None;
             };
             let operands = match symbol {
                 CoreName::Binary(_) => 2,
                 CoreName::Unary(_) => 1,
-                _ => continue,
+                _ => return None,
             };
-            if inputs
+            inputs
                 .iter()
                 .any(|input| matches!(input.role, Role::Configuration(_)))
-            {
-                symbols.insert(symbol.identity(), operands);
-            }
-        }
-    }
-    symbols
+                .then_some((symbol.identity(), operands))
+        })
 }
 
 /// EXPR-13, CTRL-6: convert the selected implementation's result just
@@ -2475,6 +2570,8 @@ fn configured_label(
     placed_label_constant(program, &result, 0, &mut HashMap::new())
 }
 
+/// The label of a case.
+#[ext(CaseLabels)]
 impl hir::Case {
     /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
     /// value. Only a placed label needs its module constants followed again.

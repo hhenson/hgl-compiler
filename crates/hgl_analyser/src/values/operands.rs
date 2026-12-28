@@ -4,6 +4,8 @@
 
 use super::read_state::{ExpressionFit, ValueUse};
 pub(crate) use crate::program_tables::SourceUse;
+use crate::values::written::OperandUses;
+use easy_ext::ext;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
@@ -91,20 +93,8 @@ fn unwrapped_tail(store: &BodyStore, site: Site) -> Option<Site> {
     Some(site)
 }
 
-impl PartialEq for SourceUse {
-    fn eq(&self, other: &Self) -> bool {
-        self.owner == other.owner
-            && self.used == other.used
-            && Arc::ptr_eq(&self.store, &other.store)
-    }
-}
-
-impl std::fmt::Debug for SourceUse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.site().fmt(f)
-    }
-}
-
+/// The operands a declaration writes.
+#[ext(DeclarationOperands)]
 impl Declaration {
     /// The complete written declaration, including any annotations.
     pub(crate) fn extent(&self, program: &Program) -> Span {
@@ -113,21 +103,32 @@ impl Declaration {
     }
 
     /// A declaration operand in its own file and lexical environment.
-    pub(super) fn source_root(&self, program: &Program, slot: Slot) -> Option<SourceUse> {
+    pub(crate) fn source_root(&self, program: &Program, slot: Slot) -> Option<SourceUse> {
         let owner = self.typing_owner();
         let root = program.body_tree.owner(owner).root(slot)?;
         Some(program.operand_use(owner, root).retain())
     }
 
     /// GEN-3: the predicate of the declaration's requires clause.
-    pub(super) fn requirement(&self, program: &Program) -> Option<SourceUse> {
+    pub(crate) fn requirement(&self, program: &Program) -> Option<SourceUse> {
         self.source_root(program, Slot::Requires)
+    }
+
+    /// GEN-3: an incomplete requires clause has an insertion site,
+    /// but no condition for the solver to test.
+    pub(crate) fn written_condition(&self, program: &Program) -> Option<SourceUse> {
+        // A cold TYPE-18 query outside a declaration uses an ownerless stand-in.
+        self.owner?;
+        self.requirement(program)
+            .filter(|node| node.store.origin(node.site()).is_written())
     }
 }
 
+/// The parts of a retained operand, as of a borrowed one.
+#[ext(SourceOperands)]
 impl SourceUse {
     /// Borrow the operand without changing its use or owner.
-    pub(super) fn view(&self) -> Written<'_> {
+    pub(crate) fn view(&self) -> Written<'_> {
         Written {
             store: &self.store,
             owner: self.owner,
@@ -136,7 +137,7 @@ impl SourceUse {
     }
 
     /// Reach another term in this owner.
-    pub(super) fn to(&self, used: Use) -> Self {
+    pub(crate) fn to(&self, used: Use) -> Self {
         self.view().to(used).retain()
     }
 
@@ -166,48 +167,48 @@ impl SourceUse {
     }
 
     /// The spelling retained for diagnostics and constant arguments.
-    pub(super) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         self.view().text()
     }
 
     /// UNIT-10: the identifier of a bare, unqualified lexical reference.
-    pub(super) fn bare_name(&self) -> Option<&str> {
+    pub(crate) fn bare_name(&self) -> Option<&str> {
         self.view().bare_name()
     }
 
     /// EXPR-1: take off transparent parentheses.
-    pub(super) fn ungrouped(&self) -> Self {
+    pub(crate) fn ungrouped(&self) -> Self {
         self.view().ungrouped().retain()
     }
 
     /// The name written by a reference or a construction.
-    pub(super) fn name(&self) -> Option<TokenSite> {
+    pub(crate) fn name(&self) -> Option<TokenSite> {
         self.view().name().cloned()
     }
 
     /// Direct tokens including the names of binders.
-    pub(super) fn tokens(&self) -> impl Iterator<Item = &TokenSite> {
+    pub(crate) fn tokens(&self) -> impl Iterator<Item = &TokenSite> {
         walk::tokens(self.body(), self.used)
     }
 
     /// Whether this use is at its own term, outside any erased group.
-    pub(super) fn direct(&self) -> bool {
+    pub(crate) fn direct(&self) -> bool {
         self.view().direct()
     }
 
     /// A lexical reference written as an expression (UNIT-10).
-    pub(super) fn is_name(&self) -> bool {
+    pub(crate) fn is_name(&self) -> bool {
         self.direct() && matches!(self.term(), Term::Ref(NameKey::Lexical(_)))
     }
 
     /// UNIT-8: a qualified path cannot denote an intrinsic spelling.
-    pub(super) fn qualified(&self) -> bool {
+    pub(crate) fn qualified(&self) -> bool {
         walk::written_path(self.body(), self.used)
             .is_some_and(|path| path.iter().any(TokenSite::is_qualifier))
     }
 
     /// FN-17: an explicit specialization without an invocation.
-    pub(super) fn reference(&self) -> bool {
+    pub(crate) fn reference(&self) -> bool {
         self.direct()
             && matches!(
                 self.term(),
@@ -222,7 +223,7 @@ impl SourceUse {
     /// name alone or a service with its options in braces,
     /// `quotes{path: "venue.b"}`. What it is given to says what its
     /// generic parameters are.
-    pub(super) fn bare_function(&self) -> bool {
+    pub(crate) fn bare_function(&self) -> bool {
         self.is_name()
             || (self.reference()
                 && !self
@@ -233,13 +234,19 @@ impl SourceUse {
     }
 
     /// FN-14: a static anonymous function.
-    pub(super) fn lambda(&self) -> bool {
+    pub(crate) fn lambda(&self) -> bool {
         matches!(self.term(), Term::Lambda { .. })
     }
 
-    /// EXPR-2: the callable of an ordinary invocation, distinct from
-    /// the name made at a generic construction.
-    pub(super) fn callee(&self) -> Option<Self> {
+    /// EXPR-1, EXPR-2: all readers, including instance replay and
+    /// candidate probes, see the same callable through grouping.
+    pub(crate) fn callee(&self) -> Option<SourceUse> {
+        self.written_callable().map(|callee| callee.ungrouped())
+    }
+
+    /// The original operand for reading a callee as an expression.
+    /// A generic construction has its own name instead (GEN-8).
+    pub(crate) fn written_callable(&self) -> Option<SourceUse> {
         let Term::Apply {
             head: Head::Callable(callee),
             ..
@@ -255,7 +262,7 @@ impl SourceUse {
 
     /// GEN-14: only the constructor arm supplies inputs. Resolution
     /// and generic argument lookup stay at the original run.
-    pub(super) fn construction(&self) -> Self {
+    pub(crate) fn construction(&self) -> Self {
         if let Term::Select { arms, .. } = self.term()
             && let Some(arm) = arms.first()
             && matches!(
@@ -269,7 +276,7 @@ impl SourceUse {
     }
 
     /// EXPR-2: argument list origin, including its parentheses.
-    pub(super) fn list_site(&self) -> Option<Site> {
+    pub(crate) fn list_site(&self) -> Option<Site> {
         let site = self.site();
         Some(Site {
             origin: self.store.origin(site).arguments?,
@@ -278,7 +285,7 @@ impl SourceUse {
     }
 
     /// Where the argument list is written for scope and diagnostic checks.
-    pub(super) fn list_at(&self) -> Location {
+    pub(crate) fn list_at(&self) -> Location {
         self.list_site().map_or_else(
             || self.at(),
             |site| Location::new(self.at().file, self.store.origin(site).span),
@@ -286,12 +293,12 @@ impl SourceUse {
     }
 
     /// EXPR-10: includes an empty configuration during recovery.
-    pub(super) fn configured(&self) -> bool {
+    pub(crate) fn configured(&self) -> bool {
         self.store.origin(self.site()).has_configuration
     }
 
     /// The configuration inputs of this call in written order.
-    pub(super) fn configuration(&self) -> impl Iterator<Item = (TokenSite, Self)> {
+    pub(crate) fn configuration(&self) -> impl Iterator<Item = (TokenSite, SourceUse)> {
         self.view().inputs().iter().filter_map(|input| {
             let Role::Configuration(label) = &input.role else {
                 return None;
@@ -301,7 +308,7 @@ impl SourceUse {
     }
 
     /// FN-19: spread operands before any expansion.
-    pub(super) fn spreads(&self) -> impl Iterator<Item = Self> {
+    pub(crate) fn spreads(&self) -> impl Iterator<Item = SourceUse> {
         self.view()
             .inputs()
             .iter()
@@ -310,7 +317,7 @@ impl SourceUse {
     }
 
     /// Walk written operations once in source order, including this one.
-    pub(super) fn operations(&self) -> impl Iterator<Item = Self> {
+    pub(crate) fn operations(&self) -> impl Iterator<Item = SourceUse> {
         walk::written(self.body(), [self.used])
             .into_iter()
             .map(|w| {
@@ -325,7 +332,7 @@ impl SourceUse {
     /// the visitor returns false. EXPR-15 shares the place of a compound
     /// update with its operator, so a tree walk could revisit a whole
     /// nested index block at each incoming edge.
-    pub(super) fn visit(&self, mut descend: impl FnMut(&Self) -> bool) {
+    pub(crate) fn visit(&self, mut descend: impl FnMut(&Self) -> bool) {
         let mut seen = std::collections::HashSet::new();
         let mut pending = vec![self.clone()];
         while let Some(node) = pending.pop() {
@@ -339,7 +346,7 @@ impl SourceUse {
 
     /// A direct operand in written order. Generated uses at the same
     /// origin are operations, so callers decide which edges to follow.
-    pub(super) fn parts(&self) -> impl Iterator<Item = Self> + use<> {
+    pub(crate) fn parts(&self) -> impl Iterator<Item = SourceUse> {
         let mut edges = self.term().edges();
         edges.sort_by_key(|(_, u)| self.body().origin(u.at).source_order);
         let root = self.clone();
@@ -349,13 +356,13 @@ impl SourceUse {
     }
 
     /// A named input of an operation.
-    pub(super) fn operand(&self, slot: Operand) -> Option<Self> {
+    pub(crate) fn operand(&self, slot: Operand) -> Option<SourceUse> {
         self.view().operand(slot).map(Written::retain)
     }
 
     /// FN-19: a type input names a type even though both forms of
     /// lexical reference lower to Ref.
-    pub(super) fn type_input(&self) -> bool {
+    pub(crate) fn type_input(&self) -> bool {
         use crate::body::{terms::ReadMode, walk::Edge};
         let Some((parent, edge)) = self.body().parents.parent(self.used.term) else {
             return false;
@@ -368,12 +375,12 @@ impl SourceUse {
     }
 
     /// Follow a named edge only if its value was written.
-    pub(super) fn child(&self, used: Use) -> Option<Self> {
+    pub(crate) fn child(&self, used: Use) -> Option<SourceUse> {
         self.view().child_use(used).map(Written::retain)
     }
 
     /// FN-19: the sequence or pack whose keys the loop visits.
-    pub(super) fn iteration_domain(&self) -> Option<Self> {
+    pub(crate) fn iteration_domain(&self) -> Option<SourceUse> {
         let Term::Iterate { domain, .. } = self.term() else {
             return None;
         };
@@ -381,7 +388,7 @@ impl SourceUse {
     }
 
     /// FN-19: the expression collected on each pass.
-    pub(super) fn iteration_body(&self) -> Option<Self> {
+    pub(crate) fn iteration_body(&self) -> Option<SourceUse> {
         let Term::Iterate { body, .. } = self.term() else {
             return None;
         };
@@ -389,7 +396,7 @@ impl SourceUse {
     }
 
     /// CTRL-1: the guard of an if, excluding static selections.
-    pub(super) fn guard(&self) -> Option<Self> {
+    pub(crate) fn guard(&self) -> Option<SourceUse> {
         let Term::Select { arms, .. } = self.term() else {
             return None;
         };
@@ -400,7 +407,7 @@ impl SourceUse {
     }
 
     /// CTRL-1: the body of the selected Boolean branch, if written.
-    pub(super) fn branch(&self, yes: bool) -> Option<Self> {
+    pub(crate) fn branch(&self, yes: bool) -> Option<SourceUse> {
         let Term::Select { arms, .. } = self.term() else {
             return None;
         };
@@ -415,7 +422,7 @@ impl SourceUse {
 
     /// GEN-3: membership uses element and domain. Other relations and
     /// connectives use the left and right slots.
-    pub(super) fn predicate_pair(&self) -> Option<(Self, Self)> {
+    pub(crate) fn predicate_pair(&self) -> Option<(SourceUse, SourceUse)> {
         let (left, right) = match self.predicate()? {
             crate::body::terms::Predicate::Membership => (Operand::Element, Operand::Domain),
             _ => (Operand::Left, Operand::Right),
@@ -425,12 +432,12 @@ impl SourceUse {
 
     /// The term in the enclosing slot. Only the primary use of a
     /// recovery gap stands for the whole expression, never an extra.
-    pub(super) fn outer_term(&self) -> TermId {
+    pub(crate) fn outer_term(&self) -> TermId {
         walk::outer_term(self.body(), self.used.term)
     }
 
     /// The enclosing operation and the role this occurrence plays in it.
-    pub(super) fn parent_edge(&self) -> Option<(Self, walk::Edge)> {
+    pub(crate) fn parent_edge(&self) -> Option<(SourceUse, walk::Edge)> {
         let (parent, edge) = self.body().parents.parent(self.outer_term())?;
         let used = Use {
             term: parent.term,
@@ -441,7 +448,7 @@ impl SourceUse {
 
     /// The name this operand is given under, `name` of `f(name: value)`
     /// (EXPR-2).
-    pub(super) fn label(&self) -> Option<TokenSite> {
+    pub(crate) fn label(&self) -> Option<TokenSite> {
         let (parent, edge) = self.parent_edge()?;
         let (Term::Apply { inputs, .. }, walk::Edge::Input(index)) = (parent.term(), edge) else {
             return None;
@@ -453,14 +460,14 @@ impl SourceUse {
     }
 
     /// The enclosing operation through parentheses and recovery.
-    pub(super) fn parent(&self) -> Option<Self> {
+    pub(crate) fn parent(&self) -> Option<SourceUse> {
         self.parent_edge().map(|(parent, _)| parent)
     }
 
     /// FN-10: whether this is the operand of an operator, a range or a
     /// projection with no parentheses around it, which the parser rejects
     /// where it is an anonymous function.
-    pub(super) fn bare_operand(&self) -> bool {
+    pub(crate) fn bare_operand(&self) -> bool {
         self.parent().is_some_and(|parent| {
             // `g += e` holds a whole value in the slot of an operand: the
             // operator stands where the assignment does.
@@ -497,7 +504,7 @@ impl SourceUse {
     }
 
     /// CTRL-10: the tail value of a block without its statement wrapper.
-    pub(super) fn tail(&self) -> Option<Self> {
+    pub(crate) fn tail(&self) -> Option<SourceUse> {
         let Term::Region {
             tail: Some(tail), ..
         } = self.term()
@@ -509,22 +516,22 @@ impl SourceUse {
     }
 
     /// EXPR-9: the empty sequence and brace literals need an expected type.
-    pub(super) fn empty_collection(&self) -> bool {
+    pub(crate) fn empty_collection(&self) -> bool {
         self.view().empty_collection()
     }
 
     /// EXPR-5: literals exclude the absent entry and generated member names.
-    pub(super) fn literal(&self) -> bool {
+    pub(crate) fn literal(&self) -> bool {
         matches!(self.term(),Term::Atom(l) if !matches!(l, Literal::Absent|Literal::Member(_)|Literal::Unbounded|Literal::Category(_)))
     }
 
     /// TYPE-7: a member without a receiver.
-    pub(super) fn implied(&self) -> bool {
+    pub(crate) fn implied(&self) -> bool {
         self.view().implied()
     }
 
     /// EXPR-3: a member or index written directly as a place.
-    pub(super) fn projection(&self) -> bool {
+    pub(crate) fn projection(&self) -> bool {
         self.direct()
             && matches!(
                 self.term(),
@@ -537,26 +544,26 @@ impl SourceUse {
     }
 
     /// CTRL-10: blocks can affect local flow even in a tentative read.
-    pub(super) fn block(&self) -> bool {
+    pub(crate) fn block(&self) -> bool {
         // CTRL-10: a braced block and an arrow both lower to a region.
         matches!(self.term(), Term::Region { .. })
             && self.store.origin(self.site()).form == crate::body::WrittenForm::Block
     }
 
     /// CTRL-10: only blocks consisting of literal expressions are replayable.
-    pub(super) fn ordered_block(&self) -> bool {
+    pub(crate) fn ordered_block(&self) -> bool {
         self.operations()
             .filter(Self::block)
             .any(|b| b.parts().any(|part| !part.literal()))
     }
 
     /// CTRL-10: an expression conditional, excluding static alternatives.
-    pub(super) fn conditional(&self) -> bool {
+    pub(crate) fn conditional(&self) -> bool {
         matches!(self.term(), Term::Select {arms,..} if arms.first().is_some_and(|arm|matches!(arm.test, Match::Boolean(_))))
     }
 
     /// ERR-13: an unqualified ok or err callee.
-    pub(super) fn result_tag(&self) -> Option<bool> {
+    pub(crate) fn result_tag(&self) -> Option<bool> {
         let callee = self.callee()?;
         if !callee.is_name() || callee.qualified() {
             return None;
@@ -569,8 +576,134 @@ impl SourceUse {
     }
 
     /// TYPE-14 and ERR-2: an operand without an independent type.
-    pub(super) fn needs_place(&self) -> bool {
+    pub(crate) fn needs_place(&self) -> bool {
         self.view().null() || self.implied() || self.ungrouped().result_tag().is_some()
+    }
+
+    /// EXPR-9: only a single unquoted word can stand for a field.
+    pub(crate) fn field_name(&self) -> Option<TokenSite> {
+        if !self.direct() || self.qualified() {
+            return None;
+        }
+        match self.term() {
+            // TYPE-5, LEX-9: the parser permits reserved words as member names.
+            Term::Ref(NameKey::Lexical(path)) => match path.as_slice() {
+                [name] => Some(name.clone()),
+                _ => None,
+            },
+            Term::Atom(Literal::Bool(_) | Literal::Null) => self.tokens().next().cloned(),
+            _ => None,
+        }
+    }
+
+    /// EXPR-9: a bracket literal.
+    pub(crate) fn sequence(&self) -> bool {
+        self.view().aggregate() == Some(Aggregate::Sequence)
+    }
+
+    /// FN-19: a computed pack.
+    pub(crate) fn pack_comprehension(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Iterate {
+                collect: crate::body::terms::CollectionMode::Pack,
+                ..
+            }
+        )
+    }
+
+    /// GEN-15: test an operation beneath transparent constraint groups.
+    pub(crate) fn condition_term(&self) -> Self {
+        let term = self.view().own().used.term;
+        self.to(crate::body::Use {
+            term,
+            at: self.body().term_site(term),
+        })
+    }
+
+    /// GEN-3: an operation in a requirement.
+    pub(crate) fn predicate(&self) -> Option<crate::body::terms::Predicate> {
+        match self.term() {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(p)),
+                ..
+            } => Some(*p),
+            _ => None,
+        }
+    }
+
+    /// The value of an integer literal as it is written, with no sign.
+    pub(crate) fn whole_number(&self) -> Option<u64> {
+        match self.term() {
+            Term::Atom(Literal::Integer(text)) => text.replace('_', "").parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// GEN-10: a universal or existential test, distinct from a pack loop.
+    pub(crate) fn quantifier(&self) -> Option<CollectionMode> {
+        match self.term() {
+            Term::Iterate {
+                collect: mode @ (CollectionMode::All | CollectionMode::Any),
+                ..
+            } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// GEN-10: the name bound on each pass of a quantifier.
+    pub(crate) fn quantifier_name(&self) -> Option<&TokenSite> {
+        let Term::Iterate { binders, .. } = self.term() else {
+            return None;
+        };
+        binders.first()?.name.as_ref()
+    }
+
+    /// GEN-3: a named predicate.
+    pub(crate) fn constraint_call(&self) -> bool {
+        self.predicate() == Some(crate::body::terms::Predicate::Call)
+    }
+
+    /// EXPR-6: the operands of an `&&` or `||` of two values, after the
+    /// left one with which it does not evaluate the right.
+    pub(crate) fn value_connective(&self) -> Option<(bool, SourceUse, SourceUse)> {
+        let Term::Apply {
+            head: Head::Identity(CoreName::Binary(operator)),
+            ..
+        } = self.term()
+        else {
+            return None;
+        };
+        let skips = crate::constant::skipping(*operator)?;
+        Some((
+            skips,
+            self.operand(Operand::Left)?,
+            self.operand(Operand::Right)?,
+        ))
+    }
+
+    /// GEN-3: generic parameters read in this condition.
+    pub(crate) fn generic_reads(&self, program: &Program) -> impl Iterator<Item = Location> {
+        walk::references(self.body(), self.used).filter_map(move |used| {
+            match program.binding_of(self.owner, used) {
+                Some(Binding::Local {
+                    at,
+                    kind: crate::program::LocalKind::GenericParameter,
+                }) => Some(*at),
+                _ => None,
+            }
+        })
+    }
+
+    /// GEN-3: a generic option can occupy a written type name. A lexical
+    /// reference alone also represents an expression or a Boolean condition.
+    pub(crate) fn named_type(&self) -> bool {
+        crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
+    }
+
+    /// GEN-3: a written set of alternatives for membership.
+    pub(crate) fn constraint_set(&self) -> bool {
+        self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
     }
 }
 
@@ -615,36 +748,6 @@ impl<'a> Typer<'a> {
     }
 }
 
-impl SourceUse {
-    /// EXPR-9: only a single unquoted word can stand for a field.
-    pub(super) fn field_name(&self) -> Option<TokenSite> {
-        if !self.direct() || self.qualified() {
-            return None;
-        }
-        match self.term() {
-            Term::Ref(_) => self.name(),
-            Term::Atom(Literal::Bool(_) | Literal::Null) => self.tokens().next().cloned(),
-            _ => None,
-        }
-    }
-
-    /// EXPR-9: a bracket literal.
-    pub(super) fn sequence(&self) -> bool {
-        self.view().aggregate() == Some(Aggregate::Sequence)
-    }
-
-    /// FN-19: a computed pack.
-    pub(super) fn pack_comprehension(&self) -> bool {
-        matches!(
-            self.term(),
-            Term::Iterate {
-                collect: crate::body::terms::CollectionMode::Pack,
-                ..
-            }
-        )
-    }
-}
-
 /// EXPR-1: the expression inside grouping.
 pub(super) fn ungrouped(node: SourceUse) -> SourceUse {
     node.ungrouped()
@@ -673,6 +776,32 @@ pub(super) fn has_ordered_block(node: &SourceUse) -> bool {
 /// TYPE-14, ERR-2: an operand that needs its place.
 pub(super) fn takes_its_type(node: &SourceUse) -> bool {
     node.needs_place()
+}
+
+/// CTRL-10, EXPR-9: a branch needs an outer type when none of its
+/// own value arms can supply one. Empty brackets can take a sibling's type.
+pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
+    !branch_has_tail(branch, |tail| {
+        !(takes_its_type(tail) || tail.sequence() && tail.empty_collection())
+    })
+}
+
+/// Looks through grouping, blocks and conditional branches to their values.
+pub(super) fn branch_has_tail(
+    branch: &SourceUse,
+    test: impl Fn(&SourceUse) -> bool + Copy,
+) -> bool {
+    let branch = &ungrouped(branch.clone());
+    match branch.term() {
+        Term::Region { .. } if branch.block() => branch
+            .tail()
+            .is_some_and(|value| branch_has_tail(&value, test)),
+        Term::Select { .. } if branch.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| branch.branch(yes))
+            .any(|inner| branch_has_tail(&inner, test)),
+        _ => test(branch),
+    }
 }
 
 /// The text a call retains for its constant argument.
@@ -772,59 +901,6 @@ impl Typer<'_> {
     }
 }
 
-impl SourceUse {
-    /// GEN-15: test an operation beneath transparent constraint groups.
-    pub(super) fn condition_term(&self) -> Self {
-        let term = self.view().own().used.term;
-        self.to(crate::body::Use {
-            term,
-            at: self.body().term_site(term),
-        })
-    }
-
-    /// GEN-3: an operation in a requirement.
-    pub(super) fn predicate(&self) -> Option<crate::body::terms::Predicate> {
-        match self.term() {
-            Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(p)),
-                ..
-            } => Some(*p),
-            _ => None,
-        }
-    }
-
-    /// The value of an integer literal as it is written, with no sign.
-    pub(super) fn whole_number(&self) -> Option<u64> {
-        match self.term() {
-            Term::Atom(Literal::Integer(text)) => text.replace('_', "").parse().ok(),
-            _ => None,
-        }
-    }
-
-    /// GEN-10: a universal or existential test, distinct from a pack loop.
-    pub(super) fn quantifier(&self) -> Option<CollectionMode> {
-        match self.term() {
-            Term::Iterate {
-                collect: mode @ (CollectionMode::All | CollectionMode::Any),
-                ..
-            } => Some(*mode),
-            _ => None,
-        }
-    }
-
-    /// GEN-10: the name bound on each pass of a quantifier.
-    pub(super) fn quantifier_name(&self) -> Option<&TokenSite> {
-        let Term::Iterate { binders, .. } = self.term() else {
-            return None;
-        };
-        binders.first()?.name.as_ref()
-    }
-
-    /// GEN-3: a named predicate.
-    pub(super) fn constraint_call(&self) -> bool {
-        self.predicate() == Some(crate::body::terms::Predicate::Call)
-    }
-}
 impl Typer<'_> {
     /// TIME-9: only unbound names and names from Core denote endpoint forms.
     pub(super) fn language_name(&self, node: &SourceUse) -> bool {
@@ -833,39 +909,6 @@ impl Typer<'_> {
             Some(Binding::Declarations { module, .. }) => Some(*module) == self.env.program.core(),
             Some(Binding::Local { .. }) => false,
         }
-    }
-}
-
-impl SourceUse {
-    /// EXPR-6: the operands of an `&&` or `||` of two values, after the
-    /// left one with which it does not evaluate the right.
-    pub(super) fn value_connective(&self) -> Option<(bool, Self, Self)> {
-        let Term::Apply {
-            head: Head::Identity(CoreName::Binary(operator)),
-            ..
-        } = self.term()
-        else {
-            return None;
-        };
-        let skips = crate::constant::skipping(*operator)?;
-        Some((
-            skips,
-            self.operand(Operand::Left)?,
-            self.operand(Operand::Right)?,
-        ))
-    }
-
-    /// GEN-3: generic parameters read in this condition.
-    pub(super) fn generic_reads(&self, program: &Program) -> impl Iterator<Item = Location> {
-        walk::references(self.body(), self.used).filter_map(move |used| {
-            match program.binding_of(self.owner, used) {
-                Some(Binding::Local {
-                    at,
-                    kind: crate::program::LocalKind::GenericParameter,
-                }) => Some(*at),
-                _ => None,
-            }
-        })
     }
 }
 
@@ -914,12 +957,7 @@ impl<'a> Typer<'a> {
     ) -> Vec<(bool, Option<TokenSite>, SourceUse)> {
         // ERR-8: braces on capture belong to the boundary. Only skip
         // them on this application, never on a nested argument call.
-        let captured = self.modes.callable().is_some_and(|site| {
-            list.view()
-                .arguments()
-                .next()
-                .is_some_and(|(_, first)| first.site() == site)
-        });
+        let captured = self.names_captured_call(list.view());
         list.configuration()
             .filter(|_| !captured)
             .map(|(name, value)| (true, Some(name), value))
@@ -929,30 +967,6 @@ impl<'a> Typer<'a> {
                     .map(|(name, value)| (false, name, value)),
             )
             .collect()
-    }
-}
-
-impl Declaration {
-    /// GEN-3: an incomplete requires clause has an insertion site,
-    /// but no condition for the solver to test.
-    pub(super) fn written_condition(&self, program: &Program) -> Option<SourceUse> {
-        // A cold TYPE-18 query outside a declaration uses an ownerless stand-in.
-        self.owner?;
-        self.requirement(program)
-            .filter(|node| node.store.origin(node.site()).is_written())
-    }
-}
-
-impl SourceUse {
-    /// GEN-3: a generic option can occupy a written type name. A lexical
-    /// reference alone also represents an expression or a Boolean condition.
-    pub(super) fn named_type(&self) -> bool {
-        crate::body::walk::form(self.body(), self.used) == crate::body::WrittenForm::NamedType
-    }
-
-    /// GEN-3: a written set of alternatives for membership.
-    pub(super) fn constraint_set(&self) -> bool {
-        self.direct() && self.view().aggregate() == Some(Aggregate::Braces)
     }
 }
 

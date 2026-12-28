@@ -270,11 +270,18 @@ fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
     for requires in [
         format!("K == f64 && {f64s}"),
         format!("{f64s} && K == f64"),
+        // GEN-5j: negation preserves a decisive type check (#2527).
+        "!(K == i64 || each T in types(Ts) { T == i64 })".to_string(),
+        format!("!!(K == f64 && {f64s})"),
         "marked(tuple<K, ...Ts>)".to_string(),
     ] {
         admitted(&beside(&requires));
     }
-    for requires in [format!("K != str && {f64s}"), format!("K == f64 || {f64s}")] {
+    for requires in [
+        format!("K != str && {f64s}"),
+        format!("K == f64 || {f64s}"),
+        "!(K == i64 && each T in types(Ts) { T == i64 })".to_string(),
+    ] {
         refused(&beside(&requires), NO_CANDIDATE);
     }
 }

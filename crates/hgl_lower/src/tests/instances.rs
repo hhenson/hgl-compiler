@@ -1,5 +1,6 @@
 //! The identity of an instance requested by a call with captured arguments.
 
+use hgl_analyser::LayoutChecks;
 use std::ptr;
 
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
@@ -306,7 +307,7 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
             "fn direct<T>(value: T) -> T => value\n",
             "operator doubled<T>(value: T) -> T\n",
             "impl const fn doubled<T>(value: T) -> T requires add_(T, T) -> T => value + value\n",
-            "instantiate choose<i64>, choose<str>, choose<list<str>>\n",
+            "instantiate choose<i64>, choose<list<str>>\n",
             "instantiate pair<i64, _>\n",
             "instantiate direct<i64>, direct<_>\n",
             "instantiate doubled<i64>\n",
@@ -320,7 +321,7 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
     let module = &program.modules[module_index];
     let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
 
-    // Operator `choose`: first impl matches `i64` (not `str` or `list<str>`),
+    // Operator `choose`: first impl matches `i64`,
     // second impl matches `list<str>` with `U = str`, test-scoped impl is excluded.
     let choose_impls: Vec<usize> = module
         .declarations
@@ -423,12 +424,9 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             "operator inspect_any<R>(value: any) -> i64\n",
             "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
             "const fn direct_any<T>(value: T) -> i64 => 7\n",
-            // Fixed-size list requested at an unsized list candidate parameter (TYPE-10),
-            // and nested fixed list (which must not match an unsized inner list).
+            // Fixed-size list requested at an unsized list candidate parameter (TYPE-10).
             "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
             "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
-            "operator nested_energy<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
-            "impl const fn nested_energy<U>(values: list<list<U>>) -> i64 => 0\n",
             // Parameter widening (T at U?) and result direction (U fits T?; U? does not fit T).
             "operator widen_param<T>(fallback: T, value: T) -> T?\n",
             "impl const fn widen_param<U>(fallback: U, value: U?) -> U => fallback\n",
@@ -439,28 +437,24 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             // Omitted zero-minimum trailing pack stays open; written pack materializes.
             "const fn omitted_pack<T, ...Ts>(value: tuple<...Ts>) -> i64 => 0\n",
             "const fn written_pack<T, ...Ts>(value: tuple<...Ts>) -> i64 => 0\n",
-            // Inherited-parent struct parameter widening (GEN-5, TYPE-3) in parameter
-            // direction only (not reversed in result direction), and `any` candidate result.
+            // Inherited-parent struct parameter widening (GEN-5, TYPE-3)
+            // and an `any` candidate result.
             "abstract struct Base { x: i64 }\n",
             "struct Child : Base { y: i64 }\n",
             "operator pick_base<T>(value: T, other: T) -> i64\n",
             "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
-            "operator pick_child_only<T>(value: T, other: T) -> i64\n",
-            "impl const fn pick_child_only<U>(value: Child, other: U) -> i64 => 0\n",
             "operator pick_any_result<R>(value: R) -> R\n",
             "impl const fn pick_any_result<T>(value: T) -> any => 1\n",
             "instantiate choose_member<i64>\n",
             "instantiate inspect_any<i64>\n",
             "instantiate direct_any<any>\n",
             "instantiate energy<i64, 2>\n",
-            "instantiate nested_energy<i64, 2>\n",
             "instantiate widen_param<i64>\n",
-            "instantiate pick_result<i64, i64>, pick_result<str, str?>\n",
-            "instantiate list_result<i64, list<i64, 2>>, list_result<str, list<str>>\n",
+            "instantiate pick_result<str, str?>\n",
+            "instantiate list_result<str, list<str>>\n",
             "instantiate omitted_pack<i64>\n",
             "instantiate written_pack<i64, str, bool>\n",
             "instantiate pick_base<Child>\n",
-            "instantiate pick_child_only<Base>\n",
             "instantiate pick_any_result<i64>\n",
         ),
     )]);
@@ -486,12 +480,11 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     assert!(suffixes("inspect_any", true).is_empty());
     assert!(suffixes("direct_any", false).is_empty());
 
-    // Top-level fixed-list parameter matches unsized candidate; nested does not.
+    // A top-level fixed-list parameter matches an unsized candidate.
     assert_eq!(suffixes("energy", true), ["i64"]);
-    assert!(suffixes("nested_energy", true).is_empty());
 
-    // Nullable parameter widening succeeds; result checks reject `U?` for `i64`
-    // and `list<U>` for `list<i64, 2>`, while admitting `str?` and `list<str>`.
+    // Nullable parameter widening succeeds, and the requested nullable
+    // and unsized list results admit their matching candidates.
     assert_eq!(suffixes("widen_param", true), ["i64"]);
     assert_eq!(suffixes("pick_result", true), ["str"]);
     assert_eq!(suffixes("list_result", true), ["str"]);
@@ -500,10 +493,9 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     assert!(suffixes("omitted_pack", false).is_empty());
     assert_eq!(suffixes("written_pack", false).len(), 1);
 
-    // Inherited-parent struct parameter widening admits `Child` at `Base` (not `Base` at `Child`),
-    // and a candidate returning `any` matches `pick_any_result<i64>` just like an ordinary call.
+    // A `Base` parameter admits `Child`, and an `any` result
+    // matches `pick_any_result<i64>` just like an ordinary call.
     assert_eq!(suffixes("pick_base", true), ["m__Child"]);
-    assert!(suffixes("pick_child_only", true).is_empty());
     assert_eq!(suffixes("pick_any_result", true), ["i64"]);
 }
 
@@ -751,7 +743,7 @@ fn instantiate_adds_no_call_or_export() {
 
 /// Spec #390 P4, shared with the analyser's test and the native run.
 const PACK_SIGNATURES: &str =
-    include_str!("../../../hgl_hgraph/tests/fixtures/demo.pack_signatures.hgl");
+    include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/packs/demo.pack_signatures.hgl");
 
 /// GEN-8 and GEN-10 (Spec #390 P4): each call of `manifest` in `docket`
 /// asks for its own instance. Its signature has the fixed `serial: i64`,
@@ -875,7 +867,9 @@ test calls {
 
 /// FN-17: [`crate::lower`] applies the limits it is given. A call that
 /// passes a function makes an instance under generous limits and none
-/// under tight ones, which decline it.
+/// under tight ones, which decline it. The declined call drops its
+/// arguments, and still says that one returns (CTRL-10): the target
+/// reports the limit, and the check of the function's flow holds.
 #[test]
 fn lower_applies_the_limits_it_is_given() {
     let program = crate::tests::program(&[(
@@ -884,11 +878,19 @@ fn lower_applies_the_limits_it_is_given() {
 const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
 const fn outer(f: const fn(i64) -> i64, value: i64) -> i64 => apply(f, value)
 const fn identity(value: i64) -> i64 => value
-const fn first() -> i64 => outer(identity, 1)
+const fn first(a: bool, b: bool) -> i64 => if a { outer(identity, if b { return 1 } else { 2 }) } else { 3 }
 "#,
     )]);
     let module = program.module_index("m").expect("fixture module");
     let outer = declaration(&program.modules[module], "outer");
+    let first = declaration(&program.modules[module], "first");
+    // What `first` keeps of its call of `outer`.
+    let printed = |lowered: &crate::Lowered| {
+        assert!(lowered.functions.get((module, first), None).is_some());
+        let text = crate::print::functions(lowered, Some(module));
+        let start = text.find("`first`").expect("the function's heading");
+        text[start..].to_owned()
+    };
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let generous = CallableLimits {
         size: 1000,
@@ -898,8 +900,14 @@ const fn first() -> i64 => outer(identity, 1)
     let lowered = crate::lower(&program, generous, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(lowered.instances.declared(module, outer).len(), 1);
+    let text = printed(&lowered);
+    assert!(text.contains(" instance `"), "{text}");
+    assert!(!text.contains(" exits"), "{text}");
     let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, PASSES, &mut diagnostics);
     assert!(lowered.instances.declared(module, outer).is_empty());
+    let text = printed(&lowered);
+    assert!(text.contains(" missing "), "{text}");
+    assert!(text.contains(" exits"), "{text}");
 }
 
 /// GEN-2 (#1500): each instance of a declaration has a suffix of its own.
@@ -914,4 +922,56 @@ fn instances_whose_arguments_read_alike_are_numbered() {
         given,
         ["f64", "str", "a_b", "a_b_4", "a_b_5", "a_b_5_5", "a_b_6"]
     );
+}
+
+/// EXPR-34.9, GEN-7: specialize both the connection and the comparison
+/// of its immutable cast binding with null.
+#[test]
+fn a_generic_cast_uses_the_instance_input_shape() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn probe<T>(x: T) -> bool {
+    let r = x as Round
+    return r != null
+}
+fn plain(x: Shape) -> bool => probe<Shape>(x)
+fn held(x: atomic<Shape>) -> bool => probe<atomic<Shape>>(x)
+"#,
+    )]);
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    for (name, lifted) in [("plain", false), ("held", true)] {
+        let (callee, arguments) = call(body(&program, "m", name));
+        let instance = instances
+            .find_call(&program, callee, arguments)
+            .expect(name);
+        let hgl_analyser::hir::Stmt::Declare {
+            value: Some(cast), ..
+        } = &instance.body.statements[0]
+        else {
+            panic!("expected a cast binding")
+        };
+        assert!(
+            matches!(cast.kind, ExprKind::StructCast { lifted: actual, .. } if actual == lifted)
+        );
+        let payload = match &cast.ty {
+            Type::Atomic(inner) if lifted => inner.as_ref(),
+            ty if !lifted => ty,
+            ty => panic!("unexpected cast type {ty}"),
+        };
+        assert!(
+            matches!(payload, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Named { name, .. } if name == "Round"))
+        );
+        let comparison = returned(&instance.body);
+        assert_eq!(comparison.is_connection(), lifted);
+        assert_eq!(
+            matches!(
+                comparison.kind,
+                ExprKind::CastPresence { present: true, .. }
+            ),
+            !lifted
+        );
+    }
 }

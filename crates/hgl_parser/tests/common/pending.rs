@@ -1,0 +1,133 @@
+//! Pending syntax in the pinned corpus, shared by the parser's syntax
+//! checks and the analyser's independent body-tree lowering check.
+
+/// A sample that awaits specific grammar work or a documentation correction.
+pub struct Pending {
+    /// The document's path under `spec/`.
+    pub file: &'static str,
+    /// The sample's opening line, stable when the document's line numbers move.
+    pub opening: &'static str,
+    /// The missing rules and the issues that will remove this entry.
+    // Only the parser reports the reason when a sample starts parsing.
+    #[allow(dead_code)]
+    pub reason: &'static str,
+}
+
+const COLLECTION_OPS: &str = "hgl_core/spec/collection-operations.md";
+
+const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
+
+const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
+
+const MAPPING: &str = "hgl_core/spec/mapping.md";
+
+const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
+
+const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
+
+const MESHES: &str = "hgl_spec/spec/language/meshes.md";
+
+const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
+
+const TESTS: &str = "hgl_spec/spec/language/tests-and-eval.md";
+
+const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
+
+/// Each fragment that the parser and analyser expect to fail parsing.
+pub const PENDING: &[Pending] = &[
+    Pending {
+        file: GENERICS,
+        opening: "mesh price(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> {",
+        reason: "MESH-1, GEN-40: mesh declaration and candidates (#3899, #3900), TYPE-25: `with key` (#3884)",
+    },
+    Pending {
+        file: MESHES,
+        opening: "fn needed(price: result<f64, error>) -> f64 {",
+        reason: "MESH-1, MESH-6: a mesh declaration in the circle example (#3899)",
+    },
+    Pending {
+        file: MESHES,
+        opening: "module examples.meshes",
+        reason: "MESH-1: mesh declaration and asks (#3899)",
+    },
+    Pending {
+        file: TESTS,
+        opening: "module examples.eval_targets",
+        reason: "MESH-1, TST-5: the `sum_to` declaration and `a_mesh` (#3899)",
+    },
+    Pending {
+        file: SOURCE_DOCS,
+        opening: "module examples.documented_choice",
+        reason: "MESH-1, SDOC-1: the documented `sum_to` declaration (#3899)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "const fn first_by<T>(a: T, b: T) -> i64 {",
+        reason: "GEN-7s, TYPE-25: `with key` on a generic parameter (#3884)",
+    },
+    Pending {
+        file: TYPES,
+        opening: "module examples.key_parts",
+        reason: "TYPE-25: `with key` (#3884)",
+    },
+    Pending {
+        file: TYPES,
+        opening: "module examples.key_places",
+        reason: "TYPE-25: nested key types and dotted key parts (#3884)",
+    },
+    Pending {
+        file: DIAGNOSTICS,
+        opening: "export operator debug_print<...As, ...Ks>(",
+        reason: "FN-19 pack spreading (#434)",
+    },
+    Pending {
+        file: COMPOUND,
+        opening: "export operator iadd_<L, R>(var lhs: L, rhs: R)",
+        reason: "ASG-1, ASG-5: `var` in a requirement's argument (#1051)",
+    },
+    Pending {
+        file: COMPOUND,
+        opening: "struct Money { pence: i64 }",
+        reason: "ASG-1, ASG-2: a configured compound operator, `//={zero: .fail}` (#1051)",
+    },
+    Pending {
+        file: EXPRESSIONS,
+        opening: "const fn tally(words: list<str>, step: i64) -> str {",
+        reason: "EXPR-18: a configured compound operator, `//={zero: .fail}` (#1051)",
+    },
+    Pending {
+        file: EXPRESSIONS,
+        opening: "enum Mode { fast, exact }",
+        reason: "EXPR-18: a configured compound operator, `+={mode: .fast}` (#1051)",
+    },
+    Pending {
+        file: GENERICS,
+        opening: "operator bump<T>(var value: T, by: T)             # every candidate marks `value`",
+        reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
+    },
+    Pending {
+        file: EXPRESSIONS,
+        opening: "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
+        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
+    },
+    Pending {
+        file: COLLECTION_OPS,
+        opening: "export operator len<C>(values: C) -> i64",
+        reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
+    },
+    Pending {
+        file: COLLECTION_OPS,
+        opening: "module examples.collections",
+        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
+    },
+    Pending {
+        file: MAPPING,
+        opening: "export enum Join { inner, outer, left }",
+        reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
+    },
+    Pending {
+        file: SOURCE_DOCS,
+        opening: "/** Runs `started`. */",
+        reason: "SDOC-1: a documentation comment before `application` (#2373)",
+    },
+];

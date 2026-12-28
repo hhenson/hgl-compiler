@@ -26,6 +26,8 @@ reader may also want to know which reading left.
   ([END-9][core-endpoints]).
 - An element of a window in a graph, counted from the oldest or, below
   zero, from the newest ([EXPR-7][expressions], [GEN-21][generics]).
+- A slice of a window in a graph, by a count that ticks
+  ([EXPR-35][expressions], [GEN-21][generics]).
 - Tests over dense and timed traces ([TST-6][tests], [TST-7][tests]).
 - An application whose output shows the windows' exits
   ([RUN-3][execution]).
@@ -131,6 +133,21 @@ test the_trend_is_the_newest_less_the_oldest {
 }
 ```
 
+A slice takes several of them, and its ends can be connections
+([EXPR-35][expressions]). It waits for the window's minimum and for the
+`count` written in it ([GEN-21][generics]):
+
+```hgl
+export fn recent_average(reading: f64, count: i64) -> f64 =>
+    mean_of(last_three(reading)[-count:])
+```
+
+```hgl
+test the_reader_says_how_many_readings_count {
+    assert eval recent_average(reading: [1.0, 2.0, 6.0, _], count: [_, _, 2, 1]) == [_, _, 4.0, 6.0]
+}
+```
+
 A window of a duration holds each value while its age is at most the
 maximum. `rolling_window<f64, 5s, 0s>` holds the readings of the last
 five seconds; with a minimum of `0s` the first reading is enough:
@@ -192,6 +209,17 @@ fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
 }
 ```
 
+A function that reads the whole dictionary waits until every valid
+window has two readings ([FN-12][functions]). The function receives each window as
+a list. With readings from hall, lab, hall, lab, the hall average first
+appears on the fourth tick, when the lab window is ready too.
+
+```hgl
+const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hall"])
+
+fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -202,10 +230,11 @@ passed   executable  examples.rolling_average::the_count_starts_when_the_window_
 passed   executable  examples.rolling_average::the_average_waits_for_two_readings
 passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
 passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_oldest
+passed   executable  examples.rolling_average::the_reader_says_how_many_readings_count
 passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
 passed   executable  examples.rolling_average::each_sensor_warms_up_independently
 rejection cases: 0 passed, 0 failed
-executable cases: 6 passed, 0 failed, 0 not run
+executable cases: 7 passed, 0 failed, 0 not run
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts

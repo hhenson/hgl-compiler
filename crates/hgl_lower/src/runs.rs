@@ -9,6 +9,7 @@
 //!
 //! A [`TestPlan`] lists the statements of one test in order (TST-3),
 //! naming the runs it makes, keeps and compares by place (TST-4, TST-16).
+//! Ordinary assertions use the same value code as node guards (TST-4).
 //! A [`RunPlan`] says, with no target's words, what a run evaluates
 //! before its entry is wired and in what order (EXPR-2, EXPR-13): its
 //! bounds (RUN-6, CRUN-2), then each trace a core `replay` gives an
@@ -25,7 +26,7 @@
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 use hgl_analyser::hir::{
-    Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
+    Body, Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
@@ -34,7 +35,10 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::code::{Pending, Value, Values};
+use crate::copies::Copies;
 use crate::instances::{Instances, core_function, run_result, run_wiring};
+use crate::operations::Operations;
 use crate::reasons::{self, Reason};
 use crate::selection::Site;
 use crate::statement::{Ordinary, statement_at};
@@ -51,6 +55,8 @@ pub struct TestPlan {
     /// TST-3, SVC-11: bindings first, then the body. Look each place up
     /// with [`Self::statement`], as for the body of [`TestStatement::Raises`].
     pub statements: Vec<Location>,
+    /// FN-13, FN-15: shared by assertion lowering and the remaining typed code.
+    pub copies: Copies,
     by_place: HashMap<Location, TestStatement>,
     // CTRL-12, TYPE-18: the analyser unrolls a field loop before lowering.
     // Only additional passes need the typed input to distinguish copies.
@@ -92,22 +98,63 @@ impl TraceKind {
     }
 }
 
+/// A planned action paired with its source for a target that still writes
+/// typed value statements. The source distinguishes unrolled copies (CTRL-12).
+#[derive(Clone, Copy)]
+pub struct TestStep<'a> {
+    /// The statement's place (ERR-1).
+    pub at: Location,
+    /// The action in this copy of the block.
+    pub action: &'a TestStatement,
+    /// The typed copy, also used to select runs with a shared place.
+    pub source: &'a Stmt,
+}
+
+impl<'a> TestStep<'a> {
+    /// TST-10: the statements of a raises block in execution order.
+    pub fn raised(self) -> impl Iterator<Item = (Location, &'a Stmt)> {
+        let (TestStatement::Raises { body: places, .. }, Stmt::AssertRaises { body, .. }) =
+            (self.action, self.source)
+        else {
+            unreachable!("only raises has a nested test block")
+        };
+        steps(places, body)
+    }
+}
+
+// Pair the planned order with the typed copies. The statement writer
+// resolves the action once, on the same path as a nested statement.
+fn steps<'a>(
+    places: &'a [Location],
+    sources: &'a [Stmt],
+) -> impl Iterator<Item = (Location, &'a Stmt)> {
+    debug_assert_eq!(places.len(), sources.len());
+    places.iter().copied().zip(sources)
+}
+
 impl TestPlan {
+    /// TST-3, SVC-11: the executable block follows the service bindings.
+    pub fn body<'a>(&'a self, test: &'a Body) -> impl Iterator<Item = (Location, &'a Stmt)> {
+        let start = self.statements.len() - test.statements.len();
+        steps(&self.statements[start..], &test.statements)
+    }
+
+    /// Resolve a statement inside value code, including a cloned branch
+    /// or a hoisted declaration (CTRL-12, UNIT-12).
+    pub fn step_for<'a>(&'a self, source: &'a Stmt, locals: &[Local]) -> Option<TestStep<'a>> {
+        let at = statement_at(source, locals);
+        let action = self
+            .pass(at, source)
+            .map(|(_, action)| action)
+            .or_else(|| self.statement(at))?;
+        Some(TestStep { at, action, source })
+    }
+
     /// What the test does at `at`, including inside a nested block.
-    /// For a repeated place this gives the first pass. Use [`Self::statement_for`]
+    /// For a repeated place this gives the first pass. Use [`Self::step_for`]
     /// while writing the statements of an unrolled loop.
     pub fn statement(&self, at: Location) -> Option<&TestStatement> {
         self.by_place.get(&at)
-    }
-
-    /// The action for a typed copy, including after a branch has been
-    /// cloned for emission (CTRL-12). A hoisted declaration can have
-    /// its initializer removed (UNIT-12), but keeps its local.
-    pub fn statement_for(&self, statement: &Stmt, locals: &[Local]) -> Option<&TestStatement> {
-        let at = statement_at(statement, locals);
-        self.pass(at, statement)
-            .map(|(_, action)| action)
-            .or_else(|| self.statement(at))
     }
 
     fn pass(&self, at: Location, statement: &Stmt) -> Option<&(Stmt, TestStatement)> {
@@ -224,20 +271,22 @@ impl TestPlan {
         self.discarded(value);
     }
 
-    fn insert(&mut self, statement: &Stmt, locals: &[Local]) {
-        let at = statement_at(statement, locals);
-        let action = TestStatement::of(statement, locals);
+    fn insert(&mut self, statement: &Stmt, values: &Values) {
+        let at = statement_at(statement, values.locals);
+        let action = TestStatement::of(statement, values);
         match self.by_place.entry(at) {
             Entry::Vacant(entry) => {
                 entry.insert(action);
             }
-            // CTRL-12: declarations and comparisons can name different
+            // CTRL-12: declarations and assertions can name different
             // locals in each copy. The enclosing pass blocks share a
             // place too, but all are ordinary value code.
             Entry::Occupied(entry)
-                if matches!(statement, Stmt::Declare { .. } | Stmt::Assert { .. })
-                    && !(matches!(entry.get(), TestStatement::Other(_))
-                        && matches!(action, TestStatement::Other(_))) =>
+                if matches!(
+                    statement,
+                    Stmt::Declare { .. } | Stmt::Assert { .. } | Stmt::AssertRaises { .. }
+                ) && !(matches!(entry.get(), TestStatement::Other(_))
+                    && matches!(action, TestStatement::Other(_))) =>
             {
                 self.passes
                     .entry(at)
@@ -275,6 +324,11 @@ pub enum TestStatement {
         /// True for `!=`.
         negated: bool,
     },
+    /// TST-4: check a boolean, including a comparison used as a value.
+    Assert {
+        /// What must evaluate to true.
+        holds: Box<Value>,
+    },
     /// Expect an escaping failure from this block (TST-10, TST-11).
     Raises {
         /// The execution code to match.
@@ -291,8 +345,6 @@ pub enum TestStatement {
 pub enum Other {
     /// SVC-11: a binding supplies services to each run.
     Bind,
-    /// TST-4: the assertion checks an ordinary boolean.
-    Assert,
     /// TST-3: any other value code, named for diagnostics.
     Value(&'static str),
 }
@@ -344,7 +396,8 @@ impl TestStatement {
         }
     }
 
-    fn of(statement: &Stmt, locals: &[Local]) -> Self {
+    fn of(statement: &Stmt, values: &Values) -> Self {
+        let locals = values.locals;
         match statement {
             Stmt::Expr(value) => Self::expression(value),
             Stmt::Declare {
@@ -368,7 +421,9 @@ impl TestStatement {
                     negated: *negated,
                 }
             }
-            Stmt::Assert { .. } => Self::Other(Other::Assert),
+            Stmt::Assert { condition, .. } => Self::Assert {
+                holds: Box::new(values.value(condition)),
+            },
             Stmt::AssertRaises {
                 code: Some(code),
                 body,
@@ -418,12 +473,13 @@ pub struct Runs {
 }
 
 impl Runs {
-    /// The runs of `program`, each lowered with `instances` and
+    /// The runs of `program`, each lowered with `instances`, `operations` and
     /// `readers` (GEN-2, ERR-12), and an anonymous graph it calls with at
     /// most `passes` passes (CTRL-5).
     pub fn of(
         program: &Program,
         instances: &Instances,
+        operations: &Operations,
         readers: &Collector,
         passes: usize,
     ) -> Runs {
@@ -446,6 +502,10 @@ impl Runs {
                     result: None,
                     passes,
                 };
+                let copies = Copies::of(program, body);
+                let pending = Pending::default();
+                let values =
+                    Values::settled(program, body, instances, operations, &copies, &pending);
                 let mut plan = TestPlan::default();
                 // SVC-11: the analyser keeps bindings outside the body.
                 for bind in unit.binds.iter().filter(|bind| bind.test == Some(test)) {
@@ -465,7 +525,7 @@ impl Runs {
                 // read there is one eval, planned once.
                 let mut first = HashMap::new();
                 walk_statement_nodes(&body.statements, &mut |node| match node {
-                    Node::Statement(statement) => plan.insert(statement, &body.locals),
+                    Node::Statement(statement) => plan.insert(statement, &values),
                     Node::Expression(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
                         let at = value.at;
                         let original = match first.entry(at) {
@@ -491,6 +551,7 @@ impl Runs {
                     Node::Expression(_) => {}
                 });
                 crate::check::debug_runs(&plan.evals, &site);
+                plan.copies = copies;
                 runs.tests.insert((module, test), plan);
             }
             // UNIT-14, RUN-1: an application's run statement, read with
@@ -614,7 +675,7 @@ pub struct RunPlan {
     /// that order.
     pub sequenced: bool,
     /// The target's call over `given`: a held call of a temporal
-    /// function, or a value function lifted (TST-5, FN-6), whose last
+    /// function or service, or a lifted value function (TST-5, FN-6), whose last
     /// step gives the result.
     pub call: Result<Run, Unwritten>,
     /// CEVAL-1, CRUN-8: what core's `record` records, an application's
@@ -844,8 +905,8 @@ struct Part<'a> {
     compared: bool,
     /// True where the target is known to be temporal whatever its
     /// declaration: an application's entry (RUN-1), a native one
-    /// among them (NATIVE-1). Else only a temporal `fn` is wired as a
-    /// held call, and a value function is lifted (TST-5).
+    /// among them (NATIVE-1). A temporal `fn` or service is also wired as
+    /// a held call, and a value function is lifted (TST-5).
     temporal: bool,
 }
 
@@ -875,10 +936,14 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             _ => None,
         }
     });
+    // TST-5, SVC-3 and SVC-3a: wire a service as a temporal call.
+    // Ordinary service wiring resolves its instance, including the default path.
     let temporal = entry
         || callee.declaration().is_some_and(|(module, declaration)| {
-            program.modules[module].declarations[declaration].kind
-                == DeclarationKind::Function(Role::Temporal)
+            matches!(
+                program.modules[module].declarations[declaration].kind,
+                DeclarationKind::Function(Role::Temporal) | DeclarationKind::Interface(_)
+            )
         });
     // The defaults of the `const` parameters the call leaves out, which
     // are evaluated after the arguments written (EXPR-2); of a value

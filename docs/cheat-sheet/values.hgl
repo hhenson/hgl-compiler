@@ -7,9 +7,22 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+struct LimitsByRule {
+    if: i64
+    max: i64
+}
+
+const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}
+
+test a_reserved_field {
+    assert limits_by_rule().if == 1
+}
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
+    assert eq_(order, {lots: 3})
+    assert order == ({lots: 3})
 }
 
 const GREETING: bytes = convert<bytes>("hello")
@@ -51,6 +64,24 @@ test brackets_say_the_types {
     assert prices["a"] == 1.0
 }
 
+# EXPR-9, GEN-2: the nonempty branch supplies the nested collection types.
+const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
+
+const fn maybe_levels(empty: bool) -> bool =>
+    accepts_levels(if empty { [] } else { ["bid": [1, 2]] })
+
+test empty_brackets_beside_nested_collections {
+    assert maybe_levels(true)
+    assert maybe_levels(false)
+}
+
+# GEN-1a, TYPE-16: a window publishes a single arrival as its delta.
+const fn arrival<T>(change: delta<T>) -> delta<T> => change
+
+test window_arrival {
+    assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }
@@ -84,10 +115,13 @@ test a_removed_part {
 
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
+# TIME-9: a published null leaves the field connection invalid.
+fn optional_bid(quote: Quote?) -> i64 => quote.bid
 
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
+    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2)]) == [_, 1]
 }
 
 fn first_side(sides: atomic<tuple<i64, i64>>) -> i64 => sides[0]
@@ -149,6 +183,7 @@ fn from_a_connection() -> str => selected_letter<f64>()
 const fn after(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
 const fn turned(row: tuple<i64, str, f64>) -> tuple<f64, str, i64> => row[::-1]
 const fn first_of_pair(pair: list<i64, 2>) -> list<i64, 1> => pair[:1]
+const fn first_by_name(pair: list<i64, 2>) -> list<i64, 1> => (slice)(pair, 0, 1)
 const fn initial(word: str) -> str => word[:2]
 const fn middle(data: bytes) -> bytes => data[1:3]
 const fn latest(sizes: list<i64>) -> list<i64> => sizes[-2:]
@@ -160,11 +195,16 @@ fn last_of(sizes: list<i64>) -> list<i64> {
 fn name_of(row: tuple<i64, str>) -> str {
     when all_valid(row) { return row[1:][0] }
 }
+fn later_of(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
+fn newest_pair(prices: list<f64, 3>) -> list<f64, 2> => prices[-2:]
+fn first_few(sizes: list<i64>, count: i64) -> list<i64> => sizes[:count]
+fn top_of(levels: list<i64, 3>, const depth: i64) -> list<i64> => levels[:depth]
 
 test slices {
     assert after((1, "a", 2.0)) == ("a", 2.0)
     assert turned((1, "a", 2.0)) == (2.0, "a", 1)
     assert first_of_pair([1, 2]) == [1]
+    assert first_by_name([1, 2]) == [1]
     assert (1, "a")[5:] == ()
     assert initial("née") == "né"
     assert middle(convert<bytes>("PING")) == convert<bytes>("IN")
@@ -173,6 +213,11 @@ test slices {
     assert with_both([0, 1, 2, 3, 4]) == [1, 2, 3]
     assert eval last_of(sizes: [[1, 2], [3]]) == [[2], [3]]
     assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
+    assert eval later_of(row: [(1, "a", 2.0)]) == [("a", 2.0)]
+    assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
+    assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
+    # The third level is not taken, so its tick is none of the slice's.
+    assert eval top_of(levels: [[1, 2, 3], delta<list<i64, 3>>(updated: [2: 9])], depth: 2) == [[1, 2], _]
 }
 
 struct Desk {
@@ -244,6 +289,14 @@ const fn lots(quantity: i64) -> result<i64, error> {
     if quantity % 100 != 0 { return err(error(message: "part of a lot")) }
     return ok(quantity // 100)
 }
+# ERR-3: a rejected quantity counts as zero or keeps the previous count.
+const fn counted(r: result<i64, error>, reset: bool, previous: i64) -> i64 {
+    if reset {
+        if is_err(r) { return 0 }
+    } else if is_err(r) { return previous }
+    return r.value
+}
+
 const fn text(problem: error) -> str => problem.message
 
 fn good(quantity: i64) -> i64 {
@@ -293,7 +346,12 @@ test connections {
 }
 
 test value_code {
-    let r = lots(300)
+    # ERR-2, ERR-3
+    let r: result<i64, error> = ok(3)
+    assert r == ok(3)
+    assert counted(r, true, 7) == 3
+    assert counted(lots(250), true, 7) == 0
+    assert counted(lots(250), false, 7) == 7
     if is_ok(r) { assert r.value == 3 }
     let n: i64 = lots(300)
     let p: i64? = lots(250)
@@ -325,6 +383,13 @@ test keys_with_parts {
 abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 
+# TYPE-3, TYPE-9
+fn current_area(shape: atomic<Shape>) -> f64 {
+    when { return shape.area }
+}
+
+fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
+
 const fn area_of(shape: Shape) -> f64 => shape.area
 const fn wider<T>(a: T, b: T) -> T requires T is Shape =>
     if a.area < area_of(b) { b } else { a }
@@ -333,6 +398,7 @@ test any_type_that_is_a_shape {
     let dot = Round(area: 0.75, radius: 0.5)
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
+    assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
 }
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
@@ -358,12 +424,20 @@ test the_bid_is_used_only_when_omitted {
     assert fallback_bid(quote, bid: 5) == null
 }
 
-operator priced<const rate: i64>(lots: i64) -> i64
-impl const fn priced<const rate: i64>(lots: i64) -> i64 => lots * rate
+operator priced<const rate: f64>(lots: f64) -> f64
+impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
 
 test a_value_after_the_name {
-    assert priced<3>(5) == 15
-    assert priced(5, rate: 3) == 15
+    assert priced<3>(5) == 15.0
+    assert priced(5, rate: 3) == 15.0
+}
+
+# GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
+const fn has_limit<const limit: i64?>() -> bool => limit != null
+
+test a_nullable_generic_value {
+    assert has_limit<3>()
+    assert has_limit<null>() == false
 }
 
 test collections_in_value_code {
@@ -391,6 +465,19 @@ test collections_in_value_code {
     assert next == {"b": 2}
 }
 
+const fn nullable_sum(a: i64?, b: i64?) -> i64? {
+    if a == null || b == null { return null }
+    return a + b
+}
+
+# RED-8: a nullable combiner in value code over a growing list.
+test growing_list_with_a_nullable_combiner {
+    let sizes: list<i64> = [1, 2]
+    let empty: list<i64> = []
+    assert reduce{associative: true}(nullable_sum, sizes, 10) == 3
+    assert reduce{associative: true}(nullable_sum, empty, 10) == 10
+}
+
 test tuples_part_by_part {
     let pair = (1, 2.5)
     assert pair + pair == (2, 5.0)
@@ -404,6 +491,17 @@ test a_bytes_of_many_pieces {
     data += piece
     data += piece
     assert data == convert<bytes>("abab")
+}
+
+# EXPR-10, EXPR-18: the operator gives the keyed right operand its schema.
+struct Point { x: f64 }
+
+impl const fn add_(lhs: Point, rhs: Point) -> Point => Point(x: lhs.x + rhs.x)
+
+test a_keyed_compound_operand {
+    var point = Point(x: 2.0)
+    point += ({x: 1.0})
+    assert point.x == 3.0
 }
 
 const fn joined(first: bytes, piece: bytes, late: bool) -> list<bytes> {

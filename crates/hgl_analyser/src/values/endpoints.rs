@@ -9,9 +9,15 @@ use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
 use crate::body::{Slot, TokenSite};
+use crate::values::control::StatementSource;
+use crate::values::node::NodeSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::fit::{not_null, nullable, reads_cycle, whole};
+use super::fit::{nullable, reads_cycle, whole};
+use super::read_state::EntryKey;
 use super::references::RefRead;
 use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
@@ -88,6 +94,16 @@ impl<'a> Typer<'a> {
     /// node that injects one the rule does not place the selector, and
     /// it is left as it is.
     pub(super) fn scheduled_outside_hooks(&mut self, selector: Location) {
+        if self.node_condition() {
+            self.results.diagnostics.emit(error(
+                Category::Phase,
+                codes::ENDPOINT_ARGUMENT,
+                selector,
+                "`scheduled()` cannot be used in an `expect` condition".to_string(),
+                "TIME-9",
+            ));
+            return;
+        }
         let what = if self.env.anonymous.is_some() {
             "an anonymous function"
         } else if self.env.testing() {
@@ -97,6 +113,7 @@ impl<'a> Typer<'a> {
         } else if matches!(
             self.env.declaration.kind,
             DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Dispatch
                 | DeclarationKind::Implementation(Role::Temporal, _)
         ) {
             // A node or a source, outside its hooks.
@@ -243,6 +260,8 @@ if only.sequence() && only.view().entries().next().is_none());
             EndpointOperation::Valid
                 | EndpointOperation::Modified
                 | EndpointOperation::AllValid
+                | EndpointOperation::DeltaValue
+                | EndpointOperation::LastModified
                 | EndpointOperation::Activate
                 | EndpointOperation::Passivate
         ) && arguments
@@ -384,33 +403,15 @@ if only.sequence() && only.view().entries().next().is_none());
             EndpointOperation::DeltaValue => {
                 let input = inputs.as_ref().and_then(|inputs| inputs.first()).copied();
                 let of = input.map(|input| self.flow.locals()[input].ty.clone());
-                // TYPE-16: "`signal`: None". An input that may be left
-                // out is its shape under a `?`.
-                let none = of
-                    .as_ref()
-                    .is_some_and(|of| matches!(not_null(Some(of)), Some(Type::Signal)));
                 // FN-16: "the endpoint operations take them (TIME-9),
                 // `delta_value` aside ... A read of the value or of the
                 // `delta_value` of one rejects".
                 if let Some(input) = input.filter(|&input| self.designates(input)) {
                     self.ref_read(input, None, RefRead::Delta, at);
                     Type::Unknown
-                } else if none {
-                    self.results.diagnostics.emit(
-                        error(
-                            Category::Shape,
-                            codes::DELTA_UNSUPPORTED_SHAPE,
-                            at,
-                            format!(
-                                "`{}` has no delta",
-                                of.as_ref().map_or(String::new(), ToString::to_string)
-                            ),
-                            "TYPE-16",
-                        )
-                        .with_note("a `signal` has no payload, and publishes no value of its own"),
-                    );
-                    Type::Unknown
-                } else {
+                } else if let Some(delta) =
+                    of.as_ref().and_then(|of| self.endpoint_delta_type(of, at))
+                {
                     // END-3, TIME-1, TIME-4: reading a direct input's
                     // delta requires its admission, including in a result
                     // or nullable place. A delta is not a whole payload
@@ -420,7 +421,9 @@ if only.sequence() && only.view().entries().next().is_none());
                     {
                         self.delta_read(input, at);
                     }
-                    of.map_or(Type::Unknown, Type::delta)
+                    delta
+                } else {
+                    Type::Unknown
                 }
             }
             // END-6: a `datetime?`.
@@ -462,8 +465,11 @@ if only.sequence() && only.view().entries().next().is_none());
         arguments: impl Iterator<Item = &'s SourceUse>,
     ) -> (ExprKind, Type) {
         let mut inputs = Vec::new();
+        let mut delta = Type::Unknown;
         for argument in arguments {
-            let input = if let Some((pack, base)) = self.pack_endpoint_base(argument) {
+            let packed = self.pack_endpoint_base(argument);
+            let input = if let Some((pack, base)) = &packed {
+                let pack = *pack;
                 let naming = Some(base.at());
                 let mut input = self.with_position(Modes::NAMING, naming, |typer| {
                     typer.expression(argument, None)
@@ -472,12 +478,14 @@ if only.sequence() && only.view().entries().next().is_none());
                     ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)),
                     // GEN-7: a heterogeneous pack's entries get their types in its instance.
                     ExprKind::DeferredPackRead
-                        if operation == EndpointOperation::IsActive
-                            && type_pack(
-                                &self.env.signature.parameters[pack],
-                                &self.env.signature.generics,
-                            )
-                            .is_some() =>
+                        if matches!(
+                            operation,
+                            EndpointOperation::IsActive | EndpointOperation::DeltaValue
+                        ) && type_pack(
+                            &self.env.signature.parameters[pack],
+                            &self.env.signature.generics,
+                        )
+                        .is_some() =>
                     {
                         None
                     }
@@ -522,17 +530,51 @@ if only.sequence() && only.view().entries().next().is_none());
                     .diagnostics
                     .emit(invalid_all_valid_shape(&input.ty, input.at));
             }
+            if operation == EndpointOperation::DeltaValue
+                && let Some((pack, _)) = packed
+            {
+                delta = self.packed_delta_type(pack, argument, &input, at);
+            }
             inputs.push(input);
         }
-        let ty = if matches!(
-            operation,
-            EndpointOperation::Activate | EndpointOperation::Passivate
-        ) {
-            Type::Unknown
-        } else {
-            BOOL
+        let ty = match operation {
+            EndpointOperation::Activate | EndpointOperation::Passivate => Type::Unknown,
+            EndpointOperation::DeltaValue => delta,
+            EndpointOperation::LastModified => nullable(Type::Scalar(Scalar::Datetime)),
+            _ => BOOL,
         };
         (ExprKind::PackedEndpoint { operation, inputs }, ty)
+    }
+
+    /// TIME-1, TIME-4 and END-3: a delta reads just the selected endpoint.
+    fn packed_delta_type(
+        &mut self,
+        pack: LocalId,
+        argument: &SourceUse,
+        input: &Expr,
+        at: Location,
+    ) -> Type {
+        if self.designates(pack) {
+            self.ref_read(pack, Some(argument.text()), RefRead::Delta, at);
+            return Type::Unknown;
+        }
+        let Some(delta) = self.endpoint_delta_type(&input.ty, at) else {
+            return Type::Unknown;
+        };
+        if self.modes.hook() != Some(Hook::Start) {
+            let key = match &input.kind {
+                ExprKind::PackEntry { key, .. } => Some(EntryKey::Key(key.clone())),
+                _ => self.entry_key(pack, argument.view()),
+            };
+            if key.is_some() {
+                self.pack_input_read(pack, key, argument.view(), false);
+            }
+        }
+        if input.ty == Type::Unknown {
+            Type::Unknown
+        } else {
+            delta
+        }
     }
 
     /// The generic arguments written on an endpoint operation, held to
@@ -797,6 +839,7 @@ impl Typer<'_> {
                     ..
                 } => inputs.first().map(|&input| &self.flow.locals()[input].ty),
                 ExprKind::ChildEndpoint { child, .. } => Some(&child.ty),
+                ExprKind::PackedEndpoint { inputs, .. } => inputs.first().map(|input| &input.ty),
                 // `removed_value`, of any window.
                 _ => {
                     reports.push(
@@ -909,7 +952,38 @@ pub(crate) fn node_endpoint_reads(
     pending
 }
 
+/// The shape of an endpoint.
+#[ext(EndpointShapes)]
 impl Type {
+    /// TIME-9a.3: these core calls can use the structure of a list or
+    /// dictionary without taking an ordinary value from its children.
+    pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
+        let Some((module, declaration)) = callee.declaration() else {
+            return false;
+        };
+        if program.core() != Some(module) {
+            return false;
+        }
+        let name = &program.modules[module].declarations[declaration].name;
+        match self {
+            Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
+            Type::List { .. } => name == "len",
+            _ => false,
+        }
+    }
+
+    /// TIME-9a: whether a declared endpoint lacks a whole value because
+    /// it or a child is abstract. Atomic payloads remain whole.
+    pub fn has_abstract_endpoint(&self, program: &crate::Program) -> bool {
+        super::held::has_abstract_child(program, self)
+    }
+
+    /// TYPE-12: a struct whose fields contain a window cannot be read
+    /// as an ordinary value even when its concrete type is known.
+    pub fn has_window_field(&self, program: &crate::Program) -> bool {
+        super::held::struct_with_a_window(program, self).is_some()
+    }
+
     /// TIME-9: `all_valid` takes a window or a type with children. An unknown
     /// or parameterised type can be checked where the instance supplies it.
     pub fn all_valid_shape(&self) -> bool {

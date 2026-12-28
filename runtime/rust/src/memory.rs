@@ -1,18 +1,13 @@
-//! Values in blocks of memory, and the views of them.
-//!
-//! An instance of a graph keeps the values of its nodes in one piece of memory,
-//! its frame. A `Layout`, shared by the instances of the graph, says where each
-//! value lies: every node after its inputs. To run a node, the engine splits the
-//! frame there. All below is shared (`Lower`), the node's own struct is
-//! exclusive: what a node reads and what it writes never overlap.
+//! Each graph instance stores node values in a frame. A shared `Layout` places
+//! each node after its inputs. Splitting the frame at that node gives it shared
+//! access to earlier values (`Lower`) and exclusive access to its own.
 //!
 //! ```text
 //! | time of the start | due words | node | node | ...
 //! ```
 //!
-//! The frame of a graph that is in no other is a `Frame`. The members of a `map`
-//! lie in a `Slab`. The rest of the engine sees either as a `FrameMut`. A plan
-//! keeps the records of its nodes in a block of a second kind, `Records`.
+//! A root or switch uses a `Frame`, a map a `Slab`. Both give a `FrameMut`.
+//! A plan keeps its nodes' records in a separate block, `Records`.
 //!
 //! The code that interprets bytes rests on these rules:
 //!
@@ -30,7 +25,6 @@
 //!
 //! Generated code sees [`Stored`] and the views of `views.rs`, and nothing else.
 
-use std::any::type_name;
 use std::marker::PhantomData;
 use std::mem::{MaybeUninit, needs_drop};
 use std::ptr::NonNull;
@@ -43,26 +37,22 @@ mod slab;
 #[cfg(test)]
 mod tests;
 
-pub use crate::views::{In, NEVER, Out, Stamped, Time};
+pub use crate::views::{In, NEVER, Out, Stamped, Time, Write};
 pub(crate) use link::{Link, Node};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
 use crate::outer::Up;
 pub(crate) use crate::places::LayoutId;
-use crate::places::after;
+use crate::places::{BLOCK_ALIGN, frame_place};
 pub use crate::wakes::Wakes;
-
-/// The alignment of a block, the most that a value in it may need.
-const BLOCK_ALIGN: usize = 16;
 
 /// What a use of an offset on a frame of another layout reports.
 const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of another";
 
 /// A type whose values may lie in the block of a graph's instance.
 ///
-/// The engine registers its own types beside their definitions. Generated code
-/// has it from [`stored!`](crate::stored!). Both macros check each field.
+/// Engine registrations and generated [`stored!`](crate::stored!) check each field.
 ///
 /// # Safety
 ///
@@ -72,14 +62,29 @@ const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of anoth
 /// - A type that needs no `drop` owns nothing: no `ManuallyDrop<Box<_>>`. Its
 ///   values are copied by their bytes for each member of a `map`.
 ///
-/// The bounds hold the rest: `'static` refuses a reference that could outlive
-/// what it names, `Send` and `Sync` let another thread read a frame.
+/// The bounds exclude short-lived borrows and allow reads on other threads.
 pub unsafe trait Stored: 'static + Send + Sync {
-    /// When the keys of a dictionary last came or went, also in one of its
-    /// entries. `NEVER` for all else.
+    /// TIME-7, TIME-9. Carry child history into a whole write and report validity.
+    #[doc(hidden)]
+    fn prepare_write(&mut self, _previous: Option<&Self>, _now: Time, _write: Write) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+
+    /// Last key change here or in an entry, otherwise `NEVER`.
     #[doc(hidden)]
     fn keys_at(&self) -> Time {
         NEVER
+    }
+
+    /// END-11. Retire any children on whole-output invalidation.
+    #[doc(hidden)]
+    fn invalidate_children(_out: &mut Out<'_, Self>)
+    where
+        Self: Sized,
+    {
     }
 }
 
@@ -96,9 +101,7 @@ macro_rules! copied {
 }
 copied!(Off<T>, Link<T>);
 
-/// Where a `T` lies in the frames of one layout.
-///
-/// `fn(T) -> T` makes the type invariant: no coercion changes `T`.
+/// Offset in one layout. The invariant marker `fn(T) -> T` prevents coercions.
 pub(crate) struct Off<T> {
     layout: LayoutId,
     at: u32,
@@ -177,16 +180,7 @@ impl Layout {
     /// Gives a `T` the next aligned place. Panics, and changes nothing, if `T`
     /// needs more alignment than a frame has or the layout would pass 4 GiB.
     pub(crate) fn place<T: Stored>(&mut self) -> Off<T> {
-        let (name, align) = (type_name::<T>(), align_of::<T>());
-        assert!(
-            align <= BLOCK_ALIGN,
-            "`{name}` needs {align} bytes of alignment, and a frame has {BLOCK_ALIGN}"
-        );
-        // A type of no size takes a byte: an offset names one value.
-        let size = (size_of::<T>() as u64).max(1);
-        let Some((at, end)) = after(self.size, size, align) else {
-            panic!("the layout passes 4 GiB with `{name}`, of {size} bytes");
-        };
+        let (at, end) = frame_place::<T>(self.size);
         self.size = end;
         self.places.push(at);
         self.drops.extend(Dropped::of::<T>(at));
@@ -360,47 +354,69 @@ impl Drop for Start<'_> {
     }
 }
 
-/// The values of a graph that is in no other, all of them made.
+/// A root or switch frame. Only a live frame has a layout (CTRL-2).
 pub(crate) struct Frame {
     block: Block,
-    layout: Arc<Layout>,
+    layout: Option<Arc<Layout>>,
 }
 
 impl Frame {
-    /// Makes a frame: see [`Start::frame`].
-    pub(crate) fn start<E>(
+    /// Room for one frame, reusable across mutually exclusive layouts.
+    pub(crate) fn empty(size: u64) -> Self {
+        Self {
+            block: Block::new(size),
+            layout: None,
+        }
+    }
+
+    /// CTRL-2. Rebuild every value, even on a return to the same layout.
+    pub(crate) fn make<E>(
+        &mut self,
         layout: &Arc<Layout>,
         now: Time,
         inits: impl FnOnce(&mut Start<'_>) -> Result<(), E>,
-    ) -> Result<Frame, E> {
-        let block = Block::new(layout.size);
-        // SAFETY: a new block of that size.
-        unsafe { Start::frame(block.bytes, layout, None, now, inits)? }
-        let layout = Arc::clone(layout);
-        Ok(Frame { block, layout })
+    ) -> Result<(), E> {
+        assert!(self.layout.is_none(), "a frame is already live");
+        assert!(layout.size <= self.block.units as u64 * BLOCK_ALIGN as u64);
+        // SAFETY: this aligned block has room and holds no live values.
+        // Start drops partial values on failure. Only success installs the layout.
+        unsafe { Start::frame(self.block.bytes, layout, None, now, inits)? }
+        self.layout = Some(Arc::clone(layout));
+        Ok(())
+    }
+
+    /// Take the layout before dropping values so a panic cannot drop them twice.
+    pub(crate) fn clear(&mut self) {
+        if let Some(layout) = self.layout.take() {
+            // SAFETY: make completed for this layout and no view survives.
+            unsafe { self.block.bytes.drop_values(&layout.drops) }
+        }
+    }
+
+    fn live(&self) -> &Layout {
+        self.layout.as_deref().expect("the frame is live")
     }
 
     /// The exclusive view of all of it.
     pub(crate) fn write(&mut self) -> FrameMut<'_> {
-        FrameMut::new(self.block.bytes, &self.layout, None)
+        FrameMut::new(self.block.bytes, self.live(), None)
     }
 
     /// A shared view of the whole frame, between evaluations.
     pub(crate) fn read(&self) -> Lower<'_> {
-        Lower::whole(self.block.bytes, &self.layout, None)
+        Lower::whole(self.block.bytes, self.live(), None)
     }
 
     /// Its due words.
     pub(crate) fn due(&self) -> &[u64] {
         // SAFETY: they lie in every frame, and it is borrowed.
-        unsafe { slice::from_raw_parts(words(self.block.bytes), self.layout.words as usize) }
+        unsafe { slice::from_raw_parts(words(self.block.bytes), self.live().words as usize) }
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        // SAFETY: a frame has all its values, and no view outlives it.
-        unsafe { self.block.bytes.drop_values(&self.layout.drops) }
+        self.clear();
     }
 }
 

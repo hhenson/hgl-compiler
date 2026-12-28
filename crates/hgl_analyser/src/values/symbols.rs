@@ -13,6 +13,10 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand, Primitive},
 };
+use crate::values::call_terms::CallKeys;
+use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
 
@@ -21,6 +25,7 @@ use super::call_terms::options_of;
 use super::fit::{open, whole};
 use super::operands::{Read, takes_its_type, ungrouped, written_null};
 use super::operators::{bare_result_parameter, has_generic_configuration_default};
+use super::read_state::ExpressionFit;
 use super::requests::from_place;
 use super::{BOOL, Typer};
 use crate::hir::{
@@ -322,6 +327,34 @@ impl<'a> Typer<'a> {
             let left = self.fit(left, &expected, "the trace it is compared with");
             (left, right)
         };
+        // TST-5, TIME-9a.3: a test can replay a concrete input through
+        // an abstract parameter, but can only observe the declared delta.
+        for (expected, trace) in [(&left, &right), (&right, &left)] {
+            if let ExprKind::Trace(cells) = &expected.kind
+                // TYPE-16: atomic<S> publishes S itself. Only a distinct
+                // delta cell retains a structural endpoint to inspect.
+                && let Type::Trace { cell, .. } = &trace.ty
+                && let Type::Delta(payload) = cell.as_ref()
+                && super::held::has_abstract_child(self.env.program, payload)
+            {
+                for cell in cells {
+                    if !cell.publication.is_delta()
+                        && let Some(value) = &cell.value
+                        && !matches!(value.kind, ExprKind::Literal(Value::Null))
+                    {
+                        self.results.diagnostics.emit(error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            value.at,
+                            format!(
+                                "a trace of `{payload}` has no whole value to compare, use a delta"
+                            ),
+                            "TST-5",
+                        ));
+                    }
+                }
+            }
+        }
         // TST-7: "Within one eval all inputs and expectation use the
         // same dense/timed style", reported at the later trace.
         if let (
@@ -503,16 +536,7 @@ impl<'a> Typer<'a> {
             (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
             (None, _) => (Vec::new(), false),
         };
-        let right = if super::braces::contains_braced_literal(right.view())
-            && let Some(identity) = identity
-            && let Some(ty) =
-                self.braced_symbol_place(identity, (&right, 1), &left, &entries, place)
-        {
-            let value = self.read_source(&right, Some(&ty));
-            Given::read(1, right.clone(), value)
-        } else {
-            self.operand(1, right)
-        };
+        let right = self.right_operand(right, identity, Some(&left), &entries, place);
         if let Some(identity) = identity.filter(|_| config.is_none()) {
             self.report_key_comparison(node, (operator, operator_at), identity, (&left, &right));
         }
@@ -565,6 +589,27 @@ impl<'a> Typer<'a> {
         (value.kind, BOOL)
     }
 
+    /// EXPR-10, EXPR-18: an operator's right operand can take a brace
+    /// schema from the left operand and the candidates they share.
+    pub(super) fn right_operand(
+        &mut self,
+        right: SourceUse,
+        identity: Option<OperatorRef>,
+        left: Option<&Given>,
+        entries: &[Given],
+        place: Option<&Type>,
+    ) -> Given {
+        if super::braces::contains_braced_literal(right.view())
+            && let (Some(identity), Some(left)) = (identity, left)
+            && let Some(ty) = self.braced_symbol_place(identity, (&right, 1), left, entries, place)
+        {
+            let value = self.read_source(&right, Some(&ty));
+            Given::read(1, right.clone(), value)
+        } else {
+            self.operand(1, right)
+        }
+    }
+
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
     /// the other operand alone determines the same place across signatures.
     /// A candidate whose place remains generic supplies no schema; a
@@ -577,88 +622,15 @@ impl<'a> Typer<'a> {
         entries: &[Given],
         result: Option<&Type>,
     ) -> Option<Type> {
-        let actual = other.ty();
-        if !whole(actual) || open(actual) {
+        if !whole(other.ty()) || open(other.ty()) {
             return None;
         }
-        let mut common = None;
-        let wanted = Wanted {
-            said: None,
-            place: result,
-            among: None,
-            explicit_result: false,
-            callback: None,
-        };
-        for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
-            let mut inputs = candidate.positional_parameters();
-            let Some((_, left)) = inputs.next() else {
-                continue;
-            };
-            let Some((_, right)) = inputs.next() else {
-                continue;
-            };
-            let (given, needed) = if position == 1 {
-                (left, right)
-            } else {
-                (right, left)
-            };
-            let mut found = vec![None; candidate.generics.len()];
-            super::unification::infer(&given.ty, actual, &candidate.generics, &mut found);
-            let bindings: Vec<_> = candidate
-                .generics
-                .iter()
-                .zip(&found)
-                .filter_map(|(slot, value)| Some((slot.at, value.as_ref()?)))
-                .collect();
-            let given = crate::declared::substitute_within(&given.ty, &bindings);
-            if !self.admits(&given, actual) {
-                continue;
-            }
-            let ty = crate::declared::substitute_within(&needed.ty, &bindings);
-            let missing: Vec<_> = candidate
-                .generics
-                .iter()
-                .zip(&found)
-                .filter_map(|(slot, v)| v.is_none().then_some(slot.at))
-                .collect();
-            if !whole(&ty) || open(&ty) {
-                return None;
-            }
-            if super::inference::mentions(&ty, &missing) {
-                continue;
-            }
-            // Test the shape without reading any field names. The ordinary
-            // matcher excludes unmet requirements and missing options.
-            let placeholder = Given::read(
-                position,
-                node.clone(),
-                Expr {
-                    at: node.at(),
-                    ty: ty.clone(),
-                    kind: ExprKind::Unread,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                },
-            );
-            let mut operands = entries.to_vec();
-            if position == 0 {
-                operands.extend([placeholder, other.clone()]);
-            } else {
-                operands.extend([other.clone(), placeholder]);
-            }
-            let mark = self.mark();
-            let (admitted, _) =
-                self.admitted(operator, &[candidate_info], &operands, &wanted, None);
-            self.take_back(mark, false);
-            if admitted.is_empty() {
-                continue;
-            }
-            if common.as_ref().is_some_and(|old| old != &ty) {
-                return None;
-            }
-            common = Some(ty);
-        }
-        common
+        let mut given = entries.to_vec();
+        given.push(other.clone());
+        let target = entries.len() + position;
+        let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+        given.insert(target, Given::read(position, node.clone(), unread));
+        self.candidate_brace_schema(operator, &mut given, target, result)
     }
 
     /// EXPR-6: read the right operand with the facts that hold on the
@@ -907,7 +879,9 @@ impl<'a> Typer<'a> {
                     Some(&BOOL),
                 )
             }
-            Form::Named => unreachable!("a Boolean symbol has an operator token"),
+            Form::Named | Form::Slice => {
+                unreachable!("a Boolean symbol has an operator token")
+            }
         };
         let selected = matches!(
             kind,
@@ -1126,7 +1100,9 @@ impl<'a> Typer<'a> {
         let what = match form {
             Form::Binary(operator) => format!("an operand of `{}`", operator.symbol()),
             Form::Unary(operator) => format!("the operand of `{}`", operator.symbol()),
-            Form::Named => unreachable!("a Boolean symbol has an operator token"),
+            Form::Named | Form::Slice => {
+                unreachable!("a Boolean symbol has an operator token")
+            }
         };
         let reported = self.results.diagnostics.len();
         let given: Vec<_> = given
@@ -1163,7 +1139,9 @@ impl<'a> Typer<'a> {
                     operator,
                     operand: Box::new(first),
                 },
-                Form::Named => unreachable!("a Boolean symbol has an operator token"),
+                Form::Named | Form::Slice => {
+                    unreachable!("a Boolean symbol has an operator token")
+                }
             };
             return (kind, BOOL);
         }
@@ -1242,12 +1220,9 @@ impl<'a> Typer<'a> {
         let presence = equality && !configured;
         let beside_null =
             configured && (written_null(left.source()) || written_null(right.source()));
-        let stands_alone = |operand: &Given| {
-            let source = operand.source();
-            source.needs_place()
-                && !source.ungrouped().implied()
-                && (presence || !written_null(source))
-        };
+        // ERR-2: a tag takes its type from the candidate just like a
+        // contextual literal. Only a written null tests presence.
+        let stands_alone = |operand: &Given| presence && written_null(operand.source());
         let as_written = |operand: &Given| {
             stands_alone(operand)
                 || !operand.by_place
@@ -1292,7 +1267,7 @@ impl<'a> Typer<'a> {
             for (operand, at) in [&left, &right].into_iter().zip(operands) {
                 self.retain_read(Read::Symbol, at, operand.source().view());
             }
-            let (left, right) = self.operands_as_written(left, right);
+            let (left, right) = self.operands_as_written(left, right, false);
             return (
                 ExprKind::DeferredBinary {
                     operator,
@@ -1310,7 +1285,8 @@ impl<'a> Typer<'a> {
         let Some(identity) = identity.filter(|_| !blocked) else {
             let (left_node, right_node) = (left.source().clone(), right.source().clone());
             // `==` or `!=` of two values that are no test of presence.
-            let compared = equality && !faulty && !is_null(&left_node) && !is_null(&right_node);
+            let compared =
+                equality && !faulty && !written_null(&left_node) && !written_null(&right_node);
             // OPS-12, GEN-5: a candidate a program declares for the pair
             // as it stands, a `T?` or a result whole, is selected before
             // the payloads are compared (EXPR-19, ERR-15).
@@ -1335,7 +1311,7 @@ impl<'a> Typer<'a> {
             // The operands as the symbol was given them, for selection.
             let given = [left.clone(), right.clone()];
             let mark = self.mark();
-            let (left, right) = self.operands_as_written(left, right);
+            let (left, right) = self.operands_as_written(left, right, presence);
             // ERR-15: a result "compared with `null`, where T is not
             // nullable, ... expects the `T?`", and where T is nullable
             // the T; beside any other operand that is no result, the T.
@@ -1358,8 +1334,8 @@ impl<'a> Typer<'a> {
             {
                 return self.called_as_given(mark, symbol, identity, given, entries);
             }
-            let left = self.operand_form(left, &right_type, is_null(&right_node));
-            let right = self.operand_form(right, &left_type, is_null(&left_node));
+            let left = self.operand_form(left, &right_type, written_null(&right_node));
+            let right = self.operand_form(right, &left_type, written_null(&left_node));
             // TYPE-14: beside a value that is never null this is no presence
             // check, and the `null` is an argument of `eq_` or `ne_`.
             if presence
@@ -1774,7 +1750,7 @@ impl<'a> Typer<'a> {
         left: (&SourceUse, &Expr, &Type),
         right: (&SourceUse, &Expr, &Type),
     ) -> bool {
-        let (_, operand, written) = match (is_null(left.0), is_null(right.0)) {
+        let (_, operand, written) = match (written_null(left.0), written_null(right.0)) {
             (true, false) => right,
             (false, true) => left,
             _ => return false,
@@ -1799,7 +1775,11 @@ impl<'a> Typer<'a> {
         // one may select a candidate that gives a `T?` or a result.
         match self.provisional_type(operand, 0) {
             Some(settled) if !never_null(&settled) => {
-                let node = if is_null(left.0) { right.0 } else { left.0 };
+                let node = if written_null(left.0) {
+                    right.0
+                } else {
+                    left.0
+                };
                 self.leave_result_use(node, at);
                 false
             }
@@ -1837,7 +1817,9 @@ impl<'a> Typer<'a> {
     /// any other, what it is of is not known here. So an operand whose
     /// first reading was taken back is read again with the other's
     /// type before it.
-    fn operands_as_written(&mut self, left: Given, right: Given) -> (Expr, Expr) {
+    fn operands_as_written(&mut self, left: Given, right: Given, presence: bool) -> (Expr, Expr) {
+        let left_null = presence && written_null(left.source());
+        let right_null = presence && written_null(right.source());
         // An operand read again: as the other's type where it takes its
         // type from it, and with nothing expected of it where it does
         // not, so that what it leaves unresolved is reported
@@ -1850,8 +1832,16 @@ impl<'a> Typer<'a> {
         // nothing to be read as, and that is the other operand's doing:
         // nothing is reported of it (ERR-9). So `eval f(...) == []` says
         // nothing of its `[]` while `eval` is not read.
-        let reread = |this: &mut Self, operand: &Given, other: Option<&Type>| {
-            if super::operands::takes_its_type(operand.source()) {
+        let reread = |this: &mut Self, operand: &Given, other: Option<&Type>, null_beside: bool| {
+            let inner = operand.source().ungrouped();
+            if null_beside
+                && operand.value.ty == Type::Unknown
+                && (inner.block() || inner.conditional())
+            {
+                this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
+            } else if inner.result_tag().is_some() {
+                this.read_source(operand.source(), result_beside(presence, other))
+            } else if takes_its_type(operand.source()) {
                 let expected = beside(operand.source(), other.unwrap_or(&Type::Unknown));
                 this.read_source(operand.source(), Some(&expected))
             } else if operand.by_place
@@ -1886,25 +1876,22 @@ impl<'a> Typer<'a> {
         match (left.retried, right.retried) {
             (false, false) => (left.value, right.value),
             (false, true) => {
-                let right = reread(self, &right, Some(&left.value.ty));
+                let right = reread(self, &right, Some(&left.value.ty), left_null);
                 (left.value, right)
             }
             (true, false) => {
-                let left = reread(self, &left, Some(&right.value.ty));
+                let left = reread(self, &left, Some(&right.value.ty), right_null);
                 (left, right.value)
             }
             // One that takes its type from the other is read after it.
-            (true, true)
-                if super::operands::takes_its_type(left.source())
-                    && !super::operands::takes_its_type(right.source()) =>
-            {
-                let right = reread(self, &right, None);
-                let left = reread(self, &left, Some(&right.ty));
+            (true, true) if takes_its_type(left.source()) && !takes_its_type(right.source()) => {
+                let right = reread(self, &right, None, left_null);
+                let left = reread(self, &left, Some(&right.ty), right_null);
                 (left, right)
             }
             (true, true) => {
-                let left = reread(self, &left, None);
-                let right = reread(self, &right, Some(&left.ty));
+                let left = reread(self, &left, None, right_null);
+                let right = reread(self, &right, Some(&left.ty), left_null);
                 (left, right)
             }
         }
@@ -2024,10 +2011,11 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let name = CoreName::Slice.identity();
         let Some(operator) = self.symbol_operator(name, at) else {
-            return (self.unselected(given, Form::Named), unjudged);
+            return (self.unselected(given, Form::Slice), unjudged);
         };
+        self.report_site(operator, at, at, crate::selections::Form::Named, place);
         let symbol = Symbol {
-            form: Form::Named,
+            form: Form::Slice,
             text: name,
             at,
             rule: "EXPR-35",
@@ -2488,6 +2476,12 @@ impl<'a> Typer<'a> {
         let diagnostic = unsettled
             .into_iter()
             .fold(diagnostic, |diagnostic, note| diagnostic.with_note(note));
+        // ERR-2, ERR-9: after selection fails, report a tag's missing
+        // context or incompatible payload at the operand itself.
+        let mut given = given;
+        if selected.is_empty() && self.rejected_tags(symbol.form, &mut given) {
+            return (self.unselected(given, symbol.form), Type::Unknown);
+        }
         if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
             // GEN-7b: a generic argument or field type decides selection.
             self.report_branch_admission(diagnostic);
@@ -2502,6 +2496,35 @@ impl<'a> Typer<'a> {
             None => symbol.unjudged,
         };
         (self.unselected(given, symbol.form), ty)
+    }
+
+    /// GEN-5, ERR-2: a rejected binary call supplies no parameter types.
+    /// Equality can still check a tag against the other operand's result.
+    fn rejected_tags(&mut self, form: Form, given: &mut [Given]) -> bool {
+        let Form::Binary(operator) = form else {
+            return false;
+        };
+        let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+        let before = self.results.diagnostics.len();
+        for index in 0..given.len() {
+            let operand = &given[index];
+            if !operand.retried
+                || !matches!(operand.key, Key::Position(_))
+                || operand.source().ungrouped().result_tag().is_none()
+            {
+                continue;
+            }
+            let other = if index == 0 {
+                given.last()
+            } else {
+                given.first()
+            };
+            let expected = result_beside(equality, other.map(|other| &other.value.ty));
+            let value = self.read_source(operand.source(), expected);
+            given[index].value = value;
+            given[index].retried = false;
+        }
+        self.results.diagnostics.len() != before
     }
 }
 
@@ -2551,7 +2574,9 @@ fn boolean_symbol(form: Form, at: Location) -> Symbol {
     let text = match form {
         Form::Binary(operator) => operator.symbol(),
         Form::Unary(operator) => operator.symbol(),
-        Form::Named => unreachable!("a Boolean symbol has an operator token"),
+        Form::Named | Form::Slice => {
+            unreachable!("a Boolean symbol has an operator token")
+        }
     };
     Symbol {
         form,
@@ -2667,9 +2692,14 @@ fn written_collection(node: &SourceUse, ty: &Type) -> bool {
         )
 }
 
-/// True when an expression is the literal `null`, in parentheses or not.
-pub(super) fn is_null(node: &SourceUse) -> bool {
-    takes_its_type(node) && !is_implied_member(node)
+/// ERR-2, ERR-15: equality compares whole results, including a constructor
+/// beside a result. Other symbols need a candidate to supply its type.
+fn result_beside(equality: bool, other: Option<&Type>) -> Option<&Type> {
+    if equality && matches!(super::fit::not_null(other), Some(Type::Result { .. })) {
+        other
+    } else {
+        None
+    }
 }
 
 /// True when an expression is `.member`, in parentheses or not.

@@ -125,7 +125,6 @@ pub(crate) struct Others<'c> {
     but: u32,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "a `mesh` is its user"))]
 impl<'c> Others<'c> {
     /// The frame of another member. Panics if it is the one that is written.
     pub(crate) fn read(self, slot: u32) -> Lower<'c> {

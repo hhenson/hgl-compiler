@@ -29,6 +29,7 @@ fn radii(shape: atomic<Shape>) -> f64 {
 
 fn whole(shape: Shape) -> f64 {
     when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
         let held: Shape = shape
         if held is Round { return held.radius }
     }
@@ -36,6 +37,7 @@ fn whole(shape: Shape) -> f64 {
 
 fn children(shape: Shape) -> f64 {
     when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
         if shape is Round {
             # expect-error(name, "member.unknown")
             return shape.radius
@@ -43,10 +45,11 @@ fn children(shape: Shape) -> f64 {
     }
 }
 
-# a let that holds a child of an input is that endpoint; one that writes the type reads it whole
+# TIME-9a: a child alias names the endpoint. An annotation asks for a whole value.
 fn entry_radius(shapes: list<Shape, 2>) -> f64 {
     when all_valid(shapes[0]) {
         let entry = shapes[0]
+        # expect-error(type, "type.mismatch")
         if entry is Round {
             # expect-error(name, "member.unknown")
             return entry.radius
@@ -56,6 +59,7 @@ fn entry_radius(shapes: list<Shape, 2>) -> f64 {
 
 fn entry_whole(shapes: list<Shape, 2>) -> f64 {
     when all_valid(shapes[0]) {
+        # expect-error(type, "type.mismatch")
         let entry: Shape = shapes[0]
         if entry is Round { return entry.radius }
     }
@@ -68,11 +72,147 @@ fn unguarded(shape: Shape) -> bool {
     }
 }
 
-# eval-run: compiler, 1 test: a test of a connection and of a hook's input (#2779)
+# EXPR-34, ERR-12, TYPE-14: omission adds no nullable payload.
+fn omitted_input(shape: atomic<Shape>? = null) -> bool {
+    when valid(shape) {
+        if shape is Round {
+            # expect-error(operator, "operator.no_candidate")
+            return shape == null
+        }
+        return false
+    }
+}
+
+# EXPR-34, ERR-12, TYPE-14: a refined nullable payload still admits comparison.
+fn nullable_payload(shape: atomic<Shape?>) -> bool {
+    when valid(shape) {
+        if shape is Round {
+            return shape == null
+        }
+        return false
+    }
+}
+
+fn omitted_nullable_payload(shape: atomic<Shape?>? = null) -> bool {
+    when valid(shape) {
+        if shape is Round {
+            return null != shape
+        }
+        return false
+    }
+}
+
+# eval-run: compiler, 2 tests: connections and their declared traces (#2779, #3868)
 test is_connections {
     let round = Round(name: "round", radius: 2.0)
     let square = Square(name: "square", side: 3.0)
     assert eval rounds(shape: [round, square]) == [true, false]
     assert eval radii(shape: [square, round]) == [_, 2.0]
     assert eval held_entries(shapes: [{"a": round}]) == [true]
+}
+
+# TIME-9a, EXPR-34: a graph can use the leaf to prove a plain connection.
+fn graph_radius(shape: Shape) -> f64 {
+    if shape is Round { return shape.radius }
+    return 0.0
+}
+
+fn graph_cast(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round != null { return round.radius }
+    return 0.0
+}
+
+# GEN-7 D1, TYPE-9, EXPR-34.9: both possible casts give i64? even
+# before any call decides whether the input is a plain struct.
+fn generic_scalar<T>(x: T) -> i64? => x as i64
+# expect-error(type, "type.mismatch")
+fn wrong_scalar<T>(x: T) -> str => x as i64
+
+fn wrong_wrapper(shape: atomic<Shape>) -> Round? {
+    # expect-error(type, "type.mismatch")
+    return shape as Round
+}
+
+# TIME-9a.3: reading a field or counting valid entries needs no whole Shape.
+const fn title(shape: Shape) -> str => shape.name
+
+fn read_title(shape: Shape) -> str {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return title(shape)
+    }
+}
+
+fn count_entries(book: dict<str, Shape>) -> i64 {
+    when { return len(book) }
+}
+
+fn by_graph(shape: Shape) -> Shape => shape
+
+fn by_atomic(shape: atomic<Shape>) -> atomic<Shape> => shape
+
+# TST-5, TYPE-16: an atomic publishes the whole leaf. A plain abstract
+# result has only the declared fields, even with the same input.
+test declared_shape {
+    let round = Round(name: "a", radius: 2.0)
+    assert eval by_atomic(shape: [round]) == [round]
+    assert eval by_graph(shape: [round]) == [delta<Shape>(name: "a")]
+    # expect-error(type, "type.mismatch")
+    assert eval by_graph(shape: [round]) == [round]
+}
+
+# TIME-9a.3, CTRL-10: whole reads reach the result of each block.
+fn conditional_read(shape: Shape, flag: bool) -> str {
+    when all_valid(shape) && valid(flag) {
+        # expect-error(type, "type.mismatch")
+        let held: Shape = if flag { shape } else { shape }
+        return held.name
+    }
+}
+
+fn block_publication(shape: Shape) -> atomic<Shape> {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return ({
+            let label = shape.name
+            shape
+        })
+    }
+}
+
+fn conditional_publication(shape: Shape, flag: bool) -> atomic<Shape> {
+    when all_valid(shape) && valid(flag) {
+        # expect-error(type, "type.mismatch")
+        return if flag { Round(name: "a", radius: 1.0) } else { shape }
+    }
+}
+
+# TIME-9a.3, FN-19: the pack entry itself is an endpoint.
+fn packed_test(xs: ...Shape) -> bool {
+    when all_valid(xs[0]) {
+        # expect-error(type, "type.mismatch")
+        return xs[0] is Round
+    }
+}
+
+fn packed_cast(xs: ...Shape) -> bool {
+    when all_valid(xs[0]) {
+        # expect-error(type, "type.mismatch")
+        let r = xs[0] as Round
+        return true
+    }
+}
+
+fn packed_atomic(xs: ...atomic<Shape>) -> bool {
+    when valid(xs[0]) { return xs[0] is Round }
+}
+
+fn with_atomic(shape: atomic<Shape>) -> bool => packed_atomic(shape)
+
+# TIME-7, TIME-9a.3: a plain publication forwards its declared fields.
+fn forward_choice(shape: Shape, flag: bool) -> Shape {
+    when all_valid(shape) && valid(flag) {
+        return if flag { shape } else { shape }
+    }
 }

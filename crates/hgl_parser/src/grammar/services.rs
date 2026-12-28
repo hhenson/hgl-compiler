@@ -20,67 +20,50 @@ use crate::parser::{Choice, Parser, Verdict};
 const INTERFACE_WORDS: [&str; 5] = ["feed", "subscribe", "request", "publish", "channel"];
 
 impl Parser<'_> {
-    /// True when the token `n` places after the cursor is one of the
-    /// five words that name an interface's kind, and a name follows it
-    /// on its line (SVC-2 item 7, LEX-10). After a line break the name
-    /// begins a statement of its own (LEX-5).
-    pub(crate) fn at_interface_word(&self, n: usize) -> bool {
-        INTERFACE_WORDS.iter().any(|word| self.nth_word(n, word)) && self.named_at(n + 1)
+    /// True at an interface word followed by its name (SVC-2, LEX-10).
+    pub(crate) fn at_interface_word(&self, n: usize, top_level: bool) -> bool {
+        INTERFACE_WORDS.iter().any(|word| self.nth_word(n, word))
+            && self.service_name_at(n + 1, top_level)
     }
 
-    /// True when the token `n` places after the cursor is `adaptor` and
-    /// a name follows it on its line (SVC-2 item 7, LEX-10, LEX-5).
-    pub(crate) fn at_adaptor_word(&self, n: usize) -> bool {
-        self.nth_word(n, "adaptor") && self.named_at(n + 1)
+    /// True at `adaptor` followed by its name (SVC-2, LEX-10).
+    pub(crate) fn at_adaptor_word(&self, n: usize, top_level: bool) -> bool {
+        self.nth_word(n, "adaptor") && self.service_name_at(n + 1, top_level)
     }
 
-    /// True when `native adaptor name` begins `n` places after the
-    /// cursor, on one line (SVC-30, LEX-10, LEX-5).
-    pub(crate) fn at_native_adaptor_words(&self, n: usize) -> bool {
-        self.nth_word(n, "native") && !self.nl_at(n + 1) && self.at_adaptor_word(n + 1)
+    /// True at `native adaptor name` (SVC-30, LEX-10).
+    pub(crate) fn at_native_adaptor_words(&self, n: usize, top_level: bool) -> bool {
+        self.nth_word(n, "native")
+            && self.at_adaptor_word(n + 1, top_level)
+            && self.service_name_at(n + 1, top_level)
+    }
+
+    /// LEX-5: at file scope the declaration may be incomplete at a line
+    /// break. In a test the contextual word can end a statement.
+    fn service_name_at(&self, n: usize, top_level: bool) -> bool {
+        self.nth(n) == Ident && (top_level && !self.cut_at(n) || !self.nl_at(n))
     }
 
     /// True when the token `n` places after the cursor is a name on the
     /// line of the token before it.
-    fn named_at(&self, n: usize) -> bool {
+    pub(super) fn named_at(&self, n: usize) -> bool {
         self.nth(n) == Ident && !self.nl_at(n)
     }
 
-    /// True at a `bind` that begins a `bind_statement`.
-    ///
-    /// LEX-10: `bind` is a keyword "only where a name follows the word,
-    /// at once or after the braces of its own options". So `bind x` and
-    /// `bind{max_pending: 8} x` are each a `bind`, and `bind(x)` and
-    /// `bind{limit: 1}(x)` are calls of a name. With no options the name
-    /// stands on the line of the word: after a line break it begins a
-    /// statement of its own (LEX-5). After the options, which finish no
-    /// statement, one line break is crossed and a blank line is not. The caller says where a statement or an item begins.
-    pub(crate) fn at_bind(&self) -> bool {
-        if !self.at_word("bind") || self.nl_at(1) {
+    /// LEX-10: a bind needs a name after the word or its attached options.
+    pub(crate) fn at_bind(&self, top_level: bool) -> bool {
+        if !self.at_word("bind") {
             return false;
         }
-        match self.nth(1) {
-            Ident => true,
-            LBrace => {
-                // The braces may hold braces of their own.
-                let mut depth = 0usize;
-                for offset in 1.. {
-                    match self.nth(offset) {
-                        LBrace => depth += 1,
-                        // The target is required after the options, so
-                        // one line break before it is crossed (LEX-5).
-                        RBrace if depth == 1 => {
-                            return self.nth(offset + 1) == Ident && !self.cut_at(offset + 1);
-                        }
-                        RBrace => depth -= 1,
-                        Eof => break,
-                        _ => {}
-                    }
-                }
-                false
-            }
-            _ => false,
+        if self.service_name_at(1, top_level) {
+            return true;
         }
+        // LEX-5: the target is required after the options.
+        self.nth(1) == LBrace
+            && !self.nl_at(1)
+            && self
+                .matching_brace(1)
+                .is_some_and(|close| self.nth(close + 1) == Ident && !self.cut_at(close + 1))
     }
 
     /// ```text

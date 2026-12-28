@@ -28,6 +28,7 @@
 //! Where no part at any depth has one, C++'s `==` is OPS-2's, and the
 //! comparison is written as before.
 
+use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Answer, Callee, ExprKind};
 use hgl_analyser::{
     DeclarationKind, Detail, PartEquality, Program, Role, TestCandidateScope, Type,
@@ -266,6 +267,8 @@ impl Emitter<'_> {
                 let fields = hgl_analyser::call_inputs::fields_of(self.program, ty)?;
                 let mut each = Vec::new();
                 for (member, field) in fields {
+                    // OPS-2, TYPE-9: use the type the analyser selected equality for.
+                    let field = self.program.equality_field_type(&field);
                     let name = names::identifier(&member.name);
                     let (left, right) = (format!("lhs.{name}"), format!("rhs.{name}"));
                     each.push(self.part_equal(&field, (&left, &right), comparison)?);

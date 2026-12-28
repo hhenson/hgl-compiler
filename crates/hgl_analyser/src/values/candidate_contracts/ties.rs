@@ -7,6 +7,9 @@ use crate::body::{
     terms::{Aggregate, Literal, Operand, Predicate},
 };
 use crate::values::SourceUse;
+use crate::values::call_terms::GivenTerms;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,7 +77,11 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
         let Detail::Callable(public) = &unit.details[declaration] else {
             continue;
         };
-        if !witness_shape(public) || declaration_has_error(program, operator, diagnostics) {
+        // GEN-39c: only the program's struct choices determine dispatch ties.
+        if operator.kind == DeclarationKind::Dispatch
+            || !witness_shape(public)
+            || declaration_has_error(program, operator, diagnostics)
+        {
             continue;
         }
         let declared = |(module, declaration, _): Candidate<'_>| {
@@ -1283,6 +1290,7 @@ fn public_witness_requires_holds(
         (arguments, packs),
         (&[], &[]),
         &[],
+        None,
     );
     let kept = typer.take_back(mark, false);
     if !kept {

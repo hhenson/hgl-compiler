@@ -49,6 +49,7 @@ pub struct Plan {
     /// The `seq` of each wired node, or [`UNUSED`].
     seqs: Box<[u32]>,
     result: Option<AnyLink>,
+    pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
@@ -58,6 +59,7 @@ pub struct Plan {
     /// What the wiring put in the store, that of the graphs in it too (FN-9). Each run
     /// begins with a copy.
     pub(crate) globals: Entries,
+    pub(crate) services: Box<[crate::services::Service]>,
 }
 
 /// The nodes that hear what happens at one port, by `seq`.
@@ -105,6 +107,13 @@ impl Plan {
         );
         let seq = self.seqs[node.index as usize];
         (seq != UNUSED).then_some(seq)
+    }
+
+    /// A mesh result may instead be a designation of another member.
+    pub(crate) fn result_is<T: Stored>(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_some_and(|link| link.is::<Link<T>>())
     }
 
     /// Where the result of the run lies, or `None` where it has none. Panics
@@ -225,6 +234,7 @@ impl<P: Piece> Record<P> {
                     }
                 }
                 let mut out = Evaluation::new(out, cx.now());
+                out.mesh_result(&lower, at.link());
                 if let Some(stamp) = resolved {
                     out.last = stamp;
                 }
@@ -278,6 +288,7 @@ impl<P: Piece> Record<P> {
                 }
                 Ok(())
             }
+            Job::Mesh(..) => unreachable!("a piece has no child plan"),
             Job::Describe(node) => {
                 *node = Some(P::DESC);
                 Ok(())
@@ -297,15 +308,13 @@ fn is_due<P: Piece>(own: &mut P) -> bool {
     timer.is_some_and(|timer| timer.wakes().delivered())
 }
 
-/// Settles the wakes of a node after its body: asks for a hint of the first one,
-/// at `earliest` or later, where there is none. After a failure, which ends the
-/// instance, no wake comes.
+/// CAP-4. Settle the timer's one hint after a successful body or start.
+/// A failure ends the instance.
 fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &mut Cx<'_>) {
     if done.is_ok()
         && let Some(timer) = own.timer()
-        && let Some(at) = timer.wakes().after(earliest)
     {
-        cx.hint(at);
+        timer.wakes().after(earliest, cx);
     }
 }
 
@@ -322,6 +331,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         begins,
         clocked,
         globals,
+        services,
         ..
     } = wiring;
     let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
@@ -343,7 +353,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let (mut starts, mut stops) = (Vec::new(), Vec::new());
     let mut room = Room::default();
     let levels = Levels::new(count);
-    layout.begin(levels.words(), count);
+    layout.begin(levels.words() + graph.retired_words(&used, count), count);
     for &node in &order {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
         let woken = readers.woken(node).count();
@@ -376,6 +386,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
 
     starts.sort_unstable();
     stops.sort_unstable();
+    let mesh_alias = result
+        .as_ref()
+        .is_some_and(|r| wiring.mesh_aliases.contains(&r.node));
     let result = result.map(|result| {
         let node = &graph.nodes[result.node as usize];
         (result.link)(&kinds, node)
@@ -404,11 +417,16 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         starts: starts.into(),
         stops: stops.into(),
         seqs: seqs.into(),
+        mesh_alias,
         result,
         ports,
         key,
         clocked,
         globals: globals.into_entries(),
+        services: services
+            .into_iter()
+            .map(|s| s.expect("finished service"))
+            .collect(),
     }
 }
 

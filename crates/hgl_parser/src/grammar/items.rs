@@ -21,6 +21,7 @@ enum Item {
     Module,
     Use,
     Function,
+    Dispatch,
     Struct,
     Enum,
     Operator,
@@ -49,6 +50,8 @@ enum Item {
     Bind,
     /// `export` before something that is no declaration.
     StrayExport,
+    /// An annotation marker separated from its name by a blank line.
+    StrayAnnotation,
 }
 
 impl Parser<'_> {
@@ -132,7 +135,7 @@ impl Parser<'_> {
             // The line breaks before the item have separated it from the
             // last one and are not counted against its first token.
             self.begin_entry();
-            let Some(item) = self.item_kind() else {
+            let Some(item) = self.item_kind(in_test) else {
                 // UNIT-14: keep other statements distinct so the analyser
                 // can reject each at its own word (application.statement).
                 if self.at_application_statement(scope) {
@@ -164,7 +167,12 @@ impl Parser<'_> {
                 // as one; the analyser says whether the file is an
                 // application's (`application.statement`).
                 Item::Bind if !in_test => {}
-                Item::Function | Item::Struct | Item::Enum | Item::Test | Item::StrayExport => {}
+                Item::Function
+                | Item::Struct
+                | Item::Enum
+                | Item::Test
+                | Item::StrayExport
+                | Item::StrayAnnotation => {}
                 // TST-1: an unnamed test context holds helper functions,
                 // types and named tests. The item is parsed all the same.
                 _ if in_test => self.error(
@@ -198,12 +206,13 @@ impl Parser<'_> {
     ///
     /// Every declaration is recognised here, before any of it is parsed,
     /// so that its node can be opened knowing its kind.
-    fn item_kind(&self) -> Option<Item> {
+    fn item_kind(&self, in_test: bool) -> Option<Item> {
         match self.current() {
             KwModule => return Some(Item::Module),
             KwUse => return Some(Item::Use),
             // TST-17: `@timeout(...)` stands before an integration test.
             // LEX-10: `timeout` is a name with that meaning only here.
+            At if self.cut_at(1) => return Some(Item::StrayAnnotation),
             At if self.nth_word(1, "timeout") => return Some(Item::Test),
             // ERR-10: any other annotation stands before a function.
             At => return Some(Item::Function),
@@ -223,7 +232,7 @@ impl Parser<'_> {
             // LEX-10, SVC-11: `bind` begins a `bind` where a top-level
             // item begins and a name follows it, at once or after its
             // own braces. `export` is never written on one.
-            Ident if self.at_bind() => return Some(Item::Bind),
+            Ident if self.at_bind(!in_test) => return Some(Item::Bind),
             // UNIT-14, LEX-10: `bind{limit: 2}(1)` is an ordinary call.
             Ident if self.call_configuration_at(1) => return Some(Item::Store),
             _ => {}
@@ -232,11 +241,16 @@ impl Parser<'_> {
         // follows it.
         let exported = self.at(KwExport);
         let n = usize::from(exported);
+        if exported && self.cut_at(n) {
+            return Some(Item::StrayExport);
+        }
         let item = match self.nth(n) {
             KwFn | KwImpl => Item::Function,
             KwAbstract | KwStruct => Item::Struct,
             KwEnum => Item::Enum,
             KwOperator => Item::Operator,
+            // LEX-10, GEN-39a: only before a declaration's name.
+            Ident if self.nth_word(n, "dispatch") && self.named_at(n + 1) => Item::Dispatch,
             KwInstantiate => Item::Instantiate,
             KwTest if self.nth(n + 1) == LBrace => Item::TestContext,
             KwTest => Item::Test,
@@ -256,13 +270,12 @@ impl Parser<'_> {
             // follows the word; `adaptor` after `native` as well.
             // Elsewhere each is a name: `fn feed()` declares a function,
             // and `feed(1)` is a call (a store statement, above).
-            // The word, and the name after it, stand on one line; no
-            // blank line parts the word from an `export` (LEX-5).
-            Ident if !(exported && self.cut_at(n)) && self.at_interface_word(n) => Item::Interface,
-            Ident if !(exported && self.cut_at(n)) && self.at_adaptor_word(n) => Item::Adaptor,
-            Ident if !(exported && self.cut_at(n)) && self.at_native_adaptor_words(n) => {
-                Item::NativeAdaptor
-            }
+            // LEX-5: at file scope one line break can follow `export`,
+            // `native`, or the declaration word. In a test the service
+            // word and the name after it share a line.
+            Ident if self.at_interface_word(n, !in_test) => Item::Interface,
+            Ident if self.at_adaptor_word(n, !in_test) => Item::Adaptor,
+            Ident if self.at_native_adaptor_words(n, !in_test) => Item::NativeAdaptor,
             // `native impl` begins a native candidate of an operator:
             // `impl` is a reserved word, so nothing else follows `native`
             // with it.
@@ -286,6 +299,16 @@ impl Parser<'_> {
             Item::Module => self.module_decl(),
             Item::Use => self.use_decl(),
             Item::Function => self.function_decl(),
+            Item::Dispatch => {
+                // GEN-39 (GEN-39a): a graph signature with an optional default body.
+                self.start(FnDecl);
+                self.eat(KwExport);
+                self.bump();
+                self.expect_name("a dispatch name");
+                self.callable_header();
+                self.function_body(false);
+                self.finish();
+            }
             Item::Struct => self.struct_decl(),
             Item::Enum => self.enum_decl(),
             Item::Operator => self.operator_decl(),
@@ -305,6 +328,10 @@ impl Parser<'_> {
             Item::StrayExport => {
                 self.leaf(Error);
                 self.expected("a declaration");
+            }
+            Item::StrayAnnotation => {
+                self.expected_rule("an annotation name after `@`", "LEX-5");
+                self.leaf(Error);
             }
         }
     }
@@ -339,7 +366,8 @@ impl Parser<'_> {
                     break;
                 }
                 if self.at_line_start()
-                    && (self.item_kind().is_some() || self.at_application_statement(scope))
+                    && (self.item_kind(scope == Scope::Test).is_some()
+                        || self.at_application_statement(scope))
                 {
                     break;
                 }
@@ -510,13 +538,18 @@ impl Parser<'_> {
         while self.at(At) {
             annotated = true;
             self.warning_annotation();
+            if self.cut() {
+                self.expected_rule("a function declaration", "ERR-10");
+                self.finish();
+                return;
+            }
             if self.at_line_start() {
                 self.begin_entry();
             } else if !self.at(Eof) {
                 self.expected_rule("a line break", "ERR-10");
             }
         }
-        if annotated && self.item_kind() != Some(Item::Function) {
+        if annotated && self.item_kind(false) != Some(Item::Function) {
             self.expected_rule("a function declaration", "ERR-10");
             self.finish();
             return;
@@ -543,15 +576,19 @@ impl Parser<'_> {
         self.expect_name("a function name");
         self.callable_header();
         self.expect_clauses();
+        self.function_body(true);
+        self.finish();
+    }
+
+    fn function_body(&mut self, required: bool) {
         // LEX-5: `=>` cannot begin a declaration, so it may start a line.
         if self.at(FatArrow) && !self.cut() {
             self.arrow_body();
         } else if self.at(LBrace) {
             self.body_block();
-        } else {
+        } else if required {
             self.expected("`=>` or `{`");
         }
-        self.finish();
     }
 
     /// `{ expect_clause }` after a declaration's signature and its
@@ -792,6 +829,11 @@ impl Parser<'_> {
         }
         self.bump();
         if self.eat(Colon) {
+            if self.at_line_start() && self.at_interface_word(0, false) {
+                self.expected("a type");
+                self.finish();
+                return;
+            }
             if !var
                 && !reference
                 && !constant
@@ -971,16 +1013,18 @@ impl Parser<'_> {
         }
         self.start(StructMember);
         self.bump();
-        if self.eat(Colon) {
+        let typed = self.eat(Colon);
+        if typed {
             self.type_();
-            if self.at_assign_on_line() {
-                self.eat_assign();
-                self.expression();
-            }
-        } else if self.at_assign_on_line() {
+        }
+        if self.at_assign_on_line() {
             self.eat_assign();
-            self.expression();
-        } else {
+            let context = Context {
+                field_default: true,
+                ..self.context
+            };
+            self.nested(context, Self::expression);
+        } else if !typed {
             self.expected("`:` or `=`");
         }
         self.finish();
@@ -1320,11 +1364,21 @@ impl Parser<'_> {
     ///           | [ timeout_annotation, NL ], "integration_test", IDENTIFIER, test_block ;
     /// ```
     fn test_decl(&mut self) {
+        let start = self.at(At).then(|| self.snapshot());
         self.start(TestDecl);
         // TST-17: `@timeout(5s)` stands on the line before an
         // integration test, and before nothing else.
-        if self.at(At) {
+        if let Some(start) = start {
             self.timeout_annotation();
+            if self.cut() {
+                // LEX-5: keep the stranded prefix as an error item.
+                self.rollback(&start);
+                self.start(Error);
+                self.timeout_annotation();
+                self.expected_rule("an integration test on the next line", "TST-17");
+                self.finish();
+                return;
+            }
             if self.at_line_start() {
                 self.begin_entry();
             } else if !self.at(Eof) {
@@ -1385,7 +1439,7 @@ impl Parser<'_> {
             if std::mem::take(&mut first) && parser.position != begin {
                 statements = true;
             }
-            if parser.at_bind() {
+            if parser.at_bind(false) {
                 let start = parser.position;
                 let errors = parser.errors;
                 parser.bind_statement();
@@ -1423,7 +1477,7 @@ impl Parser<'_> {
     /// Finds a test declaration without confusing a function expression
     /// with a named function or an operator call with a declaration.
     fn test_declaration_kind(&self) -> Option<Item> {
-        match self.item_kind()? {
+        match self.item_kind(true)? {
             Item::Function if self.at_named_test_function() => Some(Item::Function),
             // TST-1, LEX-10: `adaptor` begins a declaration of a test,
             // after `export` too; `native adaptor` is read for recovery.
@@ -1431,6 +1485,7 @@ impl Parser<'_> {
             | Item::Struct
             | Item::Enum
             | Item::Operator
+            | Item::Dispatch
             | Item::Adaptor
             | Item::Use
             | Item::NativeType

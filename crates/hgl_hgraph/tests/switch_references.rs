@@ -192,7 +192,6 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "\n",
         "fn widen_i64(x: i64) -> i64? => x\n",
         "\n",
-        include_str!("switch_references.inc"),
         "fn route2_visit_branch(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {\n",
         "    inject global_state\n",
         "    put(global_state, \"visits\", 0)\n",
@@ -506,7 +505,16 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    if open { call_it(fn(p) => presence(p, x), probe) }\n",
         "}\n",
     );
-    let cpp = emit_modules(&[("review.helper.hgl", helper), ("review.across.hgl", main)]);
+    // UNIT-10. This emitter test imports presence from the helper.
+    // The SDK fixture defines it in review.across itself.
+    let widened =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/full/branches/review.across.widened.hgl")
+            .replacen('\n', "\nuse review.helper::{presence}\n", 1);
+    let cpp = emit_modules(&[
+        ("review.helper.hgl", helper),
+        ("review.across.hgl", main),
+        ("review.across.widened.hgl", &widened),
+    ]);
 
     assert_eq!(
         switch_inputs_of(&cpp, "direct_branch"),
@@ -864,7 +872,7 @@ fn route_body(name: &str) -> &'static str {
     let cpp = CPP.get_or_init(|| {
         emit_modules(&[(
             "review.routes.hgl",
-            include_str!("fixtures/review.routes.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/branches/review.routes.hgl"),
         )])
     });
     namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"))
@@ -1154,7 +1162,9 @@ fn capture_routes() -> &'static str {
         emit_checked(
             &[(
                 "review.capture_routes.hgl",
-                include_str!("fixtures/review.capture_routes.hgl"),
+                include_str!(
+                    "../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_routes.hgl"
+                ),
             )],
             check_expanded_demands,
         )
@@ -1335,9 +1345,9 @@ fn a_graph_with_both_uses_has_a_refs_form() {
     assert!(
         whole.contains("struct impl_refs_")
             && cpp.contains(&format!(
-                "unpack_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> probe_hgl, ::hgraph::Port<{PAIR}> p_hgl, ::hgraph::Port<{PAIR}> ref_01_)"
+                "unpack_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> probe_hgl, ::hgraph::Port<{PAIR}> p_hgl, ::hgraph::Port<{PAIR}> ref_01_, ::std::source_location call_site_"
             ))
-            && cpp.contains("unpack_hgl::impl_refs_::compose(wiring_, probe_hgl, p_hgl, ref_01_)"),
+            && cpp.contains("unpack_hgl::impl_refs_::compose(wiring_, probe_hgl, p_hgl, ref_01_, call_site_)"),
         "{whole}"
     );
     // The second form gives `read` the designation and projects the value.
@@ -1703,7 +1713,9 @@ fn anonymous_routes() -> &'static str {
     CPP.get_or_init(|| {
         emit_modules(&[(
             "review.anonymous_routes.hgl",
-            include_str!("fixtures/review.anonymous_routes.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/branches/review.anonymous_routes.hgl"
+            ),
         )])
     })
 }
@@ -1769,7 +1781,7 @@ fn a_callback_reads_parts_of_a_whole_input() {
 fn a_made_connection_is_designated_for_a_ref_reader() {
     let cpp = emit_modules(&[(
         "review.made_references.hgl",
-        include_str!("fixtures/review.made_references.hgl"),
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/branches/review.made_references.hgl"),
     )]);
     let of = |name: &str| namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
     for name in ["mapped_capture", "mapped_whole", "mapped_both", "in_branch"] {

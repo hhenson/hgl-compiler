@@ -7,6 +7,7 @@
 //! [`super::call_reads`], ties in [`super::nullable_ties`], and memoised
 //! readings in [`super::readings`].
 
+use crate::values::operands::SourceOperands;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -53,6 +54,10 @@ pub(super) enum ExpressionFit {
     InputPattern,
     /// TYPE-10: an unsized list parameter accepts a sized block tail.
     ListParameter,
+    /// FN-12: keep the connection until the whole argument is lifted.
+    LiftedParameter,
+    /// ERR-12, TYPE-14: an intrinsic presence test needs no payload type.
+    NullTest,
 }
 
 // ---- Anonymous bodies (FN-7, FN-14) ----
@@ -585,11 +590,14 @@ pub(super) struct ChildOrigin {
     /// FN-19d: an entry of a slice of the pack, which waits for the instance.
     pub(super) sliced: bool,
     pub(super) steps: Option<Vec<Step>>,
+    /// GEN-7: the path needs the instance to supply a receiver shape.
+    pub(super) dependent: bool,
     /// GEN-7, ERR-14: a pack child whose steps await the entry's type.
     pub(super) deferred: Option<Vec<WrittenStep>>,
     /// The steps to the collection the last step is into, where each is
     /// named when the program is compiled, whether or not the last one is:
-    /// `xs` of `xs[i]`. `None` for the input itself.
+    /// `xs` of `xs[i]`. A dependent dot path keeps its nearest known
+    /// ancestor here. `None` for the input itself.
     pub(super) parent: Option<Vec<Step>>,
     /// True where the last step is into a dictionary or an unsized list,
     /// which may not hold the child it names.

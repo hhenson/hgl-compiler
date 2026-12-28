@@ -6,10 +6,11 @@
 //! record or the frame.
 
 use std::marker::PhantomData;
+use std::sync::{Arc, OnceLock};
 
 use crate::activity::Activity;
 use crate::given::{Clock, Given};
-use crate::hints::{Hint, Hints};
+use crate::hints::{Hint, Hints, RunHints};
 use crate::log::Logger;
 use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
 use crate::plan::Plan;
@@ -78,6 +79,12 @@ impl Says {
     }
 }
 
+/// A hosted instance borrows its queue. A root instance shares it.
+enum HintQueue<'r> {
+    Host(&'r mut Hints),
+    Run(&'r OnceLock<Arc<RunHints>>),
+}
+
 /// The run, as the body of a node sees it.
 pub struct Cx<'r> {
     now: Time,
@@ -87,11 +94,13 @@ pub struct Cx<'r> {
     pub(crate) says: Says,
     /// Whether its `start` asked for a wake in the cycle that is under way.
     pub(crate) woken: bool,
+    /// Failure while rolling back a child whose host did not finish starting.
+    pub(crate) rollback: Option<Box<crate::Failure>>,
     /// Whether this is inside a cycle, and not between two.
     pub(crate) in_cycle: bool,
     /// The number of the graph's instance and the queue for its wakes, or
     /// `None` when it ends: then no wake can come any more.
-    run: Option<(InstanceId, &'r mut Hints)>,
+    run: Option<(InstanceId, HintQueue<'r>)>,
     /// The walk at this time, also passed to stop hooks after failure.
     pub(crate) walk: u64,
     /// Present only on a further walk at this time.
@@ -117,7 +126,21 @@ impl<'r> Cx<'r> {
     ) -> Self {
         Cx {
             in_cycle,
-            run: Some((instance, hints)),
+            run: Some((instance, HintQueue::Host(hints))),
+            ..Cx::ending(now)
+        }
+    }
+
+    /// For an instance of the run itself.
+    pub(crate) fn running(
+        now: Time,
+        instance: InstanceId,
+        hints: &'r OnceLock<Arc<RunHints>>,
+        in_cycle: bool,
+    ) -> Self {
+        Cx {
+            in_cycle,
+            run: Some((instance, HintQueue::Run(hints))),
             ..Cx::ending(now)
         }
     }
@@ -137,6 +160,7 @@ impl<'r> Cx<'r> {
             node: 0,
             says: Says::default(),
             woken: false,
+            rollback: None,
             in_cycle: false,
             run: None,
             walk: 0,
@@ -181,12 +205,22 @@ impl<'r> Cx<'r> {
         wants.set(*member, node, want, wanted);
     }
 
-    /// Adds a hint for the node whose body ran.
-    pub(crate) fn hint(&mut self, at: Time) {
-        let node = self.node;
-        if let Some((instance, hints)) = &mut self.run {
-            let instance = *instance;
-            hints.push(at, Hint { instance, node });
+    /// Move or cancel this node's hint, returning its new place if queued.
+    pub(crate) fn update_hint(&mut self, old: Option<u32>, at: Option<Time>) -> Option<u32> {
+        let (instance, hints) = self.run.as_mut()?;
+        let hint = Hint {
+            instance: *instance,
+            node: self.node,
+        };
+        if old.is_none() && at.is_none() {
+            return None;
+        }
+        match hints {
+            HintQueue::Host(hints) => hints.update(old, at, hint),
+            HintQueue::Run(hints) => hints
+                .get_or_init(|| Arc::new(RunHints::new()))
+                .lock()
+                .update(old, at, hint),
         }
     }
 
@@ -203,6 +237,11 @@ impl<'r> Cx<'r> {
 
     fn graph(&self) -> (&'r Plan, &'r Given) {
         self.of.expect("a body runs in a graph")
+    }
+
+    /// Remove this host from future notifications in this frame.
+    pub(crate) fn retire(&self, due: &mut [u64]) {
+        self.graph().0.levels.retire(due, self.node);
     }
 
     /// `clock`

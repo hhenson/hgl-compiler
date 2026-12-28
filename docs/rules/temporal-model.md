@@ -17,6 +17,7 @@ analyser: partial
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)
 - Left: a function value kept in a `state` or a `cache`, which carries a read into a later evaluation, and which the rules give no type
 - A struct, a tuple or a fixed list read whole, an input or a child named when the program is compiled, `return quote`, `rows[0]`, is admitted only by its own `all_valid`, in a header or as a guard: `valid` of it, and `all_valid` of what holds it, do not admit it (`payload.unguarded`); a dictionary and an unsized list are read whole where `valid` holds, an `atomic<V>` as any value that publishes whole
+- A whole read in a generic hook needs `all_valid` at the declaration when the requirement already proves a struct or another shape that needs whole-value admission (GEN-7 D1, #2430).
 - A generic hook checks a whole read against the instance's input shape, including the `all_valid` guard for a fixed composite and the nullable form of a failing dictionary or unsized-list read (GEN-7, ERR-14).
 
 lowering: partial
@@ -67,13 +68,20 @@ hgraph: partial
 - Writes the feedbacks of the services an adaptor of HGL serves (SVC-23, SVC-24).
 - A `rolling_window` crosses a feedback as core's `CSVC-5` says (SVC-53).
 
+hgl-rust: partial
+
+- The engine follows a reference within its producer's rank, before its
+  readers (TIME-10, ERR-17, #3796).
+- A dictionary map counts even unread arguments for rank before dropping
+  unused ports (item 3, FN-3, #3796). Feedback is left.
+
 ## TIME-3
 
 analyser: partial
 
 - A `when` inside another block is rejected
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name: `valid(a, b)` each input it names, `valid([])` none
-- `valid(out)` names no input: the handler requires `out`, and the default stands beside it, so every temporal input is required too; with `valid([])` beside it none is (#2392)
+- `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order; with `valid([])` beside it none is (#2392, #2496)
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
 - What a header admits is its record's (`hir::Header`), which lowering reads, and by which the header's and the body's reads are judged: core's `valid` named through an alias, `c::valid(a)`, is the selector; under a configured `&&{...}`, the call of a candidate its configuration selects, nothing is a top-level conjunct and the default stands, which TIME-3 does not say in words
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
@@ -115,20 +123,26 @@ hgl-rust: partial
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
   The generated records for gated, both and quiet match hgraph's.
+- A node with only `modified([])` and no timer has no active input or runnable
+  handler. A resultless node with this selector still retains its inputs.
 - Left: timer wakes, switched inputs and reference and composite endpoint views.
 
 ## TIME-4
 
 analyser: partial
 
-- In a `when`, a payload read of an input its header does not admit needs a `valid(input)` that holds where it stands: in the branch it holds for, in the right operand of the `&&` it guards, after a branch that returns (`payload.unguarded`)
+- In a `when`, a payload read of an input its header does not admit needs a `valid(input)` that holds where it stands: in the branch it holds for, in the right operand of the `&&` it guards, after a branch that returns, or where every path reaching the read has guarded it (ERR-3, `payload.unguarded`)
+- One path can guard a child directly and another with `all_valid` of its parent. Together they admit the child read. They do not prove its presence (ERR-14).
 - A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; for a tuple or a fixed-length list `list<T, N>`, a negative constant position counts from the end so `xs[2]` and `xs[-1]` of length 3 share one guard key, while an unsized list keeps the written index (#2934); a child's `valid` in a header names no input, and the default admission stands with it
 - A direct pack entry has its own guards, such as `valid(items[0])` and `all_valid(items["prior"])` (FN-19). Its validity does not admit another entry.
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
 - A guard on a child of a heterogeneous pack entry proves that child and each containing collection valid up to the selected entry (TIME-1, TIME-9, FN-19). An inferred `let` keeps the written path for guards and reads through either name (ERR-14). A known sibling still needs its own guard or its immediate parent's `all_valid` (`payload.unguarded`). The instance resolves any unknown selector and checks whether a longer path reads an atomic payload (GEN-7, TYPE-9, #806, #3066).
+- A guard on an inferred child alias of a generic input proves each known ancestor valid, including for a parent's delta read. The instance checks the remaining path (ERR-14, GEN-7, TIME-9, #3853).
 - Where guards meet, `all_valid(q) || valid(q.bid)` admits `q.bid` alone. If either alternative uses a deferred pack entry or child index, fitting checks that both alternatives admit the selected child. Only a definite match rules out an atomic payload. A `delta_value` read requires the endpoint itself to be admitted (TIME-1, TIME-9, GEN-7a, TYPE-9, #3066).
+- An uncalled generic declaration checks admission for `delta_value(items[0].bid)`. When alternative guards conditionally select the same entry, their joined collection shape still excludes atomic projection for that entry. Positions counted from opposite ends can share a guard when the pack admits the length at which they coincide. For a pack of one type, the join preserves the fixed field path and fitting checks both alternatives against the resolved selectors (TIME-1, TIME-9, GEN-7a, GEN-7l/p, TYPE-9, #3605).
 - For a dictionary or an unsized list, `all_valid(xs) || valid(xs[3])` admits a read of that child but leaves its presence to be checked at runtime. This includes the error form for a `result` return (TIME-1, ERR-14, #3066).
 - An endpoint argument is read through its grouping (EXPR-1) by every check: `valid((quote.bid))` is `valid(quote.bid)`
+- Grouping a field read or placing it at the end of an expression block preserves the selected field's admission (EXPR-1, #2345).
 - The guard of a whole read of a struct, a tuple or a fixed list, a child among them, is `all_valid` of what it reads (TIME-1)
 - A test of `modified(input)` guards what `valid(input)` does, in a header's top-level conjunct, `when modified(a) && valid([])`, and in a body, in `stop` too, and `modified` of a child as the read names it guards that child: "An input is not modified without being valid"; `modified(a, b)` and `modified()` guard none, nor does a saved bool
 - Not settled: whether `modified` of a collection admits a read of its child, which `valid` of it does not; such a read is left rejected (`payload.unguarded`)
@@ -162,6 +176,7 @@ analyser: done
 - A state's initialiser reads no temporal input (`state.input_read`)
 - `start` reads no temporal input and gives none to an endpoint operation (`input.lifecycle`); `stop` reads one under manual admission, each read under a guard (`payload.unguarded`), a struct's, a tuple's or a fixed list's whole read under its `all_valid` (TIME-4)
 - `valid()` and `modified()` select every temporal input (TIME-3). In `start` they report one `input.lifecycle` per call if the node has a temporal input (#2336); a pack that admits no entry, `...i64{0}`, is none (GEN-10c). The explicit empty selections `valid([])` and `modified([])` are allowed there.
+- Native endpoint parameters and packs cannot borrow an input in `start` (`input.lifecycle`) or borrow `out` there (`out.lifecycle`, TIME-7, #2345).
 - Inputs are passive in `stop`; `activate` and `passivate` there are `input.lifecycle`.
 - A cache's initialiser reads no temporal input (`cache.input_read`, TIME-6).
 - A read in an anonymous function written in any of them is held to the same
@@ -175,6 +190,11 @@ hgraph: partial
   SDK (#1794).
 - An endpoint query on a captured input in an anonymous function written in
   `stop` is written; `is_active` is `false` there too (#397).
+
+hgl-rust: partial
+
+- A hand-wired map member reads the current cycle's split inputs at stop
+  (MAP-7, #3796). Emitting these hooks remains open.
 
 ## TIME-6
 
@@ -205,6 +225,7 @@ lowering: partial
 
 hgraph: partial
 
+- Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
 - Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
@@ -246,8 +267,12 @@ hgraph: partial
   same way (TYPE-16). An empty child given back by a whole write or delta
   stays valid and quiet. A final drop or a position left as a gap loses that
   value (END-5, #3196).
-  Left: a position removed and given an equal value ticks (#2586).
-  `removed` leaves out a position that held no value before it was dropped (#2757).
+  The writer sees an explicitly removed empty row as absent immediately
+  in validity checks and whole reads. Restoring it in the same evaluation
+  preserves both publication times (#2586).
+- A list delta names a composite position that lost its last value through
+  a nested delta (#2813). A shrink or regrowth omits positions that held no
+  value on entry, even after a temporary write (#2757, #2816, #2907).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested
@@ -279,7 +304,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
   Window publication and pass-through emission remain open.
 - Generated scalar nodes publish whole values on return or assignment to
@@ -314,6 +339,10 @@ hgraph: partial
 
 analyser: partial
 
+- A plain struct test in a graph composes a branch. A node rejects tests, casts, ordinary local bindings and atomic publications that need the whole value of a plain abstract input, including a pack entry or the result of a block or conditional (TIME-9a, EXPR-34, #3868).
+- Lowering keeps the source of a graph call, joins temporal alternatives per part, and checks the parts supplied to lifted calls. A live index or a negative offset into a growing list can select or replace any position (TIME-9a.1, GEN-21a, #3868).
+- In `examples.shape_held`, `moved_end` can select either struct, so the cast requires `struct.unknown` at graph construction. In `fixed_end`, the same offset selects the square alone, so the cast to a round gives null and the expected trace is `[0.0]`. The declared list type decides this even when the supplied list has a fixed size.
+- Left: target support for carrying the concrete fields and reporting unknown structs during graph construction (#3967, #3968).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -330,7 +359,7 @@ analyser: partial
 - `scheduled<T>()` is the selector and is judged as `scheduled()` is, and takes no generic argument (`generic.argument_count`): core declares no function of the name
 - `is_active`, `activate` and `passivate` take only a direct temporal input, and `all_valid` only a list, tuple, struct, dictionary or window (`endpoint.argument`); a test of `all_valid` guards as one of `valid` does
 - `valid`, `modified` and `all_valid` name direct temporal pack entries by constant key (FN-19). `is_active`, `activate` and `passivate` on an entry obey the direct input's lifecycle checks (TIME-5).
-- `delta_value` and `last_modified` observe a child of a fitted heterogeneous pack entry. `is_active` reports the fitted child as an indirect input at the instantiating call (GEN-7).
+- `delta_value` and `last_modified` take a pack entry by constant key, including through a pack alias. The delta requires that entry's admission and uses its endpoint type. Both operations also observe a child of a fitted heterogeneous pack entry. `is_active` reports the fitted child as an indirect input at the instantiating call (GEN-7).
 - The core function `is_active` resolves by its declaration and returns a `bool` in a handler or in stop
 - Core's `removed_value` resolves by its declaration, which takes a window's endpoint; where its place takes `result<V, error>` the place says what V is, and the read is of that result (ERR-14); given no window it binds nothing of the window's sizes (`generic.unresolved`)
 - In a guard it sets neither subscription nor validity
@@ -344,6 +373,7 @@ lowering: partial
 
 - `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- Forwarding a struct field or tuple position of a nullable connection projects the present payload before selecting the child (#3771, GEN-21h).
 - `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
   distinguish endpoints from payloads, and identifies optional reads under admission
   and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
@@ -356,6 +386,8 @@ hgraph: partial
   For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
+- A nullable struct or tuple that publishes null leaves its forwarded children invalid. A later present payload supplies the children again (`demo.graph_slices`, #3771).
+- Left: preserve independent child ticks on partial updates of a nullable struct (#3935).
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
@@ -364,10 +396,10 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
-- The window ring reports validity and readiness by count or span.
-  A hand-wired count input distinguishes `valid` at the first arrival from
-  `all_valid` at the minimum.
+- The engine dictionary distinguishes empty publication from having only unset entries. A hand-wired record with fields loses its value when the last valid field goes. Its key stays present. A zero-field record is valid on publication (#3860). Generated child endpoint operations remain open.
+- Hand-wired windows distinguish `valid` at the first arrival from
+  `all_valid` at the minimum count or span. A duration window emptied by
+  exits stays valid and loses readiness (#3798).
 - Scalar whole-input queries use `valid`, `modified` and the lowered activity
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
@@ -388,6 +420,7 @@ lowering: partial
 
 hgraph: partial
 
+- A growing-list selector observes index invalidation and publishes an empty designation. A valid index resumes selection (EXPR-7, TIME-1).
 - A dictionary selector publishes the same empty designation for an invalid
   key and a missing entry. It drops the dictionary and pending child watches
   on key loss and samples the selected entry on recovery (IDX-6, #2170).
@@ -396,6 +429,10 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- An executed return or assignment of an ordinary input to a `ref` result
+  publishes a valid empty designation if the source holds no reference.
+  The selected path also publishes an empty designation on loss and follows
+  rebinding without another handler invocation (FN-16, TIME-7, MAP-8, #2166).
 - A dictionary entry or list position that is removed is not valid in that cycle for an ordinary reader
   that a saved reference gave it to, and the reader is woken, including on loss
   of a valid empty collection or zero-child composite (END-10, #2342, #3196).
@@ -404,7 +441,12 @@ hgraph: partial
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
 - A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
-  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is declared passive, so hgraph schedules nothing for it at start, and `start` subscribes it where a handler subscribes to the list, so a switch that publishes nothing still wakes a subscribed reader, and `modified(q)` is true of a list so given that has something valid (TIME-3); an evaluation it alone would cause with nothing valid to sample is left at once, unless the switch lost the reader the value it had (TIME-3, END-4). Where the observer
+  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is
+  declared passive, so hgraph schedules nothing for it at start. The generated start hook subscribes it
+  where a handler subscribes to the list, and `activate` and `passivate` change both subscriptions (END-5).
+  A switch that publishes nothing still wakes an active reader, and `modified(q)` is true of a list so
+  given that has something valid (TIME-3). An observer evaluation with nothing valid to sample needs
+  another wake source or a loss of the value the reader held (TIME-3, END-4). Where the observer
   ticks, the reader was given another list whole (a `ref` result, a temporal `if`, a projection such as
   `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated and none
   removed, a row of a list of lists as a whole, read by `delta_value` or recorded (TIME-10, TYPE-16e.1,
@@ -445,8 +487,9 @@ hgraph: partial
   `S` where the callback projects it. The callback of an ordered `reduce` takes its
   captures the same way (MAP-2, RED-5, FN-14, #2052, #2120).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
-  node's start cycle unless a genuine initial designation, active input tick
-  (including a sampled input on branch entry), or due timer woke the node; runs before
+  node's start cycle unless a genuine initial designation, an active input wake
+  (including an observed list designation or a sampled input on branch entry), or
+  a due timer woke the node; runs before
   input-reading `expect` checks and handlers, keeps a delayed first evaluation active,
   and keeps later active withdrawals (verified on SDK 0.9.35; recheck on 0.9.36 under
   #1930, #2050). A start-cycle initial designation with no payload also passes the
@@ -456,14 +499,23 @@ hgraph: partial
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
   Widening `ref T` to `ref T?` fails in hgraph.
 
+hgl-rust: partial
+
+- A hand-wired key selection starts with a designation even for an absent
+  key. Ordinary readers wake once on loss and sample the entry on recovery.
+  See `graph::refs` and `graph::selections` (#3860).
+- General composite references and generated code remain open.
+
 ## TIME-11
 
 hgraph: done
 
 - The alarm keeps the earliest requested wake (CAP-5). An active publication
   or an active input's loss of its value takes precedence, even when a
-  passive input publishes too. An unsubscribed or passivated input alone
-  leaves the wake to the alarm. Only the timer's handlers run then (TIME-3).
+  passive input publishes too. A designation switch of an active observed
+  fixed list with something to sample also takes precedence (TIME-10).
+  An unsubscribed or passivated input alone leaves the wake to the alarm.
+  Only the timer's handlers run then (TIME-3).
   Branch entry (CTRL-2), a successful check on a passive argument (ERR-12,
   ERR-15) or a designation refresh (FN-16) requires a due alarm to run its handler.
   A node with no temporal inputs handles the alarm the same way.

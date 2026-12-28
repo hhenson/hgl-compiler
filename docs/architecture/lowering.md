@@ -17,7 +17,7 @@ A transpiler reads these from `&Lowered`.
 | --- | --- | --- |
 | `copies` | Where a value is copied: which `let`s and loops take a copy, what a name refers into, whether what a call gives is its own; which structs are values (`by_value`) | the owner's rule (compiler issue 151), FN-13, FN-15 |
 | `instances` | Which instances a program asks for, including generic value functions and packed calls. A pack's captured types and keys identify its instance, and each capture becomes an individual parameter. Ordinary const inputs identify the instance where a compile-time check reads them. For a deferred candidate or a call that forwards packs, the compiler follows the call with the instance's types and entries in place to discover that demand. The analyser's monomorphisation pass (`hgl_analyser::monomorphise`) finds and makes them under the target's limits before lowering starts; identity is its `InstanceKey`, and each body is the one entry of the analyser's instance table. Lowering reads each by its position and adds a target's name (`Instance::suffix`). The pass also gives what an eval's run and an application's run are wired with (`run_wiring`, `run_result`). | FN-1, FN-8, GEN-2, GEN-10, GEN-13, GEN-16, CEVAL-1, CRUN-8 |
-| `runs` | What an eval's run is, and an application's run statement (`RunPlan`, #1950): its bounds, the entries of `eval{...}` in the order written and the injected `run_config` for the rest; each input it evaluates before its entry is wired, in evaluation order, a trace given to core's `replay` or a `const` argument or default held; whether those parts are held one at a time (EXPR-2); the target's call over them, a held call or a lifted value function; what core's `record` records, and whether the result is compared read whole; its mode. An application's bounds are every field of the `run_config` it injects, and its result is recorded and compared with nothing. A target finds an eval's plan by its module, its test and the place of its `eval` (`Runs::eval`), and an application's by its module (`Runs::application`). `Runs::test` gives both targets the statements of a test, including comparisons and the bodies of `assert raises` blocks. Value code, a trace's cells, an argument's value or an application's store statements, stays the typed tree | CEVAL-1, CEVAL-2, TST-5, TST-8, UNIT-14, RUN-1, RUN-3, RUN-6, CRUN-2, CRUN-8, EXPR-2, EXPR-13 |
+| `runs` | What an eval's run is, and an application's run statement (`RunPlan`, #1950): its bounds, the entries of `eval{...}` in the order written and the injected `run_config` for the rest; each input it evaluates before its entry is wired, in evaluation order, a trace given to core's `replay` or a `const` argument or default held; whether those parts are held one at a time (EXPR-2); the target's call over them, a held call or a lifted value function; what core's `record` records, and whether the result is compared read whole; its mode. An application's bounds are every field of the `run_config` it injects, and its result is recorded and compared with nothing. A target finds an eval's plan by its module, its test and the place of its `eval` (`Runs::eval`), and an application's by its module (`Runs::application`). `Runs::test` gives both targets the statements of a test, including trace comparisons and the bodies of `assert raises` blocks. Boolean assertions use `code::Value`. Ordinary statements, trace cells, run arguments and application store statements retain typed code | CEVAL-1, CEVAL-2, TST-3, TST-4, TST-5, TST-8, TST-10, UNIT-14, RUN-1, RUN-3, RUN-6, CRUN-2, CRUN-8, EXPR-2, EXPR-13 |
 | `services` | One numbering of the program's service instances, what each body calls of them (`Sites`: clients, graphs composed, temporal children with all each reaches, channel calls, an adaptor's reads and assignments), and for each run that binds or reaches one a `ServicePlan`: its bindings in evaluation order, one graph for each and for each use of a generic one, what serves each instance, and each channel call with its instance. A call holds an instance's number, which no run changes; a channel call with no `path` gets it from its graph. The module drives the monomorphisation pass, since which adaptors are instantiated depends on what the instances made call. A run that fails admission is reported and has no plan (`codes::local`). `admit` does this alone, for `hgl check`. For a target, `AdaptorBody` is an adaptor as a graph: a parameter for the name of each instance it serves, for its `keys` or `requests` or what is sent on a channel, for the name and the wake of each channel it calls with the status and the error it reads of it, and a local for each output. `services::beside` moves the argument of a channel call out of its temporal child where it is made outside (SVC-25); `Services::called` is the instance of a call in a `wire` run, and `types` and `name` say what it carries and is called | SVC-3 to SVC-6, SVC-11 to SVC-13, SVC-16, SVC-28, SVC-35, SVC-40, RUN-2 |
 | `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
 | `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
@@ -165,6 +165,7 @@ one can change what it read (`AsValue`). It is not stored. A target that
 copies a place for a reason of its own, as C++ does an element of a
 `list<bool>`, tells it so. A call that cannot be bound is data too:
 `stop` says why, and the target reports it.
+`exits` says that an argument so dropped returns (CTRL-10).
 
 Constructions, formatted text, places, child paths, endpoint bindings,
 designations, partial writes and loops still have typed forms, as have
@@ -180,6 +181,29 @@ only under explicit validity (TIME-10). Each check keeps the typed line
 and its inputs. With none it runs at start. Only infallible conversions
 belong to `Input::reads`. The failure watches for #2157, startup filter,
 loss records, designation and fixed-list observers stay in hgraph.
+
+## Value functions
+
+`Lowered::functions` holds one `code::Function` per value function with a
+body, HGL value candidate (GEN-4) and instance (GEN-2). It has the same
+value code as a hook. A `return` is `Give`, with its value or none (FN-7).
+Its parameters are ordinary values, so no read of one is checked.
+
+Each `expect` line is a `code::Check`: its condition, code and text as
+written (FN-20). The conditions number their locals apart from the body's.
+`raises` says whether a false one fails the call or is the function's own
+`err` (ERR-5). `propagates` says which contextual reads in the checks and
+the body end the function with its error. The C++ writer takes it for both
+and does not walk the typed body for it.
+
+`Instances::concrete` gives the bodies to lower of a declaration, its own
+or its instances', to functions and nodes alike.
+
+What has not moved is `Typed`: `var`, assignments, loops, `switch`, bare
+blocks and dropped values, as in a hook. `hgl dump-lowered` counts these
+statements and values after `=== functions`. The body of a function
+written in place stays typed in its call. The C++ writer prints both with
+the block writer of the hooks (#3782).
 
 ## Admission of a run's services
 

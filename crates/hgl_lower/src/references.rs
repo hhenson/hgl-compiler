@@ -10,6 +10,7 @@
 //! designation follower, and which of those are also statically projected into
 //! a child so the boundary can keep a value route beside the reference route.
 
+use hgl_analyser::ConstInputs;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -1757,6 +1758,17 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.both_edge(src, dst);
                 }
             }
+            Wired::Struct { of, operation, .. } => {
+                if let Some(src) = self.result_node(of, run, locals, demand) {
+                    if *operation == crate::wire::StructOp::Proved {
+                        if let Some(dst) = target {
+                            demand.both_edge(src, dst);
+                        }
+                    } else {
+                        demand.seed_proj(src);
+                    }
+                }
+            }
             Wired::View { of: Ok(op), ty, .. } => {
                 let node = self.operand_node(op, run, locals, demand);
                 // TYPE-14, TYPE-3: widening to nullable or to a parent atomic
@@ -1819,8 +1831,8 @@ impl<'a> RefUseAnalysis<'a> {
             Wired::Read { of, other, reads } => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
-                    // ERR-12: a refined local is still the connection it
-                    // names, on either route.
+                    // ERR-12, TIME-9: follow demand through a projection
+                    // of the present payload.
                     && let ([read], Some(dst)) = (reads.as_slice(), target)
                     && read.kind == wire::ReadKind::Present
                 {
@@ -1860,6 +1872,9 @@ impl<'a> RefUseAnalysis<'a> {
                 // children of the connection that the part's value leaves.
                 wire::Parts::Replaced { place, part } => {
                     for position in place.iter().flat_map(wire::Replacement::positions) {
+                        if let wire::Position::Indexed { key, .. } = position {
+                            self.result_node(key, run, locals, demand);
+                        }
                         if let wire::Position::At(index) = position {
                             let index = &index.value;
                             self.collect_hir_expr(index, None, None, locals, None, false, demand);
@@ -2349,7 +2364,7 @@ impl<'a> RefUseAnalysis<'a> {
                     );
                 }
             }
-            ExprKind::Widen(inner) => {
+            ExprKind::Widen(inner) | ExprKind::NullableValue(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
                 let val = value_target.unwrap_or_else(|| demand.fresh_node());
                 demand.seed_proj(val);
@@ -2570,6 +2585,8 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
             | ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }

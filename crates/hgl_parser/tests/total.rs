@@ -475,3 +475,25 @@ fn an_expect_probe_leaves_no_reading_behind() {
     let outline = outcome.outline();
     assert!(outline.contains("TypedConstructor"), "{outline}");
 }
+
+#[test]
+fn stray_parenthesis_keeps_the_enclosing_struct_brace() {
+    let outcome = run(
+        Entry::SourceFile,
+        "module m\nstruct Bad { ( }\nstruct Good {}",
+    );
+    let structs: Vec<_> = outcome
+        .tree
+        .children()
+        .filter(|node| node.kind() == hgl_parser::SyntaxKind::StructDecl)
+        .collect();
+    assert_eq!(structs.len(), 2, "{}", outcome.outline());
+    assert_eq!(structs[1].text().to_string().trim(), "struct Good {}");
+    assert!(!outcome.findings.is_empty());
+    assert!(
+        outcome
+            .findings
+            .iter()
+            .all(|finding| finding.at.starts_with("2:"))
+    );
+}

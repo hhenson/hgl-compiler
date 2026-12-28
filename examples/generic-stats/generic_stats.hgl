@@ -1,6 +1,24 @@
 /** Running statistics written once for any type that adds and orders. */
 module examples.generic_stats
 
+# GEN-39a, GEN-39b. A whole reading carries its unit and its kind.
+abstract struct Reading { unit: str }
+abstract struct Measurement : Reading { value: f64 }
+struct Temperature : Measurement {}
+struct Count : Reading { value: i64 }
+struct Scaled : Reading {
+    factor: f64
+    source_reading: atomic<Reading?> = null
+}
+
+dispatch magnitude(sample: atomic<Reading>) -> f64
+# GEN-39c. A candidate for a parent covers Temperature too.
+impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
+impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+# GEN-39g. Each call strips off one scale factor.
+impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
+    sample.factor * magnitude(not_null(sample.source_reading))
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
@@ -67,6 +85,9 @@ export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 
 /** Read the trailing values of an audit row, without the changed field names. */
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+
+/** Forward the currency and amount cells of a nullable audit row (TIME-9, GEN-21h). */
+export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 
 /** An audit row held as a value: the changed field names, then the cells. */
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
@@ -165,6 +186,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 
 test audit_rows_are_published_for_each_change {
@@ -184,6 +206,10 @@ const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
 /** Measure the change from a chosen reading to the latest one. */
 const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
+
+/** Select either reading by counting from the end. */
+const fn from_end<N>(values: list<f64, 2>) -> f64
+    requires N in {-1, -2} => values[N]
 
 /** Read a number using the same conversion policy for every input type. */
 const STRICT: InvalidPolicy = .fail
@@ -213,6 +239,7 @@ test movement_from_the_first_reading {
     assert latest(readings) == 5.0
     assert latest(3.0) == 0.0
     assert reading_change<0>([reading("3.0"), reading("5.0")]) == 2.0
+    assert from_end<-2>([3.0, 5.0]) == 3.0
     assert reading_change<0>([3.0, 5.0]) == 2.0
 }
 
@@ -311,8 +338,11 @@ export struct SpotTrade : Trade {
     price: Money
 }
 
-/** A trade settled later. */
-export struct ForwardTrade : Trade {
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
     months: i64
 }
 
@@ -331,6 +361,15 @@ test the_larger_trade_keeps_its_own_type {
     let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
     let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
     assert larger_trade(near, far).months == 1
+}
+
+operator booking_desk<T>(trade: T) -> str
+impl const fn booking_desk(trade: Trade) -> str => "general"
+impl const fn booking_desk(trade: DeferredTrade) -> str => "forwards"
+
+# GEN-41: ForwardTrade takes the candidate for its nearer parent.
+test forward_trades_go_to_the_forwards_desk {
+    assert booking_desk(ForwardTrade(book: "metals", quantity: 5, months: 1)) == "forwards"
 }
 
 /** The months until a trade of any kind settles. */
@@ -363,3 +402,57 @@ test reverse_active_fills {
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
+
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}
+
+# FN-19, TIME-4 and END-3. Only the primary reading's update is published.
+fn primary_update(readings: ...i64) -> i64 {
+    when valid([]) {
+        if modified(readings[0]) { return delta_value(readings[0]) }
+    }
+}
+
+fn updates(primary: i64, backup: i64) -> i64 => primary_update(primary, backup)
+
+test an_update_to_the_backup_does_not_publish_the_primary {
+    assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
+}
+
+/** Publish a named field as soon as it becomes valid. */
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+
+test publishes_the_named_field {
+    assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
+}
+
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+
+test audits_only_the_chosen_amount_field {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert amount_field_changed<"minor">(before, after)
+    assert !amount_field_changed<"currency">(before, after)
+}

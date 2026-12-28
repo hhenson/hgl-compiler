@@ -3,7 +3,11 @@
 
 use super::*;
 use crate::body::terms::{Operand, Predicate};
+use crate::constant::ConstantSubstitution;
+use crate::substitution::Specialization;
 use crate::values::inference::{failing_default, generic_value_place};
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::values::requirements::tests_its_body;
 
 /// Reads a candidate's default and whether it fails under the current bindings.
@@ -507,7 +511,7 @@ impl Typer<'_> {
     /// as it is written, for a constant no longer names what a known left
     /// operand skips: that side reads none, and one that `&&` or `||` may
     /// skip in an instance reads there.
-    fn read_by_value(
+    pub(in crate::values) fn read_by_value(
         &self,
         part: &SourceUse,
         given: &[(Location, &Argument)],
