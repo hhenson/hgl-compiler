@@ -72,24 +72,10 @@ pub(crate) fn check_candidate_contracts(
                 diagnostics.emit(problem);
                 continue;
             }
-            // GEN-19, GEN-19c to GEN-19e: core's own candidates are core's to
-            // declare, whatever type they are for.
-            let core = program.core();
-            if core == Some(operator.module)
-                && core != Some(index)
-                && let Some(first) = signature
-                    .parameters
-                    .iter()
-                    .find(|parameter| !parameter.configuration)
-                && let Some((code, rule, message)) = language_read(&declared.name, &first.ty)
+            if let Some(problem) =
+                core_read(program, (index, candidate, signature), operator, declared)
             {
-                let at = candidate
-                    .source_root(program, Slot::ParamType(0))
-                    .map_or(first.at, |ty| ty.at());
-                diagnostics.emit(
-                    error(Category::Operator, code, at, message, rule)
-                        .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(problem);
                 continue;
             }
             let mut parameters = match parameter_types(public, signature, role, parents.as_ref()) {
@@ -103,21 +89,7 @@ pub(crate) fn check_candidate_contracts(
                     continue;
                 }
             };
-            // GEN-6: the candidate's own result can settle an otherwise
-            // unbound result-only parameter.
-            if signature.result.is_none()
-                && let Some(Type::Parameter { at, .. }) = &public.result
-                && let Some(argument) = public
-                    .generics
-                    .iter()
-                    .zip(&mut parameters.arguments)
-                    .find_map(|(generic, argument)| {
-                        (generic.at == *at && generic.result_only).then_some(argument)
-                    })
-                && matches!(argument, Argument::Type(Type::Unknown))
-            {
-                *argument = Argument::NoResult;
-            }
+            settle_absent_result(public, signature, &mut parameters.arguments);
             let bindings: Vec<_> = public
                 .generics
                 .iter()
@@ -185,6 +157,52 @@ pub(crate) fn check_candidate_contracts(
         }
     }
     ties::check(program, diagnostics, tests);
+}
+
+/// GEN-19, GEN-19c to GEN-19e: a candidate of a core operator for a read
+/// that is the language's own. Core's own candidates are core's to declare,
+/// whatever type they are for.
+fn core_read(
+    program: &Program,
+    (module, candidate, signature): (usize, &Declaration, &Signature),
+    operator: OperatorRef,
+    declared: &Declaration,
+) -> Option<Diagnostic> {
+    let core = program.core();
+    if core != Some(operator.module) || core == Some(module) {
+        return None;
+    }
+    let first = signature
+        .parameters
+        .iter()
+        .find(|parameter| !parameter.configuration)?;
+    let (code, rule, message) = language_read(&declared.name, &first.ty)?;
+    let at = candidate
+        .source_root(program, Slot::ParamType(0))
+        .map_or(first.at, |ty| ty.at());
+    Some(
+        error(Category::Operator, code, at, message, rule)
+            .with_related(declared.at, "the operator's declaration"),
+    )
+}
+
+/// GEN-6: the candidate's own result can settle an otherwise unbound
+/// result-only parameter.
+fn settle_absent_result(public: &Signature, candidate: &Signature, arguments: &mut [Argument]) {
+    if candidate.result.is_none()
+        && let Some(Type::Parameter { at, .. }) = &public.result
+        && let Some(argument) =
+            public
+                .generics
+                .iter()
+                .zip(arguments)
+                .find_map(|(generic, argument)| {
+                    (generic.at == *at && generic.result_only).then_some(argument)
+                })
+        && matches!(argument, Argument::Type(Type::Unknown))
+    {
+        *argument = Argument::NoResult;
+    }
 }
 
 /// TST-1: a local declaration that collides with a visible name has
