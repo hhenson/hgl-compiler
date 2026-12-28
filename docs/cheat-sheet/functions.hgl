@@ -43,6 +43,10 @@ test default_coordinates {
     assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
 }
 
+# GEN-10, GEN-13a, EXPR-5: the point supplies the pack for a forwarded constant.
+const fn fixed_origin<const Offset: tuple<...Ts>, ...Ts>(point: tuple<...Ts>) -> bool => true
+const fn use_fixed_origin<const Saved: tuple<i64, str>>() -> bool => fixed_origin<Saved>((1, "east"))
+
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
