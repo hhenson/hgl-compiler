@@ -21,7 +21,9 @@ analyser: partial
 - The payload is read as its side's type. This includes a named function argument whose result parameter type is completed by another argument in the graph instance (GEN-2, GEN-7). An inferred constructor field also keeps its scoped payload
   until an earlier field completes the result type.
 - Another argument or a solvable equality can complete the expected result type
-  while a generic call is being inferred (GEN-2). A direct constructor reports
+  while a generic call is being inferred (GEN-2). In a generic graph,
+  `ok` and `err` leave the type available for a `requires` equality to bind
+  even when the payload awaits the instance (GEN-2d, GEN-7). A direct constructor reports
   `result.context_type` if an ordinary type parameter remains unconstrained.
   An inferred type pack that needs the constructor to supply its entry type
   remains unresolved at the call (`generic.unresolved`, GEN-8).
@@ -205,8 +207,9 @@ hgraph: partial
   A selector in the enclosing graph starts a fresh part on the next input
   tick unless restart is disabled. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
-  An ordinary argument's value ticks can restart the part when the child
-  only forwards its designation to a `ref` parameter (`fixtures::captures`).
+  A `ref` argument restarts the part on a new designation that wakes an
+  active reference input. An ordinary argument restarts it on value ticks
+  (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - On restart, the captured part samples its ordinary input bindings with

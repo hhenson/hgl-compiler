@@ -236,6 +236,18 @@ fn a_result_constructor_waits_for_argument_inference() {
     );
 }
 
+/// ERR-2, GEN-2d, GEN-7: in a generic graph a tag still takes its
+/// payload type from a binding supplied by the callee's requirement.
+#[test]
+fn a_requirement_completes_a_result_in_a_generic_graph() {
+    let checked = module(concat!(
+        "const fn failed<E>(r: result<i64, E>) -> bool requires E == str => is_err(r)\n",
+        "fn wrapper<T>(const input: T) -> bool => failed(err(\"missing\"))\n",
+        "fn use_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// ERR-3: "An immutable result binding, a `let`, a parameter, or an
 /// iteration binding, gains its tag fact from a direct `is_ok`/`is_err`
 /// guard on it by its name: where `is_ok` holds it is a success and

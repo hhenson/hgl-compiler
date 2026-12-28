@@ -2464,14 +2464,14 @@ impl<'a> Typer<'a> {
         let probed = self.probe_packs(places, given, found);
         let packs = self.read_packs(places, given, (&probed, settled_packs), found);
         let mut late = late.clone();
-        // GEN-12: in a generic graph the instance settles the rest of an
-        // argument that is not whole here, `ok(chosen)`, and that decides.
+        // GEN-2d, GEN-7: reserve a binding for a pending argument only
+        // when the argument can supply a type. A tag needs both types
+        // from its place (ERR-2), which a requires equality can complete.
         if self.modes.graph() && !self.env.signature.generics.is_empty() {
             for (entry, value) in given.assigned.iter().zip(&given.values) {
                 if let Some(slot) = entry.slot
                     && !value.as_ref().is_some_and(|value| whole(&value.ty))
-                    // `null` and `.member` never say what it is.
-                    && !(written_null(&entry.value) || entry.value.implied())
+                    && !takes_its_type(&entry.value)
                 {
                     let named = places.generics.iter().map(|generic| generic.at);
                     late.extend(named.filter(|at| mentions(places.patterns[slot], &[*at])));
