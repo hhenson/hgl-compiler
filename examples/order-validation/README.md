@@ -37,6 +37,9 @@ alongside the accepted orders.
   before its body each time its lifted call is evaluated
   ([FN-20][functions]), in each instance of a generic function with the
   instance's own operators ([GEN-2][generics], [GEN-7][generics]).
+- A Boolean policy over two checks: `&&` with an option that the module's own
+  candidate of `and_` declares ([EXPR-10][expressions],
+  [EXPR-20][expressions]).
 - Error isolation with `capture(...)` and `.value` / `.error` read side by
   side ([ERR-7][errors], [ERR-8][errors], [TIME-3][temporal]).
 - Tests of value code ([TST-3][tests]), dense traces with `assert eval`
@@ -317,6 +320,36 @@ test each_instance_checks_its_line {
 }
 ```
 
+How two checks combine can be a policy of the desk. The module declares its
+own candidate of `and_`, the operator of `&&`, with an option `lenient`, and
+gives the option in braces after the symbol ([EXPR-10][expressions]):
+
+```hgl
+/** Both checks must pass, or one is enough where `lenient` is set. */
+impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
+    if lenient { lhs || rhs } else { lhs && rhs }
+
+/** Whether an order is worth the desk's time: its size and its price, by the desk's policy. */
+export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
+    order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
+```
+
+```hgl
+test a_policy_combines_two_checks {
+    let small = Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)
+    let small_and_cheap = Order(id: "a8", instrument: "MSFT", quantity: 50, limit: 0.25)
+    assert !worthwhile(small)
+    assert worthwhile{lenient: true}(small)
+    assert !worthwhile{lenient: true}(small_and_cheap)
+}
+```
+
+A link with an option evaluates both sides, since only the candidate says
+what the option makes of the left one ([EXPR-20][expressions]). So these two
+checks do not depend on each other. A check that protects the next one, such
+as a test against `null`, takes a plain `&&` or an `if`
+([EXPR-6][expressions]).
+
 To keep the stream alive when `accepted` fails, wrap the call in `capture`
 ([ERR-7][errors]). A refusal stops the node and ticks `.error`. The next
 order starts a new node. For a desk that suspends intake after a refusal,
@@ -436,6 +469,7 @@ passed   executable  examples.order_validation::a_filter_keeps_one_side
 passed   executable  examples.order_validation::an_unknown_instrument_fails_the_run
 passed   executable  examples.order_validation::an_expect_line_fails_the_call
 passed   executable  examples.order_validation::each_instance_checks_its_line
+passed   executable  examples.order_validation::a_policy_combines_two_checks
 passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
 passed   executable  examples.order_validation::a_capture_reports_each_refusal
 passed   executable  examples.order_validation::a_capture_reads_both_sides_together
@@ -459,6 +493,7 @@ ran examples.order_validation.intake on hgraph: 4 publications
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
