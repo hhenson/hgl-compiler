@@ -501,6 +501,11 @@ fn on_analyser_stack(work: impl FnOnce() + Send + 'static) {
         .unwrap();
 }
 
+/// The finding's `category/code`, without the mark of the compiler's own.
+fn warning_code(finding: &common::Finding) -> &str {
+    finding.code.trim_start_matches("local:")
+}
+
 /// Checks that the `findings` reported on `files` (each named by `origin`)
 /// match the expected warnings from `conformance_warnings.toml` for those
 /// files, and nothing else (errors or unlisted warnings fail).
@@ -513,7 +518,7 @@ fn check_expected_warnings(files: &[(&str, &str)], findings: &[&common::Finding]
             let (at_file, line_str) = at_file.rsplit_once(':').unwrap();
             let _ = rest;
             let line: usize = line_str.parse().unwrap();
-            (*finding, at_file, line, finding.code.as_str())
+            (*finding, at_file, line, warning_code(finding))
         })
         .collect();
     for entry in &warnings {
@@ -819,14 +824,14 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
         let warnings: Vec<&common::Finding> = checked
             .findings
             .iter()
-            .filter(|finding| finding.code.starts_with("warning/"))
+            .filter(|finding| warning_code(finding).starts_with("warning/"))
             .collect();
         check_expected_warnings(&files, &warnings, &checked.report);
         let mut found: Vec<String> = checked
             .front_end_findings
             .iter()
             .chain(&checked.findings)
-            .filter(|finding| !finding.code.starts_with("warning/"))
+            .filter(|finding| !warning_code(finding).starts_with("warning/"))
             .map(|finding| {
                 let mut at = finding.at.rsplitn(3, ':');
                 let column = at.next().unwrap().parse().unwrap();
