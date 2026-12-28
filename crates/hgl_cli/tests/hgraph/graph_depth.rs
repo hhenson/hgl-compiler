@@ -23,9 +23,9 @@ fn under_if(x: i64) -> i64 {
 
 fn either(const left: bool, x: i64) -> i64 {
     if left {
-        either(left, x) // left recursive call
+        either(left, x) # left recursive call
     } else {
-        either(left, x) // right recursive call
+        either(left, x) # right recursive call
     }
 }
 
@@ -128,6 +128,11 @@ fn graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk() {
     let file = write(&root, "audit.graph_depth.hgl", GRAPHS);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 13 failed, 0 not run\n"),
+        "{stdout}\n{}",
+        text(&output.stderr)
+    );
     for (test, repeated) in FAILS {
         let reason = reason(&stdout, &format!("audit.graph_depth::{test}"));
         assert!(
@@ -139,8 +144,8 @@ fn graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk() {
         );
     }
     for (test, marker) in [
-        ("by_left_branch", "// left recursive call"),
-        ("by_right_branch", "// right recursive call"),
+        ("by_left_branch", "# left recursive call"),
+        ("by_right_branch", "# right recursive call"),
     ] {
         let line = GRAPHS
             .lines()
@@ -153,10 +158,6 @@ fn graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk() {
             "{test}: {stdout}"
         );
     }
-    assert!(
-        stdout.ends_with("executable cases: 2 passed, 13 failed, 0 not run\n"),
-        "{stdout}"
-    );
 }
 
 /// FN-3: a graph with a large body needs more stack for each call, so its
