@@ -1575,9 +1575,8 @@ mod tests {
         let xs = parameter("xs", 0);
         let known = ConstantValue::List(vec![ConstantValue::Int(1); 5_000]);
         let equated = EqualConstants::new(vec![(xs.clone(), known.clone())]);
-        let holding = |count, value: &ConstantValue| {
-            tag(ConstantValue::List(vec![value.clone(); count]))
-        };
+        let holding =
+            |count, value: &ConstantValue| tag(ConstantValue::List(vec![value.clone(); count]));
         assert_eq!(
             equated.placed_in(&holding(1, &xs)),
             Some(holding(1, &known))

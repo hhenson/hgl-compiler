@@ -988,6 +988,7 @@ pub(crate) fn check(
         read,
         diagnostics,
     );
+    requirements::check_constant_calls(program, &source, diagnostics);
     application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
