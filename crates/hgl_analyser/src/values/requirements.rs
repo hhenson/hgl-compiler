@@ -894,9 +894,19 @@ impl<'a> Typer<'a> {
         }
         let program = self.env.program;
         let own: Vec<_> = self.env.generic_locations();
+        let declared = &program.modules[callee.0].declarations[callee.1];
+        let operator = declared.kind == DeclarationKind::Operator;
         let report = match held {
             Some(true) => {
                 self.leave_provisional(provisional, &condition, at);
+                return true;
+            }
+            Some(false) if operator => {
+                let requirement = unmet(program, callee, at, &condition);
+                self.record_rejected(at, callee, generics, type_packs);
+                self.report_branch_admission(
+                    self.public_requirement_rejection(&declared.name, requirement),
+                );
                 return true;
             }
             Some(false) => unmet(program, callee, at, &condition),
@@ -921,13 +931,17 @@ impl<'a> Typer<'a> {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
-            None => untold_with_reason(
-                program,
-                callee,
-                at,
-                &condition,
-                "this compiler cannot judge the condition for these type packs",
-            ),
+            None => self
+                .unresolved_reflected_result(at, callee, generics)
+                .unwrap_or_else(|| {
+                    untold_with_reason(
+                        program,
+                        callee,
+                        at,
+                        &condition,
+                        "this compiler cannot judge the condition for these type packs",
+                    )
+                }),
         };
         self.reject(report, callee, generics, type_packs);
         true

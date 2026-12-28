@@ -6054,34 +6054,59 @@ fn an_any_on_the_operator_declaration_binds_k() {
     assert_eq!(locals(&checked, "two_types")[2..], ["out: dict<str, f64>"]);
 }
 
-/// GEN-10: the two deliberate rejections of the fragment, each as
-/// "does not hold", not as "not known to hold": with both arguments an
-/// `f64` the `any` holds for no argument; with `by_id` a
-/// `dict<i64, f64>` the `each` rejects it, K being `str` from `prices`.
+/// GEN-3 and GEN-10: a false public requirement excludes all candidates.
+/// The existential fails for two scalars, and the universal fails for
+/// dictionaries with different keys, whichever argument binds K first.
 #[test]
-fn the_equality_fragment_rejections_are_unmet_not_untold() {
-    let checked = module(
-        &(keyed_equality()
-            + "fn both(one: f64, two: f64) -> dict<str, f64> =>\n"
-            + "    keyed(scaled, one, two)\n"
-            + "fn by_id(prices: dict<str, f64>, by_id: dict<i64, f64>) -> dict<str, f64> =>\n"
-            + "    keyed(scaled, prices, by_id)\n"),
-    );
-    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
-    for finding in &checked.findings {
-        assert_eq!(finding.code, "constraint/requires.unmet");
-        assert_eq!(finding.rule, "GEN-3");
+fn a_false_reflected_public_requirement_excludes_all_candidates() {
+    let declared = keyed_equality();
+    for (parameters, arguments) in [
+        ("one: f64, two: f64", "one, two"),
+        (
+            "prices: dict<str, f64>, by_id: dict<i64, f64>",
+            "prices, by_id",
+        ),
+        (
+            "prices: dict<str, f64>, by_id: dict<i64, f64>",
+            "by_id, prices",
+        ),
+    ] {
+        let checked = module(&format!(
+            "{declared}fn probe({parameters}) -> dict<str, f64> => keyed(scaled, {arguments})"
+        ));
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, "keyed");
+        assert!(
+            checked.report.contains("does not hold"),
+            "{}",
+            checked.report
+        );
     }
-    assert!(
-        checked.report.contains("does not hold"),
-        "{}",
-        checked.report
+}
+
+/// GEN-3 and GEN-8: an undecidable reflected requirement must not hide
+/// the result parameter the call leaves unresolved.
+#[test]
+fn an_unbound_reflected_result_is_reported_before_an_undecidable_requirement() {
+    let checked = module(
+        r#"operator ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] || As[arg] == dict<K, Ps[arg]> }
+native impl fn ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
+fn handled(order: f64) -> f64 => order
+fn probe(orders: dict<str, f64>) -> i64 {
+    let p = ek(handled, orders)
+    return 1
+}"#,
     );
-    assert!(
-        !checked.report.contains("not known to hold"),
-        "{}",
-        checked.report
-    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/generic.unresolved");
+    assert_eq!(finding.primary, "ek");
+    assert!(finding.message.contains("`K`"), "{}", checked.report);
 }
 
 /// GEN-10: the operator declaration's `any` binds without a candidate
@@ -7564,4 +7589,31 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         "{}",
         deferred.report,
     );
+}
+
+/// GEN-3: reflected callback packs and ordinary calls report the same
+/// selection failure when the operator's public requirement is false.
+#[test]
+fn a_false_public_requirement_reports_only_the_operator_name() {
+    let declarations = r#"operator app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] }
+native impl fn app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+fn scaled(price: f64, factor: f64) -> f64 => price * factor
+operator same<A, B>(a: A, b: B) -> i64 requires A == B
+impl const fn same<A, B>(a: A, b: B) -> i64 => 1
+"#;
+    for (source, primary) in [
+        (
+            "fn probe(prices: dict<str, f64>, two: f64) -> f64 => app(scaled, prices, two)",
+            "app",
+        ),
+        ("const fn probe() -> i64 => same(1, true)", "same"),
+    ] {
+        let checked = module(&format!("{declarations}{source}"));
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, primary);
+    }
 }

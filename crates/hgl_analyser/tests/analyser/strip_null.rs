@@ -123,12 +123,10 @@ fn strip_null_outside_a_requires_is_no_type() {
     }
 }
 
-/// GEN-3, GEN-10: the fragment's deliberate rejection. As the spec
-/// writes it, the `requires` stands on the operator declaration; with K
-/// given by the result place, the `any` holds for no argument, and the
-/// call rejects as "does not hold", not as "not known to hold".
+/// GEN-3 and GEN-10: with K supplied by the result place, the public
+/// existential fails for every argument and excludes all candidates.
 #[test]
-fn a_call_no_alternative_fits_rejects_with_requires_unmet() {
+fn a_call_no_alternative_fits_excludes_every_candidate() {
     let checked = module(concat!(
         "const fn or_zero(x: i64?) -> i64 => 0\n",
         "const fn str_or(a: i64?, s: str?) -> i64 => or_zero(a)\n",
@@ -150,7 +148,8 @@ fn a_call_no_alternative_fits_rejects_with_requires_unmet() {
         "    keyed(str_or, names, k)\n",
     ));
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+    assert_eq!(checked.findings[0].primary, "keyed");
     assert!(
         checked.report.contains("does not hold"),
         "{}",

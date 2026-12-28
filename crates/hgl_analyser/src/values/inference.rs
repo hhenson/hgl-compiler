@@ -1796,7 +1796,7 @@ impl<'a> Typer<'a> {
                 places,
                 &given,
                 &learned.pending,
-                (pack, bound_reported),
+                (pack, bound_reported, takes),
             );
             packs
                 .bound
@@ -2789,14 +2789,19 @@ impl<'a> Typer<'a> {
         places: &Places,
         given: &GivenArguments,
         pending: &HashSet<Location>,
-        (mut pack, bound_reported): (hir::TypePackArgument, bool),
+        (mut pack, bound_reported, takes): (hir::TypePackArgument, bool, Takes),
     ) -> hir::TypePackArgument {
         let generic = &places.generics[pack.parameter];
         // GEN-2b, GEN-10: the width of a tuple that is not whole stands
         // until the instance settles what decides the pack.
         let provisional = pending.contains(&generic.at) && !pack.types.iter().all(whole);
         if !bound_reported && !provisional {
-            self.check_tuple_pack(Location::new(self.env.file, name.span), generic, &pack);
+            let at = Location::new(self.env.file, name.span);
+            if takes == Takes::Fields {
+                self.check_tuple_pack_as(at, generic, &pack, codes::GENERIC_ARGUMENT_COUNT);
+            } else {
+                self.check_tuple_pack(at, generic, &pack);
+            }
         }
         if provisional
             || places
@@ -2822,7 +2827,15 @@ impl<'a> Typer<'a> {
                 };
                 // FN-8, GEN-10: the count is held where the call
                 // closes, or at the first argument in excess.
-                let sites: Vec<Location> = entries().map(|entry| entry.value.at()).collect();
+                let sites: Vec<Location> = entries()
+                    .map(|entry| {
+                        // GEN-32: a written named entry is identified by its key.
+                        entry.name.as_ref().map_or_else(
+                            || entry.value.at(),
+                            |name| Location::new(self.env.file, name.span),
+                        )
+                    })
+                    .collect();
                 let length = match forwarded {
                     Some(caller) => {
                         if !given.computed {
@@ -4015,6 +4028,16 @@ impl<'a> Typer<'a> {
         generic: &GenericParameter,
         pack: &hir::TypePackArgument,
     ) -> bool {
+        self.check_tuple_pack_as(at, generic, pack, codes::PACK_CARDINALITY)
+    }
+
+    fn check_tuple_pack_as(
+        &mut self,
+        at: Location,
+        generic: &GenericParameter,
+        pack: &hir::TypePackArgument,
+        code: &'static str,
+    ) -> bool {
         if tuple_pack_fits(
             pack,
             generic,
@@ -4029,11 +4052,11 @@ impl<'a> Typer<'a> {
         let (lower, upper) =
             tuple_pack_cardinality(pack, &self.env.signature.generics, self.env.program);
         if upper == Some(lower) {
-            self.check_pack_count_at(at, &generic.name, (minimum, maximum), lower);
+            self.report_pack_width(code, at, &generic.name, (minimum, maximum), lower);
         } else {
             self.results.diagnostics.emit(error(
                 Category::Type,
-                codes::PACK_CARDINALITY,
+                code,
                 at,
                 format!(
                     "the tuple's forwarded pack does not guarantee the cardinality of `{}`",

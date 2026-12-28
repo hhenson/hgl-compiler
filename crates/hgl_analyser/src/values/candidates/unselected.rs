@@ -230,8 +230,18 @@ impl<'a> Typer<'a> {
                 codes::OPERATOR_AMBIGUOUS,
                 at,
                 format!(
-                    "{} value candidates of operator `{}` take {takes} equally",
+                    "{} {}candidates of operator `{}` take {takes} equally",
                     selected.len(),
+                    if selected.iter().all(|chosen| {
+                        program.modules[chosen.module].declarations[chosen.declaration]
+                            .kind
+                            .role()
+                            == Some(crate::program::Role::Value)
+                    }) {
+                        "value "
+                    } else {
+                        ""
+                    },
                     name
                 ),
                 "GEN-5",
@@ -242,6 +252,25 @@ impl<'a> Typer<'a> {
             }
             diagnostic
         }
+    }
+
+    /// GEN-3: a false public requirement excludes every candidate of
+    /// a call whose reflected arguments have already settled.
+    pub(in crate::values) fn public_requirement_rejection(
+        &self,
+        name: &str,
+        requirement: Diagnostic,
+    ) -> Diagnostic {
+        let mut report = error(
+            Category::Operator,
+            codes::OPERATOR_NO_CANDIDATE,
+            requirement.primary,
+            format!("no candidate of operator `{name}` admits this call"),
+            "GEN-3",
+        )
+        .with_note(requirement.message);
+        report.related = requirement.related;
+        report
     }
 
     /// Why the call at `at`, which selects `chosen`, rejects. A default it

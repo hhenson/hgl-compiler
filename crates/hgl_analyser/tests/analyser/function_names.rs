@@ -435,3 +435,35 @@ fn references_leave_comparisons_and_angle_lists_intact() {
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// FN-17 and FN-17e: function arguments cannot carry options, and
+/// a fixed unnamed input is identified by position.
+#[test]
+fn function_argument_diagnostics_point_to_the_supplied_argument() {
+    for (source, code, primary, message) in [
+        (
+            concat!(
+                "const fn cfg{n: i64}(x: i64) -> i64 => x + n\n",
+                "const fn ap(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+                "const fn given() -> i64 => ap(cfg{n: 2}, 1)",
+            ),
+            "type/function.argument",
+            "cfg{n: 2}",
+            "only a service",
+        ),
+        (
+            "const fn ap(f: const fn(i64) -> i64) -> i64 => f(\"a\")",
+            "type/type.mismatch",
+            "\"a\"",
+            "argument 1",
+        ),
+    ] {
+        let checked = module(source);
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, code);
+        assert_eq!(finding.primary, primary);
+        assert!(finding.message.contains(message), "{}", checked.report);
+    }
+}

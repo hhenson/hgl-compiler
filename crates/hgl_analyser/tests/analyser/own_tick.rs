@@ -134,6 +134,10 @@ fn a_ref_results_delta_is_ref_read() {
         ["m.hgl:5:21 phase/ref.read FN-16"]
     );
     assert_eq!(
+        in_handler("ref list<i64, 2>", "let x = delta_value(out[0])"),
+        ["m.hgl:5:21 phase/ref.read FN-16"]
+    );
+    assert_eq!(
         node("let x: i64 = removed_value(out.prices)"),
         ["m.hgl:5:28 phase/ref.read FN-16"]
     );

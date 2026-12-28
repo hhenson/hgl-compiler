@@ -1609,3 +1609,61 @@ fn the_help_for_a_result_counts_no_named_pack() {
         checked.report
     );
 }
+
+#[test]
+fn a_tuple_bound_named_pack_reports_the_first_extra_key() {
+    // GEN-32: the tuple fixes the width, so the third key is in excess.
+    assert_eq!(
+        only(concat!(
+            "const fn defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool => true\n",
+            "const fn t() -> bool => defaulted((0, \"\"), size: 2, side: \"bid\", more: 1)",
+        )),
+        ("type/pack.cardinality".into(), "more".into())
+    );
+}
+
+#[test]
+fn a_constructor_and_a_function_report_their_own_pack_bound_codes() {
+    // GEN-10: mismatched inferred width is diagnosed at the callee.
+    for bound in ["{2}", "{1:2}"] {
+        assert_eq!(
+            only(&format!(
+                "struct Row<...Ts{bound}> {{ c: tuple<...Ts> }}\n\
+                 const fn made() -> i64 {{\n let r = Row(c: (1, 2, 3))\n return 1\n}}",
+            )),
+            ("type/generic.argument_count".into(), "Row".into())
+        );
+        assert_eq!(
+            only(&format!(
+                "const fn sized<...Ts{bound}>(c: tuple<...Ts>) -> i64 => 1\n\
+                 const fn made() -> i64 => sized((1, 2, 3))",
+            )),
+            ("type/pack.cardinality".into(), "sized".into())
+        );
+    }
+}
+
+#[test]
+fn a_tuple_shape_mismatch_takes_precedence_over_missing_type_arguments() {
+    // GEN-2b and GEN-31: each mismatch prevents inference but is itself
+    // enough to reject the argument.
+    for (generics, pattern, input, argument) in [
+        (
+            "...Ts",
+            "tuple<...list<Ts>>",
+            "x: tuple<list<i64>, i64>",
+            "x",
+        ),
+        ("A", "tuple<bool, A>", "", "(true, 2, 3)"),
+        ("...Ts", "tuple<bool, ...Ts, bool>", "", "(true,)"),
+    ] {
+        assert_eq!(
+            only(&format!(
+                "const fn f<{generics}>(v: {pattern}) -> i64 => 1\n\
+                 const fn t({input}) -> i64 => f({argument})",
+            )),
+            ("type/type.mismatch".into(), argument.into()),
+            "{pattern}, {argument}"
+        );
+    }
+}

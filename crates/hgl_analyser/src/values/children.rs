@@ -2291,6 +2291,13 @@ impl Typer<'_> {
         let hook = self.modes.hook();
         let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. } | Type::Unknown);
         let child = (root.at() != named.at()).then(|| named.text().to_string());
+        let designation = match read {
+            OwnTick::Modified => None,
+            OwnTick::Delta => Some(RefRead::Delta),
+            OwnTick::Removed => Some(RefRead::Removed),
+        };
+        let reference = designation
+            .filter(|_| matches!(hook, Some(Hook::When | Hook::Stop)) && self.designates(out));
         if child.is_some() {
             let reported = self.results.diagnostics.len();
             let naming = Some(root.at());
@@ -2302,8 +2309,19 @@ impl Typer<'_> {
                 return true;
             }
             // A window is typed as the list it holds: its declared type says.
-            let removes = || self.child_type(&place).is_none_or(|ty| window(&ty));
-            if !self.own_place(&place) || read == OwnTick::Removed && !removes() {
+            let own = self.own_place(&place);
+            let removes =
+                read != OwnTick::Removed || self.child_type(&place).is_none_or(|ty| window(&ty));
+            // FN-16: once the place is known, report the reference read
+            // before checking what an ordinary endpoint operation takes.
+            if own
+                && removes
+                && let Some(read) = reference
+            {
+                self.ref_read(out, child.as_deref(), read, named.at());
+                return true;
+            }
+            if !own || !removes {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
@@ -2329,14 +2347,8 @@ impl Typer<'_> {
         if !matches!(hook, Some(Hook::When | Hook::Stop)) {
             return child.is_some();
         }
-        let designation = match read {
-            OwnTick::Modified => None,
-            OwnTick::Delta => Some(RefRead::Delta),
-            OwnTick::Removed => Some(RefRead::Removed),
-        };
-        if let Some(designation) = designation.filter(|_| self.designates(out)) {
-            let at = if child.is_some() { named.at() } else { at };
-            self.ref_read(out, child.as_deref(), designation, at);
+        if let Some(read) = reference {
+            self.ref_read(out, None, read, at);
             return true;
         }
         self.results.diagnostics.emit(

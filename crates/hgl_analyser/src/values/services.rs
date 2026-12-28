@@ -868,15 +868,15 @@ impl<'a> Typer<'a> {
     /// Reports the options `node` writes for `name`, a function that is no
     /// service (SVC-3a item 3).
     pub(super) fn options_of_no_service(&mut self, node: &SourceUse, name: &TokenSite) {
-        self.results.diagnostics.emit(local_error(
+        self.results.diagnostics.emit(error(
             Category::Type,
-            codes::local::SERVICE_REFERENCE,
+            codes::FUNCTION_ARGUMENT,
             node.at(),
             format!(
-                "`{}` is no service, and only one is given with options",
+                "only a service can be given with options, and `{}` is a function",
                 name.text
             ),
-            "SVC-3a",
+            "FN-17",
         ));
     }
 

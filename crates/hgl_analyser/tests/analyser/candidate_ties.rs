@@ -3820,3 +3820,25 @@ fn a_nullable_struct_is_taken_whole_as_its_ancestors_nullable() {
     assert_eq!(calls, wanted, "{}", checked.report);
     assert!(!checked.report.contains("error["), "{}", checked.report);
 }
+
+/// GEN-5: a value candidate and a temporal candidate can tie in a graph.
+#[test]
+fn a_mixed_role_tie_describes_both_as_candidates() {
+    let checked = module(
+        r#"abstract struct Base { id: i64 }
+operator g<T>(v: T) -> str
+impl const fn g(v: Base) -> str => "value"
+impl fn g(v: atomic<Base>) -> str => "graph"
+export fn exact(v: atomic<Base>) -> str => g(v)"#,
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "operator/operator.ambiguous");
+    assert_eq!(finding.primary, "g");
+    assert!(
+        finding.message.starts_with("2 candidates of operator"),
+        "{}",
+        checked.report
+    );
+}

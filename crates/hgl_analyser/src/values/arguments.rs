@@ -224,7 +224,13 @@ impl<'a> Typer<'a> {
             && let GenericKind::Pack { minimum, maximum } = pack.kind
         {
             let width = structure.taken(slot, arguments.len()).len() as u64;
-            self.check_pack_count_at(at, &pack.name, (minimum, maximum), width);
+            self.report_pack_width(
+                codes::GENERIC_ARGUMENT_COUNT,
+                at,
+                &pack.name,
+                (minimum, maximum),
+                width,
+            );
         }
     }
 
@@ -881,6 +887,18 @@ impl<'a> Typer<'a> {
         (minimum, maximum): (u64, Option<u64>),
         count: u64,
     ) {
+        self.report_pack_width(codes::PACK_CARDINALITY, at, name, (minimum, maximum), count);
+    }
+
+    /// GEN-10 uses the generic argument count code for a struct's pack.
+    pub(super) fn report_pack_width(
+        &mut self,
+        code: &'static str,
+        at: Location,
+        name: &str,
+        (minimum, maximum): (u64, Option<u64>),
+        count: u64,
+    ) {
         let (bound, direction) = if let Some(maximum) = maximum
             && count > maximum
         {
@@ -898,7 +916,7 @@ impl<'a> Typer<'a> {
         let arguments = if bound == 1 { "argument" } else { "arguments" };
         self.results.diagnostics.emit(error(
             Category::Type,
-            codes::PACK_CARDINALITY,
+            code,
             at,
             format!("the pack `{name}` takes {direction} {bound} {arguments} and is given {count}"),
             "GEN-10",
@@ -1048,7 +1066,14 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
-                self.fit_argument(value, slot, traced, takes)
+                if slot.name.is_empty()
+                    && let Some(index) = parameter
+                {
+                    // FN-17e: a fixed input of a function type can be unnamed.
+                    self.fit_argument_as(value, slot, traced, takes, Some(index + 1))
+                } else {
+                    self.fit_argument(value, slot, traced, takes)
+                }
             }
         };
         hir::Argument {
@@ -1245,12 +1270,23 @@ impl<'a> Typer<'a> {
         traced: bool,
         takes: Takes,
     ) -> Expr {
+        self.fit_argument_as(value, slot, traced, takes, None)
+    }
+
+    fn fit_argument_as(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        traced: bool,
+        takes: Takes,
+        position: Option<usize>,
+    ) -> Expr {
         let value = if slot.listed {
             publications(value)
         } else {
             value
         };
-        self.fit_prepared_argument(value, slot, traced, takes)
+        self.fit_prepared_argument_as(value, slot, traced, takes, position)
     }
 
     /// Fits an argument whose publication read has already been chosen.
@@ -1260,6 +1296,17 @@ impl<'a> Typer<'a> {
         slot: &Slot<'_>,
         traced: bool,
         takes: Takes,
+    ) -> Expr {
+        self.fit_prepared_argument_as(value, slot, traced, takes, None)
+    }
+
+    fn fit_prepared_argument_as(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        traced: bool,
+        takes: Takes,
+        position: Option<usize>,
     ) -> Expr {
         // FN-12: a window's connection given to a value function's
         // `list<V>` in composition (`lifted_window`), and an atomic
@@ -1282,7 +1329,10 @@ impl<'a> Typer<'a> {
         if lifted || fixed_list || (!traced && holds_trace(&value.ty)) {
             value
         } else {
-            let place = format!("the {} `{}`", takes.noun(), slot.name);
+            let place = position.map_or_else(
+                || format!("the {} `{}`", takes.noun(), slot.name),
+                |position| format!("argument {position}"),
+            );
             if takes == Takes::Parameters {
                 self.fit_input(value, &slot.ty, &place)
             } else if !self.composes(&value) && is_atomic_field(&slot.ty) {

@@ -21,6 +21,7 @@ use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location};
@@ -28,7 +29,8 @@ use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::fit::{
-    display_sized_type, fixed_list_for_parameter, open, placed, unsized_at_sized_pattern, whole,
+    display_sized_type, fits_declared_input_pattern, fixed_list_for_parameter, open, placed,
+    unsized_at_sized_pattern, whole,
 };
 use super::held::trace_input_type;
 use super::inference::{
@@ -38,9 +40,9 @@ use super::inference::{
 };
 use super::lifting::{fill_type, settle_type};
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
-use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
+use super::unification::{bare_parameter, expanded_pack, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
-use crate::declared::{bind_result, names_parameter, substitute_within};
+use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::types::{
@@ -1197,7 +1199,12 @@ impl<'a> Typer<'a> {
         let requires_rejects = judged
             && !unresolved.is_empty()
             && self.pack_requires_rejects(at, callee, found, &packs.known);
-        let reports_unresolved = judged && !unresolved.is_empty() && !requires_rejects;
+        let tuple_rejects = judged
+            && !unresolved.is_empty()
+            && !requires_rejects
+            && self.report_unfitting_tuple(call, read, packs);
+        let reports_unresolved =
+            judged && !unresolved.is_empty() && !requires_rejects && !tuple_rejects;
         if reports_unresolved {
             let without: Vec<_> = (0..generics.len())
                 .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
@@ -1206,7 +1213,7 @@ impl<'a> Typer<'a> {
             self.report_unresolved(name, &unresolved, laws);
         }
 
-        if judged {
+        if judged && !tuple_rejects {
             self.check_ordinary_type_arguments(
                 (name.text.as_ref(), call.listed),
                 Location::new(self.env.file, name.span),
@@ -1219,6 +1226,100 @@ impl<'a> Typer<'a> {
             resolved: unresolved.is_empty(),
             reports_unresolved,
         }
+    }
+
+    /// GEN-2b and GEN-31: a known tuple must fit the shape even where
+    /// inference could not decide one of its parameters. Test that shape
+    /// with holes for unbound types, without adding any inferred bindings.
+    fn report_unfitting_tuple(
+        &mut self,
+        call: FunctionCall<'_, 'a>,
+        read: &ReadCall<'_>,
+        packs: &CallPacks,
+    ) -> bool {
+        let generics = &call.signature.generics;
+        let unknown = Argument::Type(Type::Unknown);
+        let map: Vec<_> = generics
+            .iter()
+            .zip(&read.read.found)
+            .filter(|(generic, _)| !is_pack(generic))
+            .map(|(generic, found)| (generic.at, found.as_ref().unwrap_or(&unknown)))
+            .collect();
+        let known = |index: usize| {
+            packs.by_generic[index]
+                .as_ref()
+                .filter(|pack| !pack.infer_from_arguments && pack.forwarded_from.is_none())
+                .map(|pack| pack.types.as_slice())
+        };
+        for argument in &read.read.arguments {
+            let Some(slot) = argument.parameter else {
+                continue;
+            };
+            let pattern = &read.patterns[slot];
+            let actual = self.inferred_from(call.listed, &argument.value, Takes::Parameters);
+            let (Type::Tuple(patterns), Type::Tuple(elements)) = (pattern, &actual) else {
+                continue;
+            };
+            if !whole(&actual)
+                || elements
+                    .iter()
+                    .any(|element| expanded_pack(element, &self.env.signature.generics).is_some())
+            {
+                continue;
+            }
+            let mut fixed = 0;
+            let mut unbound = Vec::new();
+            for pattern in patterns {
+                match expanded_pack(pattern, generics) {
+                    Some(index) => match known(index) {
+                        Some(types) => fixed += types.len(),
+                        None => unbound.push(index),
+                    },
+                    None => fixed += 1,
+                }
+            }
+            let fits = if elements.len() < fixed {
+                false
+            } else {
+                let width = elements.len() - fixed;
+                let inferred = match unbound.as_slice() {
+                    [] => None,
+                    [first, ..] if unbound.iter().all(|index| index == first) => {
+                        if !width.is_multiple_of(unbound.len()) {
+                            self.report_tuple_mismatch(argument.value.at, &actual, pattern);
+                            return true;
+                        }
+                        Some((*first, width / unbound.len()))
+                    }
+                    // GEN-31 leaves a split between two unknown packs unresolved.
+                    _ => continue,
+                };
+                let pack = |at| {
+                    let index = generics.iter().position(|generic| generic.at == at)?;
+                    known(index).map(|types| types.to_vec()).or_else(|| {
+                        let (inferred, length) = inferred?;
+                        (index == inferred).then(|| vec![Type::Unknown; length])
+                    })
+                };
+                let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
+                self.admits(&expected, &actual) || fits_declared_input_pattern(&actual, &expected)
+            };
+            if !fits {
+                self.report_tuple_mismatch(argument.value.at, &actual, pattern);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn report_tuple_mismatch(&mut self, at: Location, actual: &Type, pattern: &Type) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!("this tuple has type `{actual}`, which does not fit `{pattern}`"),
+            "GEN-2b",
+        ));
     }
 
     /// The generic call and its result, with what was found in place. A
@@ -2807,7 +2908,25 @@ impl<'a> Typer<'a> {
                 .collect();
             let width = pack.types.len();
             if given.len() != width {
-                let site = given.get(width).map_or(at, |extra| extra.value.at);
+                let site = given.get(width).map_or(at, |extra| {
+                    // GEN-32: the source key identifies a written named entry.
+                    let Some(hir::PackKey::Name(key)) = &extra.pack else {
+                        return extra.value.at;
+                    };
+                    let body = self.env.tree().owner(self.env.read_root().owner);
+                    body.sites
+                        .all_at(at.span)
+                        .filter_map(|site| self.env.program.at_site(site))
+                        .filter(|call| call.at().file == at.file)
+                        .find_map(|call| {
+                            call.arguments().find_map(|(name, value)| {
+                                let name = name?;
+                                (value.at() == extra.value.at && name.text.as_ref() == key.as_str())
+                                    .then(|| Location::new(at.file, name.span))
+                            })
+                        })
+                        .unwrap_or(extra.value.at)
+                });
                 let count = width as u64;
                 self.check_pack_count_at(
                     site,
