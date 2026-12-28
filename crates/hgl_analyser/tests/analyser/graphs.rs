@@ -447,6 +447,35 @@ fn a_place_assigned_in_a_graph_rebinds_its_var() {
     assert_eq!(places, 3);
 }
 
+/// EXPR-15 and CTRL-14: an implicit nullable or result read still
+/// selects the write with every index along the place.
+#[test]
+fn projected_writes_check_indices_below_implicit_reads() {
+    let checked = module(concat!(
+        "struct Point { x: f64 }\n",
+        "const fn maybe() -> list<Point?> => [Point(x: 1.0)]\n",
+        "const fn results() -> list<result<Point, error>> => [ok(Point(x: 1.0))]\n",
+        "fn indexed(index: i64) -> f64 {\n",
+        "    var nullable_rows = maybe()\n",
+        "    nullable_rows[0].x = 9.0\n",
+        "    nullable_rows[index].x = 9.0\n",
+        "    var result_rows = results()\n",
+        "    result_rows[0].x = 9.0\n",
+        "    result_rows[index].x = 9.0\n",
+        "    return 1.0\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:19 type/binding.category CTRL-14",
+            "m.hgl:11:17 type/binding.category CTRL-14",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// CTRL-14: "A `return value` in a branch of a temporal `if` makes the
 /// graph's result that value while the branch is selected and the
 /// continuation's otherwise (CTRL-5): the continuation returns a value

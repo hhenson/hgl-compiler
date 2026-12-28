@@ -55,10 +55,11 @@ hgl-rust: partial
 
 analyser: partial
 
+- A function, operator, type, constant or generic parameter used as an assignment root reports `binding.immutable`. The value and the rest of the body are still checked.
 - A local has the type written or its first value's; only a `var` is assigned, with a value of its type; a `var` is read only once assigned, through `if`, `switch` and loops (CTRL-11)
 - In a graph a local is a connection or an ordinary value by its first value
 - A `var` of a graph declared with no value takes the category of its first assignment
-- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment reads the place first
+- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment in value code reads the selected place after the right operand (EXPR-18)
 - A graph local's annotation checks its type. A typed binding keeps its
   initializer's value or connection category.
 - A clean by-place argument reading keeps the assignment and category it
@@ -349,7 +350,7 @@ hgraph: done
 
 analyser: done
 
-- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`)
+- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, including through implicit nullable and result reads, or assigned in a branch selected at runtime is rejected (`binding.category`)
 
 lowering: partial
 
@@ -361,7 +362,8 @@ hgraph: partial
 - C++: a field of a struct or a constant position of a tuple of a `var`
   connection, at any depth, rebinds the `var` to a structural port of its other
   children and the assigned one (`hglrt::replaced_field`); a compound assignment
-  reads the place first, and an earlier `let` keeps what it took (#944). Whole
+  reads from the connection saved before the right operand, and an earlier
+  `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
 - An element of a fixed list is replaced in the same way, at an index evaluated
   once, before the value assigned (GEN-21e); one outside the list fails as the
@@ -434,6 +436,7 @@ parser: planned
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
+- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local in value code is checked for definite assignment after the right operand.
 - Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
 
 lowering: partial

@@ -5484,8 +5484,8 @@ fn a_propagation_after_a_constant_read_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-3, EXPR-13: a compound assignment reads its place first, and a
-/// read of a list's element may fail before the value is evaluated (EXPR-7).
+/// EXPR-18: the right operand can propagate a failure before the
+/// compound assignment looks up the list element.
 #[test]
 fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     let emitted = emit(&[(
@@ -5503,8 +5503,8 @@ fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-2: a `var` argument's place is read first, and an element's
-/// lookup is checked before a later argument reads a result.
+/// FN-15: a later argument can propagate a failure before the call
+/// looks up the element designated by the `var` argument.
 #[test]
 fn a_propagation_after_a_var_place_is_written() {
     let emitted = emit(&[(

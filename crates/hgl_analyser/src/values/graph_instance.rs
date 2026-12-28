@@ -1488,8 +1488,8 @@ fn check_control(
                             rule,
                         ));
                     }
-                }
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind
+                } else if let ExprKind::Local(local) | ExprKind::Narrowed(local) =
+                    Typer::root_through_parts(place).kind
                 {
                     let given = place_assignment_category(place, value, |part| part.category);
                     runtime.check_write(typer, local, *at, given, true);
