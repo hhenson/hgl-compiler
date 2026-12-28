@@ -180,10 +180,10 @@ pub(super) fn checks_callback_defaults(program: &Program, callee: &Callee) -> bo
     let own: Vec<_> = signature.generics.iter().map(|generic| generic.at).collect();
     let mut parameters = signature.parameters.iter().zip(defaults);
     parameters.any(|(parameter, default)| {
-        parameter.configuration
-            && default
-                .as_ref()
-                .is_some_and(|default| default.depends_on_generics(&parameter.ty, &own))
+        let Some(default) = default else {
+            return false;
+        };
+        parameter.configuration && default.depends_on_generics(&parameter.ty, &own)
     })
 }
 
