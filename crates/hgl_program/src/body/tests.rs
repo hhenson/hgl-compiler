@@ -62,6 +62,22 @@ fn golden_path(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn key_parts_keep_their_paths_and_the_actual_type_separate() {
+    let (_, store) =
+        built("module m\nfn f(xs: set<Leg with key {type, .what.id, .type}>) -> i64 => 0\n");
+    let parts: Vec<_> = store.owners[0]
+        .terms
+        .iter()
+        .filter_map(|term| match term {
+            Term::Atom(super::terms::Literal::KeyPart(path)) => Some(path.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(parts, ["type", ".what.id", ".type"]);
+    assert!(super::clean::faults(&store).is_empty());
+}
+
+#[test]
 fn every_fixture_prints_its_golden() {
     let bless = std::env::var_os("HGL_BLESS").is_some();
     let mut stale = Vec::new();

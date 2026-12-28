@@ -153,10 +153,32 @@ impl Lower<'_> {
     fn constructed(&mut self, node: &SyntaxNode, constructor: TypeConstructor) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);
-        let (inputs, strays) = match slots_of(constructor) {
+        let (mut inputs, strays) = match slots_of(constructor) {
             Some(slots) => self.slotted_operands(node, slots),
             None => (self.generic_arguments(node), Vec::new()),
         };
+        if constructor == TypeConstructor::Keyed {
+            // TYPE-25. Keep each path together, including its leading dot,
+            // so the field `.type` stays distinct from the actual type.
+            let mut words = tokens(node);
+            for word in words.by_ref().take(2) {
+                self.retag(site, word.span(), TokenRole::Keyword);
+            }
+            let mut part = String::new();
+            for token in words {
+                match token.kind() {
+                    SyntaxKind::LBrace => {}
+                    SyntaxKind::Comma | SyntaxKind::RBrace => {
+                        if !part.is_empty() {
+                            let path = std::mem::take(&mut part);
+                            let key = self.atom(Literal::KeyPart(path.into()), site);
+                            inputs.push(operand(Operand::Key, ReadMode::Value, key));
+                        }
+                    }
+                    _ => part.push_str(token.text()),
+                }
+            }
+        }
         self.set(
             id,
             Term::Apply {

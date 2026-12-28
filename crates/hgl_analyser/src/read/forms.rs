@@ -611,15 +611,17 @@ impl Reader<'_> {
     /// `type`. The parser has already checked the shape of each part.
     fn keyed(&mut self, used: Use, position: Position) -> Type {
         let base = self.inner(used, position);
-        let mut parts = Vec::new();
-        let mut part = String::new();
-        for (_, token) in self.body().origin(used.at).tokens.iter().skip(3) {
-            match token.text.as_ref() {
-                "," | "}" if !part.is_empty() => parts.push(std::mem::take(&mut part)),
-                "," | "}" => {}
-                text => part.push_str(text),
-            }
-        }
+        let body = self.body();
+        let Term::Apply { inputs, .. } = body.term(walk::own(body, used).term) else {
+            return Type::Unknown;
+        };
+        let mut parts: Vec<String> = inputs
+            .iter()
+            .filter_map(|input| match body.term(input.value.term) {
+                Term::Atom(Literal::KeyPart(path)) => Some(path.to_string()),
+                _ => None,
+            })
+            .collect();
         // Identity is independent of the order in which parts are given.
         parts.sort_by(|a, b| (a != "type", a).cmp(&(b != "type", b)));
         match base {

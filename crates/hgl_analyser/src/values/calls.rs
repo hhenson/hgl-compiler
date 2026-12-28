@@ -42,7 +42,7 @@ use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
-use crate::program::{Binding, DeclarationKind, Program, Role};
+use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -152,6 +152,28 @@ struct Unstated {
     left: Vec<usize>,
     /// These wait: a default is last of all (GEN-8d).
     waiting: Vec<usize>,
+}
+
+/// GEN-2b.8: explicit arguments and a known result key fix key parts.
+fn fixed_key_parameters(
+    signature: &Signature,
+    found: &[Option<Argument>],
+    expected: Option<&Type>,
+) -> Vec<Location> {
+    signature
+        .generics
+        .iter()
+        .zip(found)
+        .filter(|(generic, argument)| {
+            argument.is_some()
+                || expected.is_some_and(|ty| !open(ty))
+                    && signature
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| super::unification::key_mentions(result, generic.at))
+        })
+        .map(|(generic, _)| generic.at)
+        .collect()
 }
 
 /// GEN-7c: whether an argument carries any of the caller's parameters.
@@ -445,18 +467,7 @@ impl<'a> Typer<'a> {
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
-        let fixed_keys = generics
-            .iter()
-            .zip(&found)
-            .filter(|(generic, argument)| {
-                argument.is_some()
-                    || expected.is_some_and(|ty| !open(ty))
-                        && signature.result.as_ref().is_some_and(|result| {
-                            super::inference::key_mentions(result, generic.at)
-                        })
-            })
-            .map(|(generic, _)| generic.at)
-            .collect();
+        let fixed_keys = fixed_key_parameters(signature, &found, expected);
         let result_fallback = signature
             .result
             .as_ref()
@@ -3818,6 +3829,23 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// TYPE-3: report construction of an abstract struct at its written site.
+    pub(super) fn report_abstract_construction(&mut self, declared: &Declaration, at: Location) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::STRUCT_ABSTRACT,
+                at,
+                format!(
+                    "`{}` is an abstract struct and is not constructed",
+                    declared.name
+                ),
+                "TYPE-3",
+            )
+            .with_related(declared.at, "declared here"),
+        );
+    }
+
     /// The construction of the struct `declaration` of `module`. `given`
     /// is its generic arguments, when they are written or expected.
     ///
@@ -3844,23 +3872,12 @@ impl<'a> Typer<'a> {
             .declaration
             .abstract_struct
         {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::STRUCT_ABSTRACT,
-                    if list.view().keyed() {
-                        list.list_at()
-                    } else {
-                        Location::new(self.env.file, name.span)
-                    },
-                    format!(
-                        "`{}` is an abstract struct and is not constructed",
-                        declared.name
-                    ),
-                    "TYPE-3",
-                )
-                .with_related(declared.at, "declared here"),
-            );
+            let at = if list.view().keyed() {
+                list.list_at()
+            } else {
+                Location::new(self.env.file, name.span)
+            };
+            self.report_abstract_construction(declared, at);
         }
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is

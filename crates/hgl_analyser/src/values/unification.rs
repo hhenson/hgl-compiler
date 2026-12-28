@@ -20,6 +20,46 @@ pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
     }
 }
 
+/// GEN-2b.8: a position in a collection key decides even the absence
+/// of parts. A suffix on T supplies its own parts and leaves T plain.
+pub(super) fn key_mentions(pattern: &Type, at: Location) -> bool {
+    pattern.any_part(
+        &|part| match part {
+            Type::Set(key) | Type::Dict { key, .. } => key.any_part_within(
+                &|ty| matches!(ty, Type::Parameter { at: parameter, .. } if *parameter == at),
+                &|_| false,
+                &|ty| !matches!(ty, Type::Keyed(..) | Type::Named { .. }),
+            ),
+            _ => false,
+        },
+        &|_| false,
+    )
+}
+
+/// GEN-2b.8: a result such as list<Bond> fixes the value type, but
+/// set<T> can still supply the parts of Bond's key. Infer separately
+/// so a key never changes the underlying type or a fixed argument.
+pub(super) fn infer_key_parts(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    fixed: &[Location],
+    found: &mut [Option<Argument>],
+) {
+    let mut keys = vec![None; generics.len()];
+    infer(pattern, actual, generics, &mut keys);
+    for (index, key) in keys.into_iter().enumerate() {
+        if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
+            && !fixed.contains(&generics[index].at)
+            && key_mentions(pattern, generics[index].at)
+            && key != *previous
+            && key.without_key_parts() == *previous
+        {
+            found[index] = Some(Argument::Type(key));
+        }
+    }
+}
+
 /// Finds what generic parameters stand for from a field's type,
 /// `pattern`, and the type of the value the field is given, `actual`:
 /// `T` is `i64` when `list<T>` is given a `list<i64>`, and `N` is 2

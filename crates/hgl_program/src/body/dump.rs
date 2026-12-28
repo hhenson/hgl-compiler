@@ -444,6 +444,7 @@ fn literal_text(literal: &Literal) -> String {
         Literal::Tenor(text) => format!("tenor({text:?})"),
         Literal::Temporal(text) => format!("temporal({text:?})"),
         Literal::Member(text) => format!("member({text:?})"),
+        Literal::KeyPart(text) => format!("key_part({text:?})"),
         Literal::Absent => "absent".to_string(),
         Literal::Unbounded => "unbounded".to_string(),
         Literal::Category(text) => format!("category({text:?})"),
