@@ -106,7 +106,7 @@ analyser: partial
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
 - Rejecting whole expected cells of types containing a plain abstract struct remains pending. Those expectations can use a delta, `_`, or `null` where the type admits it (TIME-9a, #3868).
-- Dispatch choice and coverage (#3845) and mesh declarations and asks (#3899) are pending.
+- Mesh declarations and asks are pending (#3899).
 
 lowering: partial
 

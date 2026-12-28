@@ -237,7 +237,6 @@ fn void_functions(module: &Module) -> HashMap<Location, bool> {
 /// ERR-10: "An expression statement that holds no call, assignment, or
 /// `return` at any depth has no effect, and its dropped value is a warning,
 /// `statement.no_effect`." The outermost such expression is reported, once.
-/// The warning for a call wired out of a graph is pending (#3017).
 ///
 /// `void` says which anonymous functions give no result ([`void_functions`]).
 fn no_effect(

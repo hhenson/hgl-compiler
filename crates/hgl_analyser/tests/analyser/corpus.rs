@@ -150,17 +150,17 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.eval_targets",
-        "TST-5: `a_mesh` (#3899); dispatch choice and execution in `a_dispatch` and `a_dispatch_of_its_own` (#3845, #3846, #3848)",
+        "TST-5: `a_mesh` needs mesh support (#3899). The dispatch tests need lowering and execution (#3846, #3848)",
     ),
     (
         "hgl_spec/spec/language/source-documentation.md",
         "examples.documented_choice",
-        "SDOC-1, SDOC-3: documented `sum_to` mesh (#3899); dispatch example execution (#3845, #3846, #3848)",
+        "SDOC-1, SDOC-3: the documented `sum_to` mesh needs #3899. The dispatch example needs lowering and execution (#3846, #3848)",
     ),
     (
         "hgl_spec/spec/language/functions-and-phases.md",
         "examples.invoice",
-        "FN-3: `invoice_kept` needs `null_sink` (hgl_core#840); ERR-10: standalone `charge(x)` variant needs `statement.no_effect` (#3017)",
+        "FN-3: `invoice_kept` needs `null_sink` (hgl_core#840)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",

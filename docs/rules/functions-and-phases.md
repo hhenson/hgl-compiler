@@ -104,7 +104,6 @@ hgl-rust: partial
   as constant connections.
 
 The pinned `examples.invoice` uses Core's `null_sink`, pending in hgl_core#840.
-The standalone-call warning is tracked under ERR-10 (#3017).
 
 ## FN-4
 

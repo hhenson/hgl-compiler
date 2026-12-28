@@ -310,7 +310,7 @@ pub const WARNING_CODES: &[&str] = &[
     "requires.excluded",
     "requires.incomplete",
     "requires.unused",
-    "statement.no_effect", // ERR-10, wired-out graph calls pending #3017
+    "statement.no_effect",
     "switch.return_value", // CTRL-6, pending #3882
 ];
 
