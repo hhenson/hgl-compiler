@@ -139,18 +139,23 @@ struct Three<U> {{
     b: U
     c: U
 }}
+struct NullableThree<U> {{
+    a: U
+    b: U?
+    c: U
+}}
 const fn as_base() -> Base => Child(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
-fn wide<T>(const input: T) -> i64 {{
+fn wide<T>(const input: T, const outcome: result<i64, error>) -> i64 {{
     let count = 7
     let chosen = if predicate(input) {{ {chosen} }}
     let made = {made}
     return 0
 }}
 
-fn widened() -> i64 => wide(1)"#
+fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
         ));
         let codes: Vec<String> = checked
             .findings
@@ -252,10 +257,42 @@ fn widened() -> i64 => wide(1)"#
             "Three(b: Child(count: 1), a: {count: 3}, c: chosen)",
             "type/type.mismatch type/type.mismatch",
         ),
-        // The wider struct is abstract, and no literal makes one.
+        // TYPE-3, CTRL-10: the wider struct is abstract, including
+        // where a keyed literal takes it from the place of a block.
         (
             "as_base()",
             "Three(a: Child(count: 1), b: {count: 3}, c: chosen)",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "NullableThree(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
+            "type/struct.abstract",
+        ),
+        // ERR-3: guarding an ordinary result proves the success projection.
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if is_ok(outcome) { {count: outcome.value} } else { {count: n} } }, c: chosen)",
+            "type/struct.abstract type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three(c: chosen, b: { let n = 3\n { let m = n\n {count: m} } }, a: Child(count: 1))",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: as_base())",
+            "type/struct.abstract",
+        ),
+        (
+            "as_base()",
+            "Three<Base>(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
             "type/struct.abstract",
         ),
         (

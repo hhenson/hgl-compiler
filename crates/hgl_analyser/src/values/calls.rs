@@ -42,7 +42,7 @@ use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
-use crate::program::{Binding, DeclarationKind, Program, Role};
+use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -3799,6 +3799,23 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// TYPE-3: report construction of an abstract struct at its written site.
+    pub(super) fn report_abstract_construction(&mut self, declared: &Declaration, at: Location) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::STRUCT_ABSTRACT,
+                at,
+                format!(
+                    "`{}` is an abstract struct and is not constructed",
+                    declared.name
+                ),
+                "TYPE-3",
+            )
+            .with_related(declared.at, "declared here"),
+        );
+    }
+
     /// The construction of the struct `declaration` of `module`. `given`
     /// is its generic arguments, when they are written or expected.
     ///
@@ -3825,23 +3842,12 @@ impl<'a> Typer<'a> {
             .declaration
             .abstract_struct
         {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::STRUCT_ABSTRACT,
-                    if list.view().keyed() {
-                        list.list_at()
-                    } else {
-                        Location::new(self.env.file, name.span)
-                    },
-                    format!(
-                        "`{}` is an abstract struct and is not constructed",
-                        declared.name
-                    ),
-                    "TYPE-3",
-                )
-                .with_related(declared.at, "declared here"),
-            );
+            let at = if list.view().keyed() {
+                list.list_at()
+            } else {
+                Location::new(self.env.file, name.span)
+            };
+            self.report_abstract_construction(declared, at);
         }
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is

@@ -13,6 +13,7 @@ use crate::{FOREVER, NEVER, Time};
 pub use endpoint::{CountWindow, TimeWindow};
 use ring::Ring;
 
+#[derive(Clone)]
 enum Bounds {
     Count { max: usize, min: usize },
     Duration { max: Time, min: Time },
@@ -20,6 +21,7 @@ enum Bounds {
 
 /// A window of ordinary values. The bounds are the resolved constants
 /// of TYPE-11. Times and durations are in microseconds (CRUN-3).
+#[derive(Clone)]
 pub struct Window<T: Value> {
     bounds: Bounds,
     ring: Ring<(Time, T)>,
