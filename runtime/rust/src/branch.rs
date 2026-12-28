@@ -230,12 +230,11 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Host<K, V> {
         }
         let up = up(host, cx, cx.now(), cx.walk, false, &[]);
         let mut frame = region.write().inside(&up);
-        own.storage
-            .hints
-            .reserve_for_flip(plan.nodes(), plan.starts.len(), 1);
+        own.storage.hints.reserve_for_flip(plan.nodes(), 1);
         let mut child =
             Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
+            own.storage.hints.retire(InstanceId(0));
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
         }
@@ -325,6 +324,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
             Job::Run(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
                 let mut out = Out::new(out, cx.now());
+                out.mesh_result(&host, self.at.link());
                 let walked = self.walk(host, own, &mut out, cx);
                 if out.changed() {
                     cx.record(self.at.link(), News::Value);
@@ -344,6 +344,12 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Called for H
                 if let Err(failure) = self.stop(host, &mut node.own, cx) {
                     return Flow::Fail(failure);
                 }
+            }
+            Job::Mesh(frame, path) => {
+                let own = &mut frame.split(self.at).1.own;
+                let (_, index) = own.active.expect("a live selection");
+                let region = own.storage.frame.as_mut().expect("live branch");
+                crate::mesh::wake(&self.branches[index].plan, region.write(), &path[1..]);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);

@@ -85,7 +85,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for empty brackets beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
-| `priced<3>(5)`, `priced(5, rate: 3)` | A generic value of an operator, `operator priced<const rate: i64>(lots: i64) -> i64`, after the name or by name: its candidate has it either way | [GEN-8][gen] |
+| `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
 | `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
@@ -171,6 +171,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | --- | --- | --- |
 | `for size in sizes { total += size }` | In value code, each member of a list or a set | [CTRL-12][ctrl] |
 | `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
+| `for name in row { if T is i64 && name == "bid" { return row.bid } }` | The field name is constant in each pass. The instance checks only the branch selected for that field. | [CTRL-15][ctrl], [CTRL-16][ctrl], [GEN-7j][gen] |
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
 | `flag: bool, const route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | The case of the ordinary switch binds `saved` for the comprehension entry tail | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
 | `flag: bool, route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | Reading a temporal switch's case binding in the entry tail is **not yet** supported ([#1042][i1042]). The target reports `build/target.unsupported` at the switch | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
@@ -266,6 +267,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `module sheet.tests` | [This manifest](cheat-sheet/hgl.toml) includes `tests.hgl` through `source = ["."]`. Each `source` or `tests` entry must resolve to a directory within the manifest's tree, even through links. For one file, use `hgl check tests.hgl` | LIB-6, LIB-12 |
 | `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. The [JSON report](architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
+| `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | A trace, to compare or give to a `const fn`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
@@ -335,9 +337,12 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `type(U) == any`, `x: any = U`, `held<type(1)>()` | The query requires `U` itself to have type `any`, which conflicts with `U in {i64, f64}`. The default can box a descriptor while `U` still has type `Type` | none | [GEN-13b][gen], [GEN-5d][gen], [TYPE-8][types], [TYPE-18][types] |
 | `const fn none<P>() -> P requires P == i64? => null` | `none()` returns a null `i64?`. For a membership, every remaining type must admit `null` and at least one must remain | none | [GEN-3b][gen], [GEN-7d][gen], [TYPE-14][types] |
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
+| `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
 | `instantiate same<i64>` | That instance is made, though nothing calls it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
+| `tuple_keys((10,), 20)` | An unnamed entry to a named pack whose types come from a tuple has a positional key | `*args` | [GEN-17a][gen], [GEN-32][gen] |
+| `requires "a" in arg_keys(Us)`, `read_named_pack(rest, ...named)` | Forward a whole named pack and its keys to a function whose requirement uses them | `requires=` | [GEN-17a][gen], [GEN-17c][gen] |
 | `requires any p in arg_keys(Ts) { n == p } && n != 0` | The first key must also pass the sibling test. `first_data_key("header", 7, 8)` skips 0 and returns 1 | `requires=` | [GEN-3c][gen], [GEN-10b][gen] |
 | `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack gives `combined` to `regrouped`, whose required law is checked at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
 | `args: ...{As for f without skip}` | The arguments that `f` takes, less the one named | none | [FN-8][fn] |

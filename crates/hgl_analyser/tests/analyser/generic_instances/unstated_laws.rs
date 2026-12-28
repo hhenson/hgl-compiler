@@ -1241,6 +1241,29 @@ fn an_equality_cannot_replace_a_law_with_a_sibling_default() {
     }
 }
 
+/// GEN-2d.2: a pending input can supply a value, while an empty list
+/// needs its place to supply the size.
+#[test]
+fn pending_value_inference_preserves_contextual_defaults() {
+    let checked = module(concat!(
+        "struct Box<const flag: bool> { x: i64 }\n",
+        "operator wrap<T, R>(x: T) -> R\n",
+        "impl const fn wrap(x: i64) -> Box<true> => Box<true>(x: x)\n",
+        "impl const fn wrap(x: str) -> Box<false> => Box<false>(x: 2)\n",
+        "const fn flag<const b: bool = true>(x: Box<b>) -> bool => b\n",
+        "const fn pending<T>(x: T) -> bool requires T in {i64, str} => flag(wrap(x))\n",
+        "fn size<const n: i64 = 0>(xs: list<i64, n>) -> i64 => n\n",
+        "fn contextual<T>(x: T) -> i64 => size([])\n",
+        "const fn from_integer() -> bool => pending(1)\n",
+        "const fn from_string() -> bool => pending(\"value\")\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, expected) in [("from_integer", true), ("from_string", false)] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        assert_eq!(flags(&checked, &instance, "flag"), [expected], "{caller}");
+    }
+}
+
 /// GEN-2d.3, GEN-8, GEN-18b.5: knowing m cannot break either cycle.
 /// A blocked default that reads law also lacks a value before it is taken.
 #[test]

@@ -27,6 +27,8 @@ impl<T: Stored + Copy + Default> Selected for T {
 
 /// A small record of like-typed fields in a dictionary entry. For example,
 /// a quote with independently valid bid and ask is a `Fields<i64, 2>`.
+/// Moving mesh readers require cloneable fields so that a partial edit
+/// can preserve the entire previous record.
 pub struct Fields<T, const N: usize> {
     parts: [Stamped<T>; N],
     // END-5. Each stamp already knows the cycle baseline. These stamps
@@ -38,7 +40,7 @@ pub struct Fields<T, const N: usize> {
 }
 
 registered! {
-    [T: Stored, const N: usize] Fields<T, N> { Self { parts, entry, written, revision } }
+    @checked [T: Stored, const N: usize] Fields<T, N> { Self { parts, entry, written, revision } }
 
     // TIME-7, TIME-9, CTRL-13. Rebase every child, including an omitted
     // subtree whose history may be needed on another walk of this cycle.
@@ -57,6 +59,26 @@ registered! {
         self.written.fill(true);
         valid
     }
+}
+
+// CTRL-13. Both resolver delivery and set_field edit a record in place.
+// Preserve the reader's stamps, including the baseline of each child.
+impl<T: Clone, const N: usize> Clone for Fields<T, N> {
+    fn clone(&self) -> Self {
+        Self {
+            parts: self
+                .parts
+                .each_ref()
+                .map(|part| Stamped::with(*part.history(), part.inside().clone())),
+            entry: self.entry,
+            written: self.written,
+            revision: self.revision,
+        }
+    }
+}
+
+impl<T: Stored + Clone, const N: usize> crate::mesh::Moving for Fields<T, N> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|record, _| record.clone());
 }
 
 /// TIME-7, END-5. Whole and partial writes use the same evaluation
@@ -251,6 +273,59 @@ mod tests {
             Out::new(&mut q.parts[1], 1).write(9);
         }
         q
+    }
+
+    // CTRL-13. The former member loses its ask before the moving
+    // reader runs. Exercise both whole writes and in-place delivery.
+    #[test]
+    fn moving_between_quotes_preserves_the_previous_fields() {
+        use crate::Join;
+        use crate::common::members::MAP;
+        use crate::mesh::{Graphs, InstanceKey};
+
+        let id = InstanceKey::default();
+        for selected in [false, true] {
+            let mut host = Graphs::new(|_, key: &i64| *key as usize);
+            host.wire(
+                |w, _| {
+                    let target = w.replay(vec![(0, 1_i64), (1, 2)]);
+                    w.ask_moving(id, target, |_: &Quote, old| {
+                        old.map_or(0, |q| {
+                            assert_eq!(q.parts[1].stamp(), 1);
+                            *q.parts[1].inside()
+                        })
+                    })
+                },
+                |_| -1_i64,
+            );
+            host.wire(
+                |w, key| {
+                    let updates = vec![(0, quote(true)), (1, quote(false))];
+                    if selected {
+                        let input = crate::common::keys::play(w, vec![(0, vec![(1_i64, Some(1))])]);
+                        let book =
+                            w.map(MAP, Join::Inner, (input,), |inner, _| inner.replay(updates));
+                        w.select(book, key)
+                    } else {
+                        w.replay(updates)
+                    }
+                },
+                |_| Quote::default(),
+            );
+            host.wire(
+                |w, _| w.replay(vec![(0, quote(false))]),
+                |_| Quote::default(),
+            );
+            host.request(id, 0);
+            host.request(id, 1);
+            host.cycle(1).unwrap();
+            assert_eq!(host.read::<i64>(id, &0), Some((1, Some(&0))));
+            assert_eq!(host.cycle(2).unwrap().retained, 1);
+            assert_eq!(host.read::<i64>(id, &0), Some((2, Some(&9))));
+            let (_, current) = host.read::<Quote>(id, &1).unwrap();
+            assert_eq!(current.unwrap().parts[1].stamp(), -2);
+            host.end().unwrap();
+        }
     }
 
     /// TIME-9, MAP-10. A record of zero fields is a value. A record

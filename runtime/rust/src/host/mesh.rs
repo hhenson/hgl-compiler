@@ -1,16 +1,13 @@
 //! Hand-wired mesh host, beside the map host (mesh.md §§2–3).
 //!
-//! One host covers all meshes joined by inline calls. A program uses a
-//! tagged key for several meshes. This slice has two pieces per member:
-//! a pure selection from keyed data, then a stateful computation. The
-//! boundary between them is where a member can wait. Collecting changed
-//! selections before walking computations means a reversed edge never
-//! competes with yesterday's read. A steady tick skips selection entirely.
-//!
-//! There is no enclosing graph to capture. Both pieces are functions of
-//! the program type, given the feed for this turn by reference.
+//! [`Graphs`] runs whole plans, including asks in nested hosts. [`Mesh`]
+//! retains the two-piece keyed-feed interface and its work counters.
+//! Both share the same ordering of strongly connected components.
 
 mod order;
+mod plans;
+pub(crate) use plans::{Access, Lease, Retention, wake};
+pub use plans::{Alias, Graphs, InstanceKey, Instances, Limit, Moving, Work};
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
@@ -455,3 +452,6 @@ impl<M: Member> Mesh<M> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod graph_tests;

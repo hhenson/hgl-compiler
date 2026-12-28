@@ -112,13 +112,11 @@ fn the_branches_of_an_undecided_condition_are_judged() {
     );
 }
 
-/// CTRL-15, CTRL-16: a condition that also names what a loop binds selects in a
-/// pass, which the walk of the instances does not follow yet (#3166): it judges
-/// the keys and the deltas of both branches (TYPE-1, TYPE-16), and does not read
-/// the body for them. So the members of a pack stand (GEN-10), and an argument
-/// that the body leaves out hides nothing (GEN-2d) (#3057).
+/// CTRL-15, CTRL-16, GEN-7j: field names and pack keys select in each
+/// pass, and ordinary iteration values leave both arms to be checked.
+/// Value packs and calls through defaults and requirements use the same rules.
 #[test]
-fn both_branches_are_judged_where_a_condition_names_a_loop() {
+fn type_tests_can_select_by_a_loop_binding() {
     as_annotated(
         "is_tests.loops.hgl",
         include_str!("fixtures/is_tests.loops.hgl"),
