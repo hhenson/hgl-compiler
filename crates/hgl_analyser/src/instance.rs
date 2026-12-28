@@ -88,6 +88,7 @@ pub(crate) struct InstanceArguments<'a> {
     unwalked: bool,
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
+    parameter_sites: RefCell<Vec<Location>>,
 }
 
 impl InstanceArguments<'_> {
@@ -291,6 +292,7 @@ impl Program {
             unwalked: true,
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         // UNIT-7: a default has no formal parameters in scope. Run the
         // same membership-based selection here as in a specialized body.
@@ -412,6 +414,7 @@ impl Program {
             unwalked: false,
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
         let mut reread_sources = None;
@@ -448,6 +451,7 @@ impl Program {
             )
         {
             body = reread.body;
+            arguments.parameter_sites.replace(reread.parameter_sites);
             reread_sources = Some(reread.sources);
             dropped = reread.dropped;
             selected_pack_branches = reread.branches;
@@ -502,6 +506,7 @@ impl Program {
                 branch_types = reread.branch_types;
                 reread_body = true;
                 destinations = pending(&body, reread_sources);
+                arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
             result_uses = Some(ResultUseChecks {
@@ -591,6 +596,7 @@ impl Program {
                         .map_or(&[], Vec::as_slice),
                     pack_inputs: inputs.pack_inputs.unwrap_or_default(),
                     changed_results: RefCell::new(Vec::new()),
+                    parameter_sites: RefCell::new(Vec::new()),
                     ..arguments
                 };
                 self.placed_expectations(&lines, &placing, &functions)
@@ -598,6 +604,7 @@ impl Program {
         Some(CheckedInstance {
             signature: taken,
             body,
+            parameter_sites: arguments.parameter_sites.into_inner(),
             expectations,
             reread_body,
             dropped,
@@ -761,6 +768,14 @@ impl Program {
             };
         }
         let (at, placed_type) = (expression.at, expression.ty.clone());
+        // GEN-39g.2–3: a deferred branch may first expose a callback here.
+        // Preserve its origin before replacing the parameter in either form.
+        if matches!(
+            crate::instance_set::called_or_referenced(expression),
+            Some(Callee::Parameter { .. })
+        ) {
+            instance.parameter_sites.borrow_mut().push(at);
+        }
         match &mut expression.kind {
             // GEN-13: a generic value parameter read as a value is the
             // constant the call gives it.
@@ -788,29 +803,8 @@ impl Program {
                 };
                 let callback = matches!(callee, Callee::Parameter { .. });
                 self.place_target(callee, instance, functions);
-                if callback
-                    && let Some((module, declaration)) = callee.declaration()
-                    && let Detail::Callable(signature) = &self.modules[module].details[declaration]
-                    && signature
-                        .parameters
-                        .iter()
-                        .any(|parameter| parameter.configuration)
-                {
-                    // FN-18: template slots omit the callback's defaulted
-                    // configuration, which still occupies declaration slots.
-                    let ordinary = signature
-                        .parameters
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, parameter)| !parameter.configuration);
-                    for argument in arguments.iter_mut() {
-                        argument.parameter = argument
-                            .parameter
-                            .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
-                    }
-                    // SVC-3a items 2 and 3: each call of a service given
-                    // with options is a call that writes them.
-                    arguments.extend(callee.take_service_options(signature));
+                if callback {
+                    self.place_callback_slots(callee, arguments);
                 }
                 // GEN-7: "In the instance the call is of the type its
                 // selected candidate gives". A required call was typed by
@@ -859,6 +853,41 @@ impl Program {
             }
             _ => {}
         }
+    }
+
+    /// FN-18: template slots omit a callback's defaulted configuration,
+    /// which still occupies declaration slots once its target is known.
+    pub(crate) fn place_callback_slots(
+        &self,
+        callee: &mut Callee,
+        arguments: &mut Vec<crate::hir::Argument>,
+    ) {
+        let Some((module, declaration)) = callee.declaration() else {
+            return;
+        };
+        let Detail::Callable(signature) = &self.modules[module].details[declaration] else {
+            return;
+        };
+        if !signature
+            .parameters
+            .iter()
+            .any(|parameter| parameter.configuration)
+        {
+            return;
+        }
+        let ordinary = signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| !parameter.configuration);
+        for argument in arguments.iter_mut() {
+            argument.parameter = argument
+                .parameter
+                .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
+        }
+        // SVC-3a items 2 and 3: each call of a service given
+        // with options is a call that writes them.
+        arguments.extend(callee.take_service_options(signature));
     }
 
     /// EXPR-7: normalize a negative constant tuple index once specialization

@@ -530,3 +530,30 @@ fn a_nameless_binder_moves_no_mark() {
         checked.report
     );
 }
+
+/// TYPE-5, EXPR-9, FN-15: the set candidate can infer its element
+/// from the key, but a dictionary literal still needs a mutable place.
+#[test]
+fn a_dictionary_literal_given_to_remove_is_not_a_place() {
+    let checked = module(
+        r#"const fn from_literal(key: str) {
+    remove({"a": 1}, "a")
+    remove({key: 1}, key)
+}
+struct Pair { p: i64 }
+const fn from_struct_key(key: Pair) {
+    remove({key: 1}, key)
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:12 type/argument.place FN-15",
+            "m.hgl:4:12 type/argument.place FN-15",
+            "m.hgl:8:12 type/argument.place FN-15",
+        ],
+        "{}",
+        checked.report
+    );
+}

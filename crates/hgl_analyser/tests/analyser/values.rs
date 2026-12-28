@@ -491,6 +491,16 @@ fn a_null_return_makes_an_inferred_anonymous_result_nullable() {
         ),
         ("return null", "str", Some("null.context_type TYPE-14")),
         ("null", "str", Some("null.context_type TYPE-14")),
+        (
+            "if v > 0 { return null } else { return null }",
+            "str",
+            Some("null.context_type TYPE-14"),
+        ),
+        (
+            "if v > 0 { return null }\nreturn null",
+            "str",
+            Some("null.context_type TYPE-14"),
+        ),
         ("if v > 0 { return v } else { null }", "i64?", None),
         (
             "if v > 0 { return v } else { null }",
@@ -558,6 +568,84 @@ fn a_null_return_makes_an_inferred_anonymous_result_nullable() {
         "{}",
         checked.report
     );
+}
+
+/// FN-17c, GEN-2b, GEN-2c: an incomplete result reports the expression
+/// that needs a type. A non-nullable result place can supply that type.
+#[test]
+fn an_incomplete_anonymous_result_reports_its_missing_context() {
+    let source = concat!(
+        "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
+        "const fn required<T>(value: T?) -> T => value\n",
+    );
+    for (value, primary, code, rule) in [
+        ("[]", "[]", "type/sequence.context_type", "EXPR-9"),
+        ("([], 1)", "[]", "type/sequence.context_type", "EXPR-9"),
+        ("(null, 1)", "null", "type/null.context_type", "TYPE-14"),
+        (
+            "required(null)",
+            "required",
+            "type/generic.unresolved",
+            "GEN-8",
+        ),
+    ] {
+        for callback in [
+            format!("fn(v) => {value}"),
+            format!("fn(v) {{ return {value} }}"),
+        ] {
+            for (place, result) in [("", "str"), (": list<i64>?", "list<i64>?")] {
+                let checked = module(&format!(
+                    "{source}const fn sample(x: i64) -> {result} {{\n\
+                     let y{place} = apply({callback}, x)\nreturn y\n}}"
+                ));
+                assert_eq!(
+                    checked.findings.len(),
+                    1,
+                    "{callback}{place}: {}",
+                    checked.report,
+                );
+                let finding = &checked.findings[0];
+                assert_eq!(finding.primary, primary, "{}", checked.report);
+                assert_eq!(finding.code, code, "{}", checked.report);
+                assert_eq!(finding.rule, rule, "{}", checked.report);
+            }
+        }
+    }
+    let checked = module(&format!(
+        "{source}{}",
+        concat!(
+            "const fn list_value(x: i64) -> list<i64> {\n",
+            "    let y = apply(fn(v) => [v], x)\n    return y\n}\n",
+            "const fn pair(x: i64) -> tuple<i64, i64> {\n",
+            "    let y = apply(fn(v) => (v, 1), x)\n    return y\n}\n",
+            "const fn placed(x: i64) -> list<i64> {\n",
+            "    let y: list<i64> = apply(fn(v) => [], x)\n    return y\n}\n",
+            "const fn placed_pair(x: i64) -> tuple<i64?, i64> {\n",
+            "    let y: tuple<i64?, i64> = apply(fn(v) => (null, 1), x)\n",
+            "    return y\n}\n",
+        )
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// FN-17c, ERR-9: a fault in one tuple entry leaves its siblings to check.
+#[test]
+fn an_incomplete_callback_tuple_reports_independent_entry_faults() {
+    let checked = module(concat!(
+        "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
+        "const fn sample(x: i64) -> str {\n",
+        "    let y = apply(fn(v) => (missing_name, []), x)\n",
+        "    return y\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    let name = &checked.findings[0];
+    let sequence = &checked.findings[1];
+    assert_eq!(name.primary, "missing_name", "{}", checked.report);
+    assert_eq!(name.code, "name/name.unknown", "{}", checked.report);
+    assert_eq!(sequence.primary, "[]", "{}", checked.report);
+    let code = &sequence.code;
+    assert_eq!(code, "type/sequence.context_type", "{}", checked.report);
 }
 
 /// FN-7, FN-17c: a body that gives a value on one path gives one on every
@@ -880,6 +968,86 @@ fn a_module_constant_is_not_assigned() {
              is assigned",
             "`maybe` is a constant and cannot be assigned: only a `var` can",
         ]
+    );
+}
+
+/// EXPR-3: declaration names cannot be assigned, and the rest of the
+/// body still has to give the declared result.
+#[test]
+fn assignments_to_declarations_keep_checking_the_body() {
+    let checked = module(concat!(
+        "const fn total(x: i64) -> i64 {\n",
+        "    total += x\n",
+        "    total.status = x\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:10 type/return.missing FN-7",
+            "m.hgl:3:5 name/binding.immutable EXPR-3",
+            "m.hgl:4:5 name/binding.immutable EXPR-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-18 and EXPR-10: the operator supplies a keyed operand's schema
+/// for both a local and a field.
+#[test]
+fn compound_assignments_take_keyed_operands() {
+    let checked = module(concat!(
+        "struct Point { x: f64 }\n",
+        "struct Held { point: Point }\n",
+        "impl const fn add_(lhs: Point, rhs: Point) -> Point => Point(x: lhs.x + rhs.x)\n",
+        "const fn moved(origin: Point, held: Held) -> Point {\n",
+        "    var point = origin\n",
+        "    point += ({x: 1.0})\n",
+        "    var copy = held\n",
+        "    copy.point += ({x: 2.0})\n",
+        "    return point\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-18: a right operand can initialize the local before the update
+/// reads it. Any read still requires an assigned local (EXPR-3).
+#[test]
+fn compound_assignments_read_locals_after_the_operand() {
+    let checked = module(concat!(
+        "const fn initialized() -> i64 {\n",
+        "    var count: i64\n",
+        "    count += {\n",
+        "        count = 10\n",
+        "        2\n",
+        "    }\n",
+        "    return count\n",
+        "}\n",
+        "const fn uninitialized() -> i64 {\n",
+        "    var count: i64\n",
+        "    count += 2\n",
+        "    return count\n",
+        "}\n",
+        "const fn early_read() -> i64 {\n",
+        "    var count: i64\n",
+        "    count += {\n",
+        "        let old = count\n",
+        "        count = 10\n",
+        "        old\n",
+        "    }\n",
+        "    return count\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:5 name/binding.unassigned EXPR-3",
+            "m.hgl:18:19 name/binding.unassigned EXPR-3",
+        ],
+        "{}",
+        checked.report
     );
 }
 
@@ -5093,7 +5261,8 @@ fn pairs_are_a_dictionary_where_one_is_expected() {
 /// The value is of the field's type; of a list's element type, under an
 /// `i64` index; of a dictionary's value type, under a key of its key
 /// type; or of a tuple's position, under a constant index ... A set has
-/// no place to assign. A compound assignment reads the place first".
+/// no place to assign." A compound assignment reads the selected place
+/// after its right operand (EXPR-18).
 #[test]
 fn a_place_inside_a_value_is_assigned() {
     let checked = module(concat!(

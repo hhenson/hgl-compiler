@@ -6335,6 +6335,71 @@ fn a_pack_view_rejects_an_operand_that_is_no_pack() {
     }
 }
 
+/// GEN-17b.5: each resolves a key from the first pack against the second.
+#[test]
+fn a_public_quantifier_reports_the_pack_member_its_call_is_missing() {
+    let source = |condition: &str, second: &str| {
+        format!(
+            "operator marked<T>(t: T) -> bool\n\
+             impl const fn marked(t: i64) -> bool => true\n\
+             operator via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n    \
+                 requires {condition}\n\
+             impl const fn via<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n\
+             const fn use_it(u: tuple<i64, bool>, t: {second}) -> bool => via(u, t)\n"
+        )
+    };
+    let each = "each k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(each, "tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    assert!(
+        finding.at.starts_with("m.hgl:7:") && checked.report.contains("pack `Ts` has no member"),
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&source(each, "tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let any = "any k in arg_keys(Us) { marked(Ts[k]) }";
+    let checked = module(&source(any, "tuple<i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let outer = concat!(
+        "operator outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool\n",
+        "    requires via(tuple<...Us>, tuple<...Ts>)\n",
+        "impl const fn outer<...Us, ...Ts>(u: tuple<...Us>, t: tuple<...Ts>) -> bool => true\n",
+        "const fn use_it",
+    );
+    let nested = |second| {
+        source(each, second)
+            .replace("const fn use_it", outer)
+            .replace("=> via(u, t)", "=> outer(u, t)")
+    };
+    let checked = module(&nested("tuple<i64>"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "type/pack.name", "{}", checked.report);
+    let checked = module(&nested("tuple<i64, i64>"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-15: the successful disjunct settles the left subtree. The
+    // unworked constant on the right cannot revive the pack fault.
+    let guard = "(via(tuple<...Us>, tuple<...Ts>) || marked(i64)) && FLAG == true";
+    let guarded = nested("tuple<i64>").replace("via(tuple<...Us>, tuple<...Ts>)", guard);
+    let checked = module(&format!(
+        "const fn flag() -> bool => true\nconst FLAG: bool = flag()\n{guarded}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/pack.name"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10d, condition 5: a type pack is no type, so its bare name is not
 /// an operand of a relation, a member of a set or a requirement's argument.
 #[test]
@@ -7564,33 +7629,6 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         "{}",
         deferred.report,
     );
-}
-
-/// GEN-6b, GEN-7g, GEN-16c, TYPE-9, TYPE-16: neither widening an entire
-/// container nor normalizing a nested wrapper determines its type parameter.
-#[test]
-fn no_arrow_defers_a_widened_or_normalized_input() {
-    let checked = module(
-        "struct Quote { price: i64 }
-struct Box<X> { value: X }
-operator label_of<V>(items: list<V>) -> tuple<V, i64>
-impl const fn label_of(items: any) -> tuple<any, i64> => (items, 0)
-const fn label<T>(v: list<T>) -> tuple<any, i64>
-    requires label_of(list<T>) => label_of(v)
-operator unpack<V>(b: Box<delta<V>>) -> V
-impl const fn unpack(b: Box<delta<set<i64>>>) -> delta<set<i64>> => b.value
-const fn change<T>(b: Box<delta<T>>) -> delta<set<i64>>
-    requires unpack(Box<delta<T>>) => unpack(b)
-operator changes<V>(b: Box<delta<V>>) -> list<V>
-impl const fn changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
-operator checked_changes<V>(b: Box<delta<V>>) -> result<list<V>, error>
-impl const fn checked_changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
-operator unwrap_item<V>(xs: list<atomic<V>>) -> V
-impl fn unwrap_item(xs: list<atomic<Quote>>) -> Quote => Quote(price: 1)
-fn item<T>(xs: list<atomic<T>>) -> Quote
-    requires unwrap_item(list<atomic<T>>) => unwrap_item(xs)",
-    );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-16b.2, GEN-1a, TYPE-12: a node asks for a value candidate

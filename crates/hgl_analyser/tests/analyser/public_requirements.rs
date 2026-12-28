@@ -270,11 +270,18 @@ fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
     for requires in [
         format!("K == f64 && {f64s}"),
         format!("{f64s} && K == f64"),
+        // GEN-5j: negation preserves a decisive type check (#2527).
+        "!(K == i64 || each T in types(Ts) { T == i64 })".to_string(),
+        format!("!!(K == f64 && {f64s})"),
         "marked(tuple<K, ...Ts>)".to_string(),
     ] {
         admitted(&beside(&requires));
     }
-    for requires in [format!("K != str && {f64s}"), format!("K == f64 || {f64s}")] {
+    for requires in [
+        format!("K != str && {f64s}"),
+        format!("K == f64 || {f64s}"),
+        "!(K == i64 && each T in types(Ts) { T == i64 })".to_string(),
+    ] {
         refused(&beside(&requires), NO_CANDIDATE);
     }
 }
@@ -906,4 +913,31 @@ fn a_candidate_of_a_length_the_operator_refuses_is_outside_its_requires() {
         ["m.hgl:3:15 operator/impl.requires GEN-6"]
     );
     assert!(written(2).findings.is_empty(), "{}", written(2).report);
+}
+
+/// GEN-6b, GEN-7g, GEN-16c, TYPE-9, TYPE-16: neither widening an entire
+/// container nor normalizing a nested wrapper determines its type parameter.
+#[test]
+fn no_arrow_defers_a_widened_or_normalized_input() {
+    let checked = module(
+        "struct Quote { price: i64 }
+struct Box<X> { value: X }
+operator label_of<V>(items: list<V>) -> tuple<V, i64>
+impl const fn label_of(items: any) -> tuple<any, i64> => (items, 0)
+const fn label<T>(v: list<T>) -> tuple<any, i64>
+    requires label_of(list<T>) => label_of(v)
+operator unpack<V>(b: Box<delta<V>>) -> V
+impl const fn unpack(b: Box<delta<set<i64>>>) -> delta<set<i64>> => b.value
+const fn change<T>(b: Box<delta<T>>) -> delta<set<i64>>
+    requires unpack(Box<delta<T>>) => unpack(b)
+operator changes<V>(b: Box<delta<V>>) -> list<V>
+impl const fn changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator checked_changes<V>(b: Box<delta<V>>) -> result<list<V>, error>
+impl const fn checked_changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator unwrap_item<V>(xs: list<atomic<V>>) -> V
+impl fn unwrap_item(xs: list<atomic<Quote>>) -> Quote => Quote(price: 1)
+fn item<T>(xs: list<atomic<T>>) -> Quote
+    requires unwrap_item(list<atomic<T>>) => unwrap_item(xs)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }

@@ -8,7 +8,7 @@ use super::candidates::{
     AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type, written_tuple,
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
-use super::fit::{fixed_list_for_parameter, placed, whole};
+use super::fit::{placed, whole};
 use super::inference::{fixed, mentions};
 use super::modes::Modes;
 use super::operands::argument_place;
@@ -630,7 +630,7 @@ impl<'a> Typer<'a> {
             value.clone()
         } else if given.by_function
             && let Type::Function(template) = ty
-            && (given.retried || !keeps_function_read(&given.value, template))
+            && (given.retried || !keeps_function_read(self.env.program, &given.value, template))
         {
             self.operator_function_argument(given.source(), template, &CallbackInputs::default())
         } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {
@@ -667,7 +667,7 @@ impl<'a> Typer<'a> {
             input
         } else if (candidate.value
             || parameter.constant && self.category(&input) == hir::ValueCategory::Value)
-            && fixed_list_for_parameter(ty, &input.ty)
+            && self.fixed_list_input(ty, candidate.value, &input)
         {
             // TYPE-10: a value candidate, or a temporal candidate's
             // `const` parameter given a construction-time value, keeps

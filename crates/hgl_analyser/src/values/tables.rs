@@ -788,6 +788,9 @@ pub(super) fn loop_name_guard(program: &Program, owner: OwnerId, guard: Use) -> 
         if part.is_name()
             && let Some(Binding::Local { at, kind, .. }) = program.binding_of(owner, part.used)
         {
+            if *kind == LocalKind::GenericParameter {
+                continue;
+            }
             if *kind != LocalKind::Iteration || !names.contains(&at.span) {
                 return false;
             }
