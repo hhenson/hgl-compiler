@@ -164,6 +164,14 @@ struct LoseRow {
         case 6:
             CHECK_FALSE(hglrt::fn_valid(out[0]));
             break;
+        case 7:
+            hglrt::invalidate_part(out, {1});
+            hglrt::publish(out, Delta{.size_modified = 1});
+            break;
+        case 8:
+            hglrt::invalidate_part(out, {1, 0});
+            hglrt::publish(out, Delta{.size_modified = 1});
+            break;
         default:
             REQUIRE_FALSE(hglrt::fn_valid(out[0]));
             if (step.value() == 3) {
@@ -207,6 +215,15 @@ TEST_CASE("a later sibling write leaves the empty row removed for the reader and
     CHECK(changes.back() == LoseRow<GrowingRows>::Delta{.updated = {{1, {.updated = {{0, 6}}}}}, .removed = {0}});
 }
 
+TEST_CASE("shrinking after invalidating a row or its last value reports the loss once (END-11, END-5)") {
+    using Delta = LoseRow<GrowingRows>::Delta;
+    for (const i64 step : {i64{7}, i64{8}}) {
+        const auto& changes = changes_of<GrowingRows, LoseRow<GrowingRows>>(Dense<i64>{0, step});
+        REQUIRE(changes.size() == 2);
+        CHECK(changes.back() == Delta{.removed = {1}, .size_modified = 1});
+    }
+}
+
 struct ShrinkTupleRows {
     static constexpr auto name = "test::shrink_tuple_rows";
     using Delta = hglrt::endpoint_read<TupleRows>::delta_type;
@@ -243,6 +260,17 @@ struct RestoreRemovedRow {
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<SingleRow> out) {
         if (step.value() >= 2) {
             hglrt::publish(out, Delta{.removed = {0}});
+            CHECK_FALSE(hglrt::fn_valid(hglrt::child(out, 0)));
+            CHECK_FALSE(hglrt::fn_all_valid(out));
+            CHECK_FALSE(hglrt::checked_whole_result(out).has_value());
+        }
+        if (step.value() == 4) {
+            const std::array<list<i64>, 1> replacement{list<i64>{7}};
+            if (!hglrt::fn_valid(out)) {
+                hglrt::publish(out, replacement);
+            }
+            CHECK(hglrt::checked_whole(out) == replacement);
+            return;
         }
         if (step.value() != 3) {
             hglrt::publish(out, Delta{.updated = {{0, {}}}});
@@ -251,6 +279,13 @@ struct RestoreRemovedRow {
         }
     }
 };
+
+TEST_CASE("the writer sees its removal before deciding to replace the empty row (TIME-7, END-5)") {
+    using Delta = RestoreRemovedRow::Delta;
+    const auto& changes = changes_of<SingleRow, RestoreRemovedRow>(Dense<i64>{0, 4});
+    REQUIRE(changes.size() == 2);
+    CHECK(changes.back() == Delta{.updated = {{0, {.updated = {{0, 7}}, .size_modified = 1}}}});
+}
 
 TEST_CASE("restoring a removed empty row preserves both times and wakes neither reader (END-5, #2586)") {
     list_seen.clear();

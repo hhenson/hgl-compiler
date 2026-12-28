@@ -228,7 +228,7 @@ template <class V>
 std::string held(const V& view) {
     using S = hglrt::schema_of<V>;
     if constexpr (hglrt::detail::list_schema<S>::value) {
-        std::string all = view.valid() ? "[" : "_[";
+        std::string all = hglrt::fn_valid(view) ? "[" : "_[";
         for (std::size_t index = 0; index < view.size(); ++index) {
             all += (index == 0 ? "" : " ") + held(view[index]);
         }
@@ -403,7 +403,6 @@ bool names_a_value(const D& change) {
 template <class D>
 struct Side {
     std::vector<std::vector<D>> given;
-    std::string before;
     std::optional<hglrt::datetime> published_at;
     std::vector<std::string> held;
     std::vector<bool> changed;
@@ -423,20 +422,17 @@ struct Publish {
     static void eval(hgraph::Scalar<"which", i64> which, hgraph::DateTime now, hgraph::NodeScheduler scheduler,
                      hgraph::Out<Schema> out) {
         auto& side = sides<Schema>[static_cast<std::size_t>(which.value())];
-        // END-5: an empty row's removal settles when the writer leaves.
-        // Observe the completed cycle before the next write, including a
-        // final observation after the last offer, even for a silent output.
-        auto current = held(out);
+        // TIME-7: what the writer saw must still be held after settlement.
+        // END-5: read the publication time once notifications have settled.
+        const auto before = held(out);
         if (side.published_at) {
-            side.changed.push_back(current != side.before);
-            side.held.push_back(current);
+            CHECK(side.held.back() == before);
             const auto last = hglrt::fn_last_modified(out);
             side.modified.push_back(last.has_value() ? std::optional{*last == *side.published_at} : std::nullopt);
         }
         if (side.held.size() == side.given.size()) {
             return;
         }
-        side.before = std::move(current);
         side.published_at = now;
         const auto& given = side.given[side.held.size()];
         if (which.value() == 1 && !given.empty()) {
@@ -444,6 +440,8 @@ struct Publish {
         } else if (!given.empty()) {
             hglrt::publish_as_form(out, given.front(), std::source_location::current());
         }
+        side.held.push_back(held(out));
+        side.changed.push_back(side.held.back() != before);
         side.woke.emplace_back();
         scheduler.schedule(now + std::chrono::microseconds{1});
     }

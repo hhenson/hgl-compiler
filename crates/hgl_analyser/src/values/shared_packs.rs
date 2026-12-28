@@ -26,19 +26,19 @@ use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
 };
 use super::lifting::{contextual_type_is_pending, fill_type};
-use super::operands::{has_ordered_block, takes_its_type};
+use super::operands::{constant_text, has_ordered_block, takes_its_type};
 use super::slots::{Assigned, Slot, Takes};
 use super::unification::{expanded_pack, infer, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer, Written};
 use crate::body::terms::{Aggregate, Term};
-use crate::declared::mentions;
+use crate::declared::{mentions, substitute_with_packs, substitute_within};
 use crate::hir::{
     Callee, Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory,
 };
 use crate::program::{Program, Role};
 use crate::types::{
-    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature,
-    Type,
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
+    GenericParameter, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -194,7 +194,7 @@ impl Shape {
     /// length they share is one, a position counted from the start in one
     /// and from the end in the other is the same position. A type not yet
     /// whole is left to its place.
-    fn meets(&self, other: &Shape, agrees: fn(&Type, &Type) -> bool) -> bool {
+    fn meets(&self, other: &Shape, agrees: impl Fn(&Type, &Type) -> bool) -> bool {
         let same = |left: &Type, right: &Type| !whole(left) || !whole(right) || agrees(left, right);
         if !self.lengths_meet(other) {
             return false;
@@ -869,16 +869,17 @@ impl Typer<'_> {
 
     /// Known positions and widths in a tuple capture (GEN-10).
     fn tuple_shape(&self, pack: &TypePackArgument) -> Shape {
+        let splice = |ty: &Type| self.is_pack_marker(ty) || matches!(ty, Type::Expansion { .. });
         let enclosing = &self.env.signature.generics;
         // Only a pack stands for several types; an ordinary parameter is
         // one. A pack of one width moves the types after it by that width,
         // and one of several ends what is settled from that side.
         let width = |ty: &Type| -> Option<u64> {
-            if !self.is_pack_marker(ty) {
+            if !splice(ty) {
                 return Some(1);
             }
-            let splice = TypePackArgument::positional(0, vec![ty.clone()]);
-            match tuple_pack_cardinality(&splice, enclosing, self.env.program) {
+            let sequence = TypePackArgument::positional(0, vec![ty.clone()]);
+            match tuple_pack_cardinality(&sequence, enclosing, self.env.program) {
                 (low, Some(high)) if low == high => Some(low),
                 _ => None,
             }
@@ -892,7 +893,7 @@ impl Typer<'_> {
                 if position == u64::MAX {
                     break;
                 }
-                if !self.is_pack_marker(ty) {
+                if !splice(ty) {
                     found.push((position, ty.clone()));
                 }
                 let Some(width) = width(ty) else {
@@ -909,8 +910,146 @@ impl Typer<'_> {
             front: settled(&mut pack.types.iter()),
             back: settled(&mut pack.types.iter().rev()),
             range: tuple_pack_cardinality(pack, enclosing, self.env.program),
-            open: pack.types.iter().any(|ty| self.is_pack_marker(ty)),
+            open: pack.types.iter().any(splice),
         }
+    }
+
+    /// GEN-10: keep a written splice in the declaration and expand it
+    /// when the caller's instance supplies its sequence.
+    pub(super) fn written_type_pack(&self, index: usize, types: Vec<Type>) -> TypePackArgument {
+        let mut written = TypePackArgument::positional(index, types);
+        let enclosing = &self.env.signature.generics;
+        for ty in &written.types {
+            if let Some(source) = expanded_pack(ty, enclosing) {
+                let at = enclosing[source].at;
+                if !written.tuple_sources.contains(&at) {
+                    written.tuple_sources.push(at);
+                }
+            }
+        }
+        written.forwarded_from = written.tuple_sources.first().copied();
+        if let Some(packs) = self.env.inputs.type_packs {
+            packs.place_forwarded(&mut written);
+        }
+        written
+    }
+
+    /// GEN-10, EXPR-5: compare the fixed positions of a tuple with a
+    /// forwarded pack in the caller's scope. Preserve the source constant
+    /// while the remaining positions depend on that caller's arguments.
+    pub(super) fn symbolic_pack_value(
+        &mut self,
+        node: &SourceUse,
+        expected: &Type,
+        place: &str,
+    ) -> Option<Constant> {
+        let symbolic = |ty: &Type| {
+            ty.any_part(
+                &|part| self.is_pack_marker(part) || matches!(part, Type::Expansion { .. }),
+                &|_| false,
+            )
+        };
+        if !symbolic(expected) {
+            return None;
+        }
+        let read = self.typed_value(node.view(), None).ok();
+        // Literals take types from the concrete destination (EXPR-5).
+        // A forwarded parameter or module constant keeps its own type.
+        if let Some(binding) = &read
+            && (matches!(binding.value, ConstantValue::Parameter { .. })
+                || self.module_constant(&node.ungrouped()).is_some())
+            && let Some(actual) = binding.ty()
+            && self.symbolic_tuple_differs(actual, expected, &symbolic)
+        {
+            let report = error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                node.at(),
+                format!("this is `{actual}`, and {place} is `{expected}`"),
+                "EXPR-5",
+            );
+            self.report_branch_admission(report);
+        } else {
+            self.results.defer_type_fit();
+        }
+        Some(Constant {
+            text: constant_text(node),
+            value: read.map_or(ConstantValue::Unknown, |read| read.value),
+        })
+    }
+
+    /// GEN-10: cancel shared splice occurrences before comparing widths,
+    /// then compare fixed positions in the original sequences.
+    fn symbolic_tuple_differs(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        symbolic: &dyn Fn(&Type) -> bool,
+    ) -> bool {
+        let Type::Tuple(wanted) = expected else {
+            return false;
+        };
+        let Type::Tuple(given) = actual else {
+            return crate::declared::same_type(actual, expected) == Some(false);
+        };
+        let enclosing = &self.env.signature.generics;
+        // A single pack left after cancellation contributes a multiple
+        // of its occurrence count, even when its width is unbounded.
+        let mut occurrences = vec![0isize; enclosing.len()];
+        let mut fixed = 0isize;
+        for (types, direction) in [(given, 1), (wanted, -1)] {
+            for ty in types {
+                if let Some(index) = expanded_pack(ty, enclosing) {
+                    occurrences[index] += direction;
+                } else {
+                    fixed += direction;
+                }
+            }
+        }
+        let mut unmatched = occurrences.into_iter().filter(|&count| count != 0);
+        if let Some(count) = unmatched.next()
+            && unmatched.next().is_none()
+            && fixed % count != 0
+        {
+            return true;
+        }
+        let remaining_width = |types: &[Type], other: &[Type]| {
+            let mut shared = vec![0usize; enclosing.len()];
+            for index in other.iter().filter_map(|ty| expanded_pack(ty, enclosing)) {
+                shared[index] += 1;
+            }
+            let remaining = types
+                .iter()
+                .filter(|ty| {
+                    let Some(index) = expanded_pack(ty, enclosing) else {
+                        return true;
+                    };
+                    let count = &mut shared[index];
+                    let unmatched = *count == 0;
+                    *count = count.saturating_sub(1);
+                    unmatched
+                })
+                .cloned()
+                .collect();
+            tuple_pack_cardinality(
+                &TypePackArgument::positional(0, remaining),
+                enclosing,
+                self.env.program,
+            )
+        };
+        let (low, high) = intersect(
+            remaining_width(given, wanted),
+            remaining_width(wanted, given),
+        );
+        if high.is_some_and(|high| high < low) {
+            return true;
+        }
+        let shape =
+            |types: &[Type]| self.tuple_shape(&TypePackArgument::positional(0, types.to_vec()));
+        let own = self.env.generic_locations();
+        !shape(given).meets(&shape(wanted), |given, wanted| {
+            symbolic(given) || symbolic(wanted) || crate::declared::forwards(given, wanted, &own)
+        })
     }
 
     /// What each function argument that read as one says of the pack.
@@ -1686,6 +1825,68 @@ fn known_place(place: &Type, ty: &Type, given: (&[GenericParameter], &[Location]
         },
         _ => Type::Unknown,
     }
+}
+
+/// GEN-10, GEN-13: expand the call's packs before substituting fixed
+/// arguments. An undecided pack cannot supply a value parameter's type.
+pub(super) fn packed_value_pattern(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    packs: &[TypePackArgument],
+) -> Type {
+    let mut sequences = Vec::new();
+    for (index, generic) in generics.iter().enumerate() {
+        let at = generic.at;
+        if !matches!(generic.kind, GenericKind::Pack { .. })
+            || !(mentions(pattern, &[at])
+                || pattern.any_part(
+                    &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
+                    &|_| false,
+                ))
+        {
+            continue;
+        }
+        let Some(pack) = packs.iter().find(|pack| {
+            pack.parameter == index
+                && !pack.infer_from_arguments
+                && (pack.forwarded_from.is_none() || !pack.tuple_sources.is_empty())
+        }) else {
+            return Type::Unknown;
+        };
+        sequences.push((at, pack.types.clone()));
+    }
+    if sequences.is_empty() {
+        pattern.clone()
+    } else {
+        with_written_packs(pattern, &[], &sequences)
+    }
+}
+
+/// A `ty` with the arguments of `map` in place, and each
+/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
+pub(super) fn with_written_packs(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    packs: &[(Location, Vec<Type>)],
+) -> Type {
+    if packs.is_empty() {
+        return substitute_within(ty, map);
+    }
+    let weight = packs
+        .iter()
+        .flat_map(|(_, types)| types)
+        .map(crate::declared::weight)
+        .fold(1, usize::saturating_add);
+    substitute_with_packs(
+        ty,
+        map,
+        &|_, _, _| None,
+        &|at| {
+            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
+            Some(types.clone())
+        },
+        weight,
+    )
 }
 
 /// GEN-2b, GEN-10: `pattern` with each expanded pack that `bound` gives the

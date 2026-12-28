@@ -230,6 +230,13 @@ void clear_dropped(const hgraph::TSOutputView& part) {
 /// its value until this writer leaves, then clear positions still removed
 /// or out of range (TIME-10, END-10). hgraph retains dropped storage this cycle.
 class EmptyTail final : public hgraph::LifecycleObserver {
+    struct Entry {
+        hgraph::TSOutputView list;
+        std::size_t index;
+        hgraph::TSOutputView child;
+        bool removed;
+    };
+
   public:
     explicit EmptyTail(hgraph::LifecycleObserverList& observers) : observers_(observers) {}
     ~EmptyTail() override {
@@ -274,17 +281,22 @@ class EmptyTail final : public hgraph::LifecycleObserver {
         pending->second.insert_or_assign(slot, Entry{list.borrowed_ref(), index, std::move(child), removed});
     }
 
-    void restore(const hgraph::NodeView& writer, const void* slot) {
+    static std::shared_ptr<EmptyTail> pending_for(const hgraph::NodeView& writer) {
+        const auto graph = writer.valid() ? writer.graph() : hgraph::GraphView{};
+        return graph.valid() && graph.evaluating() ? for_cycle(graph, false) : nullptr;
+    }
+
+    Entry* find(const hgraph::NodeView& writer, const void* slot) {
         const auto graph = graphs_.find(writer.graph().data());
         if (graph == graphs_.end()) {
-            return;
+            return nullptr;
         }
         const auto pending = graph->second.find(writer.data());
-        if (pending != graph->second.end()) {
-            if (auto entry = pending->second.find(slot); entry != pending->second.end()) {
-                entry->second.removed = false;
-            }
+        if (pending == graph->second.end()) {
+            return nullptr;
         }
+        const auto entry = pending->second.find(slot);
+        return entry == pending->second.end() ? nullptr : &entry->second;
     }
 
     void on_after_node_evaluation(const hgraph::NodeView& writer) override {
@@ -322,13 +334,6 @@ class EmptyTail final : public hgraph::LifecycleObserver {
     }
 
   private:
-    struct Entry {
-        hgraph::TSOutputView list;
-        std::size_t index;
-        hgraph::TSOutputView child;
-        bool removed;
-    };
-
     using Entries = std::unordered_map<const void*, Entry>;
     using Writers = std::unordered_map<const void*, Entries>;
 
@@ -411,7 +416,21 @@ const detail::PositionValues* detail::position_values(const hgraph::TSDataView& 
     return ListGrowth::positions(list, now, false);
 }
 
-void detail::writing_position(const hgraph::TSOutputView& list, std::size_t index) {
+bool detail::pending_removal(const hgraph::TSOutputView& child) {
+    const auto writer = child.owner_node();
+    const auto pending = EmptyTail::pending_for(writer);
+    if (!pending) {
+        return false;
+    }
+    const auto storage = hgraph::resolve_forwarding_source(child.borrowed_ref());
+    if (!storage.bound() || storage.forwarding()) {
+        return false;
+    }
+    const auto* entry = pending->find(writer, storage.data_view().data());
+    return entry && entry->removed;
+}
+
+void detail::writing_position(const hgraph::TSOutputView& list, std::size_t index, PositionWrite action) {
     const auto kind = list.schema()->element_ts()->kind;
     if (kind != hgraph::TSTypeKind::TSL && kind != hgraph::TSTypeKind::TSB) {
         return;
@@ -421,12 +440,13 @@ void detail::writing_position(const hgraph::TSOutputView& list, std::size_t inde
         return;
     }
     remember_position(storage, index);
-    if (kind == hgraph::TSTypeKind::TSL) {
-        const auto writer = list.owner_node();
-        if (writer.valid() && writer.graph().valid() && writer.graph().evaluating()) {
-            if (auto pending = EmptyTail::for_cycle(writer.graph(), false)) {
-                pending->restore(writer, storage.indexed_child_at(index).data_view().data());
-            }
+    if (action != PositionWrite::Supply || kind != hgraph::TSTypeKind::TSL) {
+        return;
+    }
+    const auto writer = list.owner_node();
+    if (auto pending = EmptyTail::pending_for(writer)) {
+        if (auto* entry = pending->find(writer, storage.indexed_child_at(index).data_view().data())) {
+            entry->removed = false;
         }
     }
 }

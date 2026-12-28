@@ -298,8 +298,10 @@ auto delta_taken(const P& child, taking mode) {
 /// this cycle. A dropped slot may no longer be addressable by the reader.
 using PositionValues = std::unordered_map<std::size_t, bool>;
 const PositionValues* position_values(const hgraph::TSDataView& list, datetime now);
-void writing_position(const hgraph::TSOutputView& list, std::size_t index);
+enum class PositionWrite { Supply, Invalidate };
+void writing_position(const hgraph::TSOutputView& list, std::size_t index, PositionWrite action);
 bool removing_position(const hgraph::TSOutputView& list, std::size_t index);
+bool pending_removal(const hgraph::TSOutputView& child);
 
 } // namespace detail
 
@@ -317,6 +319,14 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     static bool valid(const E& endpoint) {
         if (!endpoint.valid()) {
             return false;
+        }
+        // TIME-7: a writer sees the removal immediately. Only the SDK
+        // notification waits for a possible restoration of the empty row.
+        if constexpr (requires { detail::pending_removal(detail::viewed(endpoint).base()); }) {
+            const auto& view = detail::viewed(endpoint);
+            if (view.size() == 0 && detail::pending_removal(view.base())) {
+                return false;
+            }
         }
         if constexpr (requires(const decltype(detail::viewed(endpoint)[0])& child) {
                           endpoint_read<C>::valid(child);
@@ -661,6 +671,12 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
             parts<S>::at(endpoint, path.front(), where, [&]<class Part>(i64 position, const Part& part) {
                 place.push_back(position);
                 if (part.present()) {
+                    // END-11, END-5: a later shrink must see the value
+                    // from before this invalidation, even several levels up.
+                    if constexpr (list_schema<S>::value && has_parts<schema_of<Part>>) {
+                        writing_position(endpoint.base(), static_cast<std::size_t>(position),
+                                         PositionWrite::Invalidate);
+                    }
                     invalidate_at(part.view(), path.subspan(1), place, where);
                 } else {
                     place_vacant<schema_of<Part>>(path.subspan(1), place, where);
@@ -720,7 +736,7 @@ template <class O>
 auto written_position(const O& out, std::size_t index) {
     using C = typename list_schema<schema_of<O>>::element;
     if constexpr (has_parts<C>) {
-        writing_position(out.base(), index);
+        writing_position(out.base(), index, PositionWrite::Supply);
     }
     return out[index];
 }
