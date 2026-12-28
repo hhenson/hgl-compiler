@@ -1487,6 +1487,9 @@ fn an_enum_number_whose_evaluation_fails_rejects() {
         "BIG + 1",
         "1 // 0",
         "1 // Z",
+        // NUM-1, NUM-12: the explicit default still fails at zero.
+        "6 //{zero: .fail} 0",
+        "6 %{zero: .fail} Z",
         "-9223372036854775807 - 2",
     ] {
         let checked = of(number);
@@ -1500,6 +1503,8 @@ fn an_enum_number_whose_evaluation_fails_rejects() {
     }
     for (number, numbers) in [
         ("(2 + 1)", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: .fail} 2", ["a=3", "b=4", "c=5"]),
+        ("(7 %{zero: .fail} 3) + 1", ["a=2", "b=3", "c=4"]),
         ("Z", ["a=0", "b=1", "c=2"]),
         (
             "-9223372036854775808",
@@ -1529,10 +1534,20 @@ fn an_enum_number_whose_evaluation_fails_rejects() {
 }
 
 /// TYPE-7, ERR-9: a bare member, null and an ill-typed operation
-/// cannot give an integer to an enum member.
+/// cannot give an integer to an enum member. EXPR-6 requires a bool
+/// operand for `!`, even where an integer is expected.
 #[test]
 fn an_invalid_enum_number_rejects_at_the_expression() {
-    for number in ["null", ".x", "1 + \"x\""] {
+    for number in [
+        "null",
+        "null + 1",
+        ".x",
+        "1 + \"x\"",
+        "!1",
+        "(!1) + 2",
+        // NUM-12: a tagged result is not an integer, even at zero.
+        "6 //{zero: .error} 0",
+    ] {
         let checked = module(&format!("enum E {{ a = {number}, b, c = 3, d }}\n"));
         assert_eq!(
             checked.summary(),

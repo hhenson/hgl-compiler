@@ -247,6 +247,10 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
                         ));
                         None
                     }
+                    Ok(read) if read.invalid_operands => {
+                        not_an_integer(at, "an operation with invalid operands", diagnostics);
+                        None
+                    }
                     Ok(read) => match (&read.value, read.ty()) {
                         // One of another type than `i64`, a `const A:
                         // i64? = 0` among them (TYPE-14: "It does not
@@ -261,8 +265,9 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
                             not_an_integer(at, "`null`", diagnostics);
                             None
                         }
-                        // An operation such as 1 + "x" has no result type.
-                        (_, None) => {
+                        // A deferred operator has no result type yet. Its
+                        // missing type alone does not establish a fault.
+                        (_, None) if !read.defers_to_expected_operator(Some(&integer)) => {
                             not_an_integer(at, "an invalid expression", diagnostics);
                             None
                         }

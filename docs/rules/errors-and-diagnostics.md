@@ -199,8 +199,9 @@ hgraph: partial
   A selector in the enclosing graph starts a fresh part on the next input
   tick unless restart is disabled. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
-  An ordinary argument's value ticks can restart the part when the child
-  only forwards its designation to a `ref` parameter (`fixtures::captures`).
+  A `ref` argument restarts the part on a new designation that wakes an
+  active reference input. An ordinary argument restarts it on value ticks
+  (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
 - On restart, the captured part samples its ordinary input bindings with
@@ -253,7 +254,7 @@ analyser: partial
 - An initializer error that leaves a local's type unknown does not add `name.hides_declaration` (UNIT-12). A known type from a direct call, query operand or generic instance still counts, including a binding in a rejected `expect` condition (FN-20). Both hiding and dropped-value checks use the original error site when an instance reports at the call (GEN-7). Each dropped expression is checked against errors in its own reading. A later error in the body or an `expect` condition leaves earlier drops intact. A rejected outer call can still contain a valid call, even when the result mismatch (EXPR-5) labels that inner call.
 - A fixed-arity type constructor keeps one edge for each grammar slot: an operand the parser found missing is an empty gap in its slot, so one written after it is not read as it (`dict<, V>`, `rolling_window<T, , minimum>`); a node that fills no slot stays outside the edges
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
-- A written enum number that overflows or divides by zero gets `constant.failure` at the expression (TYPE-7). Following unnumbered members have no known number and add no report.
+- A written enum number that overflows or divides by zero gets `constant.failure` at the expression (TYPE-7), including integer `//` and `%` with explicit `zero: .fail` (NUM-12). Following unnumbered members have no known number and add no report.
 - Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
 - A tuple's index whose evaluation fails, `row[1 // 0]`, is `constant.failure`, in the instance where a generic argument decides it (GEN-7l); one with a position outside the tuple is `tuple.index` (EXPR-7)
 - A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails with what an instance gives them is `constant.failure`, and one that this compiler does not work out `generic.argument_constant`, at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call

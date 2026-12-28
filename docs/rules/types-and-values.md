@@ -200,6 +200,7 @@ parser: done
 analyser: done
 
 - Numbering starts at zero or the written number. No two members share a number. A non-integer, including `null`, a bare member or an ill-typed operation, gets `enum.value`. A failed evaluation gets `constant.failure` (ERR-9). An unnumbered member after the largest `i64` gets `enum.overflow`.
+- The constant reader checks the operand of `!` (EXPR-6) and folds integer `//` and `%` with explicit `zero: .fail` as it does with the default policy (NUM-12). A deferred operator's missing type alone gives no diagnostic.
 - A member is of its enum, and `.member` is given its enum by the type its place expects
 - A call of the enum's name constructs a member from an `i64` or a `str`, one argument by position; a constant that is no member's number or name is `member.unknown`
 - A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`

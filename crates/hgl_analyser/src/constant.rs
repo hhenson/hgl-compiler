@@ -230,6 +230,9 @@ pub(crate) struct Typed {
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).
     failed: bool,
+    /// Known bad operands, as distinct from an operator whose candidate
+    /// cannot yet be selected when numbering enums (TYPE-7).
+    pub(crate) invalid_operands: bool,
 }
 
 /// How a constant read with no type expected may still take its
@@ -279,6 +282,7 @@ impl Typed {
             open: Open::No,
             parts: Vec::new(),
             failed: false,
+            invalid_operands: false,
         }
     }
 
@@ -288,6 +292,13 @@ impl Typed {
 
     fn unevaluated(ty: Option<Type>) -> Typed {
         Typed::of(ConstantValue::Unevaluated, ty)
+    }
+
+    fn invalid_operation() -> Typed {
+        Typed {
+            invalid_operands: true,
+            ..Typed::unevaluated(None)
+        }
     }
 }
 
@@ -961,8 +972,8 @@ fn operand<'b>(at: At<'b>, slot: Operand) -> Option<&'b Input> {
 }
 
 /// True when the unary or binary operation `at` is given configuration,
-/// `-{twice: true} x`: an option may change what it computes, so it is
-/// not worked out here. An empty `{}` is configuration too: its written
+/// `-{twice: true} x`: an option may change what it computes.
+/// An empty `{}` is configuration too: its written
 /// node stands among the operation's own, before its last operand.
 fn configured(at: At) -> bool {
     let Term::Apply { inputs, .. } = at.term() else {
@@ -2266,6 +2277,37 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
 
 // ---- Symbols ----
 
+/// NUM-1, NUM-12: the explicit zero policy of integer `//` or `%`.
+/// Enum numbering runs before the signatures of operators are read.
+fn integer_zero_policy<'b>(
+    at: At<'b>,
+    operator: BinaryOperator,
+    left: &Typed,
+    right: &Typed,
+) -> Option<&'b str> {
+    let integer = Some(Type::Scalar(Scalar::I64));
+    if !matches!(operator, BinaryOperator::FloorDivide | BinaryOperator::Modulo)
+        || left.ty != integer
+        || right.ty != integer
+    {
+        return None;
+    }
+    let Term::Apply { inputs, .. } = at.term() else {
+        return None;
+    };
+    // The configuration stands between the two operands (EXPR-10).
+    let [_, option, _] = inputs.as_slice() else {
+        return None;
+    };
+    let policy = at.to(option.value);
+    if !matches!(&option.role, Role::Configuration(label) if label.text.as_ref() == "zero")
+        || policy.form() != WrittenForm::ImpliedMember
+    {
+        return None;
+    }
+    Some(walk::tokens(policy.body, policy.used).last()?.text.as_ref())
+}
+
 /// What a symbol given configuration is, as a constant: no constant
 /// where an entry of its configuration reads a local or a parameter,
 /// `0 +{offset: n} 0`, and otherwise one not worked out.
@@ -2332,7 +2374,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": `-` and `!` take no `T?`, a `const A: i64? = 1` among them.
     if nullable(&read) {
-        return Ok(Typed::unevaluated(None));
+        return Ok(Typed::invalid_operation());
     }
     if operator == UnaryOperator::Not && has_deferred_type_query(&read.value) {
         return Ok(Typed::of(
@@ -2341,6 +2383,11 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         ));
     }
     let value = negated_or_not(operator, &read.value);
+    // EXPR-6: `!` requires a bool. Its operand's integer type cannot
+    // make `!1` an integer expression.
+    let not_bool = |ty: &Type| !unknown(ty) && *ty != Type::Scalar(Scalar::Bool);
+    let invalid_operands = read.invalid_operands
+        || (operator == UnaryOperator::Not && read.ty.as_ref().is_some_and(not_bool));
     // NUM-2: the negation of the least `i64` is no `i64`; OPS-10 and
     // TEN-2 say the same of a duration and a tenor counts.
     let fails = operator == UnaryOperator::Negate
@@ -2358,6 +2405,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         },
         parts: Vec::new(),
         failed: read.failed || fails,
+        invalid_operands,
     })
 }
 
@@ -2479,7 +2527,18 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right.failed = false;
     }
     if configured(at) {
-        return configured_value(at, scope, None);
+        match integer_zero_policy(at, operator, &left, &right) {
+            // NUM-12: the explicit default uses the same checked
+            // arithmetic below. The other policy gives a tagged result.
+            Some("fail") => {}
+            Some("error") => {
+                return Ok(Typed::unevaluated(Some(Type::Result {
+                    value: Box::new(Type::Scalar(Scalar::I64)),
+                    error: Box::new(Type::Error),
+                })));
+            }
+            _ => return configured_value(at, scope, None),
+        }
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": core's operators take no `T?` operand, a `const A: i64? = 1`
@@ -2487,7 +2546,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // is a value where a `T?` is expected", and so is `null`.
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     if !equality && (nullable(&left) || nullable(&right)) {
-        return Ok(Typed::unevaluated(None));
+        return Ok(Typed::invalid_operation());
     }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
     let boolean = Type::Scalar(Scalar::Bool);
@@ -2499,7 +2558,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     if matches!(operator, BinaryOperator::And | BinaryOperator::Or)
         && (other(&left) || other(&right))
     {
-        return Ok(Typed::unevaluated(None));
+        return Ok(Typed::invalid_operation());
     }
     if equality {
         (left, right) = match equated(operator, (left_node, left), (right_node, right), scope) {
@@ -2543,6 +2602,12 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right = widened(right);
     }
     let ty = binary_type(operator, left.ty.as_ref(), right.ty.as_ref());
+    // NUM-1, OPS-1: distinguish incompatible scalar operands such as
+    // 1 + "x" from a deferred operation on a type we do not yet know.
+    let scalar = |read: &Typed| matches!(read.ty, Some(Type::Scalar(s)) if s != Scalar::Any);
+    let invalid_operands = left.invalid_operands
+        || right.invalid_operands
+        || (arithmetic && ty.is_none() && scalar(&left) && scalar(&right));
     let value = combined(operator, &left.value, &right.value);
     // Integer literals joined by core's arithmetic are an `f64` where
     // one is expected (EXPR-5), and that `f64` arithmetic is the integer
@@ -2579,6 +2644,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         open,
         parts: Vec::new(),
         failed,
+        invalid_operands,
     })
 }
 
@@ -2712,9 +2778,9 @@ fn one_scalar_type(left: &Type, right: &Type) -> bool {
     }
 }
 
-/// True where `read` is of a nullable type, `T?`.
+/// True for `null` and for a value of a nullable type, `T?`.
 fn nullable(read: &Typed) -> bool {
-    matches!(read.ty, Some(Type::Nullable(_)))
+    matches!(read.value, ConstantValue::Null) || matches!(read.ty, Some(Type::Nullable(_)))
 }
 
 /// True where `value` is or holds an implied member, `.slow`, that is
