@@ -109,6 +109,12 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        // FN-12, GEN-5c condition 6: a call here is one the lifted function
+        // takes. A block or conditional says so of its tails instead.
+        let lifted_call = (fit == ExpressionFit::LiftedParameter)
+            .then(|| node.ungrouped())
+            .filter(|inner| !inner.block() && !inner.conditional())
+            .map(|inner| inner.construction().at());
         // EXPR-1, TYPE-10: a block or conditional passes its own
         // place through to the tail. Literal entries get ordinary places.
         let fit = if matches!(
@@ -151,6 +157,11 @@ impl<'a> Typer<'a> {
         {
             let value = self.memoised_closed(node, expected, (value_use, fit), result);
             return (value, node.used);
+        }
+        if lifted_call.is_some() {
+            return self.with_position(Modes::LIFTED_CALL, lifted_call, |typer| {
+                typer.expression_with_fit_read(node, expected, value_use, fit)
+            });
         }
         self.expression_with_fit_read(node, expected, value_use, fit)
     }

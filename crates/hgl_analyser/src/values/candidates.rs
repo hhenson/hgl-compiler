@@ -13,6 +13,7 @@ use crate::declared::{
 };
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
+use crate::program_tables::LiftedPlace;
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
 use crate::substitution::Specialization;
@@ -737,6 +738,7 @@ impl<'a> Typer<'a> {
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
                             explicit_result: wanted.explicit_result,
+                            lifted: wanted.lifted.clone().filter(|_| request.place.is_none()),
                             callback: None,
                         });
                         let mut next = self.admitted_as(
@@ -911,6 +913,7 @@ impl<'a> Typer<'a> {
             place: Some(payload),
             among: wanted.among.clone(),
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         let mark = self.mark();
@@ -1027,6 +1030,7 @@ impl<'a> Typer<'a> {
                 place: Some(value),
                 among: wanted.among.clone(),
                 explicit_result: false,
+                lifted: None,
                 said: wanted.said,
                 callback: None,
             };
@@ -2560,11 +2564,8 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        let result_fits = self.candidate_result_admits(
-            wanted.place,
-            signature.result.as_ref(),
-            requirement_probe,
-        );
+        let result_fits =
+            self.candidate_result_admits(wanted, signature.result.as_ref(), requirement_probe);
         // The operator's own requirement of its result.
         let among = match (&wanted.among, &signature.result) {
             (Some(among), Some(result)) => among.contains(result),
@@ -2929,24 +2930,44 @@ impl<'a> Typer<'a> {
     /// gives a `result<R, error>` or an `R?` does not answer an arrow
     /// of the payload, because a required call cannot materialize the
     /// implicit read in an instance (GEN-16).
+    ///
+    /// Condition 6: a value function that lifting calls takes the value of a
+    /// connection, an `atomic<S>` as its S and a window as its list (FN-12).
+    /// What the place binds of the operator's result, and what the call
+    /// writes, is asked of the connection itself.
     fn candidate_result_admits(
         &self,
-        expected: Option<&Type>,
+        wanted: &Wanted,
         result: Option<&Type>,
         requirement_probe: bool,
     ) -> bool {
-        match (expected, result) {
-            (Some(expected), Some(result)) => {
-                self.admits(expected, result)
-                    || !requirement_probe
-                        && (matches!(result, Type::Nullable(_))
-                            && self.taken(expected, result).is_some()
-                            || matches!(result, Type::Result { error, .. } if **error == Type::Error)
-                                && self.taken(expected, result).is_some())
-            }
-            (Some(_), None) => false,
-            (None, _) => true,
+        let meets = |expected: &Type, result: &Type| {
+            self.admits(expected, result)
+                || !requirement_probe
+                    && (matches!(result, Type::Nullable(_))
+                        && self.taken(expected, result).is_some()
+                        || matches!(result, Type::Result { error, .. } if **error == Type::Error)
+                            && self.taken(expected, result).is_some())
+        };
+        let Some(lifted) = &wanted.lifted else {
+            return match (wanted.place, result) {
+                (Some(expected), Some(result)) => meets(expected, result),
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+        };
+        let Some(result) = result else {
+            return false;
+        };
+        if wanted.place.is_some_and(|expected| meets(expected, result)) {
+            return true;
         }
+        let passed = super::held::held_type(self.env.program, result);
+        (wanted.place.is_none() || passed != *result)
+            && self.admits(&lifted.known, result)
+            && (meets(&lifted.place, &passed)
+                // TYPE-10, GEN-5d: a parameter `list<V>` takes any size.
+                || fixed_list_for_parameter(&lifted.place, &passed))
     }
 
     /// Whether an argument fits its candidate slot at this precision and with
@@ -3342,7 +3363,7 @@ impl<'a> Typer<'a> {
             if !self.take_back(mark, false) {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
-                if !self.candidate_result_admits(wanted.place, partial.result.as_ref(), false)
+                if !self.candidate_result_admits(wanted, partial.result.as_ref(), false)
                     || !checking.iter().zip(bound).all(|(other, &slot)| {
                         other.by_function
                             || parameter_type(&partial, &type_packs, slot).is_none_or(|ty| {
@@ -3564,6 +3585,10 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .map(|among| among.iter().map(in_place).collect()),
             explicit_result: selecting.explicit_result,
+            lifted: selecting.lifted.as_ref().map(|lifted| LiftedPlace {
+                place: in_place(&lifted.place),
+                known: in_place(&lifted.known),
+            }),
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();
@@ -5458,6 +5483,7 @@ mod tests {
             place: None,
             among: None,
             explicit_result: false,
+            lifted: None,
             graph: false,
             scope: None,
             result: Some(Type::Scalar(Scalar::I64)),

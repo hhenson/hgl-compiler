@@ -1654,6 +1654,9 @@ pub struct DeferredOperator {
     pub contextual: Vec<bool>,
     /// Whether this call shares the enclosing `capture`'s argument list.
     pub captured: bool,
+    /// Whether a value function that lifting calls takes the result (FN-12,
+    /// GEN-5c condition 6).
+    pub lifted: bool,
 }
 
 /// What a construction leaves to its graph instance where its fields have

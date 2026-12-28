@@ -61,6 +61,9 @@ pub(super) struct Modes {
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
     designating: Option<Location>,
+    /// The call read for a parameter of a value function in composition: what
+    /// it gives is passed as lifting passes it (FN-12, GEN-5c condition 6).
+    lifted_call: Option<Location>,
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     binding_child: Option<Location>,
     /// Where an anonymous function stands that is not reported as a value:
@@ -128,6 +131,9 @@ impl Modes {
     /// A value given to a `ref` result (FN-16).
     pub(super) const DESIGNATING: Position<Option<Location>> =
         Position(|modes| &mut modes.designating);
+    /// A call that a lifted value function takes (GEN-5c condition 6).
+    pub(super) const LIFTED_CALL: Position<Option<Location>> =
+        Position(|modes| &mut modes.lifted_call);
     /// An initializer that holds a child (ERR-14).
     pub(super) const BINDING_CHILD: Position<Option<Location>> =
         Position(|modes| &mut modes.binding_child);
@@ -204,6 +210,17 @@ impl Modes {
     /// The place given to a `ref` result (FN-16).
     pub(super) fn designating(&self) -> Option<Location> {
         self.designating
+    }
+
+    /// Whether the call at `at` is read for a parameter of a value function
+    /// that lifting calls. The location tells it from a call inside it.
+    pub(super) fn lifts_call(&self, at: Location) -> bool {
+        self.lifted_call == Some(at)
+    }
+
+    /// The call a lifted value function takes (GEN-5c condition 6).
+    pub(super) fn lifted_call(&self) -> Option<Location> {
+        self.lifted_call
     }
 
     /// The initializer that holds a child (ERR-14).

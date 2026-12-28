@@ -1008,6 +1008,7 @@ impl<'a> Typer<'a> {
                 expected: Some(BOOL),
                 generics: None,
                 contextual: vec![false; arguments.len()],
+                lifted: false,
                 captured: false,
             };
             return (
@@ -2256,6 +2257,7 @@ impl<'a> Typer<'a> {
             place: requested.as_ref().or(symbol.place.as_ref()),
             among,
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();

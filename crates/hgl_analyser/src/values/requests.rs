@@ -8,6 +8,7 @@ use super::dependent_packs::{
     specialize_named_pack,
 };
 use super::fit::{fitted_input_pattern, negated, open, placed, whole};
+use super::held::held_type;
 use super::inference::{
     default_fails, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
     widening_input,
@@ -25,7 +26,7 @@ use crate::body::TokenSite;
 use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
-use crate::program_tables::ReflectedCall;
+use crate::program_tables::{LiftedPlace, ReflectedCall};
 use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
@@ -245,6 +246,69 @@ impl<'a> Typer<'a> {
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
+        }
+    }
+
+    /// GEN-11a, condition 2: whether a place that takes `expected` from
+    /// lifting binds nothing of the result of `callee`, an operator or a
+    /// function: its `requires` lists what the result can be, `expected` is
+    /// none of it, and a type that the call writes, one of `said`, is and is
+    /// passed as another type (FN-12). A list with a type the call has yet to
+    /// settle is not told, and leaves the place to bind.
+    pub(super) fn leaves_result_open(
+        &self,
+        callee: OperatorRef,
+        public: &Signature,
+        said: &[Option<Argument>],
+        expected: &Type,
+    ) -> bool {
+        let Some(Type::Parameter { at: result, .. }) = &public.result else {
+            return false;
+        };
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+        let map: Vec<(Location, &Argument)> = (own.iter().copied().zip(said))
+            .filter_map(|(at, said)| Some((at, said.as_ref()?)))
+            .collect();
+        if open(expected) || map.iter().any(|(at, _)| at == result) {
+            return false;
+        }
+        let Some(among) = self.result_intersection(callee, public, &map, &own, None) else {
+            return false;
+        };
+        !among.contains(expected)
+            && said.iter().flatten().any(|said| {
+                matches!(said, Argument::Type(ty)
+                    if among.contains(ty) && held_type(self.env.program, ty) != *ty)
+            })
+    }
+
+    /// GEN-5c, condition 6: the place `expected` of a call that a lifted value
+    /// function takes. `found` is what the call writes of the operator's
+    /// parameters and what the place binds of them.
+    pub(super) fn lifted_place(
+        &self,
+        public: &Signature,
+        expected: &Type,
+        found: &[Option<Argument>],
+    ) -> LiftedPlace {
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+        let arguments: Vec<Argument> = (public.generics.iter().zip(found))
+            .map(|(generic, found)| {
+                found.clone().unwrap_or_else(|| match generic.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .collect();
+        let map: Vec<(Location, &Argument)> = (public.generics.iter().zip(&arguments))
+            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .map(|(generic, argument)| (generic.at, argument))
+            .collect();
+        LiftedPlace {
+            place: expected.clone(),
+            known: public.result.as_ref().map_or(Type::Unknown, |result| {
+                placed(substitute_within(result, &map), &own)
+            }),
         }
     }
 
@@ -773,6 +837,7 @@ impl<'a> Typer<'a> {
                 place: None,
                 among: None,
                 explicit_result: false,
+                lifted: None,
                 callback: None,
             };
             let report = self.no_one_candidate(
@@ -884,6 +949,7 @@ impl<'a> Typer<'a> {
             place: None,
             among: None,
             explicit_result: false,
+            lifted: None,
             said: None,
             callback: None,
         };

@@ -1033,11 +1033,13 @@ impl<'a> Typer<'a> {
                     let place = argument_place(&slot.ty, node);
                     // FN-12, TYPE-10: a block or branch can supply an
                     // endpoint or a fixed list. Keep its actual type.
+                    // GEN-5c condition 6: a call is asked for the value
+                    // that lifting passes, a call of a tail among them.
                     let lifted = slot.listed && self.in_composition();
-                    if takes == Takes::Parameters
-                        && (lifted || slot.any_size && super::slots::takes_any_size(&slot.ty))
-                        && (node.ungrouped().block() || node.ungrouped().conditional())
-                    {
+                    let sized = slot.any_size
+                        && super::slots::takes_any_size(&slot.ty)
+                        && (node.ungrouped().block() || node.ungrouped().conditional());
+                    if takes == Takes::Parameters && (lifted || sized) {
                         self.read_source_with_fit(
                             node,
                             place,

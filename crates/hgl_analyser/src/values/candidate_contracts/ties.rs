@@ -1199,6 +1199,7 @@ fn record_tied_call<'t>(
         place: request.place.as_ref().or(witness.output),
         among: request.among,
         explicit_result: false,
+        lifted: None,
         callback: None,
     };
     let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted, None);

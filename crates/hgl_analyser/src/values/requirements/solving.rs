@@ -1665,6 +1665,7 @@ impl<'a> Typer<'a> {
             place: asked.as_ref(),
             among,
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         // FMT-5's conversion is a call, as a named one is: its own test

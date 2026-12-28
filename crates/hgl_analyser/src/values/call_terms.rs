@@ -1,7 +1,7 @@
 //! The words of a call: what is given, what is wanted, and by what key (GEN-5, FN-17).
 
 use crate::hir::{Expr, ExprKind};
-use crate::program_tables::{Given, Key, Selecting};
+use crate::program_tables::{Given, Key, LiftedPlace, Selecting};
 use crate::types::{Argument, Constant, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::SourceUse;
 use easy_ext::ext;
@@ -39,6 +39,11 @@ pub(super) struct Wanted<'w> {
     /// result that is its type parameter and nothing more, which a
     /// candidate is given whole (GEN-8; see `infer_from_place`).
     pub(super) explicit_result: bool,
+    /// The parameter of a value function that takes the call's result as
+    /// lifting passes it (GEN-5c, condition 6), where `place` is not what the
+    /// call writes. `place` is `None` beside it where the call leaves its
+    /// result's parameter open (GEN-11a, condition 2).
+    pub(super) lifted: Option<LiftedPlace>,
     /// What the call writes for each of the operator's generic parameters,
     /// a pack's types as a tuple (GEN-8b): its requirement may name one that
     /// neither its result nor an input does (GEN-3).

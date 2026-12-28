@@ -443,6 +443,19 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
+        // GEN-11a, condition 2: the type the call writes, and not the value
+        // that lifting passes of it, is what the `requires` lists. The place
+        // then binds nothing, and takes the result as an argument (FN-12).
+        let named = crate::program::OperatorRef {
+            module,
+            declaration,
+        };
+        let left_open = expected
+            .filter(|_| self.modes.lifts_call(list.at()))
+            .is_some_and(|place| self.leaves_result_open(named, signature, &found, place));
+        let expected = expected.filter(|_| !left_open);
+        let call = FunctionCall { expected, ..call };
+
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.

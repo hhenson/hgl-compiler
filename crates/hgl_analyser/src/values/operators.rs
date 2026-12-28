@@ -15,6 +15,7 @@ use super::modes::Modes;
 use super::requests::{
     OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
+use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
 use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::candidates::GivenOperands;
@@ -151,6 +152,11 @@ struct PublicRequest<'c, 'a> {
     said_public: Vec<Option<Argument>>,
     /// The same with what the call's place says (GEN-2).
     found: Vec<Option<Argument>>,
+    /// The place, where a lifted value function takes the result (GEN-5c,
+    /// condition 6).
+    lifted: Option<LiftedPlace>,
+    /// Whether that place binds nothing of the result (GEN-11a, condition 2).
+    left_open: bool,
 }
 
 /// What a call asks of the operator's candidates once its arguments are
@@ -527,7 +533,15 @@ impl<'a> Typer<'a> {
         }
         let said_public = self.said_generics(call, &explicit, pack.as_ref())?;
         let mut found = said_public.clone();
-        from_place(public, call.expected, &mut found);
+        let taken =
+            (call.expected).filter(|expected| self.modes.lifts_call(list.at()) && !open(expected));
+        let left_open = taken.is_some_and(|expected| {
+            self.leaves_result_open(operator, public, &said_public, expected)
+        });
+        if !left_open {
+            from_place(public, call.expected, &mut found);
+        }
+        let lifted = taken.map(|expected| self.lifted_place(public, expected, &found));
         Some(PublicRequest {
             call,
             candidates,
@@ -542,6 +556,8 @@ impl<'a> Typer<'a> {
             explicit,
             said_public,
             found,
+            lifted,
+            left_open,
         })
     }
 
@@ -1022,6 +1038,7 @@ impl<'a> Typer<'a> {
                 .map(|given| given.by_place || given.by_function)
                 .collect(),
             captured: self.modes.callable().is_some(),
+            lifted: self.modes.lifts_call(list.at()),
         };
         let mut kind = self.unselected(given, Form::Named);
         if let ExprKind::Call { callee, .. } = &mut kind {
@@ -1237,6 +1254,8 @@ impl<'a> Typer<'a> {
             candidates,
             explicit,
             said_public,
+            lifted,
+            left_open,
             ..
         } = request;
         let OperatorCall {
@@ -1260,9 +1279,12 @@ impl<'a> Typer<'a> {
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
-            place: requested.or(expected.filter(|expected| !open(expected))),
+            place: requested.or(expected.filter(|expected| !left_open && !open(expected))),
             among: output.among,
             explicit_result: result_written,
+            // GEN-5c condition 6: what the call writes is asked of the
+            // connection itself.
+            lifted: lifted.filter(|_| requested.is_none()),
             said: Some(&said_public),
             callback: None,
         };
@@ -1277,6 +1299,7 @@ impl<'a> Typer<'a> {
             said: None,
             place: destination.or(wanted.place),
             explicit_result: destination.is_some(),
+            lifted: None,
             among: None,
             callback: None,
         };
@@ -1769,10 +1792,10 @@ impl<'a> Typer<'a> {
             return Some(read);
         }
         self.index_instance_locals();
-        let selected = self.with_position(
-            Modes::CALLABLE,
-            callable.as_ref().map(|node| node.site()),
-            |typer| {
+        let captured = callable.as_ref().map(|node| node.site());
+        let lifted = deferred.lifted.then(|| list.at());
+        let selected = self.with_position(Modes::CALLABLE, captured, |typer| {
+            typer.with_position(Modes::LIFTED_CALL, lifted, |typer| {
                 typer.call_operator_with(
                     &name,
                     &list,
@@ -1785,8 +1808,8 @@ impl<'a> Typer<'a> {
                         source_expected: deferred.expected.as_ref(),
                     }),
                 )
-            },
-        );
+            })
+        });
         Some(selected)
     }
 

@@ -13,6 +13,7 @@ mod function_names;
 mod generic_defaults;
 mod instance_entries;
 mod lifted_callbacks;
+mod lifted_outputs;
 mod literal_precision;
 mod nullable_reads;
 mod obligations;

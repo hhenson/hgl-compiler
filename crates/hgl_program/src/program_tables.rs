@@ -668,6 +668,19 @@ pub struct Index(pub Vec<(OwnerId, u32, usize)>);
 
 // Module tables of typing (GEN-3, GEN-7, FN-7): filled by `values`.
 
+/// The place of an operator's call given to a value function that lifting
+/// calls (FN-12). GEN-5c, condition 6: such a place is asked of the value
+/// that lifting passes, and what the call writes of the connection itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiftedPlace {
+    /// What the value function's parameter expects.
+    pub place: Type,
+    /// The operator's result with what the call writes and what the place
+    /// binds put in, and the rest unknown. A candidate's result meets this as
+    /// it is: a type parameter the place binds is the type so bound.
+    pub known: Type,
+}
+
 /// A call of an operator, in the body of a generic declaration, that
 /// an applicable generic candidate or a stated membership authorises.
 /// Each instance selects its own with its types (`values::Typer::select_per_instance`;
@@ -697,6 +710,9 @@ pub struct Selecting {
     /// Whether `place` is the type the call writes for the operator's
     /// result (`values::candidates::Wanted::explicit_result`).
     pub explicit_result: bool,
+    /// The parameter of a value function that takes the call's result as
+    /// lifting passes it (`values::candidates::Wanted::lifted`).
+    pub lifted: Option<LiftedPlace>,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).
     pub graph: bool,
