@@ -1,9 +1,10 @@
-// The previous validity of a list that grew from zero in the current cycle.
+// The previous validity of lists and their composite positions in this cycle.
 // The HGL writer records it before growing the list or clearing its storage.
 #pragma once
 
 #include <hgraph/types/time_series/ts_data/base_view.h>
 
+#include <cstddef>
 #include <optional>
 #include <unordered_map>
 
@@ -23,7 +24,13 @@ class ListGrowth {
     /// Reads that evidence for the same list in the same cycle, when known.
     [[nodiscard]] static std::optional<bool> was_valid(const hgraph::TSDataView& list, hgraph::DateTime now);
 
+    /// TIME-7, END-5: writers create the sparse record, readers only consult it.
+    using Positions = std::unordered_map<std::size_t, bool>;
+    static Positions* positions(const hgraph::TSDataView& list, hgraph::DateTime now, bool create);
+
   private:
+    void begin_cycle(hgraph::DateTime now);
+    std::unordered_map<const void*, Positions> positions_;
     ListGrowth* previous_;
     hgraph::DateTime time_{hgraph::MIN_DT};
     std::unordered_map<const void*, bool> lists_;
