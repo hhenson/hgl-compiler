@@ -277,6 +277,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
 - In a value function, ordering between two of one ordered type and equality between two values of one type, by symbol and by name through core's candidates
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)

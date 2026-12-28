@@ -203,6 +203,12 @@ hgraph: partial
   only forwards its designation to a `ref` parameter (`fixtures::captures`).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
+- On restart, the captured part samples its ordinary input bindings with
+  a whole delta and the restart time (CTRL-2, with the window exception).
+  An inner capture starting in the same cycle also samples inputs from outside
+  the part, including in a branch selected during that cycle (ERR-8.6).
+  The capture samples fixture covers direct, graph and
+  nested calls, held and simultaneous publications, and window arrivals.
 - The caller supplies its designation as data across both boundaries. The
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
@@ -328,7 +334,7 @@ hgraph: partial
   statement (#3813). The right operand of `&&` or `||` still cannot
   return from the enclosing body (EXPR-6, CTRL-10).
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
-- Left: a guarded nullable field of an atomic struct in a graph (#3826).
+- A graph can compare a nullable field of an atomic struct with null and pass the proved payload as an atomic connection (TYPE-9, #3826). The HGraph cheat-sheet tests exercise the guard and the explicit `not_null` filter.
 
 hgl-rust: partial
 
