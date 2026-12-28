@@ -22,6 +22,7 @@ parser: done
 
 analyser: partial
 
+- A default can index a list with arithmetic on another generic parameter. An out-of-range read rejects the call taking that default (GEN-2d, ERR-9).
 - A generic type in a type position or constructor is given all its arguments; a type pack is no single type; a value function's generics resolved at a call from what the call writes, then the type its place expects, then its arguments in declared parameter order; an abstract struct a later argument has widens what an earlier argument decided. A constructor's fields decide its generics in the same way, in the order the struct declares them, whatever order they are written in (GEN-2e)
 - A graph instance fills unresolved inferred struct type arguments from settled fields in the order the struct declares them and checks the concrete application (GEN-2e, GEN-3, GEN-7). An unsettled field defers the binding of a field declared after it, and of one declared before it whose struct it can still widen (GEN-1c); the other fields are read as the struct decided so far, and again in the instance, but for a block with statements, whose value the instance fits (CTRL-10). A call's arguments do so too, a `T?` or an `atomic<T>` included (GEN-2). Explicit and expected type arguments and types needed to read a contextual field or generic default keep their source treatment.
 - A graph instance can infer a named function's type arguments from settled operands and use the resulting parameter types to read context-dependent arguments (EXPR-9, ERR-2).
@@ -37,6 +38,7 @@ analyser: partial
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - A value parameter's value that the arguments or the place give is held to the parameter's type, as a written one is: a window's `3s`, or its `d * 2` of a `const d: duration`, is no `const n: i64` (`type.mismatch`), and an operator's candidate that declares one is not admitted (GEN-5, #2339). Tests: `sizes_given`.
 - A parameter an argument decided takes no list of another size, in either order: `type.mismatch` in a function's call, no candidate in an operator's (GEN-2b, #1622). Core's own `eq_` and `ne_` compare the two until core has a list's `compare_` (OPS-14). Tests: `operator_symbols`.
+- A `delta<T>` parameter infers `T` from a distinct delta type. An ordinary payload such as `f64` leaves `T` for an explicit type or another argument to decide (GEN-2b, hgl_core#907).
 - A later argument widens a parameter to an abstract struct the type decided inherits from whatever is written around it, in either order: a `T`, a `T?`, an `atomic<T>` or a `delta<atomic<T>>`, and a bare `T` given two atomic connections. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - Left: packs; temporal bodies
 
@@ -130,6 +132,7 @@ hgraph: done
 
 analyser: partial
 
+- A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
 - A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). Left: in a value function, a temporal function given to a lone value candidate reports `type.mismatch`, where GEN-6j has `operator.no_candidate` (#2627).
@@ -153,7 +156,7 @@ analyser: partial
 - For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).
 - In a call that reads a `result`, the fewest result reads are found over both readings of an integer literal, and the literal is settled among the candidates that have them; one its condition alone excludes counts there where it reads no more (GEN-5f, GEN-5h, GEN-5i, #1300).
 - Operand forms are tried at integer precision before widening literals. A literal taken as `f64` is compared as `f64` for exact matching (EXPR-5). A nullable candidate result can meet a place for its payload under ERR-12. [Specification decision #182](https://github.com/hhenson/hgl_spec/pull/182)
-- Under OPS-12, a mixed candidate whose `compare_` or `eq_` requirement fails does not fix integer-literal precision; widening still reaches same-type container and concrete comparison candidates. A failed generic-value option guard continues to fix precision before conditions select. The mixed `ne_` candidate keeps unlike parent/child argument types where that avoids widening (GEN-2, EXPR-5).
+- Under OPS-12, a mixed candidate whose `compare_` or `eq_` requirement fails does not fix integer-literal precision; widening still reaches same-type container and concrete comparison candidates. A failed option guard fixes precision only where the type conditions still permit the integer reading. A size written in a parameter type counts with the types (GEN-5h, GEN-5i, GEN-5j, #3745). The mixed `ne_` candidate keeps unlike parent/child argument types where that avoids widening (GEN-2, EXPR-5).
 - In a graph a call selects among temporal and value candidates. With the same parameter types, a temporal candidate is preferred for a call with a connection and a value candidate is preferred for an all-scalar call (FN-4, FN-6).
 - In value code, a test's outside an `eval` or a `run` and an application's statements, a call selects among both too, a value candidate outranking a temporal one of the same parameter types; a temporal candidate it selects is `call.role`, the code proposed (TST-3, UNIT-14)
 - A packed candidate matches each captured argument and checks the pack's bounds. Equally specific candidates stay tied when their admitted cardinalities overlap.
@@ -197,6 +200,7 @@ analyser: partial
 
 analyser: partial
 
+- When an instance selects an operator candidate, a failing generic option is reported at the call making the instance (GEN-7l, ERR-9).
 - A literal `null` can take a parameter's type under `P == i64?` or a finite membership when at least one choice remains and each admits null (GEN-3b, GEN-7d, TYPE-14, #2743). Two sets for one named pack member, `Ps[key]`, with no type in common leave no choice (GEN-3b.5, GEN-17, #3702). An equality with a type that still names another parameter, such as `P == T?`, does not yet supply this proof.
 - Where field-pass pack membership leaves arm selection to an instance,
   one declaration read per arm records value-test names and checks
@@ -264,6 +268,7 @@ parser: done
 
 analyser: partial
 
+- Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
 - An instance whose body or `expect` lines are read again keeps what the declaration settled for a call's bare result parameter, also where the instance's type is nullable (GEN-2, GEN-7)
 - A call's generic arguments, all or the first of them, for a value function and for the output requested of an operator's candidates; a call that leaves a parameter unresolved rejected
 - An `instantiate` request must name a callable (or a value/temporal pair, FN-4). Written generic argument kinds, arity (including bounded positional pack cardinalities and rejecting written named packs, GEN-10), and dependent value-parameter types (including nested `list<T>`, `list<T, N>`, `tuple<...>`, `T?`, and later-declared parameters, GEN-13, EXPR-5) are checked; `_`, and an omitted trailing slot with no default (including an omitted zero-minimum trailing pack), remain open. An omitted value parameter takes the default a call takes, the function's, the candidate's or the operator's, worked out from the resolved parameters in any declaration order, with equalities revisited after defaults (GEN-3c). A default that fails rejects the request with `generic.argument_constant`, and an operator's that is not of the type the request gives with `type.mismatch` (GEN-2d, GEN-6g, GEN-8c, GEN-13). What the operator's `requires` binds comes before a default, the output requested before the inputs, and that `requires` is judged with every argument of the operator, a default included (GEN-5, GEN-8d, GEN-15). Valid concrete requests materialize matching generic functions (without runtime parameter packs or static function parameters) and non-test operator candidates (without generic packs, runtime parameter packs, or static function parameters) in lowering and C++ without emitting calls or exports.
@@ -550,6 +555,7 @@ lowering: partial
 
 - A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset (`Follow::Offset`), whose sign the runtime reads (EXPR-7). An ordinary index into a fixed list is selected directly.
 - A lifted call that brackets are (`Form::Slice`) has no fallback for an end or a step whose type has no `?`, so it waits for each (GEN-21h, condition 4). Tests: `graph_bodies::omitted`.
+- A structural slice of a nullable tuple forwards the selected children. A null leaves those children invalid (GEN-21h, condition 3, TIME-9, #3771). Tests: `demo.graph_slices`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -706,9 +712,9 @@ hgraph: planned
 
 ## GEN-40
 
-analyser: unscheduled
+analyser: planned
 
-- Proposed: choice and coverage for a `mesh` by key. The design is recorded in #3022 and #3754. Implementation issues await the rules for mesh members.
+- Choice and coverage for a `mesh` by key (#3900). The `mesh.key_struct` warning also needs key parts (#3884).
 
 ## GEN-41
 
@@ -721,4 +727,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the proposed codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh is unscheduled (GEN-40).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh candidates and diagnostics are tracked under GEN-40 (#3900).

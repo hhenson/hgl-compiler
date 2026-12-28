@@ -102,10 +102,13 @@ test a_removed_part {
 
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
+# TIME-9: a published null leaves the field connection invalid.
+fn optional_bid(quote: Quote?) -> i64 => quote.bid
 
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
+    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2)]) == [_, 1]
 }
 
 fn first_side(sides: atomic<tuple<i64, i64>>) -> i64 => sides[0]
@@ -434,6 +437,19 @@ test collections_in_value_code {
     var next = book
     remove(next, "a")
     assert next == {"b": 2}
+}
+
+const fn nullable_sum(a: i64?, b: i64?) -> i64? {
+    if a == null || b == null { return null }
+    return a + b
+}
+
+# RED-8: a nullable combiner in value code over a growing list.
+test growing_list_with_a_nullable_combiner {
+    let sizes: list<i64> = [1, 2]
+    let empty: list<i64> = []
+    assert reduce{associative: true}(nullable_sum, sizes, 10) == 3
+    assert reduce{associative: true}(nullable_sum, empty, 10) == 10
 }
 
 test tuples_part_by_part {

@@ -736,8 +736,8 @@ fn any_readings_that_cross_stay_ambiguous() {
     );
 }
 
-/// ERR-2 supplies the success or failure payload's type from the
-/// candidate. Compare the literals of both tagged arguments together.
+/// ERR-2 supplies the payload type from the candidate. GEN-5g compares
+/// both literals together through EXPR-1 grouping around ERR-13 tags.
 #[test]
 fn tagged_payload_choices_follow_the_candidate_result_type() {
     let checked = common::module(concat!(
@@ -745,11 +745,17 @@ fn tagged_payload_choices_follow_the_candidate_result_type() {
         "impl const fn pick(x:result<list<i64>,error>,y:result<bool,set<i64>>)->i64=>1\n",
         "impl const fn pick(x:result<set<i64>,error>,y:result<bool,list<i64>>)->i64=>2\n",
         "const fn crossed()->i64=>pick(ok([1]),err([2]))\n",
+        "const fn ok_call()->i64=>pick((ok)([1]),err([2]))\n",
+        "const fn err_tag()->i64=>pick(ok([1]),(err)([2]))\n",
         "const fn selected()->i64=>pick<result<set<i64>,error>>(ok([1]),err([2]))\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:26 operator/operator.ambiguous GEN-5"],
+        [
+            "m.hgl:5:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:6:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:7:26 operator/operator.ambiguous GEN-5",
+        ],
         "{}",
         checked.report
     );
@@ -910,6 +916,7 @@ fn generic_body_concrete_calls_with_literals_do_not_fix_public_output() {
         let checked = module(&format!("{declared}{text}\n"));
         assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
     };
+    // GEN-5h, RED-3: both integer literals take the list's element type.
     for (callback, reduce_opts) in [
         ("add_", ""),
         ("plus", "{associative: true}"),
@@ -1355,5 +1362,62 @@ fn callback_context_rejects_incompatible_inputs_without_a_fallback() {
             "{arguments}: {}",
             checked.report
         );
+    }
+}
+
+/// RED-3, GEN-5h, GEN-5j: isolate the two growing-list candidates from
+/// hgl_core#911 without depending on the Core pin. In the tree candidate
+/// the seed can suggest V = i64, but C is never list<i64> here (#3745).
+#[test]
+fn nullable_reduction_candidates_allow_integer_seeds_to_widen() {
+    let base = "
+operator identity_of<A, B>(value: A) -> B
+impl const fn identity_of<T>(value: T) -> T => value
+operator fold<L, R, C, const associative: bool = associative(f)>(
+    f: fn(L, R) -> L, items: C, zero: L? = null) -> L
+impl const fn fold<V, const associative: bool = associative(f)>(
+    f: const fn(V, V) -> V, items: list<V>, zero: V? = null) -> V
+    requires associative => items[0]
+impl const fn fold<V, N, const associative: bool = associative(f)>(
+    f: const fn(V, V) -> V, items: list<V, N>, zero: V? = null) -> V
+    requires associative => items[0]
+";
+    let ordered = "
+impl const fn fold<L, R, C, const associative: bool = associative(f)>(
+    f: const fn(L, R?) -> L, items: C, zero: L) -> L
+    requires !associative && C == list<R> && identity_of(C) -> list<R> => zero
+";
+    let tree = "
+impl const fn fold<V, C, const associative: bool = associative(f)>(
+    f: const fn(V?, V?) -> V?, items: C, zero: V? = null) -> V?
+    requires associative && C == list<V> && identity_of(C) -> list<V> => zero
+";
+    let calls = "
+fn plain_let(items: list<f64, 2>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, 1)
+    return r
+}
+fn generic_let<T>(unused: T, items: list<f64, 2>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, -1)
+    return r
+}
+const fn growing(items: list<f64>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, 1)
+    let s = reduce{associative: true}(fn(a, b) => a + b, items, -1)
+    return r + s
+}
+fn controls(items: list<f64, 2>) -> f64 {
+    let x = reduce{associative: true}(fn(a: f64, b: f64) => a + b, items, 1)
+    let y = reduce{associative: true}(fn(a, b) => a + b, items, 1.0)
+    return reduce{associative: true}(fn(a, b) => a + b, items, 1)
+}
+";
+    let checked = module(calls);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let calls = calls.replace("reduce{", "fold{");
+    for extra in [ordered, tree] {
+        let checked = module(&format!("{base}{extra}{calls}"));
+        assert_eq!(checked.summary(), NONE, "{extra}: {}", checked.report);
     }
 }

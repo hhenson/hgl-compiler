@@ -17,6 +17,14 @@ impl const fn slice{closed: ClosedEnds = .begin}(
 # The children taken: no node.
 fn outer(xs: list<i64, 4>) -> list<i64, 2> => xs[1:][:-1]
 fn tail(row: tuple<i64, str, f64>?) -> tuple<str, f64> => row[1:]
+# TIME-9: forwarding a child of a nullable connection needs no value read.
+fn cell(row: tuple<i64, str>?) -> str => row[1]
+fn packed_cell(row: tuple<i64, str>?) -> tuple<str> => (row[1],)
+fn bid_of(quote: Quote?) -> f64 => quote.bid
+fn present(value: str, pulse: i64) -> bool {
+    when modified(pulse) && valid([]) { return valid(value) }
+}
+fn cell_present(pulse: i64, row: tuple<i64, str>?) -> bool => present(row[1], pulse)
 fn turned(quotes: list<Quote, 3>) -> list<Quote, 2> => quotes[::-2]
 fn second_bid(quotes: list<Quote, 3>) -> f64 => quotes[1:][0].bid
 fn whole(xs: list<i64, 3>) -> list<i64, 3> => xs[LEAST:MOST]
@@ -125,7 +133,12 @@ fn by_name(xs: list<i64>, by: i64) -> list<i64> => slice(xs, step: by)
 
 test children {
     assert eval outer(xs: [[1, 2, 3, 4], delta<list<i64, 4>>(updated: [3: 9])]) == [[2, 3], _]
-    assert eval tail(row: [(1, "a", 2.0)]) == [("a", 2.0)]
+    assert eval tail(row: [null, (1, "a", 2.0)]) == [_, ("a", 2.0)]
+    assert eval cell(row: [null, (1, "a")]) == [_, "a"]
+    assert eval packed_cell(row: [null, (1, "a")]) == [_, ("a",)]
+    assert eval bid_of(quote: [null, Quote(bid: 1.0, ask: 2.0)]) == [_, 1.0]
+    assert eval cell_present(pulse: [1, 2, 3, 4], row: [null, (1, "a"), null, (2, "b")])
+        == [false, true, false, true]
     let quotes: list<Quote, 3> = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0), Quote(bid: 5.0, ask: 6.0)]
     assert eval turned(quotes: [quotes]) == [[Quote(bid: 5.0, ask: 6.0), Quote(bid: 1.0, ask: 2.0)]]
     assert eval second_bid(quotes: [quotes]) == [3.0]

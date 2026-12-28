@@ -390,8 +390,10 @@ pub(crate) fn temporal_return_in_block(body: &[Stmt], tail: Option<&Expr>) -> bo
     found
 }
 
-/// True where an `if` or a `switch` among `statements` has a `return`
-/// in it: it needs what follows it to lower its other paths.
+/// True where a statement needs the enclosing continuation to lower a
+/// returning temporal selection (CTRL-5, CTRL-14). Wiring-time returns
+/// leave the enclosing function directly, so fallthrough can share the
+/// statements and any block result that follow the selection.
 pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
     statements.iter().any(|statement| match statement {
         // CTRL-14: a directly bound temporal selection can return just as
@@ -404,15 +406,11 @@ pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
         // CTRL-5: an argument that returns is lowered as an `if` standing
         // as a statement.
         _ if argument_arms(program, statement).is_some() => true,
-        Stmt::Expr(Expr {
-            kind: ExprKind::Block { .. },
-            ..
-        }) => temporal_return(std::slice::from_ref(statement)),
         Stmt::Switch { .. }
         | Stmt::Expr(Expr {
-            kind: ExprKind::If { .. },
+            kind: ExprKind::If { .. } | ExprKind::Block { .. },
             ..
-        }) => may_return(std::slice::from_ref(statement)),
+        }) => temporal_return(std::slice::from_ref(statement)),
         _ => false,
     })
 }
