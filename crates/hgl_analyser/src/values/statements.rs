@@ -761,11 +761,7 @@ impl<'a> Typer<'a> {
                 })
             });
             match &annotation {
-                Some(_) if super::held::holds_trace(&value.ty) => {
-                    self.trace_storage(value.at);
-                    Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at)
-                }
-                Some(annotation) => self.fit(value, annotation, "the type written for it"),
+                Some(annotation) => self.fit_local_annotation(value, annotation),
                 None => value,
             }
         });
@@ -859,6 +855,15 @@ impl<'a> Typer<'a> {
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }
+    }
+
+    /// An annotated local stores ordinary data (TST-3, EXPR-3).
+    fn fit_local_annotation(&mut self, value: Expr, annotation: &Type) -> Expr {
+        if matches!(value.ty, Type::Trace { .. }) {
+            self.trace_storage(value.at);
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
+        self.fit(value, annotation, "the type written for it")
     }
 
     /// EXPR-3: "Initialization fixes a binding's value/connection

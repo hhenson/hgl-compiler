@@ -7,7 +7,7 @@ use super::SourceUse;
 use super::modes::Modes;
 use crate::body::{
     Slot, Term, TokenSite,
-    terms::{Head, Literal, Operand, Primitive},
+    terms::{Head, Operand, Primitive},
     walk,
 };
 use crate::values::control::StatementSource;
@@ -991,37 +991,7 @@ impl<'a> Typer<'a> {
                 publication,
             });
         }
-        // Where the place does not say what a cell is, the cells do:
-        // the one type they have, `f64` when some are `i64` and some
-        // `f64` (NUM-1). A cell whose own type keeps a part open says
-        // nothing of the one type, so an empty dictionary cell first is
-        // no evidence for a later one's member type. A dictionary whose
-        // place keeps a part of its type open is such a place: a generic
-        // target's dictionary supplies the parameter's member type from
-        // its entries (#838).
-        // An `any` cell already has a type: each publication is boxed on its own.
-        let infer_cell = matches!(cell, Type::Unknown | Type::Dict { .. }) && !whole(cell);
-        let cell = if infer_cell {
-            let known: Vec<&Type> = cells
-                .iter()
-                .filter_map(|cell| cell.value.as_ref())
-                .map(|value| &value.ty)
-                .filter(|ty| whole(ty))
-                .collect();
-            let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
-            match known.first() {
-                Some(_)
-                    if known.iter().all(|ty| numbers(ty))
-                        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64)) =>
-                {
-                    Type::Scalar(Scalar::F64)
-                }
-                Some(&first) => first.clone(),
-                None => cell.clone(),
-            }
-        } else {
-            cell.clone()
-        };
+        let cell = trace_cell_type(cell, &cells);
         let style = if timed {
             Some(TraceStyle::Timed(key.unwrap_or(Scalar::Duration)))
         } else if items.is_empty() {
@@ -1152,6 +1122,41 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// TST-5: infer a trace's cell type only when its place leaves it open.
+fn trace_cell_type(cell: &Type, cells: &[hir::Cell]) -> Type {
+    // Where the place does not say what a cell is, the cells do:
+    // the one type they have, `f64` when some are `i64` and some
+    // `f64` (NUM-1). A cell whose own type keeps a part open says
+    // nothing of the one type, so an empty dictionary cell first is
+    // no evidence for a later one's member type. A dictionary whose
+    // place keeps a part of its type open is such a place: a generic
+    // target's dictionary supplies the parameter's member type from
+    // its entries (#838).
+    // An `any` cell already has a type: each publication is boxed on its own.
+    let infer_cell = matches!(cell, Type::Unknown | Type::Dict { .. }) && !whole(cell);
+    if infer_cell {
+        let known: Vec<&Type> = cells
+            .iter()
+            .filter_map(|cell| cell.value.as_ref())
+            .map(|value| &value.ty)
+            .filter(|ty| whole(ty))
+            .collect();
+        let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
+        match known.first() {
+            Some(_)
+                if known.iter().all(|ty| numbers(ty))
+                    && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64)) =>
+            {
+                Type::Scalar(Scalar::F64)
+            }
+            Some(&first) => first.clone(),
+            None => cell.clone(),
+        }
+    } else {
+        cell.clone()
+    }
+}
+
 /// The call an `eval` or a `run` takes, `form` being the `EvalExpr` or
 /// the `RunExpr`: its one node but the configuration (`run_target` in
 /// the grammar). `None` where the parser found none.
@@ -1174,6 +1179,6 @@ impl SourceUse {
 
     /// TST-7: an absent publication.
     pub(super) fn hole(&self) -> bool {
-        self.direct() && matches!(self.term(), Term::Atom(Literal::Absent))
+        self.view().is_placeholder()
     }
 }

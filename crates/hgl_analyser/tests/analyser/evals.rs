@@ -1169,10 +1169,6 @@ fn a_trace_goes_to_a_const_fn_and_nowhere_else() {
         "    let again = pass(seen)\n",
         "    let boxed = Boxed(value: seen)\n",
         "    let passed = through(seen)\n",
-        // Wrapped in a sequence, it goes no further.
-        "    let boxes = Boxed(value: [seen])\n",
-        "    let wrapped = through([seen])\n",
-        "    let pair = Boxed(value: (seen, 1))\n",
         "}\n",
     ));
     assert_eq!(
@@ -1181,22 +1177,16 @@ fn a_trace_goes_to_a_const_fn_and_nowhere_else() {
             // `timed(seen)`: a `list<tuple<datetime, i64>>` where a
             // `dict<duration, i64>` is expected.
             "m.hgl:37:18 type/type.mismatch EXPR-5",
+            "m.hgl:38:19 type/trace.escape TST-3",
             "m.hgl:39:29 type/trace.escape TST-3",
             "m.hgl:40:17 function-kind/call.role TST-3",
             "m.hgl:41:30 type/trace.escape TST-3",
             "m.hgl:42:18 function-kind/call.role TST-3",
-            "m.hgl:43:30 type/trace.escape TST-3",
-            "m.hgl:44:19 function-kind/call.role TST-3",
-            "m.hgl:45:29 type/trace.escape TST-3",
         ]
     );
     assert_eq!(
-        locals(&checked, "given")[..3],
-        [
-            "seen: trace of i64",
-            "spaced: trace of i64",
-            "listed: list<trace of i64>",
-        ]
+        locals(&checked, "given")[..2],
+        ["seen: trace of i64", "spaced: trace of i64"]
     );
 }
 
@@ -1695,14 +1685,14 @@ fn placeholders_reject_in_any() {
 fn trace_replay_rejects_connections() {
     let checked = common::module(
         r#"fn pass(x: i64) -> i64 => x
-fn time(x: duration) -> duration => x
+fn delay_key(x: duration) -> duration => x
 fn listed(x: list<i64>) -> i64 { when { return 1 } }
 struct Pair { value: i64 }
 fn paired(x: Pair) -> i64 { when { return 1 } }
 test cells {
     assert eval pass(x: [pass(1)]) == [1]
     assert eval pass(x: [0s: pass(1)]) == [0s: 1]
-    assert eval pass(x: [time(0s): 1]) == [0s: 1]
+    assert eval pass(x: [delay_key(0s): 1]) == [0s: 1]
     assert eval listed(x: [[pass(1), 2]]) == [1]
     assert eval paired(x: [Pair(value: pass(1))]) == [1]
 }

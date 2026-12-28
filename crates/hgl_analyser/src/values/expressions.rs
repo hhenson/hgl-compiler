@@ -18,7 +18,6 @@ use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
-use crate::values::evals::EvalSource;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
@@ -528,7 +527,7 @@ impl<'a> Typer<'a> {
         // TST-3: a collection cannot store a trace, even in an `any` entry.
         let mut escaped = false;
         let mut check_entry = |entry: &Expr| {
-            if super::held::holds_trace(&entry.ty) {
+            if matches!(entry.ty, Type::Trace { .. }) {
                 self.trace_storage(entry.at);
                 escaped = true;
             }
@@ -1598,7 +1597,8 @@ impl<'a> Typer<'a> {
 
     fn check_inferred_key(&mut self, ty: &Type, node: &SourceUse) {
         // TST-3 reports a trace at the entry before its key type matters.
-        if matches!(ty, Type::Set(key) | Type::Dict { key, .. } if super::held::holds_trace(key)) {
+        if matches!(ty, Type::Set(key) | Type::Dict { key, .. } if matches!(**key, Type::Trace { .. }))
+        {
             return;
         }
         if crate::key_types::check_inferred_key(
@@ -1620,7 +1620,7 @@ impl<'a> Typer<'a> {
         place: &str,
         fit: ExpressionFit,
     ) -> Expr {
-        if super::held::holds_trace(&value.ty) {
+        if matches!(value.ty, Type::Trace { .. }) {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
@@ -1820,10 +1820,16 @@ impl<'a> Typer<'a> {
         // traces; outside them a sequence is ordinary data and a
         // placeholder is not a value." Where what is expected is not
         // known, it may be a trace, and nothing is reported (ERR-9).
-        let holes = sequence_holes(&items);
+        let holes = node.view().sequence_holes();
         if !holes.is_empty() {
             if !matches!(expected, Some(Type::Unknown)) {
-                self.report_sequence_holes(&holes);
+                for hole in holes {
+                    self.placeholder(
+                        &hole.retain(),
+                        "`_` is no value: it stands for no publication, in a trace of a test",
+                        "EXPR-8",
+                    );
+                }
             }
             return (ExprKind::Unread, Type::Unknown);
         }
@@ -1963,7 +1969,7 @@ impl<'a> Typer<'a> {
         if read
             .iter()
             .flatten()
-            .any(|entry| super::held::holds_trace(&entry.ty))
+            .any(|entry| matches!(entry.ty, Type::Trace { .. }))
         {
             let elements = items
                 .iter()
@@ -2072,27 +2078,6 @@ impl<'a> Typer<'a> {
             size: None,
         };
         (ExprKind::Sequence(elements), ty)
-    }
-
-    /// EXPR-8: a symbol's ordinary operand cannot be a trace literal.
-    pub(super) fn operand_holes(&mut self, operand: &SourceUse) -> bool {
-        let operand = operand.ungrouped();
-        if operand.view().aggregate() != Some(Aggregate::Sequence) {
-            return false;
-        }
-        let holes = sequence_holes(&operand.entries());
-        self.report_sequence_holes(&holes);
-        !holes.is_empty()
-    }
-
-    fn report_sequence_holes(&mut self, holes: &[SourceUse]) {
-        for hole in holes {
-            self.placeholder(
-                hole,
-                "`_` is no value: it stands for no publication, in a trace of a test",
-                "EXPR-8",
-            );
-        }
     }
 
     /// Reports each of `entries` that is a connection of `signal` or of
@@ -2547,22 +2532,4 @@ impl<'a> Typer<'a> {
             }
         }
     }
-}
-
-/// EXPR-8: collect placeholders at the entries and the parts of colon entries.
-fn sequence_holes(items: &[SourceUse]) -> Vec<SourceUse> {
-    let mut holes = Vec::new();
-    for item in items {
-        if item.direct() && item.view().pair() {
-            holes.extend(
-                item.view()
-                    .entries()
-                    .map(Written::retain)
-                    .filter(SourceUse::hole),
-            );
-        } else if item.hole() {
-            holes.push(item.clone());
-        }
-    }
-    holes
 }

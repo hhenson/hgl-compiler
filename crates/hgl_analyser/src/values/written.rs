@@ -280,6 +280,24 @@ impl<'a> Written<'a> {
             .filter_map(move |input| self.child_use(input.value))
     }
 
+    /// EXPR-8: placeholders written as sequence entries or as parts of colon entries.
+    pub(super) fn sequence_holes(self) -> Vec<Self> {
+        let mut holes = Vec::new();
+        for entry in self.entries().filter(|entry| entry.direct()) {
+            if entry.pair() {
+                holes.extend(entry.entries().filter(|part| part.is_placeholder()));
+            } else if entry.is_placeholder() {
+                holes.push(entry);
+            }
+        }
+        holes
+    }
+
+    /// A written placeholder (EXPR-8, TST-7).
+    pub(super) fn is_placeholder(self) -> bool {
+        self.direct() && matches!(self.term(), Term::Atom(Literal::Absent))
+    }
+
     /// A null literal through grouping (TYPE-14).
     pub(super) fn null(self) -> bool {
         matches!(self.ungrouped().term(), Term::Atom(Literal::Null))

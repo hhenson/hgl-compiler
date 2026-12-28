@@ -423,6 +423,16 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// EXPR-8: read a sequence with a misplaced hole as ordinary data.
+    fn operand_holes(&mut self, operand: &SourceUse) -> bool {
+        let written = operand.view().ungrouped();
+        if written.aggregate() != Some(Aggregate::Sequence) || written.sequence_holes().is_empty() {
+            return false;
+        }
+        self.read_source(operand, None);
+        true
+    }
+
     // EXPR-6: nested Boolean operands recurse through binary_link. Keep
     // the large schema and comparison temporaries off that call stack.
     #[inline(never)]

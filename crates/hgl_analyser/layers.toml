@@ -297,7 +297,7 @@ results_writers = 1
 [exceptions."values/expressions"]
 "instance" = 2
 "values/control" = 10
-"values/evals" = 6
+"values/evals" = 4
 "values/node" = 1
 
 [exceptions."values/forwarded_packs"]
