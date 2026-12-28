@@ -688,7 +688,7 @@ fn moving_opaque_aliases_borrow_the_old_and_new_endpoint() {
 }
 
 // CTRL-13. Member 1 publishes before the reader switches to 2.
-fn moving_reader<V: super::Moving>(project: fn(&V, Option<&V>) -> i64) -> Graphs<i64> {
+pub(crate) fn moving_reader<V: super::Moving>(project: fn(&V, Option<&V>) -> i64) -> Graphs<i64> {
     let mut host = Graphs::new(number);
     host.wire(
         |w, _| {

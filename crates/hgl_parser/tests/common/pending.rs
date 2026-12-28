@@ -29,6 +29,8 @@ const MESHES: &str = "hgl_spec/spec/language/meshes.md";
 
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
+const TESTS: &str = "hgl_spec/spec/language/tests-and-eval.md";
+
 const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
 
 /// Each fragment that the parser and analyser expect to fail parsing.
@@ -47,6 +49,16 @@ pub const PENDING: &[Pending] = &[
         file: MESHES,
         opening: "module examples.meshes",
         reason: "MESH-1: mesh declaration and asks (#3899)",
+    },
+    Pending {
+        file: TESTS,
+        opening: "module examples.eval_targets",
+        reason: "MESH-1, TST-5: the `sum_to` declaration and `a_mesh` (#3899)",
+    },
+    Pending {
+        file: SOURCE_DOCS,
+        opening: "module examples.documented_choice",
+        reason: "MESH-1, SDOC-1: the documented `sum_to` declaration (#3899)",
     },
     Pending {
         file: GENERICS,

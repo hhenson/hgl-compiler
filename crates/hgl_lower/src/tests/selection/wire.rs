@@ -960,16 +960,7 @@ fn moved(key: str, round: Round, square: Square) -> Shape {
         book.admission(&program, [selected(square)]),
         Ok(wire::shape::Admission::Structure)
     );
-    let updated = last(&At::new(&program, "moved", 1), 1);
-    let Wired::Made { parts, .. } = updated.what else {
-        panic!("expected a write")
-    };
-    let wire::Parts::Replaced {
-        place: Ok(place), ..
-    } = *parts
-    else {
-        panic!("expected a retained path")
-    };
+    let place = replacement(last(&At::new(&program, "moved", 1), 1));
     let held = place
         .member
         .written_shape(declared, 0, false, round, square);
@@ -1000,4 +991,81 @@ fn a_normalized_scalar_cast_is_still_lifted() {
         ),
         "{run:#?}"
     );
+}
+
+fn replacement(updated: Wire) -> wire::Replacement {
+    let Wired::Made { parts, .. } = updated.what else {
+        panic!("expected a write")
+    };
+    let wire::Parts::Replaced {
+        place: Ok(place), ..
+    } = *parts
+    else {
+        panic!("expected a retained path")
+    };
+    place
+}
+
+/// TIME-9a.1, GEN-21a, EXPR-34.9: a growing and a fixed list can have
+/// the same two entries. Only the fixed list has one source at -1.
+#[test]
+fn the_declared_list_shape_decides_which_sources_reach_a_negative_index() {
+    use crate::wire::shape::{Shape, UnknownStruct};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+fn moved_end(round: Round, square: Square) -> Shape {
+    var xs: list<Shape> = [round, square]
+    xs[-1] = square
+    return xs[-1]
+}
+fn fixed_end(round: Round, square: Square) -> Shape {
+    var xs: list<Shape, 2> = [round, square]
+    xs[-1] = square
+    return xs[-1]
+}
+"#,
+    )]);
+    for (name, moving) in [("moved_end", true), ("fixed_end", false)] {
+        let signature = crate::tests::signature(&program, "m", name);
+        let declared = signature.result.as_ref().unwrap();
+        let target = &signature.parameters[0].ty;
+        let round = Shape::Struct(target);
+        let square = Shape::Struct(&signature.parameters[1].ty);
+        let place = replacement(last(&At::new(&program, name, 1), 1));
+        // The first position can also receive the square after growth
+        // changes which position is last (GEN-21g).
+        let first = place
+            .member
+            .written_shape(declared, -1, false, round, square);
+        assert_eq!(
+            first,
+            if moving {
+                Shape::Struct(declared)
+            } else {
+                round
+            }
+        );
+        let last_part = place
+            .member
+            .written_shape(declared, -1, true, square, square);
+        assert_eq!(last_part, square);
+        let read = last(&At::new(&program, name, 2), 2);
+        let Wired::Child { by, .. } = read.what else {
+            panic!("expected a child")
+        };
+        let selected = by.shape(declared, -1, last_part, [first, last_part]);
+        assert_eq!(
+            selected.cast(&program, target),
+            if moving {
+                Err(UnknownStruct)
+            } else {
+                Ok(Shape::Null)
+            },
+            "{name}"
+        );
+    }
 }
