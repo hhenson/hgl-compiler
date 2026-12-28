@@ -266,8 +266,12 @@ hgraph: partial
   same way (TYPE-16). An empty child given back by a whole write or delta
   stays valid and quiet. A final drop or a position left as a gap loses that
   value (END-5, #3196).
-  Left: a position removed and given an equal value ticks (#2586).
-  `removed` leaves out a position that held no value before it was dropped (#2757).
+  The writer sees an explicitly removed empty row as absent immediately
+  in validity checks and whole reads. Restoring it in the same evaluation
+  preserves both publication times (#2586).
+- A list delta names a composite position that lost its last value through
+  a nested delta (#2813). A shrink or regrowth omits positions that held no
+  value on entry, even after a temporary write (#2757, #2816, #2907).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
 - Otherwise a set or dictionary of sets, atomics or dictionaries (nested
@@ -334,10 +338,10 @@ hgraph: partial
 
 analyser: partial
 
-- The leaf rule for plain abstract structs passed through graphs, and tests and casts on those connections, remain pending (TIME-9a, EXPR-34, #3868).
-- The pending leaf cases include a negative index that moves in a growing
-  list (`moved_end`, `struct.unknown` at wiring) and stays at one position
-  in a fixed list (`fixed_end`, `[0.0]`). Target emission is #3967 and #3968.
+- A plain struct test in a graph composes a branch. A node rejects tests, casts, ordinary local bindings and atomic publications that need the whole value of a plain abstract input, including a pack entry or the result of a block or conditional (TIME-9a, EXPR-34, #3868).
+- Lowering keeps the source of a graph call, joins temporal alternatives per part, and checks the parts supplied to lifted calls. A live index or a negative offset into a growing list can select or replace any position (TIME-9a.1, GEN-21a, #3868).
+- In `examples.shape_held`, `moved_end` can select either struct, so the cast requires `struct.unknown` at graph construction. In `fixed_end`, the same offset selects the square alone, so the cast to a round gives null and the expected trace is `[0.0]`. The declared list type decides this even when the supplied list has a fixed size.
+- Left: target support for carrying the concrete fields and reporting unknown structs during graph construction (#3967, #3968).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -424,6 +428,10 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- An executed return or assignment of an ordinary input to a `ref` result
+  publishes a valid empty designation if the source holds no reference.
+  The selected path also publishes an empty designation on loss and follows
+  rebinding without another handler invocation (FN-16, TIME-7, MAP-8, #2166).
 - A dictionary entry or list position that is removed is not valid in that cycle for an ordinary reader
   that a saved reference gave it to, and the reader is woken, including on loss
   of a valid empty collection or zero-child composite (END-10, #2342, #3196).
