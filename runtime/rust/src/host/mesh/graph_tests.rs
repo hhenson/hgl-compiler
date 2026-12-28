@@ -845,6 +845,206 @@ fn alias_moves_while_its_dictionary_changes() {
     }
 }
 
+fn prices(value: i64) -> Prices {
+    let mut place = crate::memory::Stamped::never(Prices::default());
+    crate::views::Evaluation::new(&mut place, 1).set(1, value);
+    std::mem::take(place.inside_mut())
+}
+
+// MESH-6. A reads B's error before B resumes its forwarding ask.
+// The previous dictionary lived in C, never in B's designation.
+#[test]
+fn moving_dictionary_reader_closes_a_circle_with_an_alias() {
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, _| {
+            let b = w.replay(vec![(0, 1_i64)]);
+            w.ask_moving(id(), b, |v: &Prices, old| {
+                let total = price_total(v);
+                if total == -2 {
+                    assert_eq!(old.map(price_total), Some(3));
+                }
+                prices(total)
+            })
+        },
+        |_| prices(-1),
+    );
+    host.implementation(
+        Wiring::mesh_plan::<i64, _>(|w, _| {
+            let target = w.replay(vec![(0, 2_i64), (1, 0)]);
+            w.mesh_alias::<_, Prices>(id(), target)
+        }),
+        |_| prices(-2),
+    );
+    host.wire(
+        |w, _| {
+            let value = w.replay(vec![(0, 3_i64)]);
+            w.node::<Box<PricesOf>>((), (value,))
+        },
+        |_| prices(-3),
+    );
+    host.request(id(), 0);
+    host.request(id(), 1);
+    for (time, expected) in [(1, [3, 3]), (2, [-1, -2])] {
+        host.cycle(time).unwrap();
+        for (key, total) in expected.into_iter().enumerate() {
+            let (stamp, value) = host.read::<Prices>(id(), &(key as i64)).unwrap();
+            assert_eq!((stamp, price_total(value.unwrap())), (time, total));
+        }
+    }
+    host.end().unwrap();
+}
+
+// Drive collection operations independently of whether the node writes.
+struct Edit<T>(std::marker::PhantomData<T>);
+impl<T: crate::Stored + Default> Piece for Box<Edit<T>> {
+    const DESC: &'static crate::NodeDesc = MAP;
+    type Consts = Box<fn(i64, &mut Out<'_, T>)>;
+    type In = (i64,);
+    type Out = T;
+    fn init(_: &Self::Consts) -> Result<Self, Fault> {
+        Ok(Box::new(Edit(std::marker::PhantomData)))
+    }
+    fn run(
+        &mut self,
+        edit: &Self::Consts,
+        (step,): (In<'_, i64>,),
+        out: &mut Out<'_, T>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        edit(*step.value().unwrap(), out);
+        Ok(())
+    }
+}
+
+struct CountedPrice(i64);
+crate::stored::registered! { [] CountedPrice { Self(value) } }
+impl Clone for CountedPrice {
+    fn clone(&self) -> Self {
+        crate::common::members::say("clone".into());
+        Self(self.0)
+    }
+}
+
+// CTRL-13. No snapshot on silence or whole replacement. The first
+// in-place edit copies the old entries once, even with several writes.
+#[test]
+fn dictionary_retention_starts_at_the_first_edit() {
+    type Book = crate::Dict<i64, CountedPrice>;
+    const N: i64 = if cfg!(miri) { 4 } else { 1024 };
+    fn edit(step: i64, out: &mut Out<'_, Book>) {
+        match step {
+            1 => {
+                for k in 0..N {
+                    out.set(k, CountedPrice(k));
+                }
+            }
+            2 => crate::common::members::say("silent".into()),
+            3 => {
+                let mut place = crate::memory::Stamped::never(Book::default());
+                crate::views::Evaluation::new(&mut place, 3).set(0, CountedPrice(9));
+                out.write(std::mem::take(place.inside_mut()));
+            }
+            _ => {
+                out.set(0, CountedPrice(10));
+                out.set(1, CountedPrice(11));
+            }
+        }
+    }
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, _| {
+            let key = w.replay(vec![(0, 1_i64)]);
+            w.ask_moving(id(), key, |v: &Book, _| {
+                v.value(v.slots().member(&0).unwrap()).unwrap().0
+            })
+        },
+        error,
+    );
+    host.wire(
+        |w, _| {
+            let step = w.replay(vec![(0, 1_i64), (1, 2), (2, 3), (3, 4)]);
+            w.node::<Box<Edit<Book>>>(Box::new(edit), (step,))
+        },
+        |_| Book::default(),
+    );
+    host.request(id(), 0);
+    host.cycle(1).unwrap();
+    said();
+    assert_eq!(host.cycle(2).unwrap().retained, 0);
+    assert_eq!(said(), ["silent"]);
+    assert_eq!(host.cycle(3).unwrap().retained, 1);
+    assert!(said().is_empty());
+    assert_eq!(host.cycle(4).unwrap().retained, 1);
+    assert_eq!(said(), ["clone"]);
+    host.end().unwrap();
+}
+
+// CTRL-13, TIME-7. Saving the set must preserve its earlier delta,
+// including which members were present before the last publication.
+#[test]
+fn moving_reader_sees_the_original_set_history() {
+    use crate::Set;
+    use crate::table::set::KeyChange::Added;
+    fn edit(step: i64, out: &mut Out<'_, Set<i64>>) {
+        let time = out.now();
+        let set = out.inside();
+        set.begin(time);
+        set.apply([step], []).unwrap();
+        if set.finish() {
+            out.publish();
+        }
+    }
+    fn check(set: &Set<i64>) {
+        let keys = set.keys(2);
+        assert!(keys.held_before(&1));
+        assert!(!keys.held_before(&2));
+        assert!(!keys.contains(&3));
+        assert!(keys.delta().unwrap().eq([Added(&2)]));
+        assert!(keys.latest().eq([Added(&2)]));
+    }
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, _| {
+            let target = w.replay(vec![(0, 1_i64), (2, 2)]);
+            w.ask_moving(id(), target, |_: &Set<i64>, old| {
+                if let Some(previous) = old {
+                    check(previous);
+                    1
+                } else {
+                    0
+                }
+            })
+        },
+        error,
+    );
+    for _ in 0..2 {
+        host.wire(
+            |w, _| {
+                let step = w.replay(vec![(0, 1_i64), (1, 2), (2, 3)]);
+                w.node::<Box<Edit<Set<i64>>>>(Box::new(edit), (step,))
+            },
+            |_| Set::default(),
+        );
+    }
+    host.request(id(), 0);
+    host.request(id(), 1);
+    host.cycle(1).unwrap();
+    host.cycle(2).unwrap();
+    check(host.read::<Set<i64>>(id(), &1).unwrap().1.unwrap());
+    host.cycle(3).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((3, Some(&1))));
+    assert!(
+        host.read::<Set<i64>>(id(), &1)
+            .unwrap()
+            .1
+            .unwrap()
+            .keys(3)
+            .contains(&3)
+    );
+    host.end().unwrap();
+}
+
 // MESH-4. Two independent readers need one displaced value. A
 // separately requested producer keeps ticking after both have left.
 #[test]

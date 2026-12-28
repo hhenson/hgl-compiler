@@ -18,13 +18,8 @@ crate::stored::registered! {
 }
 
 impl<K: Stored + Eq + Hash + Default + Clone> crate::mesh::Moving for Set<K> {
-    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|source, stamp| {
-        let mut copy = Self::default();
-        copy.begin(stamp);
-        copy.replace(source.keys(stamp).members().cloned())
-            .expect("fresh set");
-        copy.finish();
-        copy
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|source, _| Self {
+        table: source.table.snapshot(),
     });
 }
 

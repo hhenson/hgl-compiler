@@ -313,6 +313,7 @@ impl<T: Stored> In<'_, T> {
 struct Retain<'a, T> {
     mesh: &'a dyn crate::mesh::Access,
     save: fn(&dyn crate::mesh::Access, T),
+    edit: fn(&dyn crate::mesh::Access, &T, Time),
 }
 
 /// A node's view of its output in one evaluation. Only the engine makes it.
@@ -397,11 +398,12 @@ impl<'c, T> Out<'c, T> {
         if self.entry.time() > NEVER
             && self.entry.time() < self.now
             && let Some(mesh) = lower.up.and_then(|up| up.mesh)
-            && mesh.retain_replacement(link.offset(), &self.place.value)
+            && mesh.retains(link.offset())
         {
             self.retain = Some(Retain {
                 mesh,
                 save: |mesh, old| mesh.save(Box::new(old)),
+                edit: |mesh, old, stamp| mesh.before_edit(old, stamp),
             });
         }
     }
@@ -457,6 +459,11 @@ impl<'c, T> Out<'c, T> {
 
     /// What lies there, valid or not. Only the engine sees it.
     pub(crate) fn inside(&mut self) -> &mut T {
+        // The first mutable access starts an in-place edit. A silent
+        // evaluation never gets here, and a whole write moves instead.
+        if let Some(keep) = self.retain.take() {
+            (keep.edit)(keep.mesh, &self.place.value, self.entry.time());
+        }
         &mut self.place.value
     }
 

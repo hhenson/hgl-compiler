@@ -151,7 +151,7 @@ struct Implementation<K> {
     plan: Plan,
     slab: Slab,
     result: ResultOf,
-    offset: u32,
+    offset: Option<u32>,
     alias: Option<Resolve>,
     circle: Circle<K>,
     free: Vec<u32>,
@@ -232,7 +232,8 @@ pub(crate) struct Reading<'a> {
 /// after the exclusive frame borrow ends. Shared frame views can
 /// cross a scoped thread boundary (memory S7).
 pub(crate) trait Access: Sync {
-    fn retain_replacement(&self, offset: u32, value: &Value) -> bool;
+    fn retains(&self, offset: u32) -> bool;
+    fn before_edit(&self, value: &Value, stamp: Time);
     fn save(&self, old: Box<Value>);
     fn lease(&self) -> Lease;
     fn ask<'a>(
@@ -256,7 +257,7 @@ struct View<'a, K> {
     after: &'a [Implementation<K>],
     plan: &'a Plan,
     result: ResultOf,
-    offset: u32,
+    offset: Option<u32>,
     previous: &'a HashMap<u32, Box<Value>>,
     asks: Mutex<Vec<Ask<K>>>,
     displaced: Mutex<Option<Box<Value>>>,
@@ -286,22 +287,19 @@ impl<K> View<'_, K> {
 }
 
 impl<K: Key> Access for View<'_, K> {
-    fn retain_replacement(&self, offset: u32, value: &Value) -> bool {
+    fn retains(&self, offset: u32) -> bool {
         let m = &self.members[self.reader as usize];
-        // The link identifies the actual output, including a capture's
-        // second field. On resumption keep the first pre-edit view.
-        if m.moving == 0
-            || offset != self.offset
-            || (m.circle.is_some() && m.stamp != self.now)
-            || self.previous.contains_key(&self.reader)
-        {
-            return false;
+        // An alias frame holds a designation. Its previous result lives
+        // at the endpoint, or in the separately retained circle error.
+        m.moving != 0
+            && self.offset == Some(offset)
+            && (m.circle.is_none() || m.stamp == self.now)
+            && !self.previous.contains_key(&self.reader)
+    }
+    fn before_edit(&self, value: &Value, stamp: Time) {
+        if let Some(snapshot) = self.members[self.reader as usize].snapshot {
+            self.save(snapshot(value, stamp));
         }
-        if let Some(snapshot) = m.snapshot {
-            self.save(snapshot(value, m.stamp));
-            return false;
-        }
-        true
     }
     fn save(&self, old: Box<Value>) {
         *self.displaced.lock().expect("mesh result") = Some(old);
@@ -487,7 +485,7 @@ impl<K: Key> Graphs<K> {
             let out = frame.output(plan.result::<T>().unwrap());
             (out.stamp(), out.inside())
         }
-        let (result, alias, offset): (ResultOf, Option<Resolve>, u32) =
+        let (result, alias, offset): (ResultOf, Option<Resolve>, Option<u32>) =
             if plan.result_is::<Alias<V>>() {
                 assert!(
                     plan.mesh_alias,
@@ -496,11 +494,11 @@ impl<K: Key> Graphs<K> {
                 (
                     output::<Alias<V>>,
                     Some(|v| v.downcast_ref::<Alias<V>>().unwrap().0),
-                    plan.result::<Alias<V>>().unwrap().offset(),
+                    None,
                 )
             } else {
                 let link = plan.result::<V>().expect("mesh result");
-                (output::<V>, None, link.offset())
+                (output::<V>, None, Some(link.offset()))
             };
         if plan.clocked {
             self.given.times_cycles();
