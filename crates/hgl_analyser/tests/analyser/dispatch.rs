@@ -618,9 +618,9 @@ dispatch label(x: atomic<Item>) -> str
 impl fn label(x: atomic<A>) -> str => "a"
 publish sent<T>(value: T)
 adaptor every<T> serves sent<T> {}
-fn start<T>() -> str requires T in struct => label(A())
+fn entry<T>() -> str requires T in struct => label(A())
 bind every<Entry<bool>>
-eval start<Entry<str>>() #! operator/impl.missing GEN-39d
+eval entry<Entry<str>>() #! operator/impl.missing GEN-39d
 "#,
     )]);
     for name in ["Entry<i64>", "Entry<bool>", "Entry<str>"] {
