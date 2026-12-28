@@ -257,6 +257,57 @@ test a_position_lost_at_entry_and_while_selected {
     ]) == [_, (true, false), (true, false), (false, true)]
 }
 
+# END-3, TIME-9: the same of a child read by itself: a struct in a list, in a
+# struct and in a list that one output holds.
+fn row_removed(rows: list<Pair, 2>) -> tuple<bool, bool> {
+    when modified(rows[0]) && valid(rows[0].right) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(rows[0])
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn inner_removed(nest: Nest) -> tuple<bool, bool> {
+    when modified(nest.pair) && valid(nest.pair.right) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(nest.pair)
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn row_removal(open: bool, source: Pair, a: i64) -> tuple<bool, bool> {
+    var p = source
+    p.left = lossy(a)
+    let rows: list<Pair, 2> = [p, source]
+    if open { row_removed(rows) }
+}
+
+fn inner_removal(open: bool, source: Nest, a: i64) -> tuple<bool, bool> {
+    var nest = source
+    nest.pair.left = lossy(a)
+    if open { inner_removed(nest) }
+}
+
+fn whole_row_removal(open: bool, rows: list<Pair, 2>) -> tuple<bool, bool> {
+    if open { row_removed(rows) }
+}
+
+test a_field_of_a_child_lost_at_entry_and_while_selected {
+    assert eval row_removal(open: [false, true, _, _], source: [Pair(left: 0, right: 7)],
+        a: [1, -1, 3, -1]) == [_, (true, false), (true, false), (false, true)]
+    assert eval inner_removal(open: [false, true, _, _],
+        source: [Nest(pair: Pair(left: 0, right: 7), extra: 3)],
+        a: [1, -1, 3, -1]) == [_, (true, false), (true, false), (false, true)]
+    assert eval whole_row_removal(open: [false, true, _, _], rows: [
+        [Pair(left: 1, right: 7), Pair(left: 2, right: 8)],
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: ["left"])}),
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(left: 3)}),
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [_, (true, false), (true, false), (false, true)]
+}
+
 # FN-9, ERR-5: a branch composed as it is selected.
 fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
     when modified(v) && valid(v[1]) { return v[1] * by }
@@ -374,4 +425,4 @@ test a_part_read_in_a_map_in_the_branch {
     assert eval mapped_in_branch([true], [Pair(left: 7, right: 99)], [_, 5, _, 6],
         [[1], [2], [3], [4]]) == [[1], [5], [5], [6]]
 }
-# eval-run: compiler, 21 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049
+# eval-run: compiler, 22 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049

@@ -306,6 +306,15 @@ fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
 }
 ```
 
+A user can select which displayed mark to follow. The position is a feed of
+its own, and one below zero counts from the current depth. A position the list
+does not have gives no price until the list reaches it
+([EXPR-7][expressions]).
+
+```hgl
+export fn displayed_mark(marks: list<f64>, position: i64) -> f64 => marks[position]
+```
+
 Feeds that quote whole ticks can convert the count before applying the tick
 size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions]).
 
@@ -369,12 +378,13 @@ passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_a
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::marks_fed_one_by_one_are_shown_from_the_one_held
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
+passed   executable  examples.pricing::the_displayed_mark_follows_the_selection_and_the_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks
 passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 16 passed, 0 failed, 0 not run
+executable cases: 17 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

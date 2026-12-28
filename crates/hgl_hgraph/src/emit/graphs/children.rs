@@ -1,15 +1,15 @@
 //! Print the child selections and structural ports in a graph run.
 //! Lowering chose the selector and put each conversion before its use.
 
-use hgl_analyser::Type;
+use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
-use hgl_lower::types::fixed_list_size;
 use hgl_lower::wire::{
     Follow, Member, Operand, Parts, Position, Replacement, Selector, Unwritten, Wire,
 };
 
 use super::{Emitter, Printer, Scope, WIRING, reasons, runtime};
+use crate::emit::lists::fixed_list;
 
 /// GEN-21e: where a part is in the connection an assignment rebinds.
 pub(in crate::emit) enum Slot {
@@ -112,14 +112,15 @@ impl Printer<'_> {
                 by,
                 ..
             } => match by {
+                Follow::Position if fixed_list(parent) => (key, None, "list"),
+                // GEN-21, TIME-10: the index and the end of a growing list
+                // can both move, so the node resolves one against the other.
                 Follow::Position => {
-                    // The runtime only supports a live index into a fixed list.
-                    if let Type::List { size, .. } = parent
-                        && fixed_list_size(size.as_ref()).is_none()
-                    {
-                        return emitter.missing_reason(*key_at, &reasons::LIVE_LIST_INDEX);
-                    }
-                    (key, None, "list")
+                    let index = Type::Scalar(Scalar::I64);
+                    let Some(node) = emitter.selected_element(at, parent, &index, *key_at) else {
+                        return emitter.missing_reason(at, &WIRE_CHILD);
+                    };
+                    (key, Some(node), "list")
                 }
                 Follow::Offset(index) => {
                     let Some(node) = emitter.selected_element(at, parent, index, *key_at) else {

@@ -45,7 +45,7 @@ fn codes(checked: &Checked) -> Vec<String> {
         .collect()
 }
 
-const WARNING: &str = "warning/operator.sequence_reading";
+const WARNING: &str = "local:warning/operator.sequence_reading";
 const AMBIGUOUS: &str = "operator/operator.ambiguous";
 
 /// GEN-5g, conditions 1, 2 and 5: the list of pairs is preferred, and the

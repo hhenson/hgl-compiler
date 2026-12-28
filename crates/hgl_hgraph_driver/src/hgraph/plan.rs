@@ -162,6 +162,7 @@ integration_test check {
             &parsed.files,
             &parsed.diagnostics,
             &Default::default(),
+            &[],
         );
         let program = prepared.program.unwrap();
         let mut diagnostics = Diagnostics::new();

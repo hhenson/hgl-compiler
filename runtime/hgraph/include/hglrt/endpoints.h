@@ -283,6 +283,10 @@ void publish_as_form(const O& out, const V& value, std::source_location where) {
         publisher<S>::whole(out, value, where);
     } else if constexpr (std::is_same_v<Given, typename endpoint_read<S>::delta_type>) {
         publisher<S>::change(out, value, where);
+    } else if constexpr (requires { publisher<S>::arrival(out, value); }) {
+        // TIME-7, TYPE-11: a window takes a V, which is neither its samples
+        // nor, for a nullable V, its delta.
+        publisher<S>::arrival(out, value);
     } else if constexpr (std::is_convertible_v<Given, T>) {
         publisher<S>::whole(out, T(value), where);
     } else {
@@ -640,14 +644,19 @@ bool has_update(const E& child) {
 /// the source is cleared.
 [[nodiscard]] bool newly_given(const hgraph::TSInputView& parent, std::size_t index);
 
-/// [`newly_given`] of the child `index` of the endpoint `parent`. An output is
-/// given nothing.
+/// [`newly_given`] of the child `index` of the endpoint `parent`, a view or a
+/// `Child` (TIME-9: a struct in a list, read by itself). An output is given
+/// nothing.
 template <class E>
 bool newly_given_child(const E& parent, std::size_t index) {
-    if constexpr (requires { newly_given(parent, index); }) {
-        return newly_given(parent, index);
-    } else if constexpr (requires { newly_given(parent.base(), index); }) {
-        return newly_given(parent.base(), index);
+    if (!present(parent)) {
+        return false;
+    }
+    const auto& view = viewed(parent);
+    if constexpr (requires { newly_given(view, index); }) {
+        return newly_given(view, index);
+    } else if constexpr (requires { newly_given(view.base(), index); }) {
+        return newly_given(view.base(), index);
     } else {
         return false;
     }

@@ -773,7 +773,7 @@ fn a_list_reading_outranks_a_set_a_requirement_supplies() {
         let source = picking("pick", &conditions, "fn ranked() -> i64 => pick(id, [3])\n");
         assert_eq!(
             codes(&source),
-            ["warning/operator.sequence_reading"],
+            ["local:warning/operator.sequence_reading"],
             "{source}"
         );
     }
