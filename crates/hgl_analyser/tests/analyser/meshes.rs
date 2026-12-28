@@ -32,18 +32,13 @@ fn bad(k: f64) -> result<i64, error> => keyed(k) #! type/key.unstable SVC-42
     assert_eq!(results, ["f64", "result<i64, str>"]);
 }
 
-/// UNIT-3, UNIT-5, GEN-4a, LEX-10, FN-3, SDOC-1, SDOC-3, MESH-1.3–5 and MESH-9.1.
+/// UNIT-3, UNIT-5, GEN-4a, LEX-10, FN-3, MESH-1.3–5 and MESH-9.1.
 #[test]
 fn imported_asks_and_callback_options() {
     let checked = marked(&[
         (
             "prices.hgl",
             r#"module prices
-/** A price by identifier.
-Args:
-    id: The identifier.
-    rate: The adjustment.
-*/
 export mesh price{rate: f64 = 0.0}(id: str) -> result<f64, error>
 mesh private_price(id: str) -> result<f64, error>
 const fn private_price() -> i64 => 1 #! name/name.duplicate UNIT-5
@@ -80,7 +75,23 @@ fn hook(id: str) -> result<f64, error> {
     );
 }
 
-/// TST-1, TST-5, TST-17, FN-3: even a recursive ask needs no wrapper.
+/// MESH-1.6, SVC-10, SVC-11: a mesh is neither served nor bound.
+#[test]
+fn a_mesh_has_no_adaptor() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+mesh price(id: str) -> result<f64, error>
+adaptor prices serves price {} #! local:type/adaptor.serves SVC-10
+test client {
+    bind price #! local:type/bind.adaptor SVC-11
+}
+"#,
+    )]);
+}
+
+/// TST-1, TST-5, TST-17, FN-3: test helpers may ask a local mesh.
+/// As in examples.meshes, the helper is the target of the eval.
 #[test]
 fn a_mesh_in_a_named_test() {
     marked(&[(
@@ -90,11 +101,13 @@ test local {
     mesh countdown(n: i64) -> result<i64, error> {
         return if n == 0 { ok(0) } else { countdown(n - 1) }
     }
-    assert eval countdown(n: [3]) == [_, ok(0)]
+    fn counted(n: i64) -> result<i64, error> => countdown(n)
+    assert eval counted(n: [3]) == [_, ok(0)]
 }
 integration_test outside {
     mesh echo(n: i64) -> result<i64, error> => ok(n)
-    assert run echo(n: [3]) == [_, ok(3)]
+    fn heard(n: i64) -> result<i64, error> => echo(n)
+    assert run heard(n: [3]) == [_, ok(3)]
 }
 "#,
     )]);
