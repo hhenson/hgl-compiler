@@ -684,10 +684,12 @@ impl<'a> Typer<'a> {
         let has_results = given
             .iter()
             .any(|argument| !argument.by_place && matches!(argument.value.ty, Type::Result { .. }));
+        // CTRL-10, ERR-12: a conditional read by place can still supply
+        // a nullable operand whose payload decides a generic parameter.
         let has_forms = has_results
-            || given.iter().any(|argument| {
-                !argument.by_place && matches!(argument.value.ty, Type::Nullable(_))
-            });
+            || given
+                .iter()
+                .any(|argument| matches!(argument.ty(), Type::Nullable(_)));
         let function_trials = given.iter().any(|argument| argument.by_function).then(|| {
             self.function_trials(
                 operator,
@@ -5059,7 +5061,8 @@ fn candidate_bindings(
             let actual = given.inference_type();
             let actual = match converting {
                 Some((typer, forms, (payload_parameters, kept_whole), rejects_form))
-                    if !given.by_place && given.explicit.is_none() =>
+                    if given.explicit.is_none()
+                        && (!given.by_place || matches!(actual, Type::Nullable(_))) =>
                 {
                     // GEN-2: the first argument decides a bare parameter.
                     // A payload may meet that place when the whole form fails.
@@ -5343,6 +5346,9 @@ fn infer_payload<'t>(
 fn widens_an_entry(value: &Expr) -> bool {
     match &value.kind {
         ExprKind::Widen(_) => true,
+        // CTRL-10, ERR-12: taking the payload of a nullable conditional
+        // still counts any literal widened while fitting its branches.
+        ExprKind::NullRead { value, .. } => widens_an_entry(value),
         ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
             entries.iter().any(widens_an_entry)
         }

@@ -1783,13 +1783,17 @@ fn rewrite_named_unbounded_sizes(ty: &Type) -> Type {
 impl<'a> Typer<'a> {
     /// The one type the values of two branches have, with nothing
     /// expected of them: the type of both; the wider of a `T` and a
-    /// `T?`; an `f64` for an integer literal and an `f64`, the literal
-    /// widened (EXPR-5). Two types are reported at the second branch.
+    /// `T?`; or the float branch's type for integer literal tails
+    /// beside an `f64` or `f64?` (EXPR-5). Two types are reported at
+    /// the second branch.
     pub(super) fn one_type(&mut self, then: &mut Expr, other: &mut Expr) -> Type {
         let (first, second) = (then.ty.clone(), other.ty.clone());
         // TYPE-14: `any?` is the wider of `any` and `any?`, though what
         // else an `any` is beside is open (TYPE-8).
         let any = Type::Scalar(Scalar::Any);
+        if first == any && second == any {
+            return any;
+        }
         if first == any && second == nullable(any.clone()) {
             widen_tail(then, &second);
             return second;
@@ -1810,17 +1814,20 @@ impl<'a> Typer<'a> {
             return second;
         }
         let float = Type::Scalar(Scalar::F64);
-        if second == float
-            && let Some(widened) = widened_block(then)
+        let optional_float = nullable(float.clone());
+        if (second == float || second == optional_float)
+            && let Some(mut widened) = float_branch(then)
         {
+            widen_tail(&mut widened, &second);
             *then = widened;
-            return float;
+            return second;
         }
-        if first == float
-            && let Some(widened) = widened_block(other)
+        if (first == float || first == optional_float)
+            && let Some(mut widened) = float_branch(other)
         {
+            widen_tail(&mut widened, &first);
             *other = widened;
-            return float;
+            return first;
         }
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -1870,35 +1877,49 @@ pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
     }
 }
 
-/// The block `branch` with its value, an integer literal, widened to an
-/// `f64` (EXPR-5); `None` when its value is no integer literal.
-pub(super) fn widened_block(branch: &Expr) -> Option<Expr> {
-    let ExprKind::Block {
-        statements,
-        value: Some(value),
-    } = &branch.kind
-    else {
-        return None;
-    };
-    if !is_integer_literal(value) {
+/// CTRL-10, EXPR-5: widen the integer literals at a branch's value
+/// tails. Build a replacement only when all value paths can widen.
+fn float_branch(branch: &Expr) -> Option<Expr> {
+    use crate::hir::IfInference;
+
+    if branch.ty != Type::Scalar(Scalar::I64) {
         return None;
     }
-    let float = Type::Scalar(Scalar::F64);
-    let widened = Expr {
-        kind: ExprKind::Widen(value.clone()),
-        ty: float.clone(),
-        at: value.at,
-        category: ValueCategory::Unsettled,
-        widened: false,
+    let kind = match &branch.kind {
+        ExprKind::Block {
+            statements,
+            value: Some(value),
+        } => ExprKind::Block {
+            statements: statements.clone(),
+            value: Some(Box::new(float_branch(value)?)),
+        },
+        ExprKind::If {
+            condition,
+            then,
+            otherwise: Some(otherwise),
+            inference,
+        } if *inference != IfInference::None => ExprKind::If {
+            condition: condition.clone(),
+            then: if *inference == IfInference::Otherwise {
+                then.clone()
+            } else {
+                Box::new(float_branch(then)?)
+            },
+            otherwise: Some(if *inference == IfInference::Then {
+                otherwise.clone()
+            } else {
+                Box::new(float_branch(otherwise)?)
+            }),
+            inference: *inference,
+        },
+        _ if is_integer_literal(branch) => ExprKind::Widen(Box::new(branch.clone())),
+        _ => return None,
     };
     Some(Expr {
-        kind: ExprKind::Block {
-            statements: statements.clone(),
-            value: Some(Box::new(widened)),
-        },
-        ty: float,
+        kind,
+        ty: Type::Scalar(Scalar::F64),
         at: branch.at,
-        category: ValueCategory::Unsettled,
+        category: branch.category,
         widened: false,
     })
 }

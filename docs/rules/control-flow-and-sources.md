@@ -301,7 +301,9 @@ analyser: done
 - In value functions and hooks: a block's value, the Boolean condition, required result
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
-- A consumed `if` of an `any` with no `else` or a null branch is an `any?` (TYPE-8, TYPE-14, #2073).
+- Two `any` arms give `any`. An omitted or null arm makes it `any?` (TYPE-8, TYPE-14).
+- A float arm supplies the type of integer literal tails in nested blocks and
+  else-if chains, including when the float arm is nullable (EXPR-5).
 
 lowering: partial
 

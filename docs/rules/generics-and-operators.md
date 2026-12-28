@@ -151,7 +151,12 @@ analyser: partial
 - After the fewest result reads, a candidate that takes every `T?` operand whole outranks one that reads the T of one, before exact matches are compared. Two that each read one are not compared there, however many each reads (GEN-5k, #2327).
 - Exact parameter matches are compared before structural specificity (GEN-12). A candidate that widens fewer arguments in this comparison beats one that widens those same arguments and another. Opposite widenings leave the call ambiguous. Widenings include `T?`, `delta<V?>` (TYPE-16), an inherited parent struct, the nullable of one for a nullable struct (#1319), and `any`.
 - R5 compares written tuple and collection entries in their own places, including nested dictionary keys and values and contextual enum members (GEN-5l, EXPR-8, EXPR-9, TYPE-7). Opposing widenings leave the candidates incomparable (GEN-5e.3). Both sized and unsized list patterns take a sequence without widening, so an exact match on another argument can decide the call before size breaks a tie (GEN-12).
-- An `if` or a block with a literal in it is compared by the one type of its branches' values (CTRL-10), a `.member` as its enum (TYPE-7), and an `atomic<S>` or window connection as the S or the list that lifting passes (GEN-5d, GEN-5l, #2328).
+- R5 compares an `if` or a block by its settled type (CTRL-10), including
+  a nullable common parent, and uses its value tails for contextual readings.
+  A `.member` compares as its enum (TYPE-7), and an `atomic<S>` or window
+  connection as the S or the list that lifting passes (GEN-5d, GEN-5l, #2328).
+- A nullable conditional can supply its payload to an operator (ERR-12).
+  R3 still counts the integer literals in its arms (CTRL-10, GEN-5h).
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
 - Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
 - For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).

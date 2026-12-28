@@ -1970,6 +1970,113 @@ fn an_if_of_an_any_and_a_null_is_a_nullable_any() {
     );
 }
 
+/// CTRL-10, TYPE-8, TYPE-14: matching `any` arms supply a type to an
+/// enclosing conditional, including one with an implicit null arm.
+#[test]
+fn two_any_arms_keep_their_type() {
+    let checked = module(
+        r#"const fn typed(p: any, q: any, c: bool, d: bool) {
+    let both = if c { p } else { q }
+    let reversed = if c { q } else { p }
+    let last = if d { if c { p } else { q } } else { null }
+    let first = if d { null } else { if c { q } else { p } }
+    let omitted = if d { if c { p } else { q } }
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(
+        locals(&checked, "typed"),
+        [
+            "p: any",
+            "q: any",
+            "c: bool",
+            "d: bool",
+            "both: any",
+            "reversed: any",
+            "last: any?",
+            "first: any?",
+            "omitted: any?",
+        ]
+    );
+}
+
+/// CTRL-10, EXPR-5: an inferred float context reaches integer literals
+/// through nested value branches and through the nullable type.
+#[test]
+fn a_float_arm_widens_nested_integer_literals() {
+    let checked = module(
+        r#"const fn typed(a: bool, b: bool, m: f64?) {
+    let chain = if a { 1.0 } else if b { 2 } else { 3 }
+    let reversed = if a { if b { 2 } else { 3 } } else { 1.0 }
+    let block = if a { 1.0 } else { { 2 } }
+    let optional = if a { m } else { 1 }
+    let other = if a { 1 } else { m }
+    let nested_optional = if a { if b { 2 } else { 3 } } else { m }
+    let integer = if a { 1 } else if b { 2 } else { 3 }
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(
+        locals(&checked, "typed"),
+        [
+            "a: bool",
+            "b: bool",
+            "m: f64?",
+            "chain: f64",
+            "reversed: f64",
+            "block: f64",
+            "optional: f64?",
+            "other: f64?",
+            "nested_optional: f64?",
+            "integer: i64",
+        ]
+    );
+
+    for conditional in [
+        "if a { 1.0 } else if b { n } else { 3 }",
+        "if a { if b { 3 } else { n } } else { 1.0 }",
+        "if a { 1 } else { \"text\" }",
+    ] {
+        let checked = module(&format!(
+            "const fn typed(a: bool, b: bool, n: i64) {{ let v = {conditional} }}\n"
+        ));
+        assert!(checked.rejected, "{}", checked.report);
+        assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+        assert!(checked.summary()[0].ends_with("type/type.mismatch CTRL-10"));
+    }
+}
+
+/// CTRL-10, ERR-12, GEN-5h: arithmetic and comparisons take the
+/// integer payload of a conditional with an omitted else arm.
+#[test]
+fn an_optional_integer_literal_is_read_as_an_operand() {
+    let checked = module(
+        r#"const fn typed(extra: bool, base: i64) {
+    let sum = (if extra { 1 }) + base
+    let product = base * (if extra { 2 })
+    let named = add_(if extra { 1 }, base)
+    let below = (if extra { 1 }) < base
+    let above = base < (if extra { 2 })
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(
+        locals(&checked, "typed"),
+        [
+            "extra: bool",
+            "base: i64",
+            "sum: i64",
+            "product: i64",
+            "named: i64",
+            "below: bool",
+            "above: bool",
+        ]
+    );
+}
+
 /// CTRL-10: "Where the place expects a type, each branch's value is checked
 /// against it: a `null` written as a branch where a T is expected rejects
 /// (TYPE-14)", so beside a branch that is an `any` too. With no `else`, a
