@@ -45,7 +45,10 @@ pub(crate) fn generic_location(
 ) -> Location {
     generic_entries(body, used)
         .get(index)
-        .map(|&entry| Location::new(application.file, body.origin(walk::own(body, entry).at).span))
+        .map(|&entry| {
+            let origin = body.origin(walk::own(body, entry).at);
+            Location::new(application.file, origin.span)
+        })
         .unwrap_or(application)
 }
 
