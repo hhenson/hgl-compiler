@@ -312,6 +312,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let defaulted = chosen.defaulted().to_vec();
         let Chosen {
+            test,
             module,
             declaration,
             taken,
@@ -380,13 +381,10 @@ impl<'a> Typer<'a> {
         if let Some(public) = public {
             self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
         }
-        let requirements = self.answers_at(
-            module,
-            declaration,
-            &generics,
-            &[],
-            self.results.reports().map(|_| at),
-        );
+        let site = self.results.reports().map(|_| at);
+        let requirements = self.answers_under(test.as_deref(), |typer| {
+            typer.answers_at(module, declaration, &generics, &[], site)
+        });
         // OPS-2: core's structural `==` has an equality for each part.
         // Not while an enclosing call's candidates are ranked: the
         // selected reading checks it, a kept lambda's replay included

@@ -35,6 +35,7 @@ use super::inference::{
 };
 use super::operands::generic_default;
 use super::requests::Unfit;
+use super::requirement_solver::Testing;
 use super::unification::infer;
 use super::{Typer, tables};
 
@@ -500,7 +501,26 @@ fn materialize_operator(
             if !requires_satisfied(typer, candidate_target, &cand_generics, &[]) {
                 continue;
             }
-            let requirements = typer.answers(cand_module_index, cand_decl_index, &cand_generics);
+            // GEN-16d: materializing a candidate needs the same evidence
+            // as calling it with the requested operand types.
+            let test = Testing {
+                operator,
+                operands: public
+                    .parameters
+                    .iter()
+                    .zip(&request.parameters)
+                    .filter(|(parameter, _)| !parameter.configuration)
+                    .map(|(_, ty)| ty.clone())
+                    .collect(),
+                result: request.result.clone(),
+                asking: Default::default(),
+                site: at,
+                through_fields: false,
+                negated: false,
+                candidate: Some(candidate_target),
+                held: None,
+            };
+            let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
                 target: candidate_target,

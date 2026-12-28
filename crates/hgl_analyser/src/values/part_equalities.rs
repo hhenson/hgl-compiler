@@ -179,11 +179,13 @@ impl Typer<'_> {
             });
         }
         let failures = crate::declared::size_failures();
-        let answer = self
-            .answers(complement.0, complement.1, &[Argument::Type(ty.clone())])
-            .into_iter()
-            .next()
-            .unwrap_or(Answer::Unread);
+        let answer = self.independent_selection(|typer| {
+            typer
+                .answers(complement.0, complement.1, &[Argument::Type(ty.clone())])
+                .into_iter()
+                .next()
+                .unwrap_or(Answer::Unread)
+        });
         if let Some(equality) = program
             .equalities
             .borrow_mut()

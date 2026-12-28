@@ -1036,8 +1036,8 @@ pub(in crate::values) fn instances_hold(
                     }
                     match typer.select_at_instance(call, instance, &enclosing_packs, None) {
                         AtInstance::Selected(chosen, given, _) => {
-                            let (module, declaration, generics) =
-                                (chosen.module, chosen.declaration, chosen.generics.clone());
+                            let callee = (chosen.module, chosen.declaration);
+                            let (generics, test) = (chosen.generics.clone(), chosen.test.clone());
                             let type_packs = chosen.type_packs.clone();
                             // What the call is held to once its candidate
                             // is selected (`Typer::called`): a `var`
@@ -1068,10 +1068,10 @@ pub(in crate::values) fn instances_hold(
                             if fails {
                                 continue;
                             }
-                            let answers = typer.answers(module, declaration, &generics);
+                            let answers = typer.answers_for(test.as_deref(), callee, &generics);
                             calls.push(Resolved {
                                 rejected: false,
-                                callee: (module, declaration),
+                                callee,
                                 generics,
                                 type_packs,
                                 constants,
@@ -2430,7 +2430,7 @@ fn made_in(
             signature,
         })
     });
-    crate::instance_set::walk_body_calls(body, &mut |expression| {
+    let mut visit = |expression: &Expr| {
         let first = made.len();
         made_at(program, expression, made);
         let ExprKind::Call { arguments, .. } = &expression.kind else {
@@ -2447,7 +2447,34 @@ fn made_in(
                 });
             }
         }
-    });
+    };
+    // FN-7, GEN-13d: a let-bound anonymous function has a checked
+    // body but no callee in the HIR. Follow those bodies too, including
+    // nested bindings, once per initializer in this enclosing body.
+    let Some(owner) = caller
+        .as_ref()
+        .filter(|c| !c.module.direct_anonymous.is_empty())
+    else {
+        crate::instance_set::walk_body_calls(body, &mut visit);
+        return;
+    };
+    let mut pending = vec![body.statements.as_slice()];
+    let mut seen = HashSet::new();
+    while let Some(statements) = pending.pop() {
+        crate::instance_set::walk_nested_calls(statements, &mut |expression| {
+            if matches!(expression.kind, ExprKind::Unread) && seen.insert(expression.at) {
+                for kept in &owner.module.direct_anonymous {
+                    if kept.at == expression.at {
+                        pending.push(kept.statements.as_slice());
+                    }
+                }
+            } else if called_or_referenced(expression).is_some()
+                || matches!(expression.kind, ExprKind::Construct { .. })
+            {
+                visit(expression);
+            }
+        });
+    }
 }
 
 /// True where a generic graph deferred a tail `switch` return-coverage

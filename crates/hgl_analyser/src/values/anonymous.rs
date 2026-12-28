@@ -271,6 +271,20 @@ impl Typer<'_> {
                     .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
             // UNIT-8: a call not closed into a callee keeps none, so keep
             // the body for the cycle check. A dependency in an arm that never runs counts.
+            // FN-7, GEN-13d: an inferred local keeps no callable in
+            // the expression tree. Retain its checked body at the
+            // initializer so the instance walk can follow its calls.
+            if typer.modes.holding_function() == Some(function.at())
+                && direct_call.is_none()
+                && specialization.is_none()
+                && let Some(statements) = &statements
+            {
+                typer.results.record_direct_body(
+                    function.at(),
+                    statements,
+                    &typer.flow.locals()[first_local..],
+                );
+            }
             if let Some((at, _)) = direct_call
                 && let Some(statements) = &statements
             {

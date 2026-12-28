@@ -28,15 +28,24 @@ fn a_stated_requirement_keeps_the_candidate_justified_by_a_fallback() {
              const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
              fn wired<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
              const fn value() -> i64 => via(1, \"x\")\n\
+             const fn immediate() -> i64 => p(1, \"x\")\n\
              fn graph(a: i64, b: str) -> i64 => wired(a, b)\n\
+             instantiate p<i64, str>\n\
              test direct {{ assert p(1, \"x\") == 2 }}\n\
              test forwarded {{ assert via(1, \"x\") == 2 }}\n",
             candidates.concat()
         ));
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
         assert_eq!(answers(&checked, "value"), ["p(i64, B) [p(A, B)]"]);
-        let graph = answers(&checked, "graph");
-        assert!(matches!(&graph[..], [answer] if answer.starts_with("p(i64, B) [")));
+        assert_eq!(answers(&checked, "immediate"), ["p(A, B)"]);
+        let instantiated: Vec<_> = checked.modules()[0]
+            .instantiation_requests
+            .iter()
+            .flat_map(|request| &request.requirements)
+            .map(|one| answer(&checked, one))
+            .collect();
+        assert_eq!(instantiated, ["p(A, B)"]);
+        assert_eq!(answers(&checked, "graph"), ["p(i64, B) [p(A, B)]"]);
     }
 }
 
@@ -75,7 +84,8 @@ fn a_mutual_requirement_records_the_remaining_answer() {
     );
 }
 
-/// GEN-16d, GEN-5: admitting the second candidate exposes the tie.
+/// GEN-16f, GEN-24: counting the candidate that needed the repeat
+/// exposes a tie, including when the operator is called directly.
 #[test]
 fn a_repeat_cannot_hide_an_ambiguous_requirement() {
     let checked = module(concat!(
@@ -84,9 +94,29 @@ fn a_repeat_cannot_hide_an_ambiguous_requirement() {
         "impl const fn p<A>(a: A, b: i64) -> i64 requires p(i64, i64) -> i64 => 2\n",
         "const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n",
         "const fn g() -> i64 => via(1, 2)\n",
+        "const fn direct() -> i64 => p(1, 2)\n",
+        "const fn untied() -> i64 => via(1, \"x\")\n",
     ));
-    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:48 constraint/requires.cycle GEN-16",
+            "m.hgl:7:29 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-2, GEN-16d: equality of a recursive field is a separate lookup.
+#[test]
+fn a_part_comparison_does_not_exclude_the_enclosing_candidate() {
+    let checked = module(concat!(
+        "struct Link {\n    tail: Link? = null\n    v: i64\n}\n",
+        "const fn eq_asked<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
+        "const fn links_asked(a: Link, b: Link) -> bool => eq_asked(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-13d: a doubled type can exhaust substitution before the depth limit.

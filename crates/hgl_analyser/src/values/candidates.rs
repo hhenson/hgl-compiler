@@ -97,7 +97,7 @@ use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
 use super::read_results::Event;
 use super::requests::{Requested, from_place};
-use super::requirement_solver::{AdmissionFrame, Unjudged};
+use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
 use super::requirements::{Condition, Unvalued, holds};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
@@ -655,20 +655,22 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
-        if !options.requirement_probe
-            && sequence_readings::may_compete(self.env.program, candidates, given, wanted)
-            && let Some(selection) =
-                self.sequence_candidates(operator, candidates, given, wanted, options)
+        let sequence = (!options.requirement_probe
+            && sequence_readings::may_compete(self.env.program, candidates, given, wanted))
+        .then(|| self.sequence_candidates(operator, candidates, given, wanted, options))
+        .flatten();
+        let selection = sequence.unwrap_or_else(|| {
+            let group = CandidateGroup::all(candidates);
+            self.admit_reading(operator, group, given, wanted, options)
+        });
+        let (selected, untold) = &selection.0;
+        if selected.len() > 1
+            && !untold
+            && let Some(site) = selected.iter().find_map(|c| c.test.as_ref()?.held)
         {
-            return selection;
+            self.tied_repeat(operator, site);
         }
-        self.admit_reading(
-            operator,
-            CandidateGroup::all(candidates),
-            given,
-            wanted,
-            options,
-        )
+        selection
     }
 
     /// Ordinary admission and ranking within one reading (GEN-5).
@@ -1789,6 +1791,9 @@ impl<'a> Typer<'a> {
             ambiguous_literal: taken.ambiguous_literal,
             default,
             nullable_result_fallback: taken.nullable_result_fallback,
+            test: self
+                .solver
+                .candidate_test(reading.options.frame, (tried.module, tried.declaration)),
             selecting: None,
             unjudged: match admits {
                 Admits::Unknown(unjudged) => unjudged,
@@ -4579,6 +4584,8 @@ pub(super) fn bound<'g>(
 
 /// A candidate a call admits.
 pub(super) struct Chosen<'s> {
+    /// The test that admitted this candidate by its guard (GEN-16d).
+    pub(super) test: Option<Box<Testing>>,
     /// The position of its module in `Program::modules`.
     pub(super) module: usize,
     /// Its position in that module's `declarations`.

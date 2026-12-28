@@ -648,15 +648,13 @@ impl<'a> Typer<'a> {
                 .role()
                 == Some(Role::Value);
             let actual = operator_callback_type(public, taken, value);
-            let requirements = self.answers_at(
-                module,
-                declaration,
-                &chosen.generics,
-                &[],
-                self.results
-                    .reports()
-                    .map(|_| Location::new(self.env.file, name.span)),
-            );
+            let site = self
+                .results
+                .reports()
+                .map(|_| Location::new(self.env.file, name.span));
+            let requirements = self.answers_under(chosen.test.as_deref(), |typer| {
+                typer.answers_at(module, declaration, &chosen.generics, &[], site)
+            });
             // OPS-2, GEN-5: a callback that selects core's structural
             // `==`, or a candidate whose requirement it answers, has an
             // equality for each part, as a written `==` of the pair has.
