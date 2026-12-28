@@ -437,15 +437,43 @@ pub(crate) const WEIGHT: usize = 10_000;
 /// How much a type weighs: one for itself and for each type inside it.
 /// A query's captured types are copies, and each is charged.
 pub(crate) fn weight(ty: &Type) -> usize {
+    weight_with(ty, false)
+}
+
+/// [`weight`], and where `sizes` also what the constants weigh that it leaves
+/// out: a list's size, a window's bounds and a pack member's key. That is how
+/// much of a type has to be stored.
+fn weight_with(ty: &Type, sizes: bool) -> usize {
     let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(1, usize::saturating_add);
+    let weight = |ty: &Type| weight_with(ty, sizes);
+    let size = |constant: &Constant| {
+        if sizes {
+            constant_weight_with(&constant.value, sizes)
+        } else {
+            0
+        }
+    };
     match ty {
-        Type::Named { arguments, .. } => sum(&mut arguments.iter().map(argument_weight)),
-        Type::Tuple(elements)
-        | Type::PackMember {
-            sequence: Some(elements),
-            ..
-        } => sum(&mut elements.iter().map(weight)),
-        Type::List { element, .. } => sum(&mut std::iter::once(weight(element))),
+        Type::Named { arguments, .. } => sum(&mut arguments
+            .iter()
+            .map(|argument| argument_weight_with(argument, sizes))),
+        Type::Tuple(elements) => sum(&mut elements.iter().map(weight)),
+        Type::PackMember { key, sequence, .. } => {
+            let elements = sequence.iter().flatten().map(weight);
+            sum(&mut elements.chain([size(key)]))
+        }
+        Type::List {
+            element,
+            size: length,
+        } => sum(&mut [weight(element), length.as_ref().map_or(0, size)].into_iter()),
+        Type::RollingWindow {
+            value,
+            maximum,
+            minimum,
+        } => {
+            let least = minimum.as_ref().map_or(0, size);
+            sum(&mut [weight(value), size(maximum), least].into_iter())
+        }
         Type::Set(inner)
         | Type::Endpoint(inner)
         | Type::Atomic(inner)
@@ -453,8 +481,7 @@ pub(crate) fn weight(ty: &Type) -> usize {
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
         | Type::StripNull(inner)
-        | Type::Expansion { pattern: inner, .. }
-        | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(weight(inner))),
+        | Type::Expansion { pattern: inner, .. } => sum(&mut std::iter::once(weight(inner))),
         Type::Dict {
             key: first,
             value: second,
@@ -471,7 +498,6 @@ pub(crate) fn weight(ty: &Type) -> usize {
         Type::TypeValue
         | Type::Scalar(_)
         | Type::Parameter { .. }
-        | Type::PackMember { .. }
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
@@ -482,9 +508,14 @@ pub(crate) fn weight(ty: &Type) -> usize {
 /// How much a generic argument weighs: a type as [`weight`] has it, and
 /// a constant as [`constant_weight`] has it.
 pub(crate) fn argument_weight(argument: &Argument) -> usize {
+    argument_weight_with(argument, false)
+}
+
+/// [`argument_weight`], with `sizes` as [`weight_with`] has it.
+fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
     match argument {
-        Argument::Type(ty) => weight(ty),
-        Argument::Constant(constant) => constant_weight(&constant.value),
+        Argument::Type(ty) => weight_with(ty, sizes),
+        Argument::Constant(constant) => constant_weight_with(&constant.value, sizes),
         Argument::NoResult => 1,
     }
 }
@@ -492,12 +523,18 @@ pub(crate) fn argument_weight(argument: &Argument) -> usize {
 /// TYPE-18: a constant weighs one, and also each type it holds: a type
 /// value, the types a deferred query captured, and those of its parts.
 fn constant_weight(value: &ConstantValue) -> usize {
+    constant_weight_with(value, false)
+}
+
+/// [`constant_weight`], with `sizes` as [`weight_with`] has it.
+fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
+    let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(1, usize::saturating_add);
     match value {
-        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight(ty))),
+        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
-            .map(|(_, argument)| argument_weight(argument))),
+            .map(|(_, argument)| argument_weight_with(argument, sizes))),
         ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
             sum(&mut parts.iter().map(constant_weight))
         }
@@ -1058,6 +1095,21 @@ fn charge(room: &mut usize, weight: usize) -> Result<(), TooHeavy> {
     Ok(())
 }
 
+/// What the sizes and keys in `ty` weigh, which [`weight`] leaves out.
+fn size_weight(ty: &Type) -> usize {
+    weight_with(ty, true).saturating_sub(weight(ty))
+}
+
+/// What `placed` costs in the place of `written`: its weight, and what the
+/// sizes and keys of the types it holds grew by.
+fn placed_cost(placed: &ConstantValue, written: &ConstantValue) -> usize {
+    let sizes = |value: &ConstantValue| {
+        constant_weight_with(value, true).saturating_sub(constant_weight(value))
+    };
+    let grown = sizes(placed).saturating_sub(sizes(written));
+    constant_weight(placed).saturating_add(grown)
+}
+
 /// `value` with each constant in it, the innermost first, replaced as `rules`
 /// say, and what an operation then comes to worked out. `None` where no rule
 /// applies, or where the result would weigh too much: `value` then stays as
@@ -1088,10 +1140,10 @@ fn simplest_within(
         equal = placed.as_ref().and_then(|placed| equal_to(placed, rules));
     }
     if let Some(to) = equal {
-        charge(room, constant_weight(to))?;
+        charge(room, placed_cost(to, value))?;
         return Ok(Some(to.clone()));
     }
-    charge(room, constant_weight(placed.as_ref().unwrap_or(value)))?;
+    charge(room, placed_cost(placed.as_ref().unwrap_or(value), value))?;
     Ok(placed)
 }
 
@@ -1307,7 +1359,8 @@ fn place_within(
     room: &mut usize,
 ) -> Result<bool, TooHeavy> {
     // GEN-17: a pack member costs the type that its key selects, so the types
-    // it selects from have a room of their own.
+    // it selects from have a room of their own. A key that stays unknown, and
+    // the sizes in the type selected, are charged for what they grew by.
     if matches!(
         ty,
         Type::PackMember {
@@ -1316,8 +1369,10 @@ fn place_within(
         }
     ) {
         let mut own_room = WEIGHT;
+        let written = size_weight(ty);
         let changed = place_parts(ty, rules, &mut own_room)?;
-        charge(room, weight(ty))?;
+        let grown = size_weight(ty).saturating_sub(written);
+        charge(room, weight(ty).saturating_add(grown))?;
         return Ok(changed);
     }
     place_parts(ty, rules, room)
@@ -1670,6 +1725,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// GEN-10: `xs[i]` with `i` unknown holds all of a long `xs`. Each copy
+    /// that stays in a type counts, as a key, as the size of the type a key
+    /// selects and in a type held as a value.
+    #[test]
+    fn a_long_value_that_stays_in_a_size_or_a_key_counts() {
+        let (xs, k) = (parameter("xs", 0), parameter("k", 2));
+        let unknown = parameter("i", 1);
+        let known = ConstantValue::List(vec![ConstantValue::Int(1); 4_000]);
+        let entry = |of: &ConstantValue| {
+            ConstantValue::Entry(Box::new(of.clone()), Box::new(unknown.clone()))
+        };
+        let zero = ConstantValue::Int(0);
+        let equal = vec![(xs.clone(), known.clone()), (k.clone(), zero.clone())];
+        let equated = EqualConstants::new(equal);
+        let whole = Type::Scalar(Scalar::I64);
+        let held = |size| tag(ConstantValue::Type(Box::new(sized(size))));
+        for (written, placed) in [
+            (
+                member(&entry(&xs), vec![whole.clone()]),
+                member(&entry(&known), vec![whole.clone()]),
+            ),
+            (member(&k, vec![sized(entry(&xs))]), sized(entry(&known))),
+            (held(entry(&xs)), held(entry(&known))),
+        ] {
+            let copies = |of: &Type, count| Type::Tuple(vec![of.clone(); count]);
+            assert_eq!(
+                equated.placed_in(&copies(&written, 2)),
+                Some(copies(&placed, 2))
+            );
+            assert_eq!(equated.placed_in(&copies(&written, 3)), None);
+        }
+        // A known key keeps nothing of the list, however often it stands.
+        let first = ConstantValue::Entry(Box::new(xs), Box::new(zero));
+        let selected = member(&first, vec![Type::Error, whole.clone()]);
+        let written = Type::Tuple(vec![selected; 4_000]);
+        let placed = Type::Tuple(vec![whole; 4_000]);
+        assert_eq!(equated.placed_in(&written), Some(placed));
     }
 
     /// GEN-17: a pack member whose key comes to be known is its type, and
