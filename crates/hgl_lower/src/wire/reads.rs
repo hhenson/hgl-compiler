@@ -297,7 +297,14 @@ pub fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
     else {
         return None;
     };
-    let null = |side: &Expr| matches!(side.kind, ExprKind::Literal(Value::Null));
+    let null = |side: &Expr| {
+        // GEN-8, TYPE-14: a generic argument can materialize a typed null.
+        let literal = match &side.kind {
+            ExprKind::NullableValue(inner) => &inner.kind,
+            kind => kind,
+        };
+        matches!(literal, ExprKind::Literal(Value::Null))
+    };
     let tested = match (null(left), null(right)) {
         (true, false) => right,
         (false, true) => left,

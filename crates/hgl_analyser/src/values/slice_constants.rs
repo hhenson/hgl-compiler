@@ -3,7 +3,7 @@
 //! typing pass ([`super`]). It reads and judges them: [`super::slices`] types
 //! the slice of a value, and [`super::pack_slices`] has the entries of a pack's.
 
-use hgl_diagnostics::Category;
+use hgl_diagnostics::{Category, Location};
 
 use super::constants::INTEGER;
 use super::slice_walks::{Closed, Walk};
@@ -89,19 +89,19 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The parts of a call of core's `slice`, given by position or by the
-    /// operator's parameter names (EXPR-2). `None` for any other shape,
-    /// which the operator's own reading reports.
+    /// The written parts of a call of core's `slice`, given by position or
+    /// by the operator's parameter names (EXPR-2). The operator reader
+    /// binds spread entries and reports other argument shapes.
     pub(super) fn slice_inputs<'w>(
         &self,
         call: Written<'w>,
         public: &Signature,
     ) -> Option<WrittenSlice<'w>> {
         let mut closed = None;
+        let captured = self.names_captured_call(call);
         for input in call.inputs() {
             match &input.role {
-                Role::Spread => return None,
-                Role::Configuration(label) => {
+                Role::Configuration(label) if !captured => {
                     if label.text.as_ref() != "closed" || closed.is_some() {
                         return None;
                     }
@@ -169,7 +169,7 @@ impl<'a> Typer<'a> {
             return Part::Rejected;
         }
         match self.constant_part(part, INTEGER, &value, of) {
-            Part::Known(ConstantValue::Int(step)) => self.stepped(step, part),
+            Part::Known(ConstantValue::Int(step)) => self.stepped(step, part.at()),
             Part::Later => Part::Later,
             _ => Part::Rejected,
         }
@@ -180,7 +180,7 @@ impl<'a> Typer<'a> {
     /// one that a generic argument decides is judged in the instance.
     pub(super) fn constant_step(&mut self, part: Written<'_>) -> Part<i64> {
         match self.read_present(part, INTEGER) {
-            Ok(ConstantValue::Int(step)) => self.stepped(step, part),
+            Ok(ConstantValue::Int(step)) => self.stepped(step, part.at()),
             Ok(value) => {
                 self.defer_value_check(&value, part);
                 Part::Later
@@ -190,14 +190,14 @@ impl<'a> Typer<'a> {
     }
 
     /// A constant step, which is not 0.
-    fn stepped(&mut self, step: i64, part: Written<'_>) -> Part<i64> {
+    pub(super) fn stepped(&mut self, step: i64, at: Location) -> Part<i64> {
         if step != 0 {
             return Part::Known(step);
         }
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::SLICE_STEP,
-            part.at(),
+            at,
             "the step of a slice is 0, and a walk by 0 positions takes no end".to_string(),
             "EXPR-35",
         ));

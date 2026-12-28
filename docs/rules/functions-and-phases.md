@@ -56,7 +56,7 @@ analyser: partial
 lowering: partial
 
 - Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
-- Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016).
+- Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016). A sink in the `restart` option of an inner capture belongs to its parent graph. Tests: `child_sinks`.
 - Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
 
 hgraph: partial
@@ -447,6 +447,12 @@ hgraph: partial
   where the callback projects it (MAP-2, RED-5, FN-14, #2052, #2120).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
   Widening `ref T` to `ref T?` fails in hgraph.
+
+hgl-rust: partial
+
+- A hand-wired node can name a dictionary key or a position before it
+  exists. A relay can keep the current entry until it expires (#3860).
+- General field designations and generated code remain open.
 
 ## FN-17
 

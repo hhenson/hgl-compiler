@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Lower, Reads};
+use super::{Block, Call, Calls, Lower, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -116,25 +116,53 @@ impl Value {
             _ => test(self),
         }
     }
-}
 
-/// ERR-12. A test always sees a binding as declared, before refinement.
-pub(crate) fn tested_as(
-    local: Option<LocalId>,
-    ty: &Type,
-    null: bool,
-    nullable: impl Fn(LocalId) -> bool,
-) -> Tested {
-    if null {
-        Tested::Null
-    } else if let Some(id) = local
-        && nullable(id)
-    {
-        Tested::Binding(id)
-    } else if matches!(ty, Type::Nullable(_)) {
-        Tested::Optional
-    } else {
-        Tested::Present
+    /// CTRL-5, CTRL-10. Returning flow marks a possible exit. Check that every
+    /// path leaves, following only the left operand of a short circuit (EXPR-6).
+    pub(super) fn leaves(&self) -> bool {
+        use ValueKind as K;
+        match &self.kind {
+            K::Convert(of)
+            | K::Take(Taken::Nullable, of)
+            | K::TestNull(of, _, Tested::Optional | Tested::Null | Tested::Present)
+            | K::Not(of)
+            | K::And(of, _)
+            | K::Or(of, _) => of.leaves(),
+            // UNIT-7: a parameter default can only leave its own scope.
+            K::Call(call) => call.arguments.iter().any(|argument| {
+                !matches!(argument.source, Source::Default(_)) && argument.value.leaves()
+            }),
+            K::If(arms, Flow::Returning(_)) => {
+                arms.cond.leaves()
+                    || (arms.then.leaves() && arms.otherwise.as_ref().is_some_and(Self::leaves))
+            }
+            K::Do(block, tail, Flow::Returning(_)) => {
+                block.leaves() || tail.as_deref().is_some_and(Self::leaves)
+            }
+            _ => false,
+        }
+    }
+
+    /// ERR-12, CTRL-10. Test declared bindings before refinement. An
+    /// untyped compound operand can give null or exit the enclosing body.
+    pub(crate) fn tested_as(&self, nullable: impl Fn(LocalId) -> bool) -> Tested {
+        if self.null_only
+            || (self.ty == Type::Unknown
+                && matches!(
+                    self.kind,
+                    ValueKind::If(_, Flow::Returning(_)) | ValueKind::Do(_, _, Flow::Returning(_))
+                ))
+        {
+            Tested::Null
+        } else if let Some(id) = self.local()
+            && nullable(id)
+        {
+            Tested::Binding(id)
+        } else if matches!(self.ty, Type::Nullable(_)) {
+            Tested::Optional
+        } else {
+            Tested::Present
+        }
     }
 }
 
@@ -167,7 +195,7 @@ impl Constant {
 /// What a comparison with null tests (ERR-12, TYPE-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tested {
-    /// Both sides are literal null.
+    /// Evaluate the operand, which gives null if it completes.
     Null,
     /// Test a binding as declared, even after narrowing.
     Binding(LocalId),
@@ -408,10 +436,10 @@ impl Values<'_> {
                     } else {
                         return None;
                     };
-                    let test = tested_as(tested.local_read(), &tested.ty, is_null(tested), |id| {
-                        matches!(self.locals[id].ty, Type::Nullable(_))
-                    });
-                    K::TestNull(part(tested), equal, test)
+                    let tested = part(tested);
+                    let test =
+                        tested.tested_as(|id| matches!(self.locals[id].ty, Type::Nullable(_)));
+                    K::TestNull(tested, equal, test)
                 }
                 _ => return None,
             },
@@ -464,6 +492,7 @@ pub fn null_only(value: &Expr) -> bool {
         ExprKind::Block {
             value: Some(tail), ..
         } => null_only(tail),
+        ExprKind::NullableValue(inner) => null_only(inner),
         ExprKind::If {
             then, otherwise, ..
         } => null_only(then) && otherwise.as_deref().is_none_or(null_only),

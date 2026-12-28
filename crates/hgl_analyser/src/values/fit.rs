@@ -601,13 +601,15 @@ impl<'a> Typer<'a> {
                 &self.without_empty_splices_in(ty),
             );
         }
-        // A delayed declaration query has no identity until this body is
-        // checked at its making call. Keep checking the known parts here.
+        // TYPE-18, GEN-17: a delayed query or forwarded struct pack
+        // member is decided when the making call supplies its arguments.
+        let deferred = |ty: &Type| {
+            crate::constant::type_has_instance_query(ty) || crate::declared::has_pack_projection(ty)
+        };
         if !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && self.env.inputs.pack_inputs.is_none()
-            && (crate::constant::type_has_instance_query(expected)
-                || crate::constant::type_has_instance_query(ty))
+            && (deferred(expected) || deferred(ty))
             && crate::declared::same_type(expected, ty) != Some(false)
         {
             self.results.defer_type_fit();

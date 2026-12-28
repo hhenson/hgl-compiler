@@ -59,6 +59,7 @@ mod beside;
 mod bodies;
 mod connections;
 pub mod flow;
+pub(crate) mod ordinary;
 mod timing;
 mod unmade;
 
