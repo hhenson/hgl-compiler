@@ -3785,7 +3785,8 @@ impl<'a> Typer<'a> {
             return true;
         };
         if conflict
-            || !super::fit::possible_template(template, &actual)
+            || !(super::fit::possible_template(template, &actual)
+                || self.fits_template(template, &actual))
             || !repeated_inputs_agree(pattern, template, &actual)
         {
             self.template_mismatch(node.at(), template, &actual);

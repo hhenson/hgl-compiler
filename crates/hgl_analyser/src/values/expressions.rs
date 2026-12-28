@@ -20,7 +20,6 @@ use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
 use crate::values::evals::EvalSource;
-use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
@@ -847,37 +846,9 @@ impl<'a> Typer<'a> {
         let Type::Parameter { at, .. } = expected else {
             return matches!(expected, Type::Nullable(_));
         };
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(trials) = self.flow.stated_trials(&[*at]) else {
             return false;
         };
-        let domains = self.finite_domains();
-        if domains.contradictory() {
-            return false;
-        }
-        let related =
-            |seed| self.related_parameters(&condition, &self.env.signature.generics, [seed]);
-        let inputs = related(*at);
-        let (choices, mut independent): (Vec<_>, Vec<_>) = domains
-            .memberships()
-            .into_iter()
-            .partition(|(of, _)| inputs.contains(of));
-        if !choices.iter().any(|(of, _)| of == at) {
-            return false;
-        }
-        // GEN-3b.5: each independent group must admit a combination.
-        // Check them separately so their trial counts do not multiply.
-        while let Some(&(seed, _)) = independent.last() {
-            let group = related(seed);
-            // extract_if moves this group out, leaving the others for later.
-            let members: Vec<_> = independent
-                .extract_if(.., |(of, _)| group.contains(of))
-                .collect();
-            let trials = self.admitted_trials(&domains, &members);
-            if trials.is_empty() || trials.len() > crate::INSTANCES {
-                return false;
-            }
-        }
-        let trials = self.admitted_trials(&domains, &choices);
         Self::every_trial_type(&trials, *at, |ty| {
             matches!(ty.omission_removed(), Type::Nullable(_))
         })

@@ -449,6 +449,8 @@ impl Typer<'_> {
         // Judged with what is bound in place.
         let structs = self.structs_stated();
         self.flow.state_structs(structs);
+        let trials = self.trials_stated();
+        self.flow.state_trials(trials);
     }
 
     /// What the `requires` says each generic value parameter is the same

@@ -1,0 +1,45 @@
+module demo.membership_conversions
+
+# GEN-7d, GEN-7e, GEN-3e, FN-17
+
+enum Side { buy, sell }
+abstract struct Base<A> { value: A }
+struct Child<T> : Base<T> { label: str }
+struct Stamp<A> { a: A }
+
+const fn value_of(base: Base<i64>) -> i64 => base.value
+const fn stamp_of(s: Stamp<i64>) -> i64 => s.a
+const fn apply_stamp<U>(s: Stamp<U>, act: const fn(Stamp<U>) -> i64) -> i64 => act(s)
+
+const fn parent<T>(x: Child<T>) -> Base<i64> requires T in {i64} => x
+const fn remaining<T>(x: Child<T>) -> Base<i64> requires T in {i64, str} && T != str => x
+const fn argument<T>(x: Child<T>) -> i64 requires T in {i64} => value_of(x)
+const fn element<T>(x: Child<T>) -> list<Base<i64>> requires T in {i64} => [x]
+const fn go<T>(s: Stamp<T>) -> i64 requires T in {i64} => apply_stamp(s, stamp_of)
+const fn number<T>(x: T) -> i64 requires T is i64 => x
+const fn side<T>(x: T) -> Side requires T is Side => x
+const fn nullable<T>(x: T) -> i64? requires T in {i64, i64?} => x
+fn wired<T>(x: atomic<Child<T>>) -> atomic<Base<i64>> requires T in {i64} => x
+fn seen(x: atomic<Child<i64>>) -> i64 {
+    let base = wired(x)
+    return read_value(base)
+}
+fn read_value(x: atomic<Base<i64>>) -> i64 {
+    when { return x.value }
+}
+
+# eval-run: compiler, 1 test: the C++ written for a value and a function that a generic body gives as each type its requires leaves admits (#4059)
+test all {
+    let child = Child(value: 3, label: "c")
+    let none: i64? = null
+    assert parent(child).value == 3
+    assert remaining(child).value == 3
+    assert argument(child) == 3
+    assert element(child)[0].value == 3
+    assert go(Stamp(a: 4)) == 4
+    assert number(5) == 5
+    assert side(Side.sell) == .sell
+    assert nullable(6) == 6
+    assert nullable(none) == null
+    assert eval seen(x: [child]) == [3]
+}

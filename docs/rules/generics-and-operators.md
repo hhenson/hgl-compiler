@@ -208,7 +208,8 @@ analyser: partial
 analyser: partial
 
 - When an instance selects an operator candidate, a failing generic option is reported at the call making the instance (GEN-7l, ERR-9).
-- A literal `null` can take a parameter's type under `P == i64?` or a finite membership when at least one choice remains and each admits null (GEN-3b, GEN-7d, TYPE-14, #2743). Two sets for one named pack member, `Ps[key]`, with no type in common leave no choice (GEN-3b.5, GEN-17, #3702). An equality with a type that still names another parameter, such as `P == T?`, does not yet supply this proof.
+- A literal `null` can take a parameter's type under `P == i64?`, `P is i64?` or a finite membership when at least one choice remains and each admits null (GEN-3b, GEN-7d, TYPE-14, #2743). Two sets for one named pack member, `Ps[key]`, with no type in common leave no choice (GEN-3b.5, GEN-17, #3702). An equality with a type that still names another parameter, such as `P == T?`, does not yet supply this proof.
+- A value or a named function whose type names a parameter is given where each type that the `requires` leaves for it admits the conversion or the match: `Child<T>` as `Base<i64>` and `stamp_of(Stamp<i64>)` for `const fn(Stamp<T>) -> i64` under `T in {i64}` or `T in {i64, str} && T != str` (`Typer::trials_stated`; GEN-3b.5, GEN-7d, FN-17, #1235, #3997). `T is S` leaves S alone where S is no abstract struct, as in `T is i64` (GEN-3e.3, #2865). Each instance reads the body again (GEN-7e). Left: a `T?` or a `result<T, error>` read where a T is expected (#2223), a bound stated only of a pack member, and an operator's candidate, which GEN-7b judges.
 - Where field-pass pack membership leaves arm selection to an instance,
   one declaration read per arm records value-test names and checks
   operator admission for generic operands, field types and formal laws,

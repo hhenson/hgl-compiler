@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
@@ -119,7 +120,15 @@ pub(super) struct Flow {
     /// The structs its `requires` says a type is, or inherits from (GEN-3e,
     /// GEN-7d).
     stated_structs: Vec<(StatedOf, Type)>,
+    /// The combinations of types and values that its `requires` leaves, for
+    /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
+    /// list between the copies of this state.
+    stated_trials: Rc<[Vec<Trial>]>,
 }
+
+/// One combination of what a `requires` leaves for the parameters it bounds,
+/// each where it is declared.
+pub(super) type Trial = Vec<(Location, Argument)>;
 
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
@@ -298,6 +307,30 @@ impl Flow {
     /// from (GEN-7d).
     pub(super) fn stated_structs(&self) -> &[(StatedOf, Type)] {
         &self.stated_structs
+    }
+
+    /// GEN-7d, GEN-3b.5: each combination that the `requires` leaves for the
+    /// parameters `named`, with those related to them. `None` where it bounds
+    /// none of them, or where there are more than can be tried.
+    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<Trial>> {
+        // Every trial of a group gives the same parameters.
+        let groups = self
+            .stated_trials
+            .iter()
+            .filter(|trials| (trials.iter().take(1).flatten()).any(|(at, _)| named.contains(at)));
+        let mut all: Option<Vec<Trial>> = None;
+        for group in groups {
+            let so_far = all.unwrap_or_else(|| vec![Vec::new()]);
+            if so_far.len().saturating_mul(group.len()) > crate::INSTANCES {
+                return None;
+            }
+            all = Some(
+                (so_far.iter())
+                    .flat_map(|trial| group.iter().map(move |more| [&trial[..], more].concat()))
+                    .collect(),
+            );
+        }
+        all
     }
 }
 
@@ -605,6 +638,11 @@ impl Flow {
     /// Sets which structs the `requires` says its types are (GEN-7d).
     pub(super) fn state_structs(&mut self, stated: Vec<(StatedOf, Type)>) {
         self.stated_structs = stated;
+    }
+
+    /// Sets the combinations that the `requires` leaves (GEN-7d).
+    pub(super) fn state_trials(&mut self, stated: Vec<Vec<Trial>>) {
+        self.stated_trials = stated.into();
     }
 
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`

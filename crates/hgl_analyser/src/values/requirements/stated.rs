@@ -27,7 +27,7 @@ use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, normalize_pack_members, pack_lengths};
-use crate::values::read_flow::StatedOf;
+use crate::values::read_flow::{StatedOf, Trial};
 use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -558,6 +558,39 @@ impl Typer<'_> {
                     *at == parameter && matches!(given, Argument::Type(ty) if admits(ty))
                 })
             })
+    }
+
+    /// GEN-7d, GEN-3b.5: the types and values that the `requires` leaves for
+    /// the parameters of the declaration being read, in each combination
+    /// that it admits: one list for each group of parameters that its
+    /// conjuncts relate. Empty where it bounds none, or where a group has no
+    /// combination or more than can be tried: that proves nothing.
+    pub(super) fn trials_stated(&self) -> Vec<Vec<Trial>> {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return Vec::new();
+        };
+        let domains = self.conversion_domains();
+        if domains.contradictory() {
+            return Vec::new();
+        }
+        let generics = &self.env.signature.generics;
+        let mut memberships = domains.memberships();
+        let mut groups = Vec::new();
+        // GEN-3b.5: each independent group must admit a combination.
+        // Check them separately so their trial counts do not multiply.
+        while let Some(&(seed, _)) = memberships.last() {
+            let group = self.related_parameters(&condition, generics, [seed]);
+            // extract_if moves this group out, leaving the others for later.
+            let members: Vec<_> = memberships
+                .extract_if(.., |(of, _)| group.contains(of))
+                .collect();
+            let trials = self.admitted_trials(&domains, &members);
+            if trials.is_empty() || trials.len() > crate::INSTANCES {
+                return Vec::new();
+            }
+            groups.push(trials);
+        }
+        groups
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration

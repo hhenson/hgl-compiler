@@ -27,7 +27,7 @@ use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
-    agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
+    agree, agree_with_input_pattern, mentions, names_one_of, same_type, substitute_within,
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
@@ -503,7 +503,7 @@ impl<'a> Typer<'a> {
         at: Location,
         what: &str,
     ) -> Option<Diagnostic> {
-        if self.admits(expected, ty) {
+        if self.admits(expected, ty) || self.converts_as_listed(expected, ty) {
             return None;
         }
         let shown_actual = display_sized_type(ty);
@@ -659,6 +659,57 @@ impl<'a> Typer<'a> {
             },
             _ => false,
         }
+    }
+
+    /// GEN-7d, D4: whether a place of type `expected` takes a `ty` with each
+    /// type that the `requires` leaves written for the parameters the two
+    /// name. Each instance then fits its own (GEN-7e, I1).
+    fn converts_as_listed(&self, expected: &Type, ty: &Type) -> bool {
+        self.holds_as_listed([expected, ty], |map| {
+            self.admits(
+                &substitute_within(expected, map),
+                &substitute_within(ty, map),
+            )
+        })
+    }
+
+    /// GEN-7d, D4, FN-17: [`matches_template`], or the same with each type
+    /// that the `requires` leaves written for the parameters the two name.
+    pub(super) fn fits_template(&self, expected: &FunctionType, actual: &FunctionType) -> bool {
+        if matches_template(expected, actual) {
+            return true;
+        }
+        let of = |function: &FunctionType| Type::Function(Box::new(function.clone()));
+        let (expected, actual) = (of(expected), of(actual));
+        self.holds_as_listed([&expected, &actual], |map| {
+            matches!(
+                (substitute_within(&expected, map), substitute_within(&actual, map)),
+                (Type::Function(expected), Type::Function(actual))
+                    if matches_template(&expected, &actual)
+            )
+        })
+    }
+
+    /// Whether `holds` with each combination that the `requires` leaves for
+    /// the parameters of the declaration that `types` name. Where it does, the
+    /// body is read again in an instance.
+    fn holds_as_listed(
+        &self,
+        types: [&Type; 2],
+        holds: impl Fn(&[(Location, &Argument)]) -> bool,
+    ) -> bool {
+        let mut named = self.env.generic_locations();
+        named.retain(|at| types.iter().any(|ty| mentions(ty, &[*at])));
+        let holds = self.flow.stated_trials(&named).is_some_and(|trials| {
+            trials.iter().all(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
+                holds(&map)
+            })
+        });
+        if holds {
+            self.results.defer_type_fit();
+        }
+        holds
     }
 
     /// True when the struct type `ty` inherits from `expected`, through

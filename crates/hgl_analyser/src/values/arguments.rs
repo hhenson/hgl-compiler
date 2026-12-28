@@ -1168,7 +1168,7 @@ impl<'a> Typer<'a> {
         let (Type::Function(template), Type::Function(actual)) = (&slot.ty, &value.ty) else {
             return self.fit_argument(value, slot, traced, takes);
         };
-        if super::fit::matches_template(template, actual) {
+        if self.fits_template(template, actual) {
             return value;
         }
         self.template_mismatch(value.at, template, actual);

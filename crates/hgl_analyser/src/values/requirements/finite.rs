@@ -84,6 +84,17 @@ impl Typer<'_> {
 
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
+        self.domains(false)
+    }
+
+    /// [`Self::finite_domains`], with the one type that `T is S` leaves where
+    /// S is no abstract struct (GEN-3e, condition 3). Only a conversion is
+    /// judged by it (GEN-7d).
+    pub(super) fn conversion_domains(&self) -> FiniteDomains {
+        self.domains(true)
+    }
+
+    fn domains(&self, exact: bool) -> FiniteDomains {
         let mut domains = FiniteDomains::default();
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return domains;
@@ -132,6 +143,22 @@ impl Typer<'_> {
                 continue;
             }
             let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
+            if exact
+                && relation.predicate() == Some(Predicate::Is)
+                && let (Some(Type::Parameter { at, .. }), Some(only)) =
+                    (written(&left), written(&right))
+                && own.contains(at)
+                && whole(only)
+                && !names_parameter(only)
+                && category_holds(self.env.program, only, Categories::ABSTRACT_STRUCT)
+                    == Some(false)
+            {
+                domains.restrict(
+                    FiniteSlot::Parameter(*at),
+                    vec![Argument::Type(only.clone())],
+                );
+                continue;
+            }
             if relation.predicate() == Some(Predicate::Equal) {
                 let (Some(left), Some(right)) = (written(&left), written(&right)) else {
                     continue;
