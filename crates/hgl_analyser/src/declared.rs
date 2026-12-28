@@ -335,12 +335,22 @@ fn written_enum_number(
                 }
                 None
             }
-            // A constant whose value is not worked out.
-            _ => None,
+            // LEX-12: a constant computed from a zoned datetime with no
+            // offset is known only when the program runs.
+            _ => {
+                if !crate::constant::worked_out(&read.value) {
+                    left_out_number((owner, number), at, scope, diagnostics);
+                }
+                None
+            }
         },
         // ERR-9: a failed module constant is reported at its
         // declaration. Calls can still await evaluation.
-        Err(Fault::Reported | Fault::Failed | Fault::NotConstant) => None,
+        Err(Fault::Reported | Fault::Failed) => None,
+        Err(Fault::NotConstant) => {
+            left_out_number((owner, number), at, scope, diagnostics);
+            None
+        }
         Err(fault @ Fault::IntegerZeroPolicy(_)) => {
             if let Some(report) = fault.report(at, "an enum number", &integer) {
                 diagnostics.emit(report);
@@ -355,6 +365,24 @@ fn written_enum_number(
             not_an_integer(at, "an invalid constant expression", diagnostics);
             None
         }
+    }
+}
+
+/// Report the number written at `used` where it has no value because it
+/// reads a zoned datetime with no offset (LEX-12, TYPE-7).
+fn left_out_number(
+    used: (OwnerId, Use),
+    at: Location,
+    scope: &Scope,
+    diagnostics: &mut Diagnostics,
+) {
+    if crate::constant::reads_left_out_offset(
+        scope.program,
+        used,
+        &crate::constant::Followed::default(),
+    ) {
+        let what = format!("no compile-time constant: {}", crate::constant::LEFT_OUT);
+        not_an_integer(at, &what, diagnostics);
     }
 }
 

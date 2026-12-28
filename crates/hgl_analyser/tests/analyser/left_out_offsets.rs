@@ -230,3 +230,330 @@ fn a_failure_in_a_constant_computed_from_it_is_the_runs() {
     );
     assert_eq!(checked(source).summary(), NONE);
 }
+
+/// The constants of the cases below: `hour` has no value where the program
+/// is compiled.
+const HOUR: &str = concat!(
+    "const opens: zoned_datetime = @2026-09-03T09:30[Europe/London]\n",
+    "const hour: i64 = opens.hour\n",
+);
+
+/// `source` after [`HOUR`] gives `expected`, and nothing where `opens` is
+/// written with its offset.
+fn only_without_the_offset(source: &str, expected: &[&str]) {
+    let source = format!("{HOUR}{source}");
+    let without = checked(&source);
+    assert_eq!(without.summary(), expected, "{source}{}", without.report);
+    let written = source.replace("09:30[", "09:30+01:00[");
+    let with = checked(&written);
+    assert_eq!(with.summary(), NONE, "{written}{}", with.report);
+}
+
+#[test]
+fn a_constant_computed_through_an_operators_implementation_is_none() {
+    // LEX-12 (#2576): the literal is in the candidate the call selects.
+    let source = concat!(
+        "operator opening() -> i64\n",
+        "impl const fn opening() -> i64 => @2026-09-03T09:30[Europe/London].hour\n",
+        "const H: i64 = opening()\n",
+        "const fn pick<const n: i64>() -> i64 => n\n",
+        "const fn example() -> i64 => pick<H>()\n",
+    );
+    says_to_write_the_offset(source, "m.hgl:6:35 type/generic.argument_constant GEN-8");
+    let written = source.replace("09:30[", "09:30+01:00[");
+    assert_eq!(checked(&written).summary(), NONE);
+    // Through a function, a constant and a symbol's candidate.
+    let source = concat!(
+        "struct Money { cents: i64 }\n",
+        "impl const fn add_(lhs: Money, rhs: Money) -> Money =>\n",
+        "    Money(cents: @2026-09-03T09:30[Europe/London].hour)\n",
+        "const fn sum(a: Money, b: Money) -> i64 => (a + b).cents\n",
+        "const total: i64 = sum(Money(cents: 1), Money(cents: 2))\n",
+        "const again: i64 = total\n",
+        "const fn pick<const n: i64>() -> i64 => n\n",
+        "const fn example() -> i64 => pick<again>()\n",
+    );
+    says_to_write_the_offset(source, "m.hgl:9:35 type/generic.argument_constant GEN-8");
+    let written = source.replace("09:30[", "09:30+01:00[");
+    assert_eq!(checked(&written).summary(), NONE);
+}
+
+#[test]
+fn a_candidate_the_call_cannot_select_leaves_the_constant_known() {
+    // GEN-5: only what the call may select is followed. One candidate of
+    // each operator writes such a literal.
+    let source = |initialiser: &str| {
+        format!(
+            concat!(
+                "struct Shop {{ id: i64 }}\n",
+                "struct Till {{ id: i64 }}\n",
+                "operator opening<T>(x: T) -> i64\n",
+                "impl const fn opening<T>(x: T) -> i64 => @2026-09-03T09:30[Europe/London].hour\n",
+                "impl const fn opening(x: str) -> i64 => 1\n",
+                "impl const fn opening(x: Shop) -> i64 => 2\n",
+                "operator made<O>() -> O\n",
+                "impl const fn made() -> i64 => 3\n",
+                "impl const fn made() -> zoned_datetime => @2026-09-03T09:30[Europe/London]\n",
+                "impl const fn add_(lhs: Till, rhs: Till) -> i64 => @2026-09-03T09:30[Europe/London].hour\n",
+                "impl const fn add_(lhs: Shop, rhs: Shop) -> i64 => 4\n",
+                "const shop: Shop = Shop(id: 1)\n",
+                "const H: i64 = {}\n",
+                "const fn pick<const n: i64>() -> i64 => n\n",
+                "const fn example() -> i64 => pick<H>()\n",
+            ),
+            initialiser
+        )
+    };
+    for known in [
+        "opening(\"a\")",
+        "opening(shop)",
+        "opening(Shop(id: 1))",
+        "made()",
+        "shop + shop",
+    ] {
+        let source = source(known);
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{known}: {}", checked.report);
+    }
+    for unknown in [
+        "opening(1)",
+        "opening(Till(id: 1))",
+        "Till(id: 1) + Till(id: 2)",
+    ] {
+        says_to_write_the_offset(
+            &source(unknown),
+            "m.hgl:16:35 type/generic.argument_constant GEN-8",
+        );
+    }
+}
+
+#[test]
+fn it_is_no_tuples_index() {
+    // EXPR-7, LEX-12: the index selects the element's type.
+    let given = concat!(
+        "const opens: zoned_datetime = @2026-09-03T09:30[Europe/London]\n",
+        "const same: bool = opens == @2026-09-03T09:30+01:00[Europe/London]\n",
+        "const one: i64 = if same { 1 } else { 0 }\n",
+    );
+    says_to_write_the_offset(
+        &format!("{given}const fn at(t: tuple<i64, str>) -> str => t[one]\n"),
+        "m.hgl:5:45 type/tuple.index EXPR-7",
+    );
+    // Beside it, the generic value argument that was one already.
+    says_to_write_the_offset(
+        &format!(
+            "{given}const fn sized<T, const size: i64>(value: T) -> list<T, size> => \
+             [for i in 0..<size: value]\n\
+             const fn direct() -> f64 => sized<f64, one>(1.0)[0]\n"
+        ),
+        "m.hgl:6:40 type/generic.argument_constant GEN-8",
+    );
+    // A list's elements have one type, so its index may be found as the
+    // program runs (hgl_spec#600).
+    only_without_the_offset(
+        "const fn at(xs: list<f64, 3>) -> f64 => xs[hour - 9]\n",
+        &[],
+    );
+    let source = format!("{HOUR}const fn at(xs: list<f64, 3>) -> f64 => xs[hour]\n");
+    assert_eq!(checked(&source).summary(), NONE);
+}
+
+#[test]
+fn it_is_no_enum_members_number() {
+    // TYPE-7: reported at the number, and not at the member after it.
+    only_without_the_offset(
+        "enum Level { low = hour, high }\n",
+        &["m.hgl:4:20 type/enum.value TYPE-7"],
+    );
+    says_to_write_the_offset(
+        "enum Level { low = @2026-09-03T09:30[Europe/London].hour, high }\n",
+        "m.hgl:2:20 type/enum.value TYPE-7",
+    );
+}
+
+#[test]
+fn a_generic_default_that_no_call_decides_is_reported_where_it_is_written() {
+    // GEN-2d, LEX-12: once, at the default, and none at a call.
+    for rest in [
+        "",
+        "const fn called() -> i64 => n()\nconst fn given() -> i64 => n<3>()\n",
+    ] {
+        only_without_the_offset(
+            &format!("const fn n<const size: i64 = hour>() -> i64 => size\n{rest}"),
+            &["m.hgl:4:30 type/generic.argument_constant GEN-8"],
+        );
+        // ERR-9: nor does its `requires` report it again.
+        says_to_write_the_offset(
+            &format!("{HOUR}const fn n<const s: i64 = hour>() -> i64 requires s != 4 => s\n{rest}"),
+            "m.hgl:4:27 type/generic.argument_constant GEN-8",
+        );
+    }
+    for rest in [
+        "",
+        "const fn bare(s: S) -> i64 => s.x\nconst fn built() -> i64 => S(x: 1).x\n",
+    ] {
+        only_without_the_offset(
+            &format!("struct S<const size: i64 = hour> {{ x: i64 }}\n{rest}"),
+            &["m.hgl:4:28 type/generic.argument_constant GEN-8"],
+        );
+    }
+    // A literal, and one that only reads a part of it.
+    for (ty, default) in [
+        ("zoned_datetime", "@2026-09-03T09:30[Europe/London]"),
+        ("i64", "@2026-09-03T09:30[Europe/London].hour"),
+    ] {
+        for rest in ["", "const fn called() -> bool => n()\n"] {
+            let source =
+                format!("const fn n<const at: {ty} = {default}>() -> bool => true\n{rest}");
+            let column = 25 + ty.len();
+            says_to_write_the_offset(
+                &source,
+                &format!("m.hgl:2:{column} type/generic.argument_constant GEN-8"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_generic_default_that_a_call_decides_is_reported_at_the_call() {
+    // GEN-2d, item 7: at the name called, and that is the one report,
+    // though the `requires` would not hold either (hgl_spec#621).
+    only_without_the_offset(
+        concat!(
+            "const fn n<const a: i64, const size: i64 = a + hour>() -> i64 => size\n",
+            "const fn called() -> i64 => n<1>()\n",
+        ),
+        &["m.hgl:5:29 type/generic.argument_constant GEN-8"],
+    );
+    let failed = checked(concat!(
+        "const hour: i64 = @2026-09-03T09:30[Europe/London].hour\n",
+        "const fn shifted<const a: i64, const size: i64 = a + hour>() -> i64 \
+         requires a == 2 && size != 3 => size\n",
+        "const fn called() -> i64 => shifted<1>()\n",
+    ));
+    assert_eq!(
+        failed.summary(),
+        ["m.hgl:4:29 type/generic.argument_constant GEN-8"],
+        "{}",
+        failed.report
+    );
+    // Of a struct that is written without its arguments.
+    only_without_the_offset(
+        concat!(
+            "struct S<const a: i64 = 1, const size: i64 = a + hour> { x: i64 }\n",
+            "const fn read(s: S) -> i64 => s.x\n",
+        ),
+        &["m.hgl:5:18 type/generic.argument_constant GEN-8"],
+    );
+}
+
+#[test]
+fn a_candidates_default_that_a_call_decides_rejects_the_call() {
+    // GEN-2d, item 7: the candidate that fits must not take the call from
+    // one whose admission reads such a default (hgl_spec#605).
+    let wide = |requires: &str| {
+        format!(
+            concat!(
+                "operator wide<T, const a: i64>(x: T) -> i64\n",
+                "impl const fn wide<T, const a: i64, const size: i64 = a + hour>(x: T) -> i64{} => size\n",
+                "impl const fn wide<const a: i64>(x: i64) -> i64 => 0\n",
+            ),
+            requires
+        )
+    };
+    let read = wide(" requires size != 3");
+    only_without_the_offset(
+        &format!("{read}const fn called() -> i64 => wide(1, a: 1)\n"),
+        &["m.hgl:7:29 type/generic.argument_constant GEN-8"],
+    );
+    // EXPR-6: `||` skips the read, and the other candidate is selected.
+    let skipped = wide(" requires a == 1 || size != 3");
+    only_without_the_offset(
+        &format!("{skipped}const fn called() -> i64 => wide(1, a: 1)\n"),
+        &[],
+    );
+    // One that admission does not read rejects only where it is selected.
+    let unread = wide("");
+    only_without_the_offset(
+        &format!("{unread}const fn called() -> i64 => wide(1, a: 1)\n"),
+        &[],
+    );
+    only_without_the_offset(
+        &format!("{unread}const fn called() -> i64 => wide(\"b\", a: 1)\n"),
+        &["m.hgl:7:29 type/generic.argument_constant GEN-8"],
+    );
+}
+
+#[test]
+fn a_requirement_that_compares_it_is_not_told() {
+    // GEN-3: kept as they are (hgl_spec#584).
+    for (requires, expected) in [
+        (
+            "a == hour",
+            &["m.hgl:5:29 constraint/requires.unmet GEN-3"][..],
+        ),
+        (
+            "!(a == hour)",
+            &["m.hgl:5:29 constraint/requires.unmet GEN-3"],
+        ),
+        (
+            "a in {hour, 3}",
+            &["m.hgl:5:29 constraint/requires.unmet GEN-3"],
+        ),
+        ("a == 9 || a == hour", &[]),
+    ] {
+        let source = format!(
+            "{HOUR}const fn n<const a: i64>() -> i64 requires {requires} => a\n\
+             const fn called() -> i64 => n<9>()\n"
+        );
+        let checked = checked(&source);
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{requires}: {}",
+            checked.report
+        );
+    }
+    says_to_write_the_offset(
+        &format!("{HOUR}fn f(xs: rolling_window<f64, hour>) -> bool => true\n"),
+        "m.hgl:4:30 type/rolling_window.size_kind TYPE-11",
+    );
+}
+
+#[test]
+fn both_branches_on_it_are_checked_in_a_loop_over_a_structs_fields() {
+    // Kept as it is (hgl_spec#600): a known condition checks only the
+    // branch taken for each field.
+    let total = concat!(
+        "struct Book { size: i64 }\n",
+        "const fn total(book: Book) -> i64 {\n",
+        "    var sum = 0\n",
+        "    for name, size in book {\n",
+        "        if hour == 9 { sum += size } else { sum += name }\n",
+        "    }\n",
+        "    return sum\n",
+        "}\n",
+    );
+    assert_eq!(
+        checked(&format!("{HOUR}{total}")).summary(),
+        ["m.hgl:8:49 operator/operator.no_candidate OPS-1"]
+    );
+    let known = format!("const hour: i64 = 9\n{total}");
+    assert_eq!(checked(&known).summary(), NONE);
+}
+
+#[test]
+fn a_default_a_generic_caller_hands_on_is_rejected_too() {
+    // GEN-2d, item 7: whatever `M` is, the sum is no compile-time constant.
+    only_without_the_offset(
+        concat!(
+            "operator wide<T, const a: i64>(x: T) -> i64\n",
+            "impl const fn wide<T, const a: i64, const size: i64 = a + hour>(x: T) -> i64 \
+             requires size != 3 => size\n",
+            "impl const fn wide<const a: i64>(x: i64) -> i64 => 0\n",
+            "const fn outer<const M: i64>() -> i64 => wide(1, a: M)\n",
+            "const fn called() -> i64 => outer<1>()\n",
+        ),
+        &["m.hgl:7:42 type/generic.argument_constant GEN-8"],
+    );
+}

@@ -65,7 +65,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 use hgl_lexer::literal::{
     MAX_INTEGER_MAGNITUDE, decode_duration, decode_float, decode_integer, decode_string,
-    decode_temporal, decode_tenor,
+    decode_tenor,
 };
 use hgl_source::FileId;
 use hgl_value_rules as rules;
@@ -77,9 +77,8 @@ use crate::body::terms::{
 use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
 use crate::codes;
-use crate::hir::{
-    BinaryOperator, CalendarDate, ClockTime, Temporal, TypePackArgument, UnaryOperator, Value,
-};
+use crate::constant_terms::temporal;
+use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -89,6 +88,7 @@ use crate::types::{
 };
 
 mod left_out;
+mod operator_calls;
 mod parts;
 pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
 pub(crate) use parts::position;
@@ -1046,31 +1046,6 @@ pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
         }
         _ => None,
     }
-}
-
-/// The parts of a temporal literal and its type, which goes by the
-/// parts it writes (LEX-11: "Date/time with no offset and no zone is
-/// civil, not an implicit UTC instant. A zoned datetime may leave out its
-/// offset"). `None` for one the lexer has reported.
-fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
-    let literal = decode_temporal(text).ok()?;
-    let parts = Temporal {
-        date: literal.date.map(|date| CalendarDate {
-            year: date.year,
-            month: date.month,
-            day: date.day,
-        }),
-        time: literal.time.map(|time| ClockTime {
-            hour: time.hour,
-            minute: time.minute,
-            second: time.second,
-            microsecond: time.microsecond,
-        }),
-        offset: literal.offset.map(|offset| offset.minutes),
-        zone: literal.zone.map(str::to_string),
-    };
-    let scalar = temporal_type(&parts);
-    Some((parts, scalar))
 }
 
 /// A constant as the literal it is.
@@ -3456,6 +3431,38 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
+/// LEX-12: whether working `value` out, with what `given` gives each
+/// generic value parameter in it, reads a constant computed from a zoned
+/// datetime with no offset. EXPR-6: an operand that `&&` or `||` skips, or
+/// may yet skip, is not read.
+pub(crate) fn left_out_when_given(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+) -> bool {
+    let reads = |value: &ConstantValue| left_out_when_given(value, given);
+    match value {
+        ConstantValue::Named {
+            offset_left_out, ..
+        } => *offset_left_out,
+        ConstantValue::Binary(operator, left, right) => {
+            reads(left)
+                || reads(right)
+                    && skipping(*operator).is_none_or(|skips| {
+                        matches!(left.substituted(given), ConstantValue::Bool(value) if value != skips)
+                    })
+        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Octets { read: operand, .. }
+        | ConstantValue::Constructed { from: operand, .. } => reads(operand),
+        ConstantValue::Entry(left, right) | ConstantValue::RangeLength(left, right) => {
+            reads(left) || reads(right)
+        }
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(reads),
+        _ => false,
+    }
+}
+
 /// Whether a constant is an unknown placeholder or holds one in a list or tuple.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
     match value {
@@ -3824,6 +3831,7 @@ impl ConstantValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hir::{CalendarDate, ClockTime, Temporal};
     use crate::type_facts::{from_instant, same_temporal};
 
     /// TYPE-17, TEN-1, TEN-2: each count folds independently, including

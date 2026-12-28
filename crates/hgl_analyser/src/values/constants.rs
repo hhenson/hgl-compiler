@@ -739,6 +739,33 @@ impl<'a> Typer<'a> {
                 }
             }
             Err(Fault::NotConstant) => {}
+            // LEX-12: a constant computed from a zoned datetime with no
+            // offset is worked out as the program runs, so it selects no
+            // element's type.
+            Ok(value)
+                if !crate::constant::worked_out(&value)
+                    && let Some(node) = self.index_source(index, written)
+                    && crate::constant::reads_left_out_offset(
+                        self.env.program,
+                        (node.owner, node.used),
+                        &crate::constant::Followed::default(),
+                    ) =>
+            {
+                if report {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TUPLE_INDEX,
+                        index.at,
+                        format!(
+                            "a tuple's index is a compile-time constant that selects the \
+                             element's type, and this is none: {}",
+                            crate::constant::LEFT_OUT
+                        ),
+                        "EXPR-7",
+                    ));
+                }
+                return Type::Unknown;
+            }
             // GEN-7l: an index a generic argument decides selects its
             // element in the instance, where the place that takes it is
             // checked. ERR-9: one whose evaluation fails, `t[XS[9]]`, has

@@ -94,7 +94,7 @@ lexer: done
 
 analyser: partial
 
-- No value is known of a `zoned_datetime` written without its offset, nor of a constant computed from one, by an operator, a construction or a call: it is `generic.argument_constant`, `switch.label_constant`, `list.size` or `rolling_window.size_kind` where one is required, and the message says to write the offset. It is no duplicate key or member, and no `==` that reads it is folded. A part of a struct that holds one is read as ever (`constant/left_out.rs`, tested in `tests/analyser/left_out_offsets.rs`).
+- No value is known of a `zoned_datetime` written without its offset, nor of a constant computed from one, by an operator, a construction or a call: it is `generic.argument_constant`, `switch.label_constant`, `list.size`, `rolling_window.size_kind`, `tuple.index` or `enum.value` where one is required, and the message says to write the offset. It is no duplicate key or member, and no `==` that reads it is folded. A part of a struct that holds one is read as ever. A call of an operator is followed into each candidate that the types written at it admit (`constant/operator_calls.rs`); one whose types are not plain from the source is taken to admit it (`constant/left_out.rs`, tested in `tests/analyser/left_out_offsets.rs`).
 - Left: the compiler's own warning of a choice, from its own zone data (#2560). A size or a label computed from a property, `opens.hour`, waits for the property (#2499).
 
 lowering: partial

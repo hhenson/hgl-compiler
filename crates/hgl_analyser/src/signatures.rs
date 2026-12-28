@@ -21,7 +21,7 @@ use hgl_source::FileId;
 use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
 use crate::body::walk::{extras, own, references, written};
 use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
-use crate::constant::{Constants, Fault, Scope};
+use crate::constant::{Constants, Fault, Refused, Scope};
 use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, LocalKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
@@ -642,6 +642,35 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 }
                 check(default, ty, &place, diagnostics);
+                // LEX-12: one computed from a zoned datetime with no offset
+                // is no compile-time constant whatever a call gives. GEN-2d,
+                // item 7: one that reads a parameter is judged at the call.
+                let unknown = match crate::constant::typed((owner, default), Some(ty), &scope) {
+                    Ok(read) => crate::constant::fit(read, Some(ty), program)
+                        .is_ok_and(|value| !crate::constant::worked_out(&value)),
+                    Err(fault) => fault == Fault::NotConstant,
+                };
+                let reads_parameter = references(body, default).any(|used| {
+                    matches!(
+                        program.binding_of(owner, used),
+                        Some(Binding::Local {
+                            kind: LocalKind::GenericParameter,
+                            ..
+                        })
+                    )
+                });
+                if unknown
+                    && !reads_parameter
+                    && crate::constant::reads_left_out_offset(
+                        program,
+                        (owner, default),
+                        &crate::constant::Followed::default(),
+                    )
+                {
+                    let why = Refused::NoConstant(crate::constant::LEFT_OUT);
+                    let at = Location::new(file, span(default));
+                    diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
+                }
             }
             // The requirement: the clause's condition, without what the
             // parser could not place after it.

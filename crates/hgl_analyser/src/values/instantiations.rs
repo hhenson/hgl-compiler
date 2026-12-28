@@ -750,7 +750,7 @@ impl<'r> Requested<'r> {
                     return Err(Box::new(unfit.diagnostic(public, at)));
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
-                if !read.fails(&own, asked) {
+                let Some(why) = read.fault(&own, asked) else {
                     return Ok(defaulted_argument(
                         typer.env.program,
                         read.constant,
@@ -758,7 +758,7 @@ impl<'r> Requested<'r> {
                         &own,
                         asked,
                     ));
-                }
+                };
                 if public
                     .result
                     .as_ref()
@@ -766,7 +766,7 @@ impl<'r> Requested<'r> {
                 {
                     return Err(Box::new(failing_default(
                         &generic.name,
-                        &read.constant.text,
+                        (&read.constant.text, why),
                         at,
                     )));
                 }

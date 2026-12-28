@@ -2,14 +2,17 @@
 //! compile-time evaluation (layer 5). The declaration reader uses the same
 //! body-tree queries when it reads those positions.
 
-use hgl_lexer::literal::decode_integer;
+use hgl_lexer::literal::{decode_integer, decode_temporal};
 use hgl_source::FileId;
 
 use crate::body::terms::{Binder, Head, Policy, Primitive, TypeConstructor};
 use crate::body::walk::own;
 use crate::body::{OriginId, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::hir::{CalendarDate, ClockTime, Temporal};
 use crate::program::{DeclarationKind, Program};
 use crate::resolve::type_position;
+use crate::type_facts::temporal_type;
+use crate::types::Scalar;
 
 /// ERR-9: true for a child the parser found missing: an empty gap at an
 /// insertion site, where the parser's tree has no node. A missing child
@@ -171,4 +174,29 @@ pub(crate) fn generic_forms(body: &OwnerBody) -> Vec<(&Binder, &TokenSite, Form)
             Some((parameter, name, form))
         })
         .collect()
+}
+
+/// The parts of a temporal literal and its type, which goes by the
+/// parts it writes (LEX-11: "Date/time with no offset and no zone is
+/// civil, not an implicit UTC instant. A zoned datetime may leave out its
+/// offset"). `None` for one the lexer has reported.
+pub(crate) fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
+    let literal = decode_temporal(text).ok()?;
+    let parts = Temporal {
+        date: literal.date.map(|date| CalendarDate {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+        }),
+        time: literal.time.map(|time| ClockTime {
+            hour: time.hour,
+            minute: time.minute,
+            second: time.second,
+            microsecond: time.microsecond,
+        }),
+        offset: literal.offset.map(|offset| offset.minutes),
+        zone: literal.zone.map(str::to_string),
+    };
+    let scalar = temporal_type(&parts);
+    Some((parts, scalar))
 }

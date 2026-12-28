@@ -1050,7 +1050,7 @@ impl<'a> Typer<'a> {
                         if dependent || default_fails(&constant, &own, found) {
                             self.results.diagnostics.emit(failing_default(
                                 &generic.name,
-                                &constant.text,
+                                (&constant.text, NoDefault::Fails),
                                 at,
                             ));
                             // What has been reported says nothing more (ERR-9).
@@ -1064,6 +1064,14 @@ impl<'a> Typer<'a> {
                         if let Some(Argument::Constant(mut constant)) =
                             defaulted_argument(self.env.program, constant, index, &own, found)
                         {
+                            // LEX-12, ERR-9: one that reads no parameter is
+                            // reported where it is declared.
+                            if crate::constant::left_out_when_given(&constant.value, &|_| None)
+                                && !names_parameter(declared)
+                                && default.generic_reads(self.env.program).next().is_none()
+                            {
+                                constant.value = ConstantValue::Unknown;
+                            }
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
                             if !crate::constant::worked_out(&constant.value)
@@ -5438,6 +5446,15 @@ pub(super) fn defaulted_argument(
     Some(Argument::Constant(constant))
 }
 
+/// Why a default gives a call no compile-time constant (GEN-2d, item 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoDefault {
+    /// Evaluating it fails (NUM-2, NUM-12).
+    Fails,
+    /// It is computed from a zoned datetime with no offset (LEX-12).
+    LeftOut,
+}
+
 /// GEN-2d, GEN-8c: whether `default`, of a declaration whose generic
 /// parameters are declared at `own`, fails when it is evaluated with what
 /// a call has `found` for them: `100 // parts` with `parts` 0 has no value
@@ -5458,17 +5475,25 @@ pub(super) fn default_fails(
 }
 
 /// The rejection of the call at `at`, which leaves the generic value
-/// parameter `name` to a default, `text`, that [`default_fails`] for it.
-pub(super) fn failing_default(name: &str, text: &str, at: Location) -> hgl_diagnostics::Diagnostic {
+/// parameter `name` to a default, `text`, that gives it none, for `why`.
+pub(super) fn failing_default(
+    name: &str,
+    (text, why): (&str, NoDefault),
+    at: Location,
+) -> hgl_diagnostics::Diagnostic {
+    let why = match why {
+        NoDefault::Fails => {
+            "fails when it is evaluated for this call: an operation in it is out of its type's \
+             range, divides by zero, names no member of its enum, or reads what a list or a \
+             dictionary does not hold"
+        }
+        NoDefault::LeftOut => "gives no compile-time constant for this call",
+    };
     error(
         Category::Type,
         codes::GENERIC_ARGUMENT_CONSTANT,
         at,
-        format!(
-            "this leaves `{name}` to its default, `{text}`, which fails when it is evaluated for \
-             this call: an operation in it is out of its type's range, divides by zero, names no \
-             member of its enum, or reads what a list or a dictionary does not hold"
-        ),
+        format!("this leaves `{name}` to its default, `{text}`, which {why}"),
         "GEN-8",
     )
 }

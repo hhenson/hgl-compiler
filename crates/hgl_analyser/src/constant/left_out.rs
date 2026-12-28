@@ -10,27 +10,35 @@
 //!
 //! It goes by what is written, through the constants and the functions
 //! an expression names. A function that reads such a literal anywhere
-//! counts, whichever branch a call takes.
+//! counts, whichever branch a call takes. A call of an operator counts
+//! where a candidate it may select does ([`operator_calls`]).
 //!
+//! [`operator_calls`]: super::operator_calls
 //! [`ConstantValue::Named`]: crate::types::ConstantValue::Named
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use crate::body::terms::{Head, Literal, Policy, Role};
+use super::operator_calls::{Candidates, of_symbol, selectable};
+use crate::body::terms::{Head, Literal, Operand, Policy, Role};
 use crate::body::walk;
-use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, Slot, Term, TermId, Use, WrittenForm};
 use crate::constant_terms::{constant_expression, constant_type, default_of};
-use crate::program::{Binding, DeclarationKind, Program};
+use crate::program::{Binding, DeclarationKind, Program, Role as FunctionRole};
 
 /// What such a value is, for a message that needs a constant.
 pub(crate) const LEFT_OUT: &str = "it reads a `zoned_datetime` written without its offset, which \
      is found only when the program runs: write the offset, as in \
      `@2026-09-03T09:30+01:00[Europe/London]`";
 
-/// The answers for the constants and functions followed so far.
+/// What is known of the constants, functions and candidates followed so far.
 #[derive(Default)]
-pub(crate) struct Followed(RefCell<HashMap<(usize, usize), bool>>);
+pub(crate) struct Followed {
+    /// Whether each reads such a literal.
+    answers: RefCell<HashMap<(usize, usize), bool>>,
+    /// The candidates of the program's operators.
+    candidates: Candidates,
+}
 
 /// An expression to look through, and the structs a `{field: value}` in
 /// it may be a value of.
@@ -68,7 +76,12 @@ pub(crate) fn reads_left_out_offset(
             continue;
         };
         // TYPE-18: `type(e)` does not evaluate `e`.
-        for written in walk::written_short_of(body, [root], |form| form == WrittenForm::TypeOf) {
+        let reached = walk::written_short_of(body, [root], |form| form == WrittenForm::TypeOf);
+        // What a call names is followed from the call, with its arguments.
+        let callees: HashSet<TermId> = (reached.iter())
+            .flat_map(|written| callees_of(body, written.term))
+            .collect();
+        for written in reached {
             let used = Use {
                 term: written.term,
                 at: written.site,
@@ -101,38 +114,23 @@ pub(crate) fn reads_left_out_offset(
                     .collect();
                 pending.extend(omitted(of, &labels));
             }
-            let named = walk::written_callee(body, used)
-                .and_then(|callee| program.binding_of(owner, callee))
-                .or_else(|| program.binding_of(owner, used));
-            let Some(Binding::Declarations {
-                module,
-                declarations,
-            }) = named
-            else {
-                continue;
-            };
-            let [declaration] = declarations.as_slice() else {
-                continue;
-            };
-            let target = (*module, *declaration);
-            if !matches!(
-                program.modules[target.0].declarations[target.1].kind,
-                DeclarationKind::Constant | DeclarationKind::Function(_)
-            ) {
+            if callees.contains(&used.term) {
                 continue;
             }
-            match followed.0.borrow().get(&target) {
-                Some(true) => return true,
-                Some(false) => continue,
-                None => {}
-            }
-            if seen.insert(target) {
-                pending.extend(evaluated(program, target));
+            for target in named_by(program, (owner, used), &followed.candidates) {
+                match followed.answers.borrow().get(&target) {
+                    Some(true) => return true,
+                    Some(false) => continue,
+                    None => {}
+                }
+                if seen.insert(target) {
+                    pending.extend(evaluated(program, target));
+                }
             }
         }
     }
     // Nothing reached reads one, so none of what was followed does.
-    let mut followed = followed.0.borrow_mut();
+    let mut followed = followed.answers.borrow_mut();
     followed.extend(seen.into_iter().map(|target| (target, false)));
     false
 }
@@ -140,8 +138,89 @@ pub(crate) fn reads_left_out_offset(
 impl Followed {
     /// Keeps the answer for the constant `key`.
     pub(crate) fn keep(&self, key: (usize, usize), reads: bool) {
-        self.0.borrow_mut().insert(key, reads);
+        self.answers.borrow_mut().insert(key, reads);
     }
+}
+
+/// The terms that write what the call `term` calls: its callee, and the
+/// name that one gives generic arguments to.
+fn callees_of(body: &OwnerBody, term: TermId) -> Vec<TermId> {
+    let mut found = Vec::new();
+    let mut term = term;
+    while let Term::Apply {
+        head: Head::Callable(callee),
+        ..
+    } = body.term(term)
+    {
+        found.push(callee.term);
+        term = callee.term;
+    }
+    if !found.is_empty()
+        && let Term::Apply { inputs, .. } = body.term(term)
+    {
+        found.extend(
+            (inputs.iter())
+                .filter(|input| input.role == Role::Operand(Operand::Callee))
+                .map(|input| input.value.term),
+        );
+    }
+    found
+}
+
+/// What evaluating `used` of `owner` itself may read or call: the constant
+/// or the function it names, or the candidates its operator may select.
+fn named_by(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+    candidates: &Candidates,
+) -> Vec<(usize, usize)> {
+    let body = program.body_tree.owner(owner);
+    if let Term::Apply {
+        head: Head::Identity(name),
+        ..
+    } = body.term(used.term)
+    {
+        return of_symbol(program, *name)
+            .into_iter()
+            .flat_map(|operator| selectable(program, (owner, used), operator, candidates))
+            .collect();
+    }
+    let callee = match body.term(used.term) {
+        Term::Apply {
+            head: Head::Callable(callee),
+            ..
+        } => Some(*callee),
+        _ => walk::written_callee(body, used),
+    };
+    let named = callee
+        .and_then(|callee| program.binding_of(owner, callee))
+        .or_else(|| program.binding_of(owner, used));
+    let Some(Binding::Declarations {
+        module,
+        declarations,
+    }) = named
+    else {
+        return Vec::new();
+    };
+    let kind = |declaration: usize| program.modules[*module].declarations[declaration].kind;
+    let mut found = Vec::new();
+    for &declaration in declarations {
+        let target = (*module, declaration);
+        match kind(declaration) {
+            DeclarationKind::Constant => found.push(target),
+            // FN-4: of a pair, value code calls the value function.
+            DeclarationKind::Function(role)
+                if declarations.len() == 1 || role == FunctionRole::Value =>
+            {
+                found.push(target);
+            }
+            DeclarationKind::Operator => {
+                found.extend(selectable(program, (owner, used), target, candidates));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn body_of(program: &Program, owner: OwnerId) -> Option<&OwnerBody> {
@@ -152,8 +231,8 @@ fn body_of(program: &Program, owner: OwnerId) -> Option<&OwnerBody> {
         .map(|body| &**body)
 }
 
-/// What reading the constant or calling the function `target` evaluates:
-/// the constant's expression, and all that the function writes.
+/// What reading the constant or calling the function or candidate `target`
+/// evaluates: the constant's expression, and all that the function writes.
 fn evaluated(program: &Program, target: (usize, usize)) -> Vec<Pending> {
     let declared = &program.modules[target.0].declarations[target.1];
     let Some((owner, body)) = declared

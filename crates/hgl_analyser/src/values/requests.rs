@@ -9,7 +9,7 @@ use super::dependent_packs::{
 };
 use super::fit::{fitted_input_pattern, negated, open, placed, whole};
 use super::inference::{
-    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
+    NoDefault, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
     widening_input,
 };
 use super::operands::argument_place;
@@ -98,7 +98,11 @@ pub(super) enum Unfit {
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
     /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
-    Fails { generic: usize, text: String },
+    Fails {
+        generic: usize,
+        text: String,
+        why: NoDefault,
+    },
     /// GEN-13: the default does not fit the parameter's concrete type.
     Mismatch {
         generic: usize,
@@ -123,8 +127,8 @@ impl Unfit {
                     "GEN-8",
                 )
             }
-            Self::Fails { generic, text } => {
-                failing_default(&public.generics[*generic].name, text, at)
+            Self::Fails { generic, text, why } => {
+                failing_default(&public.generics[*generic].name, (text, *why), at)
             }
             Self::Mismatch {
                 generic,
@@ -354,10 +358,11 @@ impl<'a> Typer<'a> {
                 .is_some_and(|ty| mentions(ty, &[generic.at]))
             {
                 let read = self.read_default(default, ty, (&own_generics, &found));
-                if default_fails(&read.constant, &own_generics, &found) {
+                if let Some(why) = read.fault_of_constant(&own_generics, &found) {
                     return Requested::rejected(Unfit::Fails {
                         generic: *index,
                         text: read.constant.text,
+                        why,
                     });
                 }
             }

@@ -2010,6 +2010,38 @@ impl Reader<'_> {
             if value.names_one_of(&own) {
                 return None;
             }
+            // LEX-12, GEN-2d item 7: a default that an earlier parameter
+            // decides is judged at the application, and any other where it
+            // is declared (`signatures`).
+            let value = if crate::constant::left_out_when_given(&value, &|_| None) {
+                let by_application = walk::references(body, default).any(|used| {
+                    matches!(
+                        self.program.binding_of(owner, used),
+                        Some(Binding::Local {
+                            kind: LocalKind::GenericParameter,
+                            ..
+                        })
+                    )
+                });
+                if by_application {
+                    self.diagnostics.emit(error(
+                        Category::Type,
+                        codes::GENERIC_ARGUMENT_CONSTANT,
+                        self.location(node),
+                        format!(
+                            "this leaves `{}` to its default, `{}`, which gives no compile-time \
+                             constant for this type: {}",
+                            forms[position].1.text,
+                            walk::text(body, default),
+                            crate::constant::LEFT_OUT
+                        ),
+                        "GEN-8",
+                    ));
+                }
+                ConstantValue::Unknown
+            } else {
+                value
+            };
             arguments.push(Argument::Constant(Constant {
                 text: walk::text(body, default),
                 value,

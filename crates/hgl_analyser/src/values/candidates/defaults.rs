@@ -5,7 +5,7 @@ use super::*;
 use crate::body::terms::{Operand, Predicate};
 use crate::constant::ConstantSubstitution;
 use crate::substitution::Specialization;
-use crate::values::inference::{failing_default, generic_value_place};
+use crate::values::inference::{NoDefault, failing_default, generic_value_place};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::tests_its_body;
@@ -47,6 +47,9 @@ pub(in crate::values) struct ReadDefault {
     /// Whether it fails whatever those are, read in the type the call
     /// resolves: `9223372036854775807 + 1` is an `f64`, and no `i64`.
     fails: bool,
+    /// Whether it, or its type, names a generic parameter, so that the
+    /// call decides what it comes to.
+    by_call: bool,
 }
 
 /// A default a call takes, and what is known of it there.
@@ -57,20 +60,22 @@ pub(in crate::values) struct JudgedDefault {
     text: String,
     /// Whether it comes to a known value for the call.
     settled: bool,
-    /// Whether it fails when it is evaluated for the call.
-    fails: bool,
+    /// Why it gives the call no compile-time constant, where it gives none.
+    fault: Option<NoDefault>,
     /// Whether an instance of the enclosing declaration may fail it.
     left: bool,
     /// The parameters it names, and whether it reads each.
     reads: Vec<(String, Read)>,
 }
 
-/// A default a call takes that fails when it is evaluated for that call.
+/// A default a call takes that gives that call no compile-time constant.
 pub(in crate::values) struct FailedDefault {
     /// The parameter left to it.
     name: String,
     /// The default as it is written.
     text: String,
+    /// Why it gives none.
+    why: NoDefault,
     /// The operator's name, and where the candidate that takes the
     /// default is declared.
     candidate: (String, Location),
@@ -165,15 +170,22 @@ impl Typer<'_> {
             let value = crate::constant::fit(read, expected, program).ok()?;
             Some((value, fails))
         };
-        let (value, fails) = read(expected)
+        let (mut value, fails) = read(expected)
             .or_else(|| read(None).filter(|_| dependent))
             .unwrap_or((ConstantValue::Unknown, false));
+        let by_call = dependent || default.generic_reads(program).next().is_some();
+        // LEX-12, ERR-9: one that no call decides is reported where it is
+        // declared, and says nothing more here.
+        if !by_call && crate::constant::left_out_when_given(&value, &|_| None) {
+            value = ConstantValue::Unknown;
+        }
         ReadDefault {
             constant: Constant {
                 text: constant_text(default),
                 value,
             },
             fails,
+            by_call,
         }
     }
 
@@ -297,7 +309,7 @@ impl Typer<'_> {
                      read: ReadDefault,
                      default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            let fails = read.fails(&own, found);
+            let fault = read.fault(&own, found);
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
@@ -326,11 +338,11 @@ impl Typer<'_> {
             JudgedDefault {
                 name: generic.name.clone(),
                 text: read.constant.text,
-                settled: !fails
+                settled: fault.is_none()
                     && !matches!(value, ConstantValue::Unknown)
                     && crate::constant::worked_out(&value),
-                fails,
-                left: !fails && self.may_fail_in_an_instance(&value),
+                fault,
+                left: fault.is_none() && self.may_fail_in_an_instance(&value),
                 reads,
             }
         };
@@ -382,7 +394,7 @@ impl Typer<'_> {
                     name: generic.name.clone(),
                     text: given.text.clone(),
                     settled: true,
-                    fails: false,
+                    fault: None,
                     left: self.may_fail_in_an_instance(&given.value),
                     reads: Vec::new(),
                 });
@@ -645,11 +657,14 @@ impl TakenDefault {
             taken.left_required |=
                 default.left && required || default.in_doubt() && read == Read::InSomeInstance;
             // One admission reads rejects the call whichever is selected.
-            if default.fails && (taken.failed.is_none() || required && !taken.required) {
+            if let Some(why) = default.fault
+                && (taken.failed.is_none() || required && !taken.required)
+            {
                 taken.required = required;
                 taken.failed = Some(FailedDefault {
                     name: default.name,
                     text: default.text,
+                    why,
                     candidate: (candidate.0.to_string(), candidate.1),
                 });
             }
@@ -664,17 +679,51 @@ impl TakenDefault {
 }
 
 impl JudgedDefault {
-    /// Whether it fails, or may in an instance of the enclosing declaration.
+    /// Whether it gives no compile-time constant, or may give none in an
+    /// instance of the enclosing declaration.
     pub(in crate::values) fn in_doubt(&self) -> bool {
-        self.fails || self.left
+        self.fault.is_some() || self.left
     }
 }
 
 impl ReadDefault {
-    /// GEN-2d: whether it fails for a call that has `found` for the
-    /// parameters at `own` it may name.
+    /// GEN-2d, item 7: whether it gives no compile-time constant to a call
+    /// that has `found` for the parameters at `own` it may name.
     pub(in crate::values) fn fails(&self, own: &[Location], found: &[Option<Argument>]) -> bool {
-        self.fails || default_fails(&self.constant, own, found)
+        self.fault(own, found).is_some()
+    }
+
+    /// Why [`ReadDefault::fails`], where it does.
+    pub(in crate::values) fn fault(
+        &self,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> Option<NoDefault> {
+        if self.fails {
+            return Some(NoDefault::Fails);
+        }
+        self.fault_of_constant(own, found)
+    }
+
+    /// [`ReadDefault::fault`] of the constant alone, short of a failure that
+    /// only the type the call resolves makes.
+    pub(in crate::values) fn fault_of_constant(
+        &self,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> Option<NoDefault> {
+        if default_fails(&self.constant, own, found) {
+            return Some(NoDefault::Fails);
+        }
+        let left_out = self.by_call
+            && crate::constant::left_out_when_given(&self.constant.value, &|at| {
+                let index = own.iter().position(|own| *own == at)?;
+                match found.get(index)?.as_ref()? {
+                    Argument::Constant(constant) => Some(constant.value.clone()),
+                    Argument::Type(_) | Argument::NoResult => None,
+                }
+            });
+        left_out.then_some(NoDefault::LeftOut)
     }
 }
 
@@ -684,7 +733,7 @@ impl FailedDefault {
     /// report names it.
     pub(in crate::values) fn report(&self, at: Location) -> Diagnostic {
         let (operator, candidate) = &self.candidate;
-        failing_default(&self.name, &self.text, at).with_related(
+        failing_default(&self.name, (&self.text, self.why), at).with_related(
             *candidate,
             format!("this candidate of `{operator}` takes the default"),
         )
