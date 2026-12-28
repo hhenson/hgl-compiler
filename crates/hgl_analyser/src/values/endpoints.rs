@@ -17,6 +17,7 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
+use super::read_state::EntryKey;
 use super::references::RefRead;
 use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
@@ -93,6 +94,16 @@ impl<'a> Typer<'a> {
     /// node that injects one the rule does not place the selector, and
     /// it is left as it is.
     pub(super) fn scheduled_outside_hooks(&mut self, selector: Location) {
+        if self.node_condition() {
+            self.results.diagnostics.emit(error(
+                Category::Phase,
+                codes::ENDPOINT_ARGUMENT,
+                selector,
+                "`scheduled()` cannot be used in an `expect` condition".to_string(),
+                "TIME-9",
+            ));
+            return;
+        }
         let what = if self.env.anonymous.is_some() {
             "an anonymous function"
         } else if self.env.testing() {
@@ -249,6 +260,8 @@ if only.sequence() && only.view().entries().next().is_none());
             EndpointOperation::Valid
                 | EndpointOperation::Modified
                 | EndpointOperation::AllValid
+                | EndpointOperation::DeltaValue
+                | EndpointOperation::LastModified
                 | EndpointOperation::Activate
                 | EndpointOperation::Passivate
         ) && arguments
@@ -468,8 +481,11 @@ if only.sequence() && only.view().entries().next().is_none());
         arguments: impl Iterator<Item = &'s SourceUse>,
     ) -> (ExprKind, Type) {
         let mut inputs = Vec::new();
+        let mut delta = Type::Unknown;
         for argument in arguments {
-            let input = if let Some((pack, base)) = self.pack_endpoint_base(argument) {
+            let packed = self.pack_endpoint_base(argument);
+            let input = if let Some((pack, base)) = &packed {
+                let pack = *pack;
                 let naming = Some(base.at());
                 let mut input = self.with_position(Modes::NAMING, naming, |typer| {
                     typer.expression(argument, None)
@@ -478,12 +494,14 @@ if only.sequence() && only.view().entries().next().is_none());
                     ExprKind::PackEntry { key, .. } => self.packed_input_type(pack, Some(key)),
                     // GEN-7: a heterogeneous pack's entries get their types in its instance.
                     ExprKind::DeferredPackRead
-                        if operation == EndpointOperation::IsActive
-                            && type_pack(
-                                &self.env.signature.parameters[pack],
-                                &self.env.signature.generics,
-                            )
-                            .is_some() =>
+                        if matches!(
+                            operation,
+                            EndpointOperation::IsActive | EndpointOperation::DeltaValue
+                        ) && type_pack(
+                            &self.env.signature.parameters[pack],
+                            &self.env.signature.generics,
+                        )
+                        .is_some() =>
                     {
                         None
                     }
@@ -528,17 +546,61 @@ if only.sequence() && only.view().entries().next().is_none());
                     .diagnostics
                     .emit(invalid_all_valid_shape(&input.ty, input.at));
             }
+            if operation == EndpointOperation::DeltaValue
+                && let Some((pack, _)) = packed
+            {
+                delta = self.packed_delta_type(pack, argument, &input, at);
+            }
             inputs.push(input);
         }
-        let ty = if matches!(
-            operation,
-            EndpointOperation::Activate | EndpointOperation::Passivate
-        ) {
-            Type::Unknown
-        } else {
-            BOOL
+        let ty = match operation {
+            EndpointOperation::Activate | EndpointOperation::Passivate => Type::Unknown,
+            EndpointOperation::DeltaValue => delta,
+            EndpointOperation::LastModified => nullable(Type::Scalar(Scalar::Datetime)),
+            _ => BOOL,
         };
         (ExprKind::PackedEndpoint { operation, inputs }, ty)
+    }
+
+    /// TIME-1, TIME-4 and END-3: a delta reads just the selected endpoint.
+    fn packed_delta_type(
+        &mut self,
+        pack: LocalId,
+        argument: &SourceUse,
+        input: &Expr,
+        at: Location,
+    ) -> Type {
+        if self.designates(pack) {
+            self.ref_read(pack, Some(argument.text()), RefRead::Delta, at);
+            return Type::Unknown;
+        }
+        if matches!(not_null(Some(&input.ty)), Some(Type::Signal)) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Shape,
+                    codes::DELTA_UNSUPPORTED_SHAPE,
+                    at,
+                    format!("`{}` has no delta", input.ty),
+                    "TYPE-16",
+                )
+                .with_note("a `signal` has no payload, and publishes no value of its own"),
+            );
+            return Type::Unknown;
+        }
+        if self.modes.hook() != Some(Hook::Start) {
+            let key = match &input.kind {
+                ExprKind::PackEntry { key, .. } => Some(EntryKey::Key(key.clone())),
+                _ => self.entry_key(pack, argument.view()),
+            };
+            if key.is_some() {
+                self.pack_input_read(pack, key, argument.view(), false);
+            }
+        }
+        if input.ty == Type::Unknown {
+            Type::Unknown
+        } else {
+            Type::delta(input.ty.clone())
+        }
     }
 
     /// The generic arguments written on an endpoint operation, held to
@@ -803,6 +865,7 @@ impl Typer<'_> {
                     ..
                 } => inputs.first().map(|&input| &self.flow.locals()[input].ty),
                 ExprKind::ChildEndpoint { child, .. } => Some(&child.ty),
+                ExprKind::PackedEndpoint { inputs, .. } => inputs.first().map(|input| &input.ty),
                 // `removed_value`, of any window.
                 _ => {
                     reports.push(

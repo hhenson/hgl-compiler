@@ -216,3 +216,17 @@ fn checked(price: i64) -> i64 {
     retain(checked_price(price))
     return price
 }
+
+# FN-19, TIME-4 and END-3. An alias retains the selected input's endpoint.
+fn first_change(items: ...i64) -> i64 {
+    when valid([]) {
+        let copy = items
+        if modified(copy[0]) { return delta_value(copy[0]) }
+    }
+}
+
+fn changes(first: i64, other: i64) -> i64 => first_change(first, other)
+
+test packed_change {
+    assert eval changes([2, _, 3], [_, 5, _]) == [2, _, 3]
+}

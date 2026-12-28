@@ -1400,6 +1400,9 @@ fn reads_delta(value: &Expr) -> bool {
         } | ExprKind::ChildEndpoint {
             operation: EndpointOperation::DeltaValue,
             ..
+        } | ExprKind::PackedEndpoint {
+            operation: EndpointOperation::DeltaValue,
+            ..
         }
     )
 }

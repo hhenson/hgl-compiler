@@ -2461,10 +2461,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
-        let pack = match self.sliced_pack(base.view()) {
-            Some(slice) => slice.origin,
-            None => self.source_local(&base)?,
-        };
+        let pack = self.pack_entries_of(base.view())?;
         (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
             .then_some((pack, base))
     }

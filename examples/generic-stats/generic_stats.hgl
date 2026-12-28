@@ -406,3 +406,16 @@ test a_ratio_check_runs_alongside_raw_fills {
         eval checked_fills([2, 0])
     }
 }
+
+# FN-19, TIME-4 and END-3. Only the primary reading's update is published.
+fn primary_update(readings: ...i64) -> i64 {
+    when valid([]) {
+        if modified(readings[0]) { return delta_value(readings[0]) }
+    }
+}
+
+fn updates(primary: i64, backup: i64) -> i64 => primary_update(primary, backup)
+
+test an_update_to_the_backup_does_not_publish_the_primary {
+    assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
+}
