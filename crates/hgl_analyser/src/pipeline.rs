@@ -218,13 +218,13 @@ fn analyse_store(
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
-    let store_key_uses = values::check(&mut program, diagnostics, reports);
+    let (store_key_uses, headers) = values::check(&mut program, diagnostics, reports);
     key_types::check_instantiations(&program, values::branches_left_out, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     warnings::check(&program, store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
-    cycles::check(&program, diagnostics);
+    cycles::check(&program, &headers, diagnostics);
     // SVC-13, SVC-40: asked of the typed program, where a branch and a
     // loop are what they compose.
     channel_sites::check(&program, diagnostics);

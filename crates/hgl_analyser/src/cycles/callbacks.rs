@@ -1,4 +1,5 @@
-//! Which compile-time function parameters a value body invokes (FN-17).
+//! Which compile-time function parameters a value body invokes (FN-17),
+//! and which of the operators it requires it calls (GEN-16).
 //!
 //! A call checks the callee's `expect` lines before its body runs
 //! (FN-20), so what a condition invokes counts as the body's. A directly
@@ -13,13 +14,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hgl_diagnostics::Location;
 
-use crate::hir::{Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
+use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
 use crate::program::{Program, Role};
 use crate::types::{Detail, Type};
 
 use super::Declared;
 
-/// One use of a callable parameter and the argument slots it receives.
+/// One use of a callable parameter, or of a requirement, by its position,
+/// and the argument slots it receives.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Invocation {
     slot: usize,
@@ -34,6 +36,7 @@ struct Invocation {
 #[derive(Default)]
 struct Gathered {
     found: BTreeSet<Invocation>,
+    required: BTreeSet<Invocation>,
     expanded: HashSet<Location>,
 }
 
@@ -41,6 +44,8 @@ struct Gathered {
 #[derive(Default)]
 pub(super) struct CallbackUses {
     bodies: HashMap<Declared, BTreeSet<Invocation>>,
+    /// Calls of the operators each value declaration requires.
+    required: HashMap<Declared, BTreeSet<Invocation>>,
     /// Where each directly invoked anonymous function's kept body is: the
     /// module, and its position in `Module::direct_anonymous`.
     direct: HashMap<Location, Vec<(usize, usize)>>,
@@ -74,10 +79,11 @@ impl CallbackUses {
                             .get(index)
                             .map_or(&[][..], |lines| lines.lines.as_slice());
                         (unit.declarations[index].kind.role() == Some(Role::Value)
-                            && signature
-                                .parameters
-                                .iter()
-                                .any(|parameter| matches!(parameter.ty, Type::Function(_))))
+                            && (!signature.generics.is_empty()
+                                || signature
+                                    .parameters
+                                    .iter()
+                                    .any(|parameter| matches!(parameter.ty, Type::Function(_)))))
                         .then_some(((module, index), statements, conditions))
                     })
             })
@@ -102,11 +108,15 @@ impl CallbackUses {
                         calls.gather_call(program, expression, &mut gathered)
                     });
                 }
-                let found = gathered.found;
-                let known = calls.bodies.entry(declaration).or_default();
-                let before = known.len();
-                known.extend(found);
-                changed |= known.len() != before;
+                for (calls_of, found) in [
+                    (&mut calls.bodies, gathered.found),
+                    (&mut calls.required, gathered.required),
+                ] {
+                    let known = calls_of.entry(declaration).or_default();
+                    let before = known.len();
+                    known.extend(found);
+                    changed |= known.len() != before;
+                }
             }
             if !changed {
                 return calls;
@@ -152,6 +162,41 @@ impl CallbackUses {
             })
     }
 
+    /// The answers this call's body calls, with the slots it supplies.
+    pub(super) fn of_answers<'a>(
+        &'a self,
+        called: Declared,
+        answers: &'a [Answer],
+    ) -> impl Iterator<Item = (&'a Answer, &'a [usize])> + 'a {
+        self.required
+            .get(&called)
+            .into_iter()
+            .flatten()
+            .filter_map(move |used| Some((answers.get(used.slot)?, used.supplied.as_slice())))
+    }
+
+    /// The enclosing declaration's own requirements that `called` calls
+    /// when they are passed on to it in `answers` (GEN-7).
+    fn gather_answers(&self, called: Declared, answers: &[Answer], gathered: &mut Gathered) {
+        for (answer, supplied) in self.of_answers(called, answers) {
+            match answer {
+                Answer::Stated(position) => {
+                    gathered.required.insert(Invocation {
+                        slot: *position,
+                        supplied: supplied.to_vec(),
+                    });
+                }
+                Answer::Candidate {
+                    module,
+                    declaration,
+                    requirements,
+                    ..
+                } => self.gather_answers((*module, *declaration), requirements, gathered),
+                Answer::Unread => {}
+            }
+        }
+    }
+
     fn gather(&self, program: &Program, statements: &[Stmt], gathered: &mut Gathered) {
         walk_statements(statements, &mut |expression| {
             self.gather_call(program, expression, gathered)
@@ -170,15 +215,15 @@ impl CallbackUses {
                 parameter,
                 temporal: false,
             } => {
-                let mut supplied: Vec<_> = arguments
-                    .iter()
-                    .filter_map(|argument| argument.parameter)
-                    .collect();
-                supplied.sort_unstable();
-                supplied.dedup();
                 gathered.found.insert(Invocation {
                     slot: *parameter,
-                    supplied,
+                    supplied: supplied_slots(arguments),
+                });
+            }
+            Callee::Required { requirement, .. } => {
+                gathered.required.insert(Invocation {
+                    slot: *requirement,
+                    supplied: supplied_slots(arguments),
                 });
             }
             Callee::Anonymous(callback) => {
@@ -197,6 +242,7 @@ impl CallbackUses {
                 let Some(called) = callee.declaration() else {
                     return;
                 };
+                self.gather_answers(called, callee.requirements(), gathered);
                 for (target, supplied) in self.of_call(called, arguments) {
                     match target {
                         Callee::Parameter {
@@ -208,15 +254,31 @@ impl CallbackUses {
                                 supplied: supplied.to_vec(),
                             });
                         }
+                        Callee::Required { requirement, .. } => {
+                            gathered.required.insert(Invocation {
+                                slot: *requirement,
+                                supplied: supplied.to_vec(),
+                            });
+                        }
                         Callee::Anonymous(callback) => {
                             self.gather(program, &callback.body.statements, gathered)
                         }
-                        _ => {}
+                        _ => {
+                            if let Some(called) = target.declaration() {
+                                self.gather_answers(called, target.requirements(), gathered);
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/// The parameters `arguments` give, in order and once each.
+fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
+    let slots = arguments.iter().filter_map(|argument| argument.parameter);
+    slots.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 fn supplied_target(arguments: &[Argument], slot: usize) -> Option<&Callee> {

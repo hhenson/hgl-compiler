@@ -419,12 +419,17 @@ pub fn infer_struct_from_parent(
     Some(ty)
 }
 
+/// UNIT-13: the typed generic defaults and enum numbers, indexed by
+/// declaration and then by parameter or member position.
+pub(crate) type HeaderConstants = std::collections::BTreeMap<((usize, usize), usize), hir::Expr>;
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
     reports: Option<&Reports>,
-) -> crate::store_keys::KeyUses {
+) -> (crate::store_keys::KeyUses, HeaderConstants) {
+    let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
@@ -538,14 +543,15 @@ pub(crate) fn check(
                 header.bind_required();
                 header.check_declaration_size_expressions();
                 header.check_configured_law_defaults();
-                if let Some(reports) = reports.filter(|reports| reports.every_call()) {
-                    defaults::observe_constants(
-                        (program, module, declaration),
-                        header_signature,
-                        found,
-                        reports,
-                    );
-                }
+                defaults::header_constants(
+                    (program, module, declaration),
+                    header_signature,
+                    found,
+                    reports.filter(|reports| reports.every_call()),
+                    |slot, value| {
+                        headers.insert(((index, position), slot), value);
+                    },
+                );
             }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
@@ -989,7 +995,7 @@ pub(crate) fn check(
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);
-    store_keys
+    (store_keys, headers)
 }
 
 /// The body and the evidence from the same GEN-7 reading.

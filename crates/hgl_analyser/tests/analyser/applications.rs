@@ -729,3 +729,49 @@ fn duplicate_file_errors_report_once_in_the_rejection_owner() {
         ]
     );
 }
+
+/// UNIT-10, UNIT-14, ERR-9: a failed name inside a put has its own
+/// diagnostic. An inject later in the same block binds a local (#2334).
+#[test]
+fn store_statements_report_the_failing_name_once() {
+    for (value, expected) in [
+        ("missing", "28 name/name.unknown UNIT-10"),
+        ("lib::k", "33 module/import.private UNIT-2"),
+        ("lib", "28 name/alias.unqualified UNIT-2"),
+    ] {
+        let app = format!(
+            "application p\nuse library as lib\nfn f() -> i64 => 1\n\
+             inject global_state\nput(global_state, \"limit\", {value})\neval f()\n"
+        );
+        let checked = check(&[
+            ("lib.hgl", "module library\nconst k: i64 = 1\n"),
+            ("p.hgl", &app),
+        ]);
+        assert_eq!(
+            checked.summary(),
+            [format!("p.hgl:5:{expected}")],
+            "{}",
+            checked.report
+        );
+    }
+    for (body, location) in [
+        (
+            "put(global_state, \"limit\", 1)\ninject global_state",
+            "5:5",
+        ),
+        (
+            "inject global_state\nput(global_state, \"limit\", run_config.start)\ninject run_config",
+            "6:28",
+        ),
+    ] {
+        let checked = running(&format!("{body}\neval beats()"));
+        assert_eq!(
+            checked.summary(),
+            [format!(
+                "live.hgl:{location} name/name.used_before_declaration UNIT-6"
+            )],
+            "{}",
+            checked.report
+        );
+    }
+}

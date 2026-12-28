@@ -18,6 +18,8 @@
 //!   call checks them (FN-20);
 //! * of a callable parameter, the static function the caller supplied
 //!   where the body invokes it (FN-17);
+//! * of an operator the function requires, the candidate that answers it
+//!   at this call, where the body calls it (GEN-16);
 //! * of a struct's field defaults, the default selected for each field
 //!   the constructor leaves out, using the concrete keys of a forwarded
 //!   argument pack (TYPE-5, FN-19).
@@ -48,19 +50,21 @@ mod callbacks;
 mod graphs;
 
 use crate::layout_queries::LayoutChecks;
-use crate::values::BranchTables;
+use crate::values::{BranchTables, HeaderConstants};
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::body::terms::{CoreName, Head, Operand, Role as InputRole};
+use crate::body::terms::{Aggregate, CoreName, Head, Operand, Primitive, Role as InputRole};
 use crate::body::{OwnerBody, Slot, Term, TermKey, Use, WrittenForm, walk};
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
+use hgl_source::Span;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::NodeFiltered;
 
 use crate::constant::is_unevaluated_type_query_use;
 use crate::constant_terms::bare_struct_generic_defaults;
-use crate::hir::{Callee, Expr, ExprKind, Value, walk_statements};
+use crate::hir::{Answer, Callee, Expr, ExprKind, Value, constructions_at, walk_statements};
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::types::{Detail, NamedKind, Type};
 use crate::values::{
@@ -72,19 +76,21 @@ use callbacks::CallbackUses;
 /// Reports cyclic constants at their names and cyclic defaults at their
 /// expressions. It reads the typed program, after the pass that types it.
 /// Then reports the graphs that always call themselves ([`graphs`]).
-pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
-    let has_constant = program.modules.iter().any(|module| {
-        module
-            .declarations
+pub(crate) fn check(program: &Program, headers: &HeaderConstants, diagnostics: &mut Diagnostics) {
+    let has_constant = !headers.is_empty()
+        || program.modules.iter().any(|module| {
+            module
+                .declarations
+                .iter()
+                .any(|declaration| declaration.kind == DeclarationKind::Constant)
+        });
+    let has_default = !headers.is_empty()
+        || program
+            .modules
             .iter()
-            .any(|declaration| declaration.kind == DeclarationKind::Constant)
-    });
-    let has_default = program
-        .modules
-        .iter()
-        .any(|module| module.defaults.iter().flatten().any(Option::is_some));
+            .any(|module| module.defaults.iter().flatten().any(Option::is_some));
     if has_constant || has_default {
-        cycles(program, diagnostics, has_constant, has_default);
+        cycles(program, headers, diagnostics, has_constant, has_default);
     }
     graphs::check(program, diagnostics);
 }
@@ -116,6 +122,10 @@ enum Part {
     /// position. `type(L.field)` reads it without the rest of the struct
     /// (TYPE-18).
     FieldType(Declared, usize),
+    /// GEN-2d: one generic argument selected by omission.
+    GenericDefault(Declared, usize),
+    /// TYPE-7: the number of a single enum member.
+    Number(Declared, usize),
     /// The omitted generic value defaults of a struct declaration (GEN-2).
     StructDefaults(Declared),
     /// The default of a field a struct writes, by its declared position.
@@ -134,6 +144,8 @@ impl Part {
             | Part::Default(declaration, _)
             | Part::Struct(declaration)
             | Part::FieldType(declaration, _)
+            | Part::Number(declaration, _)
+            | Part::GenericDefault(declaration, _)
             | Part::StructDefaults(declaration)
             | Part::FieldDefault(declaration, _) => declaration,
         }
@@ -284,28 +296,68 @@ fn reads_of(
             module,
             declaration,
         } => reads.push(Part::Constant((*module, *declaration))),
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => {
+            reads.push(Part::Number((*module, *declaration), *member));
+        }
+        ExprKind::EnumFrom {
+            module,
+            declaration,
+            value,
+        } if value.ty == Type::Scalar(crate::types::Scalar::I64) => {
+            let Some(Detail::Enum(enumeration)) =
+                program.modules[*module].details.get(*declaration)
+            else {
+                return;
+            };
+            reads.extend(
+                (0..enumeration.members.len())
+                    .map(|member| Part::Number((*module, *declaration), member)),
+            );
+        }
         ExprKind::Call {
             callee:
                 Callee::Function {
                     module,
                     declaration,
+                    defaulted,
+                    requirements,
                     ..
                 }
                 | Callee::Candidate {
                     module,
                     declaration,
+                    defaulted,
+                    requirements,
                     ..
                 },
             arguments,
             ..
         } => {
             let called = (*module, *declaration);
+            reads.extend(
+                defaulted
+                    .iter()
+                    .map(|&slot| Part::GenericDefault(called, slot)),
+            );
             let body = packs.body_of(program, called, visited);
             let mut callback_reads = Vec::new();
+            read_answers(
+                program,
+                callbacks,
+                called,
+                requirements,
+                &mut callback_reads,
+            );
             for (target, supplied) in callbacks.of_call(called, arguments) {
+                let answers = target.requirements();
                 if let Some(target) = target.declaration() {
                     callback_reads.push(Part::Body(target));
                     read_callback_defaults(program, target, supplied, &mut callback_reads);
+                    read_answers(program, callbacks, target, answers, &mut callback_reads);
                 } else if let Callee::Anonymous(function) = target {
                     walk_statements(&function.body.statements, &mut |value| {
                         reads_of(program, value, callbacks, packs, &mut callback_reads);
@@ -355,6 +407,7 @@ fn reads_of(
             module,
             declaration,
             arguments,
+            defaulted,
             ..
         } => {
             reads.push(Part::Struct((*module, *declaration)));
@@ -363,6 +416,22 @@ fn reads_of(
             else {
                 return;
             };
+            // GEN-10: a pack before a value parameter changes the
+            // argument index kept by the constructor.
+            if !defaulted.is_empty() {
+                let count = match &visited.ty {
+                    Type::Named { arguments, .. } => arguments.len(),
+                    _ => structure.generics.len(),
+                };
+                for slot in 0..structure.generics.len() {
+                    if structure
+                        .taken(slot, count)
+                        .any(|index| defaulted.contains(&index))
+                    {
+                        reads.push(Part::GenericDefault((*module, *declaration), slot));
+                    }
+                }
+            }
             // TYPE-5: a constructor reads the selected default for each
             // omitted field, including a default it takes from a parent.
             for (position, member) in structure.members.iter().enumerate() {
@@ -379,6 +448,57 @@ fn reads_of(
             }
         }
         _ => {}
+    }
+}
+
+/// GEN-16: what `called` reads through the operators it requires, with
+/// `answers` the candidates that answer them at one call. Only a
+/// requirement that its body calls, or passes on to one that does, is
+/// read. The candidate's own requirements are answered in turn.
+fn read_answers(
+    program: &Program,
+    callbacks: &CallbackUses,
+    called: Declared,
+    answers: &[Answer],
+    reads: &mut Vec<Part>,
+) {
+    for (answer, supplied) in callbacks.of_answers(called, answers) {
+        let Answer::Candidate {
+            operator,
+            module,
+            declaration,
+            requirements,
+            ..
+        } = answer
+        else {
+            continue;
+        };
+        let target = (*module, *declaration);
+        reads.push(Part::Body(target));
+        let signature = |(module, declaration): Declared| match program.modules[module]
+            .details
+            .get(declaration)
+        {
+            Some(Detail::Callable(signature)) => Some(signature),
+            _ => None,
+        };
+        // GEN-6: the call gives the operator's parameters.
+        if let (Some(public), Some(candidate)) = (signature(*operator), signature(target)) {
+            let slots: Vec<_> = public.candidate_parameters(candidate).collect();
+            let given = |slot: &usize| slots.get(*slot).copied().flatten();
+            read_parameter_defaults(
+                program,
+                target,
+                |position| {
+                    supplied
+                        .iter()
+                        .filter_map(given)
+                        .any(|slot| slot == position)
+                },
+                reads,
+            );
+        }
+        read_answers(program, callbacks, target, requirements, reads);
     }
 }
 
@@ -417,14 +537,44 @@ fn read_parameter_defaults(
     supplied: impl Fn(usize) -> bool,
     reads: &mut Vec<Part>,
 ) {
-    let defaults = program.modules[called.0]
-        .defaults
-        .get(called.1)
-        .into_iter()
-        .flatten();
-    for (position, default) in defaults.enumerate() {
-        if default.is_some() && !supplied(position) {
+    let unit = &program.modules[called.0];
+    let Some(defaults) = unit.defaults.get(called.1) else {
+        return;
+    };
+    for (position, default) in defaults.iter().enumerate() {
+        if default
+            .as_ref()
+            .is_some_and(|value| unit.declarations[called.1].declares_default(value))
+            && !supplied(position)
+        {
             reads.push(Part::Default(called, position));
+        }
+    }
+    // GEN-6: ordinary parameters correspond by position even when
+    // candidate-only configuration changes their declaration indices.
+    let Some((_, Some(owner))) = unit.declarations[called.1].kind.candidate() else {
+        return;
+    };
+    let operator = (owner.module, owner.declaration);
+    let public = &program.modules[operator.0];
+    let (Some(Detail::Callable(signature)), Some(Detail::Callable(candidate))) =
+        (public.details.get(operator.1), unit.details.get(called.1))
+    else {
+        return;
+    };
+    for (slot, mapped) in signature.candidate_parameters(candidate).enumerate() {
+        if let Some(position) = mapped
+            && !supplied(position)
+            && !candidate.parameters[position].has_default
+            && !candidate.parameters[position].var
+            && let Some(default) = public.defaults[operator.1]
+                .get(slot)
+                .and_then(Option::as_ref)
+            && (signature.parameters[slot].configuration
+                || !matches!(default.value.kind, ExprKind::Literal(Value::Null))
+                || candidate.parameters[position].ty == Type::Signal)
+        {
+            reads.push(Part::Default(operator, slot));
         }
     }
 }
@@ -575,6 +725,59 @@ fn declaring_field(program: &Program, at: Location) -> Option<Part> {
         })
 }
 
+/// Where module `index` of `program` constructs a struct.
+fn constructions(program: &Program, index: usize, headers: &HeaderConstants) -> HashSet<Location> {
+    let module = &program.modules[index];
+    let mut found = HashSet::new();
+    let mut visit = |expression: &Expr| {
+        constructions_at(expression, &mut |at| {
+            found.insert(at);
+        });
+    };
+    for (_, value) in headers.range(((index, 0), 0)..((index + 1, 0), 0)) {
+        value.walk(&mut visit);
+    }
+    let constants = module.constants.iter().flatten();
+    let defaults = module.defaults.iter().flatten().flatten();
+    for value in constants.chain(defaults) {
+        value.value.walk(&mut visit);
+    }
+    for lines in &module.expectations {
+        for line in &lines.lines {
+            line.condition.walk(&mut visit);
+        }
+    }
+    for body in module.bodies.iter().flatten() {
+        walk_statements(&body.statements, &mut visit);
+    }
+    for call in &module.direct_anonymous {
+        walk_statements(&call.statements, &mut visit);
+    }
+    found
+}
+
+/// The braces of the keyed literal that `node` is a key of (EXPR-9).
+fn keyed_literal(body: &OwnerBody, node: Use) -> Option<Span> {
+    let holder = |used: Use| {
+        let (parent, walk::Edge::Input(index)) = body.parents.parent(used.term)? else {
+            return None;
+        };
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(kind)),
+            inputs,
+        } = body.term(parent.term)
+        else {
+            return None;
+        };
+        Some((parent, kind, &inputs[index].role))
+    };
+    let (pair, _, role) = holder(node)?;
+    let (literal, kind, _) = holder(pair)?;
+    // A group or a block around the literal is another site of its term.
+    (*role == InputRole::Operand(Operand::Key) && *kind == Aggregate::Braces)
+        .then(|| body.origin(body.term_site(literal.term)).span)
+}
+
 /// Each name of module `index` of `program` that is bound to a
 /// constant, of that module or of one it imports: the part it is
 /// written in, and the constant.
@@ -584,6 +787,7 @@ fn declaring_field(program: &Program, at: Location) -> Option<Part> {
 /// generic value argument (GEN-8).
 fn named_constants(
     program: &Program,
+    headers: &HeaderConstants,
     index: usize,
     packs: &mut PackBodies,
 ) -> Vec<(Part, Vec<Part>)> {
@@ -599,6 +803,7 @@ fn named_constants(
         .collect();
     let mut found = Vec::new();
     let mut branches = HashMap::new();
+    let constructed = LazyCell::new(|| constructions(program, index, headers));
     for (owner, reference, used) in module.resolved_names() {
         let Some(&position) = positions.get(&owner) else {
             continue;
@@ -630,23 +835,29 @@ fn named_constants(
         let body = store.owner(owner);
         let declared = (index, position);
         let slot = reference.and_then(|term| body.parents.root(term));
-        let source_part = if module.declarations[position].kind == DeclarationKind::Constant {
+        // TYPE-4, TYPE-7: only named members occupy a checked slot.
+        let member = |n: u32| {
+            body.declaration.members[..n as usize]
+                .iter()
+                .filter(|member| member.name.is_some())
+                .count()
+        };
+        let source_part = if let Some(Slot::GenericDefault(n)) = slot {
+            Part::GenericDefault(declared, n as usize)
+        } else if let Some(Slot::MemberValue(n)) = slot
+            && module.declarations[position].kind == DeclarationKind::Enum
+        {
+            Part::Number(declared, member(n))
+        } else if module.declarations[position].kind == DeclarationKind::Constant {
             match slot {
                 Some(Slot::Type) => Part::ConstantType(declared),
                 _ => Part::Constant(declared),
             }
         } else if let Some(Detail::Struct(_)) = module.details.get(position) {
-            // TYPE-4: only named fields occupy a position in the checked layout.
-            let field = |n: u32| {
-                body.declaration.members[..n as usize]
-                    .iter()
-                    .filter(|member| member.name.is_some())
-                    .count()
-            };
             match slot {
-                Some(Slot::MemberValue(n)) => Part::FieldDefault(declared, field(n)),
-                Some(Slot::MemberType(n)) => Part::FieldType(declared, field(n)),
-                Some(Slot::GenericDefault(_) | Slot::GenericType(_))
+                Some(Slot::MemberValue(n)) => Part::FieldDefault(declared, member(n)),
+                Some(Slot::MemberType(n)) => Part::FieldType(declared, member(n)),
+                Some(Slot::GenericType(_))
                     if bare_struct_generic_defaults(program, index, position).is_some() =>
                 {
                     Part::StructDefaults(declared)
@@ -667,6 +878,13 @@ fn named_constants(
             term,
             at: body.term_site(term),
         });
+        // UNIT-12, TYPE-5: the key of a keyed literal read as a struct is
+        // a field's name, and reads no constant. A dictionary's does.
+        if let Some(literal) = node.and_then(|node| keyed_literal(body, node))
+            && constructed.contains(&Location::new(used.at.file, literal))
+        {
+            continue;
+        }
         let form = node.map(|node| walk::form(body, node));
         let named_type = form == Some(WrittenForm::NamedType);
         // TYPE-18, UNIT-13: only a name in a cold operand reads the
@@ -746,6 +964,7 @@ fn named_constants(
 /// parts it reads.
 fn parts_of(
     program: &Program,
+    headers: &HeaderConstants,
     index: usize,
     callbacks: &CallbackUses,
     packs: &mut PackBodies,
@@ -761,6 +980,14 @@ fn parts_of(
         }
         reads
     };
+    for (&(declared, slot), value) in headers.range(((index, 0), 0)..((index + 1, 0), 0)) {
+        let part = if module.declarations[declared.1].kind == DeclarationKind::Enum {
+            Part::Number(declared, slot)
+        } else {
+            Part::GenericDefault(declared, slot)
+        };
+        parts.push((part, gather(&[value], packs)));
+    }
     for position in 0..module.declarations.len() {
         let declared = (index, position);
         if module.declarations[position].kind == DeclarationKind::Constant {
@@ -786,6 +1013,25 @@ fn parts_of(
         }
         let defaults = module.defaults.get(position).map_or(&[][..], Vec::as_slice);
         match module.details.get(position) {
+            Some(Detail::Enum(_)) => {
+                // TYPE-7: an unnumbered member follows the preceding one.
+                let body = program
+                    .body_tree
+                    .owner(module.declarations[position].typing_owner());
+                let members = body
+                    .declaration
+                    .members
+                    .iter()
+                    .filter(|member| member.name.is_some());
+                for (slot, member) in members.enumerate().skip(1) {
+                    if member.default.is_none() {
+                        parts.push((
+                            Part::Number(declared, slot),
+                            vec![Part::Number(declared, slot - 1)],
+                        ));
+                    }
+                }
+            }
             Some(Detail::Struct(read)) => {
                 // The struct still needs its parents' types (TYPE-4).
                 let parents = read
@@ -810,7 +1056,12 @@ fn parts_of(
                     .collect();
                 parts.push((Part::Struct(declared), fields));
                 if bare_struct_generic_defaults(program, index, position).is_some() {
-                    parts.push((Part::Struct(declared), vec![Part::StructDefaults(declared)]));
+                    // Only a bare type uses every default. A constructor
+                    // records its own omissions in the typed expression.
+                    let all = (0..read.generics.len())
+                        .map(|slot| Part::GenericDefault(declared, slot))
+                        .collect();
+                    parts.push((Part::StructDefaults(declared), all));
                 }
                 for (field, default) in defaults.iter().enumerate() {
                     if let Some(default) = default {
@@ -823,7 +1074,9 @@ fn parts_of(
             }
             _ => {
                 for (parameter, default) in defaults.iter().enumerate() {
-                    if let Some(default) = default {
+                    if let Some(default) = default
+                        && module.declarations[position].declares_default(default)
+                    {
                         // CTRL-16 omits unchecked arms from the default's
                         // HIR. UNIT-8 still counts their written calls, so
                         // recover edges without publishing trial reports.
@@ -848,11 +1101,17 @@ fn parts_of(
 
     // A constant named where the typed program keeps only its value: in
     // a type, as a size or a generic value argument.
-    parts.extend(named_constants(program, index, packs));
+    parts.extend(named_constants(program, headers, index, packs));
 }
 
 /// The cycles of `program`.
-fn cycles(program: &Program, diagnostics: &mut Diagnostics, has_constant: bool, has_default: bool) {
+fn cycles(
+    program: &Program,
+    headers: &HeaderConstants,
+    diagnostics: &mut Diagnostics,
+    has_constant: bool,
+    has_default: bool,
+) {
     let mut packs = PackBodies::default();
     // The value pass has already bounded this instantiation walk. Do not
     // repeat a walk that it rejected for exceeding the instance limit.
@@ -867,7 +1126,7 @@ fn cycles(program: &Program, diagnostics: &mut Diagnostics, has_constant: bool, 
     let callbacks = CallbackUses::of(program);
     let mut parts: Vec<(Part, Vec<Part>)> = Vec::new();
     for index in 0..program.modules.len() {
-        parts_of(program, index, &callbacks, &mut packs, &mut parts);
+        parts_of(program, headers, index, &callbacks, &mut packs, &mut parts);
     }
     packs.add_parts(program, &callbacks, &mut parts);
 
@@ -891,7 +1150,7 @@ fn cycles(program: &Program, diagnostics: &mut Diagnostics, has_constant: bool, 
         report_constants(program, &graph, diagnostics);
     }
     if has_default {
-        report_defaults(program, &graph, diagnostics);
+        report_defaults(program, headers, &graph, diagnostics);
     }
 }
 
@@ -947,12 +1206,29 @@ fn report_constants(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &
     // Parts that read one another are a strongly connected group of the
     // graph. The findings are gathered and then given in the order the
     // constants are declared, whatever order the groups are found in.
-    let mut findings: Vec<(Declared, String)> = Vec::new();
+    let mut findings = Vec::new();
     for group in kosaraju_scc(graph) {
         if !cyclic(graph, &group) {
             continue;
         }
         let declarations = declarations_on(graph, &group);
+        // TYPE-7: when no named constant is involved, report the
+        // cyclic number at the member that declares it.
+        if !group
+            .iter()
+            .any(|&part| matches!(graph[part], Part::Constant(_)))
+        {
+            for &part in &group {
+                if let Part::Number(member, slot) = graph[part]
+                    && let Detail::Enum(enumeration) = &program.modules[member.0].details[member.1]
+                {
+                    let number = &enumeration.members[slot];
+                    let subject = format!("the number of `{}`", number.name);
+                    let message = cycle_message(program, subject, member, &declarations);
+                    findings.push((member, slot, number.at, message));
+                }
+            }
+        }
         for &part in &group {
             let Part::Constant(member) = graph[part] else {
                 continue;
@@ -964,15 +1240,20 @@ fn report_constants(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &
                 member,
                 &declarations,
             );
-            findings.push((member, message));
+            findings.push((
+                member,
+                0,
+                program.modules[member.0].declarations[member.1].at,
+                message,
+            ));
         }
     }
-    findings.sort();
-    for ((module, declaration), message) in findings {
+    findings.sort_by_key(|&(member, slot, ..)| (member, slot));
+    for (_, _, at, message) in findings {
         diagnostics.emit(error(
             Category::Name,
             codes::CONSTANT_CYCLE,
-            program.modules[module].declarations[declaration].at,
+            at,
             message,
             "UNIT-13",
         ));
@@ -981,11 +1262,16 @@ fn report_constants(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &
 
 /// UNIT-8: a default may not require itself. Follow the default's
 /// dependencies independently of named-constant cycles (UNIT-13).
-fn report_defaults(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &mut Diagnostics) {
+fn report_defaults(
+    program: &Program,
+    headers: &HeaderConstants,
+    graph: &DiGraph<Part, ()>,
+    diagnostics: &mut Diagnostics,
+) {
     let defaults = NodeFiltered::from_fn(graph, |part| {
         !matches!(
             graph[part],
-            Part::Constant(_) | Part::ConstantType(_) | Part::StructDefaults(_)
+            Part::Constant(_) | Part::ConstantType(_) | Part::Number(..)
         )
     });
     let mut findings = Vec::new();
@@ -996,6 +1282,27 @@ fn report_defaults(program: &Program, graph: &DiGraph<Part, ()>, diagnostics: &m
         let declarations = declarations_on(graph, &group);
         for part in group {
             let (member, position) = match graph[part] {
+                Part::GenericDefault(member, position) => {
+                    let module = &program.modules[member.0];
+                    let generics = match &module.details[member.1] {
+                        Detail::Callable(signature) => &signature.generics,
+                        Detail::Struct(structure) => &structure.generics,
+                        _ => continue,
+                    };
+                    let Some(value) = headers.get(&(member, position)) else {
+                        continue;
+                    };
+                    let name = &generics[position].name;
+                    let owner = &module.declarations[member.1].name;
+                    let subject = format!("the default of `{name}` in `{owner}`");
+                    findings.push((
+                        member,
+                        position,
+                        value.at,
+                        cycle_message(program, subject, member, &declarations),
+                    ));
+                    continue;
+                }
                 Part::Default(member, position) | Part::FieldDefault(member, position) => {
                     (member, position)
                 }
@@ -1112,7 +1419,14 @@ mod tests {
         let mut packs = PackBodies::default();
         let mut parts = Vec::new();
         for index in 0..program.modules.len() {
-            parts_of(&program, index, &callbacks, &mut packs, &mut parts);
+            parts_of(
+                &program,
+                &Default::default(),
+                index,
+                &callbacks,
+                &mut packs,
+                &mut parts,
+            );
         }
         let graph = callbacks.direct_walks.get() - summary;
         assert!(graph > 0, "no kept body was walked");

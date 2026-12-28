@@ -1951,6 +1951,17 @@ impl Callee {
         }
     }
 
+    /// What answers each requirement of the function or the candidate
+    /// selected (GEN-16). Empty for a callee that is neither.
+    pub fn requirements(&self) -> &[Answer] {
+        match self {
+            Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+                requirements
+            }
+            _ => &[],
+        }
+    }
+
     /// The concrete type sequences this call binds to generic packs (GEN-10).
     pub fn type_packs(&self) -> &[TypePackArgument] {
         match self {
@@ -3067,6 +3078,27 @@ pub enum Node<'a> {
     Statement(&'a Stmt),
     /// An expression.
     Expression(&'a Expr),
+}
+
+/// Gives `found` the place of the struct construction `expr` is, and of
+/// each in the body of an anonymous function it calls or passes on. A
+/// keyed literal read as a struct is one, and one read as a dictionary
+/// is none (EXPR-9, TYPE-5).
+///
+/// FN-14, FN-17: the expression walk visits a call or static callback
+/// but leaves its anonymous body's statements to the callee.
+pub fn constructions_at(expr: &Expr, found: &mut dyn FnMut(Location)) {
+    let callee = match &expr.kind {
+        ExprKind::Construct { .. } => return found(expr.at),
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        ExprKind::Call { callee, .. } => callee,
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        walk_statements(&function.body.statements, &mut |inner| {
+            constructions_at(inner, found);
+        });
+    }
 }
 
 /// Calls `visit` with every expression of `statements`, as
