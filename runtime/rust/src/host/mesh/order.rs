@@ -64,7 +64,7 @@ impl Links {
 /// Kosaraju's two walks, iterative for long alias chains. Following readers
 /// first puts inputs before readers on the second walk. Unvisited inputs
 /// already have their final ranks.
-pub(super) fn reorder(links: &mut [Links], changed: &[u32], wake: &mut Vec<u32>) {
+pub(super) fn reorder(links: &mut [Links], changed: &[u32], wake: &mut Vec<u32>) -> Vec<u32> {
     let mut reached = HashSet::new();
     let mut finished = Vec::new();
     let mut stack = Vec::new();
@@ -123,4 +123,5 @@ pub(super) fn reorder(links: &mut [Links], changed: &[u32], wake: &mut Vec<u32>)
             links[s as usize].rank = rank;
         }
     }
+    finished
 }
