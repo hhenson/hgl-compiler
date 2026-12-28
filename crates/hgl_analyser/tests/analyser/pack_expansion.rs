@@ -1485,6 +1485,25 @@ fn a_structs_requires_over_a_pack_passed_on_is_judged_in_each_instance() {
     );
 }
 
+/// GEN-3, GEN-13: a struct whose fields add to its pack without end is
+/// followed no further than its `requires` needs, and not at all where no
+/// `requires` reads the pack.
+#[test]
+fn a_struct_that_adds_to_its_pack_without_end_is_bounded() {
+    let grows = |requires: &str| {
+        format!(
+            "struct Grow<...Ts>{requires} {{\n    all: tuple<...Ts>\n    \
+             next: Grow<...Ts, i64>?\n}}\n\
+             const fn read(value: Grow<i64>) -> i64 => 1\n"
+        )
+    };
+    assert_eq!(codes_by_line(&grows("")), NONE);
+    assert_eq!(
+        codes_by_line(&grows(" requires each T in types(Ts) { T == i64 }")),
+        ["6 type/generic.instance_limit"]
+    );
+}
+
 /// GEN-13, GEN-14: a parameter whose kind its own declaration does not
 /// tell may be a type or a value among the arguments.
 #[test]

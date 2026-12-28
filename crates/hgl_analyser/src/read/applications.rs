@@ -578,7 +578,19 @@ impl Reader<'_> {
                         let of = (*module, index);
                         // A count the kinds were judged by has its answer.
                         if !tries.past() && !tries.counted {
+                            let before = self.diagnostics.len();
                             self.argument_count(name, of, list.as_ref(), position, &mut tries);
+                            // GEN-2a, ERR-9: a bare type missing arguments
+                            // cannot decide equality in a requirement. A
+                            // call would otherwise compare against a
+                            // fictitious application with no arguments.
+                            if list.is_none()
+                                && self.diagnostics.len() != before
+                                && self.body().parents.root(node.term)
+                                    == Some(crate::body::Slot::Requires)
+                            {
+                                return Type::Unknown;
+                            }
                         }
                         // Past the limit neither check has an answer. One
                         // argument whose kind is wrong for every length is

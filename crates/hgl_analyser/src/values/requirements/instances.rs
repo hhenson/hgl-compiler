@@ -56,6 +56,16 @@ impl Made {
     fn given(&self) -> Given<'_> {
         (&self.generics, &self.type_packs)
     }
+
+    /// GEN-7c, ERR-9: a struct rejected with the body's own arguments
+    /// must not be judged again with each substitution. A required
+    /// operation has no callee to look up until an instance answers it.
+    fn rejected_struct(&self, program: &Program, diagnostics: &Diagnostics) -> bool {
+        self.required.is_none()
+            && program.modules[self.callee.0].declarations[self.callee.1].kind
+                == DeclarationKind::Struct
+            && rejected_instance(program, (self.callee, self.at), self.given(), diagnostics)
+    }
 }
 
 /// What `made` gives each generic parameter of its callee, `detail`, and
@@ -131,6 +141,107 @@ pub(in crate::values) fn check_bind_instances(
     }
     let source = independent_source_bodies(program);
     instances_hold(program, given, &source, None, 0, diagnostics);
+}
+
+/// GEN-7p, ERR-9: a call rejected as a generic constant is absent from
+/// the lowered body. Check its own instance before blaming the enclosing
+/// argument. Keep the constant diagnostic if the instance succeeds.
+pub(in crate::values) fn check_constant_calls(
+    program: &Program,
+    source: &IndependentSourceBodies,
+    diagnostics: &mut Diagnostics,
+) {
+    use crate::values::written::OperandUses;
+    let refused: HashSet<_> = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|report| report.code == Code::Catalogued(codes::GENERIC_ARGUMENT_CONSTANT))
+        .map(|report| report.primary)
+        .collect();
+    if refused.is_empty() {
+        return;
+    }
+    let _apart = program.read_apart();
+    let mut enclosing = HashMap::new();
+    let mut made = Vec::new();
+    for module in &program.modules {
+        let mut readers = None;
+        for (key, call) in module.applications() {
+            if !call.arguments.iter().any(|(at, _)| refused.contains(at)) {
+                continue;
+            }
+            let Some(declaration) = module
+                .declarations
+                .iter()
+                .find(|d| d.owner == Some(key.owner()))
+            else {
+                continue;
+            };
+            let body = program.body_tree.owner(key.owner());
+            let used = crate::body::Use {
+                term: key.term(),
+                at: body.term_site(key.term()),
+            };
+            for (entry, (at, _)) in crate::read::generic_entries(body, used)
+                .into_iter()
+                .zip(&call.arguments)
+            {
+                if !refused.contains(at)
+                    || !crate::body::walk::reached(body, [entry])
+                        .iter()
+                        .any(|part| {
+                            matches!(
+                                body.term(part.term),
+                                Term::Apply {
+                                    head: Head::Callable(_),
+                                    ..
+                                }
+                            )
+                        })
+                {
+                    continue;
+                }
+                let readers = readers
+                    .get_or_insert_with(|| values::tables::BareReaders::new(program, module));
+                let mut reports = Diagnostics::new();
+                let expr = readers
+                    .reader(declaration, &mut reports)
+                    .expression_use(program.operand_use(key.owner(), entry), None);
+                if !reports.has_errors() {
+                    // made_by walks calls inside operators and aggregates too.
+                    let start = made.len();
+                    made_by(program, &expr, &mut made);
+                    for inner in &made[start..] {
+                        if contains_location(*at, inner.at) {
+                            enclosing.insert(inner.at, *at);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if made.is_empty() {
+        return;
+    }
+    let mut reports = Diagnostics::new();
+    instances_hold(program, made, source, None, 0, &mut reports);
+    for report in reports.as_slice() {
+        if report.severity != Severity::Error {
+            continue;
+        }
+        let Some(&argument) = enclosing.get(&report.primary) else {
+            continue;
+        };
+        if let Some(index) = diagnostics.as_slice().iter().position(|old| {
+            old.primary == argument
+                && old.code == Code::Catalogued(codes::GENERIC_ARGUMENT_CONSTANT)
+        }) {
+            diagnostics.remove(index);
+        }
+        if !diagnostics.as_slice().contains(report) {
+            diagnostics.emit(report.clone());
+        }
+    }
 }
 
 /// GEN-7, ERR-10: a concrete call that needs no further checking
@@ -325,7 +436,9 @@ pub(in crate::values) fn instances_hold(
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk
                 // finds the call there with its type.
-                if forwarding && call_index < body_calls && reads_pending_entry(&call) {
+                if call.rejected_struct(program, diagnostics)
+                    || forwarding && call_index < body_calls && reads_pending_entry(&call)
+                {
                     continue;
                 }
                 // ERR-9: a generic argument the body works out from its
@@ -439,6 +552,7 @@ pub(in crate::values) fn instances_hold(
         }
         reaching.extend(more);
     }
+    let judging = judging_structs(program, &passed);
     let test_body = |(module, declaration): (usize, usize), test_candidates: Option<_>| {
         test_candidates.is_some()
             && program.modules[module]
@@ -640,31 +754,9 @@ pub(in crate::values) fn instances_hold(
             let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs);
             let judged = |key| branches.leave_to_each_instance(program, key);
             let project = |ty: &Type| enclosing_packs.project(ty, &map).ok();
-            if chain.rejects_types(program, judged, project, diagnostics) {
-                continue;
-            }
-            let mut key_reports = Diagnostics::new();
-            crate::key_types::instance_key_types(
-                program,
-                made.callee,
-                judged,
-                project,
-                made.via.is_some(),
-                &mut key_reports,
-            );
-            if key_reports.has_errors() {
-                let paths = chain.paths(program, &root_calls);
-                for report in key_reports.as_slice() {
-                    if !diagnostics.as_slice().iter().any(|existing| {
-                        existing.code == report.code
-                            && paths
-                                .iter()
-                                .flatten()
-                                .any(|call| existing.primary == call.at)
-                    }) {
-                        emit_instance_report(report.clone(), &paths, diagnostics);
-                    }
-                }
+            if chain.rejects_types(program, judged, project, diagnostics)
+                || chain.rejects_keys(program, judged, project, diagnostics)
+            {
                 continue;
             }
             let branch_reports = branches.reports(program, made.callee, &map, &enclosing_packs);
@@ -874,7 +966,7 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        let arguments = spread_arguments(program, call, &map, &enclosing_packs);
+                        let arguments = spread_arguments(call, &judging, &map, &enclosing_packs);
                         let generics: Vec<Argument> = arguments
                             .iter()
                             .map(|argument| {
@@ -1105,6 +1197,9 @@ pub(in crate::values) fn instances_hold(
                 // deep it grows makes no instance.
                 if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
                     exhausted = true;
+                    break;
+                }
+                if stops_pack_growth(program, (callee, &generics), &followed, &from, diagnostics) {
                     break;
                 }
                 // Traversal budgets leave an input unread. A concrete text
@@ -1383,6 +1478,41 @@ impl InstanceChain<'_> {
             emit_type_reports(&reports, &self.paths(program, self.from), diagnostics);
         }
         reports.has_errors()
+    }
+
+    /// TYPE-1, GEN-7p: check keys left to this instance, suppressing a
+    /// repeat if a supplying call already reports the key fault.
+    fn rejects_keys(
+        &self,
+        program: &Program,
+        judged: impl Fn(TermKey) -> bool,
+        project: impl Fn(&Type) -> Option<Type>,
+        diagnostics: &mut Diagnostics,
+    ) -> bool {
+        let mut key_reports = Diagnostics::new();
+        crate::key_types::instance_key_types(
+            program,
+            self.made.callee,
+            judged,
+            project,
+            self.made.via.is_some(),
+            &mut key_reports,
+        );
+        if key_reports.has_errors() {
+            let paths = self.paths(program, self.from);
+            for report in key_reports.as_slice() {
+                if !diagnostics.as_slice().iter().any(|existing| {
+                    existing.code == report.code
+                        && paths
+                            .iter()
+                            .flatten()
+                            .any(|call| existing.primary == call.at)
+                }) {
+                    emit_instance_report(report.clone(), &paths, diagnostics);
+                }
+            }
+        }
+        key_reports.has_errors()
     }
 
     /// Reports what rejects this instance at each supplying call that does not
@@ -2332,10 +2462,23 @@ pub(super) fn passes_on(generics: &[Argument], declared: &[Location]) -> bool {
 /// True where a written argument reflects a member of a named pack
 /// (GEN-17). Source requirement checking can read its stated type.
 pub(super) fn reflects(generics: &[Argument], packs: &[Location]) -> bool {
+    reflects_where(generics, packs, |_, _, _| true)
+}
+
+/// GEN-7c.5: a struct application can use a member guaranteed by
+/// the pack's bounds, even before the pack itself is supplied.
+pub(super) fn reflects_where(
+    generics: &[Argument],
+    packs: &[Location],
+    admitted: impl Fn(Location, &Constant, bool) -> bool,
+) -> bool {
     generics.iter().any(|argument| match argument {
         Argument::Constant(_) | Argument::NoResult => false,
         Argument::Type(ty) => ty.any_part(
-            &|part| matches!(part, Type::PackMember { pack, .. } if packs.contains(pack)),
+            &|part| {
+                matches!(part, Type::PackMember { pack, key, by_position, .. }
+                if packs.contains(pack) && admitted(*pack, key, *by_position))
+            },
             &|_| false,
         ),
     })
@@ -2381,17 +2524,72 @@ fn place_packs(
     }
 }
 
-/// The generic arguments that `call` gives in an instance's body. GEN-10d: a
-/// struct's hold every type of a pack that is spread among them.
-fn spread_arguments(
+/// How many instances of one struct a walk follows before a pack among its
+/// arguments, longer than that too, is taken to grow without end (GEN-13).
+const PACK_GROWTH: usize = 64;
+
+/// GEN-13: whether the walk stops at `callee`, a struct given `generics`, as
+/// its instances keep adding to a pack: `Grow<...Ts, i64>` in a field of
+/// `Grow<...Ts>`. Each adds to the length of all after it, so the walk ends
+/// long before [`INSTANCES`]. Reported at each call in `from`.
+fn stops_pack_growth(
     program: &Program,
+    (callee, generics): ((usize, usize), &[Argument]),
+    followed: &HashMap<(usize, usize), usize>,
+    from: &[Location],
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    let grows = generics.len() > PACK_GROWTH
+        && followed
+            .get(&callee)
+            .is_some_and(|&count| count > PACK_GROWTH);
+    if grows {
+        for &at in from {
+            past_pack_growth_limit(at, callee, program, PACK_GROWTH, diagnostics);
+        }
+    }
+    grows
+}
+
+/// The structs with a `requires`, and those whose fields apply one at any
+/// depth. `passed` has what each declaration makes with its own parameters.
+fn judging_structs(
+    program: &Program,
+    passed: &HashMap<(usize, usize), Vec<Made>>,
+) -> HashSet<(usize, usize)> {
+    let is_struct = |(module, declaration): (usize, usize)| {
+        let detail = program.modules[module].details.get(declaration);
+        matches!(detail, Some(Detail::Struct(_)))
+    };
+    let applied = || passed.values().flatten().map(|call| call.callee);
+    let mut judging: HashSet<_> = applied()
+        .filter(|&callee| is_struct(callee) && required(program, callee).is_some())
+        .collect();
+    loop {
+        let more: Vec<_> = passed
+            .iter()
+            .filter(|(declared, _)| is_struct(**declared) && !judging.contains(*declared))
+            .filter(|(_, calls)| calls.iter().any(|call| judging.contains(&call.callee)))
+            .map(|(declared, _)| *declared)
+            .collect();
+        if more.is_empty() {
+            return judging;
+        }
+        judging.extend(more);
+    }
+}
+
+/// The generic arguments that `call` gives in an instance's body. GEN-10d: a
+/// struct's hold every type of a pack that is spread among them. Only one of
+/// `judging` has a condition to read them, so another keeps the pack folded:
+/// its types may name ever more of it (GEN-13).
+fn spread_arguments(
     call: &Made,
+    judging: &HashSet<(usize, usize)>,
     map: &[(Location, &Argument)],
     enclosing: &PackTypes<'_>,
 ) -> Vec<Argument> {
-    let (module, declaration) = call.callee;
-    let detail = program.modules[module].details.get(declaration);
-    if !matches!(detail, Some(Detail::Struct(_))) {
+    if !judging.contains(&call.callee) {
         return call.generics.clone();
     }
     let mut arguments = Vec::new();
