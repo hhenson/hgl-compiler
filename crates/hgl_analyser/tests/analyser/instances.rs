@@ -299,6 +299,43 @@ fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
     assert!(checked.modules()[0].instantiation_requests.is_empty());
 }
 
+/// FN-4, GEN-8: a paired request succeeds if either role admits it.
+#[test]
+fn a_paired_request_keeps_the_role_whose_requirement_holds() {
+    let checked = module(concat!(
+        "const fn paired<T>(value: T) -> T requires T == i64 => value\n",
+        "fn paired<T>(value: T) -> T requires T == str => value\n",
+        "instantiate paired<str>, paired<i64>, paired<bool>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 1, "{}", checked.report);
+    assert!(summary[0].contains("requires.unmet"), "{}", checked.report);
+    assert_eq!(checked.modules()[0].instantiation_requests.len(), 2);
+}
+
+/// GEN-8, GEN-10: the ability to materialize a signature does not
+/// determine whether a written operator request can be rejected.
+#[test]
+fn concrete_operator_requests_check_admission_for_packs_and_callbacks() {
+    let checked = module(concat!(
+        "operator packed<...Ts>(args: ...Ts) -> i64\n",
+        "operator guarded<T>(value: T, f: const fn(i64) -> i64) -> i64\n",
+        "impl const fn guarded<T>(value: T, f: const fn(i64) -> i64) -> i64 requires T == i64 => f(0)\n",
+        "instantiate packed<i64, str>\n",
+        "instantiate guarded<str>, guarded<i64>\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 2, "{}", checked.report);
+    assert!(
+        summary
+            .iter()
+            .all(|line| line.contains("operator.no_candidate")),
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
 /// GEN-3, GEN-8: compare a computed operand with the concrete values that
 /// the request writes before deciding whether to materialize an instance.
 #[test]

@@ -51,7 +51,9 @@ pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::requirement_inputs;
 use options::{asks_as_graph, check_options, options_of_operator};
 use pack_keys::StatedPack;
-pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
+pub(super) use solving::{
+    strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
+};
 pub(super) use stated::{abstract_struct, matching_condition};
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
@@ -4541,6 +4543,20 @@ fn unmet(
         DeclarationKind::Struct => "application",
         _ => "call",
     };
+    unmet_at(program, (module, declaration), at, condition, what, "GEN-3")
+}
+
+/// Build a false-requirement diagnostic for a call, application, or request.
+pub(super) fn unmet_at(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    at: Location,
+    condition: &SourceUse,
+    what: &str,
+    rule: &'static str,
+) -> hgl_diagnostics::Diagnostic {
+    let declared_in = &program.modules[module];
+    let declared = &declared_in.declarations[declaration];
     error(
         Category::Constraint,
         codes::REQUIRES_UNMET,
@@ -4549,7 +4565,7 @@ fn unmet(
             "the `requires` of `{}` does not hold for this {what}",
             declared.name
         ),
-        "GEN-3",
+        rule,
     )
     .with_related(
         Location::new(declared_in.files[declared.file].file, condition.span()),
