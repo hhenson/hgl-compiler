@@ -14,10 +14,10 @@ pub(super) use super::unification::{
 use crate::body::TokenSite;
 use crate::body::terms::{Aggregate, CollectionMode, Predicate, Term};
 use crate::substitution::Specialization;
+use crate::values::SourceUse;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
-use crate::values::{SourceUse, operands::ungrouped};
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
@@ -30,14 +30,16 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, takes_ticks, trace_input_type, trace_pack_type};
-use super::operands::{constant_text, generic_default};
-use super::operands::{has_ordered_block, takes_its_type, written_null};
+use super::operands::{
+    constant_text, field_needs_argument_place, generic_default, has_ordered_block,
+    needs_argument_place, takes_its_type, written_null,
+};
 use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
-    open_callback_places, open_pack, packed_value_pattern, partial_packs, reopen, waiting_for_part,
-    without_later_parts, without_partial_packs,
+    open_callback_places, open_pack, packed_value_pattern, partial_packs, payload_of_pack, reopen,
+    waiting_for_part, without_later_parts, without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
 use super::{Fact, Typer, Written};
@@ -2077,6 +2079,7 @@ impl<'a> Typer<'a> {
             })
             .map(|(generic, _)| generic.at)
             .collect();
+        self.learn_from_payload(places, given, learned, (index, node), &unfound, takes);
         if takes_its_type(node)
             || self.waits_for_schema(node, widenable)
             || !(mentions(pattern, &unfound)
@@ -2102,6 +2105,52 @@ impl<'a> Typer<'a> {
             given.values[position] = Some(value);
             given.unfitted[position] = unfitted;
         }
+    }
+
+    /// ERR-2, GEN-2b: the payload of a written `ok` or `err` says what a pack
+    /// is that its side of the result names: `ok((1, 2))` for a
+    /// `result<tuple<...Ps>, str>`. The reading is taken back. One that waits
+    /// for a graph value is left to the instance (GEN-7).
+    fn learn_from_payload<'s>(
+        &mut self,
+        places: &Places<'s>,
+        given: &GivenArguments<'s>,
+        learned: &mut Learned<'s>,
+        (index, node): (usize, &SourceUse),
+        unfound: &[Location],
+        takes: Takes,
+    ) {
+        let pattern = places.patterns[index];
+        let Some((payload, side)) = payload_of_pack(node, pattern, places.generics, unfound) else {
+            return;
+        };
+        if !self.may_reread() {
+            return;
+        }
+        let mark = self.mark();
+        let offered = self.read_offer(&payload, (side, places.generics), Some(&Type::Unknown));
+        self.take_back(mark, false);
+        let waits = self.modes.graph()
+            && !whole(&offered.ty)
+            && (self.category(&offered) == ValueCategory::Unsettled
+                || waiting_for_part(self, &offered));
+        if takes_its_type(&payload) || waits {
+            return;
+        }
+        let reading = FirstReading {
+            index,
+            node: &payload,
+            pattern: side,
+            widenable: None,
+        };
+        self.learn_from(
+            places,
+            &given.source_contexts,
+            &reading,
+            &offered,
+            learned,
+            takes,
+        );
     }
 
     /// The first reading of a callback: what its template already says of
@@ -2261,7 +2310,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let reported = self.results.diagnostics.len();
-        let mark = (takes == Takes::Fields && widenable.is_some()).then(|| self.mark());
+        let mark = widenable.is_some().then(|| self.mark());
         let value = as_given(self.read_at_place(places, node, &read_as));
         self.learn_from(places, contexts, reading, &value, learned, takes);
         if let Some(mark) = mark
@@ -4414,25 +4463,6 @@ fn brackets_select(pattern: &Type, node: &SourceUse) -> bool {
         &|part| matches!(part, Type::Set(_) | Type::Dict { .. }),
         &|_| false,
     ) && super::braces::contains_sequence(node.view())
-}
-
-/// Whether an argument has no complete type without its expected place.
-fn needs_argument_place(node: &SourceUse) -> bool {
-    let node = node.ungrouped();
-    takes_its_type(&node) || node.empty_collection()
-}
-
-/// CTRL-10: a constructor supplies a block's tail with its field type.
-/// Only the contextual leaves that field settlement can replay wait.
-fn field_needs_argument_place(node: &SourceUse) -> bool {
-    let mut tail = node.ungrouped();
-    if !tail.block() {
-        return needs_argument_place(&tail);
-    }
-    while let Some(value) = tail.tail() {
-        tail = ungrouped(value);
-    }
-    written_null(&tail) || tail.implied() || tail.empty_collection()
 }
 
 /// FN-17b/d: placing a template replaces an open P with Unknown at

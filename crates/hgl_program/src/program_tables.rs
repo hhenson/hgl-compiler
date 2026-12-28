@@ -762,6 +762,12 @@ pub struct Given {
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub by_place: bool,
+    /// The type it has alone, where it is a constructor or a call that
+    /// takes its generic arguments from its place
+    /// (`values::candidates::adapting`). `value` stands where the selected
+    /// candidate takes that type, and is otherwise read again as the type
+    /// of its parameter (GEN-2b, GEN-2e, GEN-5d).
+    pub alone: Option<Type>,
     /// FN-17: read this static argument against the candidate's template.
     pub by_function: bool,
     /// A matching membership can leave this input for other arguments

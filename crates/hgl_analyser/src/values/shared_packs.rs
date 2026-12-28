@@ -33,12 +33,12 @@ use super::{SourceUse, Typer, Written};
 use crate::body::terms::{Aggregate, Term};
 use crate::declared::{mentions, substitute_with_packs, substitute_within};
 use crate::hir::{
-    Callee, Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory,
+    self, Callee, Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory,
 };
 use crate::program::{Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
-    GenericParameter, Signature, Type,
+    GenericParameter, Signature, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -1784,6 +1784,26 @@ pub(super) fn settled_packs(
     }
 }
 
+/// The declared type of each member that `fields` give, in declared order,
+/// with the type its field offers for it (GEN-2e).
+pub(super) fn offered_fields<'t>(
+    structure: &'t StructType,
+    (fields, contextual): (&'t [hir::Argument], &'t [hir::ContextualArgument]),
+) -> Vec<(&'t Type, &'t Type)> {
+    let mut inputs: Vec<_> = (fields.iter().enumerate())
+        .filter_map(|(position, field)| {
+            let slot = field.parameter?;
+            let offer = (contextual.iter())
+                .find(|source| source.position == position)
+                .and_then(|source| source.offers.as_ref());
+            let member = structure.members.get(slot)?;
+            Some((slot, (&member.ty, offer.unwrap_or(&field.value.ty))))
+        })
+        .collect();
+    inputs.sort_by_key(|(slot, _)| *slot);
+    inputs.into_iter().map(|(_, input)| input).collect()
+}
+
 /// GEN-2b, GEN-10: `place` for a value of type `ty`, with each part that
 /// names an open pack unknown and the types written beside those kept.
 fn known_place(place: &Type, ty: &Type, given: (&[GenericParameter], &[Location])) -> Type {
@@ -2165,6 +2185,26 @@ fn written_evidence(
         (Type::Parameter { .. }, _) if lacks_type(&node) => Some(Evidence::Partial),
         _ => Some(Evidence::Whole),
     }
+}
+
+/// ERR-2: the payload of a written `ok` or `err` given to a place of type
+/// `pattern`, with the type of its side of the result, where that names a pack
+/// of `generics` still `unfound`.
+pub(super) fn payload_of_pack<'t>(
+    node: &SourceUse,
+    pattern: &'t Type,
+    generics: &[GenericParameter],
+    unfound: &[Location],
+) -> Option<(SourceUse, &'t Type)> {
+    let tag = node.ungrouped();
+    let (success, payload) = tag.view().tagged_payload()?;
+    let Type::Result { value, error } = not_null(Some(pattern)).unwrap_or(pattern) else {
+        return None;
+    };
+    let side = if success { &**value } else { &**error };
+    let mut open = (generics.iter()).filter(|generic| unfound.contains(&generic.at));
+    open.any(|generic| is_pack(generic) && mentions(side, &[generic.at]))
+        .then(|| (payload.retain(), side))
 }
 
 /// GEN-2, GEN-8: true where `node`, given to a place of type `pattern`, can

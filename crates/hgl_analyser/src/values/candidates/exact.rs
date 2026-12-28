@@ -2,6 +2,7 @@
 //! and which of two candidates that prefers (GEN-5l, R5). Part of
 //! [`super`], whose ranking asks it after the reads (R1, R4).
 
+use super::adapting::{adapted_widening, adapts};
 use super::*;
 use crate::body::terms::Operand;
 use crate::values::Written;
@@ -100,6 +101,13 @@ impl<'a> Typer<'a> {
                             expected,
                             widening && is_integer_literal(entry),
                         )
+                    })
+                    .or_else(|| {
+                        // GEN-5l.2: a constructor among the entries too. An
+                        // instance keeps no type it had alone.
+                        (self.env.instance().is_empty() && adapts(self.env.program, entry))
+                            .then(|| adapted_widening(&entry.ty, expected))
+                            .flatten()
                     })
             };
             widening_order(widens(left), widens(right))
@@ -201,6 +209,11 @@ impl<'a> Typer<'a> {
         {
             held = crate::held_type(self.env.program, argument.ty().omission_removed());
             &held
+        } else if let Some(alone) = &argument.alone {
+            // GEN-7: an instance reads what the body's candidate took it as.
+            return self
+                .type_widening(alone, expected, false)
+                .or_else(|| adapted_widening(alone, expected));
         } else {
             argument.ty()
         };

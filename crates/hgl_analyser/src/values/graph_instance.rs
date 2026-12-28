@@ -1,7 +1,6 @@
 //! A graph was checked under its generic requirements (GEN-7). Check
 //! the destinations that depended on a category or type not then known.
 
-use crate::layout_queries::LayoutChecks;
 pub(crate) use crate::program_tables::GraphReturnCheck;
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
@@ -13,6 +12,7 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use crate::{LocalKind, codes, error};
 
+use super::calls::unresolved_construction;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
@@ -27,12 +27,13 @@ use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
 use super::results::error_fields;
 use super::shared_packs::{
-    bind_packs, is_pack, settled_packs, spreads_two_packs, waiting_for_input,
+    bind_packs, is_pack, offered_fields, settled_packs, spreads_two_packs, waiting_for_input,
 };
 use super::slots::Takes;
 use super::statements::{missing_return, place_assignment_category, required};
 use super::unification::type_pack;
 use super::{BOOL, Selected, Tables, Typer};
+use crate::declared::mentions;
 use crate::hir::{
     self, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LocalId, Node, NodeMut, Stmt,
     UnaryOperator, Value, ValueCategory,
@@ -949,7 +950,7 @@ impl GraphDestinations {
     fn report_open_fields(
         &self,
         typer: &mut Typer<'_>,
-        ty: &Type,
+        (ty, at): (&Type, Location),
         (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
     ) {
         let Type::Named {
@@ -979,18 +980,7 @@ impl GraphDestinations {
         }
         // GEN-30: a field that spreads a pack beside no other gives its width.
         let generics = structure.generics.as_slice();
-        let mut inputs: Vec<_> = (fields.iter().enumerate())
-            .filter_map(|(position, field)| {
-                let slot = field.parameter?;
-                let offer = (contextual.iter())
-                    .find(|source| source.position == position)
-                    .and_then(|source| source.offers.as_ref());
-                let member = structure.members.get(slot)?;
-                Some((slot, (&member.ty, offer.unwrap_or(&field.value.ty))))
-            })
-            .collect();
-        inputs.sort_by_key(|(slot, _)| *slot);
-        let inputs: Vec<_> = inputs.into_iter().map(|(_, input)| input).collect();
+        let inputs = offered_fields(structure, (fields, contextual));
         let settled = settled_packs(&inputs, generics);
         let bound = |index: usize| settled[index].clone();
         let unbound: Vec<_> = (generics.iter().enumerate())
@@ -1019,6 +1009,31 @@ impl GraphDestinations {
                     typer.fit_known_place(&node, &place, given);
                 }
             }
+        }
+        // A tuple that lacks a type still gives a width: what it lacks is told.
+        let silent = |offer: &Type| {
+            let offer = not_null(Some(offer)).unwrap_or(offer);
+            matches!(offer, Type::Unknown | Type::Result { .. })
+        };
+        // GEN-8, ERR-9: a pack that no field says anything of, as an `err`
+        // beside it does not, is told at the construction.
+        let unresolved: Vec<_> = (generics.iter())
+            .filter(|generic| unbound.contains(&generic.at))
+            .filter(|generic| {
+                (inputs.iter()).all(|(ty, offer)| !mentions(ty, &[generic.at]) || silent(offer))
+            })
+            .map(|generic| format!("`{}`", generic.name))
+            .collect();
+        let rejected = fields
+            .iter()
+            .any(|field| matches!(field.value.kind, ExprKind::Unread));
+        if !unresolved.is_empty() && !rejected && !typer.explained(at, 0) {
+            let name = &program.modules[*module].declarations[*declaration].name;
+            typer.results.diagnostics.emit(unresolved_construction(
+                at,
+                name,
+                &unresolved.join(", "),
+            ));
         }
     }
 
@@ -1057,7 +1072,7 @@ impl GraphDestinations {
     ) {
         let completed = self.expressions.contains(&at) && whole(ty);
         if infer_types && self.expressions.contains(&at) && !completed {
-            self.report_open_fields(typer, ty, (arguments, &pending.contextual));
+            self.report_open_fields(typer, (ty, at), (arguments, &pending.contextual));
         }
         if !completed && !arguments.iter().any(|argument| self.known(&argument.value)) {
             return;
@@ -1075,7 +1090,8 @@ impl GraphDestinations {
         else {
             return;
         };
-        let Some(types) = typer.env.program.field_types(ty) else {
+        let fields = (&*arguments, &pending.contextual[..]);
+        let Some(types) = typer.settled_field_types(ty, fields) else {
             return;
         };
         let before = typer.results.diagnostics.len();

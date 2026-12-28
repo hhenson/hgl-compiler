@@ -663,7 +663,12 @@ impl<'a> Typer<'a> {
             && (given.retried || !keeps_function_read(self.env.program, &given.value, template))
         {
             self.operator_function_argument(given.source(), template, &CallbackInputs::default())
-        } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {
+        } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_))
+            || self.read_for_place(&given, (candidate.bound[position], ty), candidate.value, {
+                let slot = candidate.bound[position].parameter();
+                slot.is_some_and(|slot| candidate.signature.parameters[slot].constant)
+            })
+        {
             // TYPE-12, EXPR-9: a `signal` says nothing of its argument.
             self.read_source(
                 given.source(),
@@ -1618,7 +1623,7 @@ impl<'a> Typer<'a> {
             .zip(places)
             .map(|(given, place)| {
                 let value = match place.operand {
-                    Some(operand) if given.retried => self.argument_value(
+                    Some(operand) if given.retried || given.alone.is_some() => self.argument_value(
                         given,
                         &operands[operand],
                         "the operand its requirement supplies",

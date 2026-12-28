@@ -10,11 +10,24 @@ use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
 
 /// True when an integer literal was widened among the entries of a
-/// sequence or a tuple written out, at any depth. A literal widened
-/// inside a call by name among the entries is that call's, and is not
-/// counted; one widened under a symbol that is core's own arithmetic
-/// is.
-pub(super) fn widens_an_entry(value: &Expr) -> bool {
+/// sequence or a tuple written out, or the arguments of a constructor or a
+/// function's call that takes its generic arguments from its place, at any
+/// depth. A literal widened inside another call by name among the entries is
+/// that call's, and is not counted; one widened under a symbol that is
+/// core's own arithmetic is. `value` is what `node` was read as.
+pub(super) fn widens_an_entry(program: &Program, node: &SourceUse, value: &Expr) -> bool {
+    let mut written = None;
+    widens_within(program, value, &mut |at| {
+        written
+            .get_or_insert_with(|| super::adapting::writes_generics(node))
+            .contains(&at)
+    })
+}
+
+/// [`widens_an_entry`], where `fixed` tells the calls that write their own
+/// generic arguments by where they stand.
+fn widens_within(program: &Program, value: &Expr, fixed: &mut dyn FnMut(Location) -> bool) -> bool {
+    let mut widens_an_entry = |value: &Expr| widens_within(program, value, &mut *fixed);
     match &value.kind {
         ExprKind::Widen(_) => true,
         // CTRL-10, ERR-12: taking the payload of a nullable conditional
@@ -22,6 +35,14 @@ pub(super) fn widens_an_entry(value: &Expr) -> bool {
         ExprKind::NullRead { value, .. } => widens_an_entry(value),
         ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
             entries.iter().any(widens_an_entry)
+        }
+        ExprKind::Construct { .. }
+        | ExprKind::Call {
+            callee: Callee::Function { .. },
+            ..
+        } => {
+            let mut arguments = super::adapting::placed_arguments(program, value);
+            arguments.any(widens_an_entry) && !fixed(value.at)
         }
         // Either side of a pair: `["a": 1]` where an `f64` is asked for.
         ExprKind::Pairs(entries) => entries
@@ -37,7 +58,7 @@ pub(super) fn widens_an_entry(value: &Expr) -> bool {
         // widen them: the `1` of `[-1]`, the `1` and `2` of `[1 + 2]`,
         // where an `f64` is asked for. That is the entry's widening.
         _ => {
-            negated(value).is_some_and(widens_an_entry)
+            negated(value).is_some_and(&mut widens_an_entry)
                 || arithmetic(value)
                     .is_some_and(|(_, left, right)| widens_an_entry(left) || widens_an_entry(right))
         }

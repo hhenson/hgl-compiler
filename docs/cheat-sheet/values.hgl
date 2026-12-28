@@ -64,6 +64,14 @@ test brackets_say_the_types {
     assert prices["a"] == 1.0
 }
 
+# GEN-2: the operand before a constructor says what its types are.
+const fn only_a(limits: Limits<str, f64>) -> bool => limits == Limits(sizes: ["a": 1])
+
+test a_constructor_takes_the_types_beside_it {
+    assert only_a(Limits(sizes: ["a": 1.0]))
+    assert !only_a(Limits(sizes: ["a": 1.5]))
+}
+
 # EXPR-9, GEN-2: the nonempty branch supplies the nested collection types.
 const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
 

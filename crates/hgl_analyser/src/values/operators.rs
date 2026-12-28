@@ -2036,6 +2036,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value: replayed.arguments[position].value.clone(),
                         by_place,
+                        alone: None,
                         by_function,
                         type_evidence: true,
                         gives_on: None,
@@ -2051,6 +2052,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value,
                         by_place: false,
+                        alone: None,
                         by_function: false,
                         type_evidence: true,
                         gives_on: None,
@@ -2097,6 +2099,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value,
                         by_place: false,
+                        alone: None,
                         by_function: by_function || open_callback,
                         type_evidence: true,
                         gives_on: None,
@@ -2121,6 +2124,7 @@ impl<'a> Typer<'a> {
                             widened: false,
                         },
                         by_place: false,
+                        alone: None,
                         by_function: true,
                         type_evidence: true,
                         gives_on: None,
@@ -2138,6 +2142,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value,
                         by_place: false,
+                        alone: None,
                         by_function: false,
                         type_evidence: true,
                         gives_on: None,
@@ -2166,6 +2171,7 @@ impl<'a> Typer<'a> {
                         value: Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()),
                         node: Some(node),
                         by_place: false,
+                        alone: None,
                         by_function: false,
                         type_evidence: true,
                         gives_on: None,
@@ -2468,6 +2474,10 @@ impl<'a> Typer<'a> {
         let retried = by_place
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        let alone = (clean && !by_place && schema.is_none())
+            .then(|| self.alone(&node, &value))
+            .flatten();
         if retried {
             self.take_back(mark, true);
         }
@@ -2475,6 +2485,7 @@ impl<'a> Typer<'a> {
             constant: None,
             key,
             by_place,
+            alone,
             by_function: false,
             type_evidence: true,
             gives_on: None,
@@ -2555,7 +2566,7 @@ impl<'a> Typer<'a> {
                     );
                 }
             } else {
-                let value = if argument.retried {
+                let value = if argument.retried || argument.alone.is_some() {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
@@ -3191,7 +3202,7 @@ impl<'a> Typer<'a> {
 
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
-        if given.retried {
+        if given.retried || given.alone.is_some() && !self.admits(ty, given.ty()) {
             match argument_place(given.reread_place(ty), given.source()) {
                 Some(ty) => self.committed_expression(given.source(), ty),
                 None => self.read_source(given.source(), None),

@@ -778,6 +778,25 @@ pub(super) fn takes_its_type(node: &SourceUse) -> bool {
     node.needs_place()
 }
 
+/// Whether an argument has no complete type without its expected place.
+pub(super) fn needs_argument_place(node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    takes_its_type(&node) || node.empty_collection()
+}
+
+/// CTRL-10: a constructor supplies a block's tail with its field type.
+/// Only the contextual leaves that field settlement can replay wait.
+pub(super) fn field_needs_argument_place(node: &SourceUse) -> bool {
+    let mut tail = node.ungrouped();
+    if !tail.block() {
+        return needs_argument_place(&tail);
+    }
+    while let Some(value) = tail.tail() {
+        tail = ungrouped(value);
+    }
+    written_null(&tail) || tail.implied() || tail.empty_collection()
+}
+
 /// CTRL-10, EXPR-9: a branch needs an outer type when none of its
 /// own value arms can supply one. Empty brackets can take a sibling's type.
 pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {

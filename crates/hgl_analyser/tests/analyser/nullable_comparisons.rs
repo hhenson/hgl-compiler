@@ -3435,3 +3435,43 @@ fn a_written_collection_beside_a_nullable_is_read_as_its_payload() {
         checked.report
     );
 }
+
+/// OPS-2, TYPE-14, GEN-2e: a constructor beside a `T?`, on either side of `==`
+/// or `!=`, is read as the T, as a tuple written out is (#2437). One that is no
+/// value of it still rejects, and so does one on the left of a plain T, which
+/// decides the type itself (GEN-2b).
+#[test]
+fn a_constructor_beside_a_nullable_takes_its_payload() {
+    let check = |operand: &str, held: &str| {
+        module(&format!(
+            "struct Box<T> {{ value: T }}\n\
+             const fn make<T>(a: T) -> Box<T> => Box<T>(value: a)\n\
+             const fn right(count: i64, p: {held}) -> bool => p == {operand}\n\
+             const fn left(count: i64, p: {held}) -> bool => {operand} != p\n"
+        ))
+    };
+    for operand in [
+        "Box(value: 1)",
+        "(Box(value: 1))",
+        "make(1)",
+        "Box(value: 1.5)",
+    ] {
+        let checked = check(operand, "Box<f64>?");
+        assert!(checked.findings.is_empty(), "{operand}: {}", checked.report);
+    }
+    for (operand, held, rejected) in [
+        ("Box(value: \"a\")", "Box<f64>?", 2),
+        ("Box(value: count)", "Box<f64>?", 2),
+        ("Box<i64>(value: 1)", "Box<f64>?", 2),
+        ("Box(value: 1)", "Box<f64>", 1),
+    ] {
+        let checked = check(operand, held);
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            vec!["operator/operator.no_candidate"; rejected],
+            "{operand}: {}",
+            checked.report
+        );
+    }
+}

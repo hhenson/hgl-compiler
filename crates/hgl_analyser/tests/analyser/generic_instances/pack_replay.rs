@@ -2357,3 +2357,138 @@ fn a_requires_compares_a_pack_key_with_any_constant() {
         );
     }
 }
+
+/// GEN-2, GEN-2e, TYPE-5: a constructor in the field that decides the pack has
+/// the type its own fields give it, in a graph too. In brackets it is read
+/// again as the element of its place (EXPR-9), and a `T?` is in either the type
+/// of the tuple or that of the struct around it (#2153).
+#[test]
+fn a_deciding_constructor_field_keeps_its_own_type() {
+    for (place, value, codes) in [
+        (
+            "Box<tuple<...Ps>?>",
+            "Box(val: (chosen, 2))",
+            &[MISMATCH][..],
+        ),
+        ("Box<tuple<...Ps>>?", "Box(val: (chosen, 2))", &[]),
+        (
+            "Box<tuple<f64, ...Ps>>",
+            "Box(val: (1, chosen))",
+            &[MISMATCH],
+        ),
+        ("Box<tuple<f64, ...Ps>>", "Box(val: (1.0, chosen))", &[]),
+        (
+            "list<Box<tuple<f64, ...Ps>>>",
+            "[Box(val: (1, chosen))]",
+            &[],
+        ),
+        ("list<Box<tuple<...Ps>?>>", "[Box(val: (chosen, 2))]", &[]),
+    ] {
+        let boxed = "struct Box<V> { val: V }";
+        let function = format!("{boxed}\nconst fn f<...Ps>(a: {place}) -> bool => true");
+        let structure = format!("{boxed}\nstruct S<...Ps> {{ a: {place} }}");
+        check_both_codes(&function, &[("1", &format!("f({value})"), codes)]);
+        let built = constructed(&format!("a: {value}"));
+        check_both_codes(&structure, &[("1", &built, codes)]);
+    }
+}
+
+/// ERR-2, GEN-2b, GEN-8: the payload of a written `ok` or `err` says what the
+/// pack on its side is. A pack that nothing decides rejects, of a construction
+/// as of a call (#2154).
+#[test]
+fn a_tagged_payload_decides_the_pack_or_the_pack_rejects() {
+    const UNRESOLVED: &str = "type/generic.unresolved";
+    for (place, value, codes) in [
+        (
+            "result<Box<tuple<...Ps>>, str>",
+            "ok(Box(val: (chosen, 2)))",
+            &[][..],
+        ),
+        (
+            "result<Box<tuple<...Ps>>, str>",
+            "ok(Box(val: (chosen, [])))",
+            &[EMPTY],
+        ),
+        (
+            "result<Box<tuple<...Ps>>, str>",
+            "err(\"x\")",
+            &[UNRESOLVED],
+        ),
+        (
+            "result<Box<tuple<f64, ...Ps>>, str>",
+            "ok(Box(val: (1, chosen)))",
+            &[],
+        ),
+        ("result<tuple<...Ps>, str>", "ok((chosen, 2))", &[]),
+        ("result<tuple<...Ps>, str>", "ok((chosen, []))", &[EMPTY]),
+        ("result<str, tuple<...Ps>>", "err((chosen, 2))", &[]),
+        (
+            "result<list<tuple<...Ps>>, str>?",
+            "(ok([(chosen, 2)]))",
+            &[],
+        ),
+    ] {
+        let boxed = "struct Box<V> { val: V }";
+        let function = format!("{boxed}\nconst fn f<...Ps>(a: {place}) -> bool => true");
+        let structure = format!("{boxed}\nstruct S<...Ps> {{ a: {place} }}");
+        check_both_codes(&function, &[("1", &format!("f({value})"), codes)]);
+        let built = constructed(&format!("a: {value}"));
+        check_both_codes(&structure, &[("1", &built, codes)]);
+    }
+}
+
+/// GEN-10d, GEN-2e: a field settles one pack of a struct, and with it the split
+/// of the tuple that spreads both. The construction then has its whole type, in
+/// a graph as where every type is known at once (#2182).
+#[test]
+fn a_construction_of_two_packs_settles() {
+    let two = "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
+    let beside =
+        "struct S<T, ...As, ...Ps> { t: T\n left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
+    for (declaration, fields) in [
+        (two, "left: (true,), a: [(true, chosen, 1.5)]"),
+        (two, "a: [(true, chosen, 1.5)], left: (true,)"),
+        (beside, "t: chosen, left: (true,), a: [(true, chosen, 1.5)]"),
+    ] {
+        for (index, ty, codes) in [
+            (0, "bool", &[][..]),
+            (1, "i64", &[]),
+            (1, "str", &[MISMATCH]),
+            (2, "f64", &[]),
+            (2, "i64", &[MISMATCH]),
+        ] {
+            let used =
+                format!("{{ let s = S({fields})\n let used: {ty} = s.a[0][{index}]\n true }}");
+            check_both_codes(declaration, &[("1", &used, codes)]);
+        }
+    }
+    check_both_codes(
+        two,
+        &[(
+            "1",
+            &constructed("left: (true,), a: [(1.5, chosen)]"),
+            &[MISMATCH],
+        )],
+    );
+}
+
+/// GEN-2b, GEN-2e: in a graph too, a constructor given to a `T` that an earlier
+/// argument decided takes that struct (#2277).
+#[test]
+fn a_late_constructor_takes_the_struct_an_earlier_argument_decided() {
+    for (declared, codes) in [
+        ("i64?", &[][..]),
+        ("any", &[]),
+        ("i64", &[]),
+        ("str", &[MISMATCH]),
+    ] {
+        let same = "struct Box<V> { val: V }\nconst fn same<T>(a: T, b: T) -> bool => true";
+        let typed = match declared {
+            "str" => "\"x\"",
+            _ => "1",
+        };
+        let call = format!("same(Box<{declared}>(val: {typed}), Box(val: chosen))");
+        check_both_codes(same, &[("1", &call, codes)]);
+    }
+}

@@ -115,7 +115,7 @@ catalogue! {
     ENUM_FROM_VALUE = "an enum's member made from a value", Some("TYPE-7"), None;
     STRUCT_CONSTRUCTION = "this construction", Some("TYPE-5"), None;
     UNKNOWN_STRUCT_ARGUMENT = "an argument given to no field", Some("TYPE-5"), None;
-    GENERIC_FIELD_DEFAULT = "a default of a generic struct's field", Some("TYPE-5"), Some(728);
+    GENERIC_FIELD_DEFAULT = "a default of a generic struct's field", Some("TYPE-5"), Some(2871);
     MISSING_STRUCT_ARGUMENT = "a construction that leaves out `{}`", Some("TYPE-5"), None;
     STRUCT_FIELD = "this field", Some("TYPE-3"), None;
     DELTA_PROPERTY = "this property of a delta", Some("TYPE-16"), None;

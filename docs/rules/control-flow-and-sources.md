@@ -559,7 +559,7 @@ analyser: planned
 lowering: partial
 
 - The copy rule marks a loop that changes the place it iterates, so that it runs over a copy: a value function's `for` whose body changes the place, and a value loop form (EXPR-17) whose entry does, in an application's entry arguments too (UNIT-14) (`hgl_lower::copies`).
-- Left: the forms the `hgraph` entry lists.
+- Left: a composed loop form with no pass count known at compile time (EXPR-17, `COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
 
 hgraph: partial
 
@@ -569,6 +569,7 @@ hgraph: partial
   form visits a dictionary place where it is, and holds a copy of a list or set
   (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
+- Left: the forms the `lowering` entry reports.
 
 ## SOURCE-1
 

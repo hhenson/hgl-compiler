@@ -7,7 +7,9 @@ use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
 use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
+use crate::layout_queries::LayoutChecks;
 use crate::program::Program;
+use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use std::borrow::Cow;
@@ -24,7 +26,9 @@ use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ti
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
-use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
+use super::shared_packs::{
+    contextual_inputs, is_pack, waiting_for_input, with_written_packs, without_packs,
+};
 use super::unification::bare_parameter;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
@@ -237,36 +241,123 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TYPE-5, GEN-10d: the type each member of the settled struct `ty` has in
+    /// the construction that gives it these fields. The arguments of `ty` do not
+    /// say where one of several packs ends and the next begins; the fields do.
+    /// `None` where they do not settle each pack.
+    pub(super) fn settled_field_types(
+        &self,
+        ty: &Type,
+        fields: (&[hir::Argument], &[hir::ContextualArgument]),
+    ) -> Option<Vec<Type>> {
+        let program = self.env.program;
+        let structure = self.structure(ty)?;
+        let generics = &structure.generics;
+        if generics.iter().filter(|generic| is_pack(generic)).count() < 2 {
+            return program.field_types(ty);
+        }
+        let found: Vec<_> = (self.fields_offer(ty, fields)?.into_iter()).collect::<Option<_>>()?;
+        let given = generics.iter().zip(&found);
+        let map: Vec<_> = (given.clone())
+            .filter(|(generic, _)| !is_pack(generic))
+            .map(|(generic, given)| (generic.at, given))
+            .collect();
+        let packs: Vec<_> = given
+            .filter_map(|(generic, given)| match given {
+                Argument::Type(Type::Tuple(types)) if is_pack(generic) => {
+                    Some((generic.at, types.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let members = structure.members.iter();
+        let placed =
+            |ty: &Type| program.resolve_instance_type(with_written_packs(ty, &map, &packs));
+        Some(members.map(|member| placed(&member.ty)).collect())
+    }
+
+    /// GEN-2e: what settled fields say of each generic parameter of the struct
+    /// `ty`, as [`Self::fields_say`] gives it.
+    pub(super) fn fields_offer(
+        &self,
+        ty: &Type,
+        fields: (&[hir::Argument], &[hir::ContextualArgument]),
+    ) -> Option<Vec<Option<Argument>>> {
+        self.fields_say(ty, fields, |field| Some(self.contextual_input_type(field)))
+    }
+
+    /// The declaration of the struct `ty`.
+    fn structure(&self, ty: &Type) -> Option<&'a StructType> {
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        match &self.env.program.modules[*module].details[*declaration] {
+            Detail::Struct(structure) => Some(structure),
+            _ => None,
+        }
+    }
+
     /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
     /// from its children. None means the field still needs a graph pass.
     pub(super) fn infer_fields_with(
         &self,
         mut ty: Type,
-        (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        fields: (&[hir::Argument], &[hir::ContextualArgument]),
         input: impl Fn(&Expr) -> Option<Type>,
     ) -> Option<Type> {
-        let Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
-            ..
-        } = &mut ty
-        else {
+        let found = self.fields_say(&ty, fields, input)?;
+        let structure = self.structure(&ty)?;
+        let generics = &structure.generics;
+        let split = generics.iter().filter(|generic| is_pack(generic)).count() > 1;
+        if split && found.iter().any(Option::is_none) {
+            return None;
+        }
+        let Type::Named { arguments, .. } = &mut ty else {
             return None;
         };
-        let Detail::Struct(structure) = &self.env.program.modules[*module].details[*declaration]
-        else {
+        let count = arguments.len();
+        *arguments = found
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, inferred)| match inferred {
+                Some(Argument::Type(Type::Tuple(types))) if is_pack(&generics[index]) => {
+                    types.into_iter().map(Argument::Type).collect()
+                }
+                Some(inferred) => vec![inferred],
+                None => arguments[structure.taken(index, count)].to_vec(),
+            })
+            .collect();
+        Some(ty)
+    }
+
+    /// GEN-2e: what the construction of `ty` already has for each generic
+    /// parameter of its struct, or its fields then say, in declared order. A
+    /// pack is the tuple of its types.
+    fn fields_say(
+        &self,
+        ty: &Type,
+        (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        input: impl Fn(&Expr) -> Option<Type>,
+    ) -> Option<Vec<Option<Argument>>> {
+        let structure = self.structure(ty)?;
+        let Type::Named { arguments, .. } = ty else {
             return None;
         };
         let generics = &structure.generics;
         // GEN-10d: the types of a pack stand in its place among the
         // struct's arguments, as many as its neighbours leave. The
-        // arguments alone do not split between two packs.
-        let pack = only_pack(generics);
-        let fits = match pack {
+        // arguments alone do not split between two packs, so the fields
+        // then say afresh what each parameter is.
+        let split = generics.iter().filter(|generic| is_pack(generic)).count() > 1;
+        let fits = match only_pack(generics) {
             Some(_) => arguments.len() + 1 >= generics.len(),
-            None => !generics.iter().any(is_pack) && arguments.len() == generics.len(),
+            None => split || arguments.len() == generics.len(),
         };
         if !fits {
             return None;
@@ -276,6 +367,9 @@ impl<'a> Typer<'a> {
             .iter()
             .enumerate()
             .map(|(index, generic)| {
+                if split {
+                    return None;
+                }
                 let given = &arguments[structure.taken(index, count)];
                 if is_pack(generic) {
                     let types: Vec<_> = given
@@ -363,25 +457,14 @@ impl<'a> Typer<'a> {
                     .inference_input(&pattern, &ty, generics, &found, None)
                     .clone();
                 infer_complete(&pattern, &actual, generics, &mut found);
-                if pack.is_some() && has_tuple_equation(&pattern, generics) {
+                if generics.iter().any(is_pack) && has_tuple_equation(&pattern, generics) {
                     tuples.push((pattern, actual));
                 }
             }
         }
         let tuples: Vec<_> = tuples.iter().map(|(ty, actual)| (ty, actual)).collect();
         revisit_tuple_inputs(&tuples, generics, &mut found, infer_complete);
-        *arguments = found
-            .into_iter()
-            .enumerate()
-            .flat_map(|(index, inferred)| match inferred {
-                Some(Argument::Type(Type::Tuple(types))) if Some(index) == pack => {
-                    types.into_iter().map(Argument::Type).collect()
-                }
-                Some(inferred) => vec![inferred],
-                None => arguments[structure.taken(index, count)].to_vec(),
-            })
-            .collect();
-        Some(ty)
+        Some(found)
     }
 
     /// Gives each argument of `list` to one of `slots`: the parameters

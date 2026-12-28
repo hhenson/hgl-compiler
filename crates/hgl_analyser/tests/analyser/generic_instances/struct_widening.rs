@@ -2,7 +2,7 @@
 //! of a constructor decided, where one of them settles in the graph
 //! instance (GEN-1c, GEN-2e, GEN-7, #2384).
 
-use super::{NONE, body, instance_called_by, module};
+use super::{NONE, body, called, instance_called_by, module};
 
 /// GEN-1c, GEN-2e: a later field of an abstract parent widens what an
 /// earlier one decided, also where that one settles in the graph instance.
@@ -307,5 +307,90 @@ fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
         ),
     ] {
         assert_eq!(found(chosen, made), result, "{chosen}: {made}");
+    }
+}
+
+/// GEN-2b, GEN-2e: a constructor, or a call, given to a parameter an
+/// earlier argument decided takes its generic arguments from it (#2277).
+#[test]
+fn a_constructor_takes_the_struct_an_earlier_argument_decided() {
+    let declarations = concat!(
+        "struct Box<T> { value: T }\n",
+        "abstract struct Shape { id: i64 }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "const fn same<T>(a: T, b: T) -> T => a\n",
+        "const fn last<T>(a: T, items: ...T) -> T => a\n",
+        "const fn make<T>(a: T) -> Box<T> => Box<T>(value: a)\n",
+    );
+    for (held, given) in [
+        ("f64", "same(p, Box(value: 1))"),
+        ("f64", "same(p, (Box(value: 1)))"),
+        ("f64", "same(p, make(1))"),
+        ("f64", "last(p, Box(value: 1), Box(value: 2))"),
+        ("i64?", "same(p, Box(value: 1))"),
+        ("any", "same(p, Box(value: 1))"),
+        ("set<i64>", "same(p, Box(value: [1, 2]))"),
+        ("Shape", "same(p, Box(value: round))"),
+        ("i64", "same(p, Box(value: held))"),
+    ] {
+        let checked = module(&format!(
+            "{declarations}const fn uses(p: Box<{held}>, round: Round, held: i64?) {{\n    \
+             let kept = {given}\n}}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            NONE,
+            "{held} {given}: {}",
+            checked.report
+        );
+    }
+    for given in ["Box(value: \"a\")", "Box(value: count)", "other"] {
+        let checked = module(&format!(
+            "{declarations}const fn uses(p: Box<f64>, other: Box<i64>, count: i64) {{\n    \
+             let kept = same(p, {given})\n}}\n"
+        ));
+        assert!(
+            checked.findings.len() == 1 && checked.findings[0].code == "type/type.mismatch",
+            "{given}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5h, GEN-7: each instance ranks a constructor by its fields again,
+/// whatever the generic body's provisional candidate took it as (#2277).
+#[test]
+fn a_constructor_operand_is_ranked_in_each_instance() {
+    for (real, whole, given) in [
+        ("Box<f64>", "Box<i64>", "Box(value: 1)"),
+        (
+            "Box<Box<f64>>",
+            "Box<Box<i64>>",
+            "Box(value: Box(value: 1))",
+        ),
+        (
+            "tuple<Box<f64>, str>",
+            "tuple<Box<i64>, str>",
+            "(Box(value: 1), \"x\")",
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Box<T> {{ value: T }}\n\
+             operator both<A, B>(a: A, b: B) -> i64\n\
+             impl const fn both(a: i64, b: {real}) -> i64 => 1\n\
+             impl const fn both(a: f64, b: {real}) -> i64 => 2\n\
+             impl const fn both(a: f64, b: {whole}) -> i64 => 3\n\
+             const fn mixed<T>(t: T) -> i64 requires T in {{i64, f64}} => both(t, {given})\n\
+             const fn first() -> i64 => mixed(1)\n\
+             const fn second() -> i64 => mixed(1.5)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{given}: {}", checked.report);
+        for (caller, selected) in [
+            ("first", format!("both(i64, {real})")),
+            ("second", format!("both(f64, {whole})")),
+        ] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            assert_eq!(called(&checked, &instance), [selected], "{given}");
+        }
     }
 }

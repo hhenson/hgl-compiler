@@ -257,7 +257,7 @@ pub const WIRE_FIELD_DEFAULT: Reason = Reason {
     name: "WIRE_FIELD_DEFAULT",
     text: "a default of a generic struct's field",
     rule: Some("TYPE-5"),
-    issue: Some(728),
+    issue: Some(2871),
 };
 
 /// MAP-9: a keyed map with a const key parameter.

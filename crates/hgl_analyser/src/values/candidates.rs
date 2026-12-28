@@ -28,6 +28,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod adapting;
 mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
@@ -3015,14 +3016,17 @@ impl<'a> Typer<'a> {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
             }
-            _ => self.typed_argument_admits(
-                given,
-                place,
-                ty,
-                (widening, converting),
-                value_candidate,
-                constant,
-            ),
+            _ if !widening && adapting::widened(given, ty) => false,
+            _ => {
+                self.typed_argument_admits(
+                    given,
+                    place,
+                    ty,
+                    (widening, converting),
+                    value_candidate,
+                    constant,
+                ) || self.adapted_argument_admits(given, ty, widening)
+            }
         }
     }
 
@@ -3134,7 +3138,8 @@ impl<'a> Typer<'a> {
             self.fit(value, ty, "its place")
         };
         let fits = self.take_back(mark, false) && clean;
-        fits && (widening || !literals::widens_an_entry(&value)) && preserves(&value)
+        fits && (widening || !literals::widens_an_entry(self.env.program, node, &value))
+            && preserves(&value)
     }
 
     /// GEN-6 and FN-17: resolve the candidate's function templates from
@@ -3507,6 +3512,7 @@ impl<'a> Typer<'a> {
             .map(|mut given| {
                 given.explicit = given.explicit.as_ref().map(in_place);
                 given.spelled = given.spelled.as_ref().map(in_place);
+                given.alone = given.alone.as_ref().map(in_place);
                 given.by_place &= given.explicit.is_none();
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.

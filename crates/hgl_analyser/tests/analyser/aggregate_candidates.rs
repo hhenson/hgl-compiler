@@ -1,5 +1,6 @@
-//! GEN-5l (R5) in the analyser: rank admitted candidates for tuples and
-//! collections written directly in a call (EXPR-8, EXPR-9).
+//! GEN-5h and GEN-5l (R3, R5) in the analyser: rank admitted candidates
+//! for tuples, collections (EXPR-8, EXPR-9) and constructors (GEN-2e)
+//! written directly in a call.
 
 use crate::common::{module, selected};
 
@@ -141,4 +142,226 @@ const fn call(n: i64) -> i64 => pick(n, (3,))
         "{}",
         checked.report
     );
+}
+
+/// GEN-5d, GEN-5h (R3): the ranking looks inside a constructor that
+/// writes no generic arguments, and a call that takes its own from its
+/// place, as it does inside a tuple, so an integer
+/// literal among its fields stays the `i64` it is where a candidate takes
+/// it so (#2277).
+#[test]
+fn a_constructor_ranks_by_its_fields() {
+    let declarations = concat!(
+        "struct Box<T> { value: T }\n",
+        "struct Tag<T> {\n    weight: f64\n    value: T\n}\n",
+        "const fn make<T>(a: T) -> Box<T> => Box<T>(value: a)\n",
+        "const fn apply<A, B>(f: const fn(A) -> B, a: A) -> B => f(a)\n",
+    );
+    let cases = [
+        ("Box<i64>", "Box<f64>", "Box(value: 1)", true),
+        ("Box<i64>", "Box<f64>", "Box(value: 1.5)", false),
+        (
+            "Box<i64>",
+            "Box<f64>",
+            "if b { Box(value: 1) } else { Box(value: 2) }",
+            true,
+        ),
+        (
+            "Box<Box<i64>>",
+            "Box<Box<f64>>",
+            "Box(value: Box(value: 1))",
+            true,
+        ),
+        (
+            "Box<Box<i64>>",
+            "Box<Box<f64>>",
+            "Box(value: Box(value: 1.5))",
+            false,
+        ),
+        (
+            "Box<tuple<i64, str>>",
+            "Box<tuple<f64, str>>",
+            "Box(value: (1, \"x\"))",
+            true,
+        ),
+        (
+            "tuple<Box<i64>, str>",
+            "tuple<Box<f64>, str>",
+            "(Box(value: 1), \"x\")",
+            true,
+        ),
+        (
+            "tuple<Box<i64>, str>",
+            "tuple<Box<f64>, str>",
+            "(Box(value: 1.5), \"x\")",
+            false,
+        ),
+        ("list<Box<i64>>", "list<Box<f64>>", "[Box(value: 1)]", true),
+        // The `weight` is an `f64` for both, and does not count.
+        (
+            "tuple<Tag<i64>, str>",
+            "tuple<Tag<f64>, str>",
+            "(Tag(weight: 1, value: 2), \"x\")",
+            true,
+        ),
+        ("Tag<i64>", "Tag<f64>", "Tag(weight: 1, value: 2)", true),
+        // GEN-2b: a call that takes its type from its place is as one.
+        ("Box<i64>", "Box<f64>", "make(1)", true),
+        ("Box<i64>", "Box<f64>", "make(1.5)", false),
+        ("str", "Box<f64>", "make(1)", false),
+        (
+            "Box<Box<i64>>",
+            "Box<Box<f64>>",
+            "Box(value: make(1))",
+            true,
+        ),
+        (
+            "tuple<Box<i64>, str>",
+            "tuple<Box<f64>, str>",
+            "(make(1), \"x\")",
+            true,
+        ),
+        // One that a callback leads from the place to counts as well.
+        ("i64", "f64", "apply(fn(x) => x, 3)", true),
+        ("i64", "f64", "apply(fn(x) => x, 3.5)", false),
+        ("i64", "f64", "apply(fn(x) => x * 10, 3)", true),
+        // Nor does the literal of a constructor that writes its arguments.
+        (
+            "tuple<Box<f64>, i64>",
+            "tuple<Box<f64>, f64>",
+            "(Box<f64>(value: 1), 2)",
+            true,
+        ),
+        // GEN-5l (R5): as the type it has alone, before a widened one, a
+        // set, or no other candidate at all.
+        ("Box<i64>", "Box<any>", "Box(value: 1)", true),
+        ("Box<i64>", "Box<i64?>", "Box(value: 1)", true),
+        ("Box<i64>", "Box<i64?>", "Box(value: v)", true),
+        (
+            "Box<list<i64>>",
+            "Box<set<i64>>",
+            "Box(value: [1, 2])",
+            true,
+        ),
+        ("Box<any>", "Box<f64>", "Box(value: 1)", true),
+        ("str", "Box<f64>", "Box(value: 1)", false),
+        ("str", "Box<f64>", "(Box(value: 1))", false),
+    ];
+    // Neither is preferred for being declared first.
+    let mut source = declarations.to_string();
+    let mut calls = String::new();
+    let mut expected = Vec::new();
+    for (index, (whole, real, given, takes_whole)) in cases.into_iter().enumerate() {
+        for (order, [first, second]) in [[whole, real], [real, whole]].into_iter().enumerate() {
+            let name = format!("label{index}_{order}");
+            source += &format!(
+                "operator {name}<T>(value: T) -> i64\n\
+                 impl const fn {name}(value: {first}) -> i64 => 1\n\
+                 impl const fn {name}(value: {second}) -> i64 => 2\n"
+            );
+            calls += &format!("    let kept{index}_{order} = {name}({given})\n");
+            expected.push(format!(
+                "{name}({})",
+                if takes_whole { whole } else { real }
+            ));
+        }
+    }
+    let checked = module(&format!(
+        "{source}const fn calls(b: bool, v: i64) {{\n{calls}}}\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), expected);
+}
+
+/// GEN-2b, GEN-2e, OPS-2: a constructor operand takes the struct the
+/// operand before it decided, for `==`, `!=` and a declared operator; one
+/// written first decides the type itself, as a tuple does (#2277).
+#[test]
+fn a_constructor_operand_takes_the_struct_the_first_decided() {
+    let declarations = concat!(
+        "struct Box<T> { value: T }\n",
+        "abstract struct Shape { id: i64 }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "operator both<A, B>(a: A, b: B) -> bool\n",
+        "impl const fn both<T>(a: T, b: T) -> bool => true\n",
+        "const fn make<T>(a: T) -> Box<T> => Box<T>(value: a)\n",
+    );
+    let read = |calls: &[(&str, String)]| {
+        let calls: String = calls
+            .iter()
+            .enumerate()
+            .map(|(index, (held, call))| {
+                format!(
+                    "const fn uses{index}(p: {held}, round: Round, count: i64, other: Box<i64>, \
+                     held: i64?) -> bool => {call}\n"
+                )
+            })
+            .collect();
+        module(&format!("{declarations}{calls}"))
+    };
+    let accepted: Vec<_> = [
+        ("Box<f64>", "Box(value: 1)"),
+        ("Box<f64>", "(Box(value: 1))"),
+        ("Box<f64>", "make(1)"),
+        ("Box<i64?>", "Box(value: 1)"),
+        ("Box<set<i64>>", "Box(value: [1, 2])"),
+        ("Box<Shape>", "Box(value: round)"),
+        ("Box<i64>", "Box(value: held)"),
+        ("Box<Box<f64>>", "Box(value: Box(value: 1))"),
+        ("tuple<Box<f64>, str>", "(Box(value: 1), \"x\")"),
+    ]
+    .into_iter()
+    .flat_map(|(held, given)| {
+        [
+            (held, format!("p == {given}")),
+            (held, format!("p != {given}")),
+            (held, format!("both(p, {given})")),
+        ]
+    })
+    .collect();
+    let checked = read(&accepted);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let refused = [
+        ("Box<f64>", "p == Box(value: \"a\")"),
+        ("Box<f64>", "p == Box(value: count)"),
+        ("Box<f64>", "p == other"),
+        ("Box<f64>", "p == make(count)"),
+        ("Box<f64>", "p == make<i64>(1)"),
+        ("Box<f64>", "Box(value: 1) == p"),
+        ("Box<f64>", "make(1) == p"),
+        ("tuple<f64, str>", "(1, \"x\") == p"),
+    ]
+    .map(|(held, call)| (held, call.to_string()));
+    let checked = read(&refused);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes, ["operator/operator.no_candidate"; 8],
+        "{}",
+        checked.report
+    );
+}
+
+/// A constructor that a candidate takes as the type it has alone is read
+/// once, however deep the calls nest (`reading.limit`, #2277).
+#[test]
+fn nested_constructor_arguments_are_read_once() {
+    // Match the analyser stack used by `hgl`: 24 nested generic calls
+    // are beyond the default Rust test thread's stack.
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(|| {
+            let nested = (0..24).fold("1".to_string(), |held, _| {
+                format!("keep(Box(value: {held}))")
+            });
+            let checked = module(&format!(
+                "struct Box<T> {{ value: T }}\n\
+                 operator keep<T>(value: T) -> T\n\
+                 impl const fn keep<T>(value: T) -> T => value\n\
+                 const fn calls() {{\n    let kept = {nested}\n}}\n"
+            ));
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the nested calls are read");
 }

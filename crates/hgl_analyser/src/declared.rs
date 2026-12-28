@@ -561,6 +561,9 @@ pub(crate) fn splits_pack(
 struct PackBinding {
     /// Where the pack parameter is declared.
     at: Location,
+    /// The packs declared after it, whose types the arguments do not tell
+    /// from its own.
+    later: Vec<Location>,
     /// The types it takes, in order.
     types: Vec<Type>,
     /// The weight of the heaviest of them (the type-size bound for one
@@ -606,28 +609,32 @@ impl<'a> MemberBinding<'a> {
         let mut map = read.single_arguments(arguments);
         // The arguments alone do not split between several packs: each after
         // the first stands for the one argument `taken` gives it.
-        map.extend(
-            generics
-                .iter()
-                .enumerate()
-                .skip(pack + 1)
-                .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
-                .filter_map(|(slot, generic)| {
-                    let argument = arguments[read.taken(slot, arguments.len())].first()?;
-                    Some((generic.at, argument))
-                }),
-        );
+        let later: Vec<_> = generics
+            .iter()
+            .enumerate()
+            .skip(pack + 1)
+            .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter_map(|(slot, generic)| {
+                let argument = arguments[read.taken(slot, arguments.len())].first()?;
+                Some((generic.at, argument))
+            })
+            .collect();
         // An argument the struct's construction has not settled stands
         // for a pack whose arity is not known: it is no one type, and a
         // member that names the pack is not known either
         // (`specialize_member`); the others are.
-        let settled = !types.contains(&Type::Unknown);
+        let unknown = Argument::Type(Type::Unknown);
+        let settled =
+            !types.contains(&Type::Unknown) && later.iter().all(|(_, given)| **given != unknown);
+        let packs = later.iter().map(|(at, _)| *at).collect();
+        map.extend(later);
         let heaviest = types.iter().map(weight).max().unwrap_or(1);
         let sequence = types.iter().map(weight).sum();
         Some(Self {
             map,
             pack: Some(PackBinding {
                 at: generics[pack].at,
+                later: packs,
                 types,
                 heaviest,
                 sequence,
@@ -721,14 +728,15 @@ impl Program {
         if !pack.settled {
             // The pack's arity is not known: a member that names it has
             // no type yet, and the rest are the arguments' alone.
+            let open = |at: &Location| *at == pack.at || pack.later.contains(at);
             let names_pack = ty.any_part(
                 &|part| match part {
-                    Type::Parameter { at, .. } => *at == pack.at,
+                    Type::Parameter { at, .. } => open(at),
                     Type::PackMember {
                         pack: at,
                         sequence: None,
                         ..
-                    } => *at == pack.at,
+                    } => open(at),
                     _ => false,
                 },
                 &|_| false,

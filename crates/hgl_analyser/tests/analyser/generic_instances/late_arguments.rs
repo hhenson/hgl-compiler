@@ -104,9 +104,11 @@ fn a_settled_place_reaches_a_later_argument() {
             // The earlier argument still decides, and nothing widens it.
             ("1.5", "same([1], [chosen])", MISMATCH),
             ("\"a\"", "same(chosen, id(1))", MISMATCH),
-            // GEN-2: one given to a bare `V` that is a struct keeps its type.
-            ("Box(val: 1.5)", "same(chosen, Box(val: 1))", MISMATCH),
-            ("1.5", "same(mk(chosen), mk(1))", MISMATCH),
+            // GEN-2b, GEN-2e: so does one given to a bare `V` that it decided
+            // as a struct (#2277).
+            ("Box(val: 1.5)", "same(chosen, Box(val: 1))", &[]),
+            ("1.5", "same(mk(chosen), mk(1))", &[]),
+            ("1.5", "same(mk(1), mk(chosen))", MISMATCH),
         ],
     );
 }
