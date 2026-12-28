@@ -83,4 +83,33 @@ test packed_operations_keep_the_selected_entry {
     ) == [null, t + 1us, t + 1us, t + 3us]
 }
 
-# eval-run: compiler, 3 tests: baseline 2026-12-06
+# FN-19, GEN-7 and TIME-4: each fitted key guards its own delta read.
+fn positional_deltas<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        var total = 0
+        for key in arg_keys(As) {
+            if modified(items[key]) { total += delta_value(items[key]) }
+        }
+        return total
+    }
+}
+
+fn named_deltas<...As>(items: ...{As}) -> i64 {
+    when valid([]) {
+        var total = 0
+        for key in arg_keys(As) {
+            if modified(items[key]) { total += delta_value(items[key]) }
+        }
+        return total
+    }
+}
+
+fn positional_changes(first: i64, second: i64) -> i64 => positional_deltas(first, second)
+fn named_changes(first: i64, second: i64) -> i64 => named_deltas(first: first, second: second)
+
+test fitted_keys_read_only_the_updated_entries {
+    assert eval positional_changes([7, _, 8], [_, 9, 10]) == [7, 9, 18]
+    assert eval named_changes([7, _, 8], [_, 9, 10]) == [7, 9, 18]
+}
+
+# eval-run: compiler, 4 tests: packed endpoint selection and admission

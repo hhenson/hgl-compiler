@@ -296,6 +296,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `when valid([])` | Runs whatever is valid; with no `valid` there, each input must be | `valid=()` | [TIME-4][time] |
 | `let c = items[0].bid`, `if valid(c) { return c }` | Hold a pack entry's child and read it under its guard | `valid` on the child | [TIME-4][time], [ERR-14][err] |
 | `let copy = items`, `if modified(copy[0]) { return delta_value(copy[0]) }` | Read the first packed input’s change under its own guard, through an alias | `modified` and `delta_value` on the entry | [FN-19][fn], [TIME-4][time], [END-3][end] |
+| `last_modified(items[0])` | Read a packed input's last publication time. It is `null` before the input first publishes | Timestamp of the entry | [FN-19][fn], [TIME-9][time], [END-6][end] |
 | `fn constrained_bid<T>(q: T) -> i64 requires T == Quote`, `when valid(q.bid) && valid([]) { return q.bid }` | Query and read a field of a constrained generic input under its own guard | `valid` on the child | [GEN-7][gen], [TIME-1][time], [TIME-9][time] |
 | `fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote}`, `when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }` | Guard the child named by a generic constant and read it once valid | `valid` on the child | [GEN-8][gen], [GEN-19][gen], [TIME-9][time] |
 | `let b = w.item.bid`, `if valid(b) {`<br>`let change = delta_value(w.item)` | The guard on an inferred child alias also admits its parent's delta | `valid` on the child | [ERR-14][err], [TIME-9][time] |

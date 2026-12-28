@@ -252,3 +252,16 @@ fn changes(first: i64, other: i64) -> i64 => first_change(first, other)
 test packed_change {
     assert eval changes([2, _, 3], [_, 5, _]) == [2, _, 3]
 }
+
+# FN-19, TIME-9 and END-6. A timestamp query can name an invalid entry.
+fn first_publication_time(sample: bool, items: ...i64) -> datetime? {
+    when modified(sample) && valid([]) { return last_modified(items[0]) }
+}
+
+fn sampled_time(sample: bool, first: i64, other: i64) -> datetime? =>
+    first_publication_time(sample, first, other)
+
+test packed_publication_time {
+    let t = earliest_start
+    assert eval sampled_time([true, true, true], [_, 7, _], [5, _, 6]) == [null, t + 1us, t + 1us]
+}

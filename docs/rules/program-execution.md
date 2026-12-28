@@ -10,7 +10,7 @@ parser: done
 
 analyser: done
 
-- A run statement's call is of an entry, a temporal function with no temporal parameters (`run.entry`), read as a graph's call of it is, so the entry's `const` parameters take constants
+- An application's run statement calls an entry, a temporal function with no temporal parameters (`run.entry`), so the entry's `const` parameters take constants. A dispatch or a mesh has a temporal parameter (GEN-39a, MESH-1). A test's `run` follows TST-17.
 - It gives no configuration (RUN-6)
 - The typed statement is `Module::run_body`
 
