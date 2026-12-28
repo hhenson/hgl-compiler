@@ -24,7 +24,7 @@ use crate::constant::{
     Constants, Fault, QueryType, Refused, Scope, Typed, has_deferred_type_query,
     type_has_deferred_query,
 };
-use crate::declared::substitute_within;
+use crate::declared::{substitute_within, symbolic_argument};
 use crate::program::{Binding, LocalKind, Served};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind};
 use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
@@ -280,21 +280,7 @@ fn query_type_with_bindings_inner(
 
 /// Capture a generic parameter until a cold operand selects its concrete result.
 fn query_binding(g: &crate::GenericParameter) -> (Location, Argument) {
-    let arg = if matches!(g.kind, GenericKind::Value(_)) {
-        Argument::Constant(Constant {
-            text: g.name.clone(),
-            value: ConstantValue::Parameter {
-                name: g.name.clone(),
-                at: g.at,
-            },
-        })
-    } else {
-        Argument::Type(Type::Parameter {
-            name: g.name.clone(),
-            at: g.at,
-        })
-    };
-    (g.at, arg)
+    (g.at, symbolic_argument(g))
 }
 
 /// TYPE-18, GEN-7: mark a provisional local for replay. A local is

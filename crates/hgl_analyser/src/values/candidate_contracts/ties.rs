@@ -78,8 +78,10 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
             continue;
         };
         // GEN-39c: only the program's struct choices determine dispatch ties.
-        if operator.kind == DeclarationKind::Dispatch
-            || declaration_has_error(program, operator, diagnostics)
+        if matches!(
+            operator.kind,
+            DeclarationKind::Dispatch | DeclarationKind::Mesh
+        ) || declaration_has_error(program, operator, diagnostics)
         {
             continue;
         }

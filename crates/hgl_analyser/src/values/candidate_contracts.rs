@@ -13,11 +13,12 @@ use super::requirements::{RequirementSource, conjoined_terms};
 use crate::body::Slot;
 use crate::body::terms::Predicate;
 use crate::constant::{Constants, Scope};
-use crate::declared::{mentions, result_types_differ, substitute_within};
+use crate::declared::{
+    lone_parameter, mentions, result_types_differ, substitute_within, symbolic_argument,
+};
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Scalar,
-    Signature, Type,
+    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -62,6 +63,10 @@ pub(crate) fn check_candidate_contracts(
                 || declaration_has_error(program, candidate, diagnostics)
                 || declaration_has_error(program, declared, diagnostics)
             {
+                continue;
+            }
+            // GEN-40: a mesh candidate does not implement an operator contract.
+            if declared.kind == DeclarationKind::Mesh {
                 continue;
             }
             let dispatch = declared.kind == DeclarationKind::Dispatch;
@@ -467,18 +472,6 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
         })
 }
 
-/// GEN-3c: a bare type or value parameter can be linked to another slot.
-fn argument_parameter(argument: &Argument) -> Option<Location> {
-    match argument {
-        Argument::Type(Type::Parameter { at, .. }) => Some(*at),
-        Argument::Constant(Constant {
-            value: ConstantValue::Parameter { at, .. },
-            ..
-        }) => Some(*at),
-        _ => None,
-    }
-}
-
 /// GEN-6d: compare both sides in the candidate's scope. A public B in
 /// A == B can already be concrete even when A names a candidate slot.
 fn projected_equality(
@@ -489,23 +482,22 @@ fn projected_equality(
     bindings: &[(Location, &Argument)],
 ) -> Option<(usize, Argument)> {
     let read = |node: &super::SourceUse| {
-        if let Some(written) = program.written_of(node.owner, node.used) {
-            return Some(Argument::Type(substitute_within(&written.ty, bindings)));
+        // A bare value parameter is also written as a type: read its binding first.
+        if let Some(crate::program::Binding::Local { at, .. }) =
+            program.binding_of(node.owner, node.used)
+            && let Some(generic) = declaration.generics.iter().find(|g| g.at == *at)
+        {
+            return Some(crate::substitution::placed(
+                &symbolic_argument(generic),
+                bindings,
+            ));
         }
-        let crate::program::Binding::Local { at, .. } =
-            program.binding_of(node.owner, node.used)?
-        else {
-            return None;
-        };
-        let generic = declaration.generics.iter().find(|g| g.at == *at)?;
-        Some(crate::substitution::placed(
-            &symbolic_argument(generic),
-            bindings,
-        ))
+        let written = program.written_of(node.owner, node.used)?;
+        Some(Argument::Type(substitute_within(&written.ty, bindings)))
     };
     let (left, right) = (read(left)?, read(right)?);
     let slot = |argument: &Argument| {
-        let at = argument_parameter(argument)?;
+        let at = lone_parameter(argument)?;
         candidate.generics.iter().position(|g| g.at == at)
     };
     let (index, other) = if let Some(index) = slot(&left) {
@@ -550,15 +542,21 @@ fn result_constraints(
                 if !public {
                     return Some(at);
                 }
-                argument_parameter(bindings.iter().find(|(key, _)| *key == at)?.1)
+                lone_parameter(bindings.iter().find(|(key, _)| *key == at)?.1)
             };
+            // GEN-3 condition 4, UNIT-13: `K == 0.0` admits both zeros, two
+            // constants. It limits K without choosing one of them.
             let known = {
                 let mut diagnostics = Diagnostics::default();
                 let typer = unit.signature_reader(declaration, sig, &mut diagnostics);
                 let mut known = typer.bindings();
                 for (at, choices) in typer.finite_domains().memberships() {
-                    if let [one] = choices.as_slice() {
-                        known.push((at, one.clone()));
+                    match choices.as_slice() {
+                        [one] => known.push((at, one.clone())),
+                        [zero, ..] if choices.iter().all(either_zero) => {
+                            known.push((at, zero.clone()));
+                        }
+                        _ => {}
                     }
                 }
                 known
@@ -594,7 +592,7 @@ fn result_constraints(
                         if public { bindings } else { &[] },
                     )
                 {
-                    if let Some(peer) = argument_parameter(&other).and_then(slot) {
+                    if let Some(peer) = lone_parameter(&other).and_then(slot) {
                         links.union(index, peer);
                     } else {
                         assigned.push((index, other));
@@ -628,9 +626,15 @@ fn result_constraints(
     let mut fixed = Vec::new();
     for (index, generic) in signature.generics.iter().enumerate() {
         let root = links.find(index);
-        if let Some((_, value)) = assigned.iter().find(|(slot, _)| links.find(*slot) == root) {
+        let value = assigned
+            .iter()
+            .find(|(slot, _)| links.find(*slot) == root)
+            .map(|(_, value)| value);
+        // GEN-3 condition 4, UNIT-13: equal parameters can hold opposite
+        // zeros. Only a choice that is no zero makes them one constant.
+        if let Some(value) = value.filter(|value| !either_zero(value)) {
             replacements.push((generic.at, value.clone()));
-        } else if index != root {
+        } else if value.is_none() && index != root && !holds_float(generic) {
             replacements.push((generic.at, symbolic_argument(&signature.generics[root])));
         }
         if !own.contains(&generic.at)
@@ -644,17 +648,16 @@ fn result_constraints(
     (fixed, replacements)
 }
 
-/// GEN-6d: an equality class without a concrete choice has one identity.
-fn symbolic_argument(generic: &GenericParameter) -> Argument {
-    let name = generic.name.clone();
-    let at = generic.at;
-    match generic.kind {
-        GenericKind::Value(_) => Argument::Constant(Constant {
-            text: name.clone(),
-            value: ConstantValue::Parameter { name, at },
-        }),
-        _ => Argument::Type(Type::Parameter { name, at }),
-    }
+/// UNIT-13: a constant that `==` finds equal to a different constant.
+fn either_zero(argument: &Argument) -> bool {
+    matches!(argument, Argument::Constant(constant)
+        if super::quantifiers::contains_float_zero(&constant.value))
+}
+
+/// Whether a value parameter can hold an `f64`, alone or in an aggregate.
+fn holds_float(generic: &GenericParameter) -> bool {
+    matches!(&generic.kind, GenericKind::Value(ty)
+        if ty.any_part(&|part| matches!(part, Type::Scalar(Scalar::F64)), &|_| false))
 }
 
 /// GEN-6: a candidate declares the operator's result, when this

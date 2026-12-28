@@ -23,11 +23,11 @@ use crate::values::InstanceRequests;
 use easy_ext::ext;
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 
-use crate::declared::placed;
+use crate::declared::{lone_parameter, placed};
 use crate::hir::{Bind, Callee, Expr, ExprKind, Stmt, TypePackArgument};
 use crate::instance_set::{InstanceInputs, InstanceState, bounded_instance_key};
 use crate::program::{DeclarationKind, InterfaceKind, Program};
-use crate::services::{kind_of, lone_parameter, sent, signature_of};
+use crate::services::{kind_of, sent, signature_of};
 use crate::types::{Argument, Type};
 use crate::values::{ServedArguments, applied_bind, interface_signature, types_may_meet};
 

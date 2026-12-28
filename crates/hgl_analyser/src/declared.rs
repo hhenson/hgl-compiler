@@ -34,7 +34,7 @@ use crate::read::written_type;
 use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
-    GenericKind, Member, NamedKind, Scalar, StructType, Type,
+    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, Type,
 };
 use crate::{codes, error};
 
@@ -2601,6 +2601,31 @@ fn known_apart(left: &ConstantValue, right: &ConstantValue, fixed: &[Location]) 
     let own = |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed.contains(at));
     let known = |value: &ConstantValue| own(value) || value.key().is_some();
     (own(left) && known(right)) || (known(left) && own(right))
+}
+
+/// Where the generic parameter is declared that `argument` names alone.
+pub(crate) fn lone_parameter(argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Type(Type::Parameter { at, .. }) => Some(*at),
+        Argument::Constant(constant) => match &constant.value {
+            ConstantValue::Parameter { at, .. } => Some(*at),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// GEN-8: the argument that stands for `generic` where nothing is given for it.
+pub(crate) fn symbolic_argument(generic: &GenericParameter) -> Argument {
+    let name = generic.name.clone();
+    let at = generic.at;
+    match generic.kind {
+        GenericKind::Value(_) => Argument::Constant(Constant {
+            text: name.clone(),
+            value: ConstantValue::Parameter { name, at },
+        }),
+        _ => Argument::Type(Type::Parameter { name, at }),
+    }
 }
 
 /// True when some valid instantiation of the generics they name may make

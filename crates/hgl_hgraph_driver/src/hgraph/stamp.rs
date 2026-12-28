@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
+use hgl_analyser::denied::Denied;
 use hgl_driver::cases::{Action, TestCase};
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
@@ -601,6 +602,7 @@ pub(super) fn key(
     roots: impl Iterator<Item = Root>,
     providers: &Files,
     limits: LimitArgs,
+    denied: &[Denied],
     toolchain: &str,
     cache: &Path,
     debug: bool,
@@ -619,6 +621,13 @@ pub(super) fn key(
     add(&[u8::from(debug)]);
     add(&(limits.nesting_limit as u64).to_le_bytes());
     add(&(limits.tree_depth_limit as u64).to_le_bytes());
+    // A build made without a check says nothing of what the check denies, so
+    // a command that asks for it reads the program again.
+    let denied = Denied::ALL.iter().filter(|check| denied.contains(check));
+    add(&(denied.clone().count() as u64).to_le_bytes());
+    for check in denied {
+        add(check.option_name().as_bytes());
+    }
     add(&(sources.len() as u64).to_le_bytes());
     for (name, bytes) in sources {
         add(name.as_bytes());
@@ -743,7 +752,7 @@ mod tests {
     #[test]
     fn a_source_is_keyed_with_its_providers_root() {
         let sources = [("m.hgl".to_string(), b"module m\n".to_vec())];
-        let key = |root: &Root| {
+        let denied_key = |root: &Root, denied: &[Denied]| {
             let limits = LimitArgs {
                 nesting_limit: 1,
                 tree_depth_limit: 1,
@@ -758,6 +767,7 @@ mod tests {
                 std::iter::once(root.clone()),
                 &Files::default(),
                 limits,
+                denied,
                 "",
                 Path::new("cache"),
                 false,
@@ -765,6 +775,7 @@ mod tests {
             )
             .unwrap()
         };
+        let key = |root: &Root| denied_key(root, &[]);
         let roots = [
             Ok("a".to_string()),
             Ok("b".to_string()),
@@ -774,5 +785,10 @@ mod tests {
         let keys: BTreeSet<_> = roots.iter().map(key).collect();
         assert_eq!(keys.len(), roots.len());
         assert_eq!(key(&roots[0]), key(&roots[0]));
+
+        // A build made without `--deny` is not reused for one with it.
+        let denied = denied_key(&roots[0], &[Denied::DebugPrint]);
+        assert_ne!(denied, key(&roots[0]));
+        assert_eq!(denied, denied_key(&roots[0], &[Denied::DebugPrint; 2]));
     }
 }

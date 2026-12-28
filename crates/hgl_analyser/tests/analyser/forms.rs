@@ -1859,3 +1859,67 @@ fn atomic_candidate_shape_depends_on_its_payload() {
         );
     }
 }
+
+/// GEN-3 condition 4, GEN-6d, UNIT-13: `==` holds of `0.0` and `-0.0`,
+/// two constants, so it does not make two `f64` parameters one, nor a
+/// parameter the zero that it equals. Any other number does.
+#[test]
+fn an_equality_with_a_zero_leaves_a_result_of_two_identities() {
+    let two = "<const A: f64, const B: f64>(x: Scaled<A>, y: Scaled<B>)";
+    let equal = format!("{two} -> Scaled<A> requires A == B");
+    let one = "<const A: f64>(x: Scaled<A>) -> Scaled<A>";
+    let open = "<const U: f64>(x: Scaled<U>, y: Scaled<0.0>)";
+    let nonzero = "<const U: f64>(x: Scaled<U>, y: Scaled<1.0>)";
+    let single = "<const U: f64>(x: Scaled<U>)";
+    for (operator, candidate, accepted) in [
+        (equal.as_str(), format!("{open} -> Scaled<0.0> => y"), false),
+        (&equal, format!("{open} -> Scaled<U> => x"), true),
+        (&equal, format!("{nonzero} -> Scaled<1.0> => y"), true),
+        (
+            &equal,
+            format!("{nonzero} -> Scaled<2.0> => Scaled<2.0>(v: 1)"),
+            false,
+        ),
+        (&equal, format!("{two} -> Scaled<B> => y"), false),
+        (&equal, format!("{two} -> Scaled<A> => x"), true),
+        (
+            &equal,
+            format!("{two} -> Scaled<B> requires A == 1.0 => y"),
+            true,
+        ),
+        (
+            one,
+            format!("{single} -> Scaled<0.0> requires U == 0.0 => Scaled<0.0>(v: 1)"),
+            false,
+        ),
+        (
+            one,
+            format!("{single} -> Scaled<0.0> requires U in {{0.0}} => Scaled<0.0>(v: 1)"),
+            false,
+        ),
+        (
+            one,
+            format!("{single} -> Scaled<1.0> requires U == 1.0 => Scaled<1.0>(v: 1)"),
+            true,
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Scaled<const K: f64> {{ v: i64 }}\noperator f{operator}\nimpl const fn f{candidate}\n"
+        ));
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|one| one.code.as_str())
+            .collect();
+        let expected: &[&str] = if accepted {
+            &[]
+        } else {
+            &["operator/impl.result"]
+        };
+        assert_eq!(
+            codes, expected,
+            "{operator}\n{candidate}\n{}",
+            checked.report
+        );
+    }
+}

@@ -84,6 +84,7 @@ impl Checked {
             &parsed.files,
             &parsed.diagnostics,
             &Selection::default(),
+            &[],
         );
         (sources, prepared)
     }
@@ -204,6 +205,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
             nesting_limit: limits.nesting,
             tree_depth_limit: limits.tree_depth,
         },
+        denied: vec![],
         // `CARGO_BUILD_JOBS` says, which the builder sets.
         jobs: None,
         no_pch: false,
