@@ -2,6 +2,38 @@
 
 use super::emit;
 
+/// CTRL-5, ERR-10 (#3017, #4069): the program is accepted. The target
+/// refuses the wiring-time `if` whose `return`, in the argument of a
+/// discarded call, leaves the graph.
+#[test]
+fn a_return_in_the_argument_of_a_discarded_call_is_refused() {
+    let emitted = super::emit_with(
+        &[(
+            "m.hgl",
+            "module m
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+fn stopped(x: i64, const early: bool) -> i64 {
+    charge(if early { return 0 } else { x })
+    return x
+}
+test discarded_call_can_return_from_the_graph {
+    assert eval stopped(x: [8], early: true) == [0]
+    assert eval stopped(x: [8], early: false) == [8]
+}
+",
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let reason = "m.hgl:4:12 the hgraph target does not write a `return` in an `if` whose value is used here yet";
+    assert_eq!(emitted.reported, [reason]);
+    assert_eq!(
+        emitted
+            .blocked("discarded_call_can_return_from_the_graph")
+            .as_deref(),
+        Some(reason)
+    );
+}
+
 /// CTRL-5, CTRL-10, EXPR-17 (#3833): a comprehension pass cannot
 /// take a return meant for the graph, even when both give the same type.
 #[test]
