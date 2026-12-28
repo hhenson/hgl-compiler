@@ -878,17 +878,21 @@ const fn relay<T, const N: list<tuple<set<T>, str>>>() -> bool requires T == i64
         ),
         [] as [&str; 0]
     );
-    assert_eq!(
-        findings(
+    for destination in ["set<i64>", "set<i64>?"] {
+        let source = format!(
             "\
-const fn take<const M: set<i64>?>() -> bool => true
+const fn take<const M: {destination}>() -> bool => true
 const fn relay<T, const N: set<T>>() -> bool requires T == i64 => take<N>()
 const fn bad<T, const N: set<T>>() -> bool => take<N>()
 const fn wrong<const N: set<str>>() -> bool => take<N>()
 "
-        ),
-        ["3:52 type/type.mismatch", "4:53 type/type.mismatch"]
-    );
+        );
+        assert_eq!(
+            findings(&source),
+            ["3:52 type/type.mismatch", "4:53 type/type.mismatch"],
+            "{destination}"
+        );
+    }
     assert_eq!(
         findings(
             "\
@@ -899,17 +903,6 @@ const fn wrong<T, const N: set<tuple<T, bool>>>() -> bool requires T == i64 => t
 "
         ),
         ["3:64 type/type.mismatch", "4:85 type/type.mismatch"]
-    );
-    assert_eq!(
-        findings(
-            "\
-const fn take<const M: set<i64>>() -> bool => true
-const fn relay<T, const N: set<T>>() -> bool requires T == i64 => take<N>()
-const fn bad<T, const N: set<T>>() -> bool => take<N>()
-const fn wrong<const N: set<str>>() -> bool => take<N>()
-"
-        ),
-        ["3:52 type/type.mismatch", "4:53 type/type.mismatch"]
     );
 }
 
