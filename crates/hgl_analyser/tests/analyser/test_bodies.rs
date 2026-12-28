@@ -93,3 +93,99 @@ fn an_assert_takes_a_wiring_time_bool() {
         ]
     );
 }
+
+/// TST-3: "The declarations it begins with (TST-1) and the bodies of
+/// functions, including helpers and anonymous functions, are outside those
+/// statements. In any other block, `assert` rejects", at the word (TST-22).
+/// What it holds is not judged: `wrong`, `node` and `graph` report nothing
+/// more. FN-7: an `assert` gives no value, so `last` still has none; and
+/// it assigns nothing (CTRL-11).
+#[test]
+fn an_assert_outside_a_tests_own_statements_is_rejected() {
+    let checked = module(concat!(
+        "const fn last(x: i64) -> i64 {\n",
+        "    assert x > 0\n",
+        "}\n",
+        "const fn wrong(x: i64) -> i64 {\n",
+        "    assert x + \"no\"\n",
+        "    x\n",
+        "}\n",
+        "fn gr(x: i64) -> i64 => x\n",
+        "fn node(x: i64) -> i64 {\n",
+        "    start { assert true }\n",
+        "    when modified(x) {\n",
+        "        assert gr(x)\n",
+        "        return x\n",
+        "    }\n",
+        "}\n",
+        "fn graph(x: i64) -> i64 {\n",
+        "    assert raises(\"no.such\") { x + \"no\" }\n",
+        "    return x\n",
+        "}\n",
+        "const fn unassigned(x: bool) -> i64 {\n",
+        "    var y: i64\n",
+        "    assert x\n",
+        "    return y\n",
+        "}\n",
+        "const LIMIT: i64 = if true {\n",
+        "    assert true\n",
+        "    1\n",
+        "} else { 2 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:10 type/return.missing FN-7",
+            "m.hgl:3:5 phase/assert.position TST-3",
+            "m.hgl:6:5 phase/assert.position TST-3",
+            "m.hgl:11:13 phase/assert.position TST-3",
+            "m.hgl:13:9 phase/assert.position TST-3",
+            "m.hgl:18:5 phase/assert.position TST-3",
+            "m.hgl:23:5 phase/assert.position TST-3",
+            "m.hgl:24:12 name/binding.unassigned EXPR-3",
+            "m.hgl:27:5 phase/assert.position TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[1].primary, "assert");
+}
+
+/// TST-3: a test's own statements hold an `assert` "including in nested
+/// control flow and in the block of `assert raises`", and its helpers, its
+/// other declarations and its anonymous functions hold none.
+#[test]
+fn an_assert_in_a_test_stands_among_its_own_statements() {
+    let checked = module(concat!(
+        "const fn ap(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "test t {\n",
+        "    const D: i64 = if true {\n",
+        "        assert true\n",
+        "        1\n",
+        "    } else { 2 }\n",
+        "    const fn helper(x: i64) -> i64 {\n",
+        "        assert x > 0\n",
+        "        x\n",
+        "    }\n",
+        "    if D > 0 { assert helper(1) == 1 }\n",
+        "    for i in [1, 2] { assert i > 0 }\n",
+        "    assert raises(\"value.missing_key\") {\n",
+        "        assert D == 1\n",
+        "        let y = ap(fn(a) {\n",
+        "            assert a > 0\n",
+        "            return a\n",
+        "        }, 1)\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:9 phase/assert.position TST-3",
+            "m.hgl:9:9 phase/assert.position TST-3",
+            "m.hgl:17:13 phase/assert.position TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}

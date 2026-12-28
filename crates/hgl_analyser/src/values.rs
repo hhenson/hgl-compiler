@@ -1757,7 +1757,11 @@ fn direct_bodies(
     ) {
         forwarded_packs::walk_nested_calls(statements, &mut |value| {
             if let ExprKind::Call {
-                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
+                callee:
+                    Callee::Unread
+                    | Callee::UnreadWithConnection
+                    | Callee::UnreadWithoutResult
+                    | Callee::DeferredPackCall,
                 ..
             } = &value.kind
                 && let Some(readings) = direct_at.get(&value.at)

@@ -208,6 +208,7 @@ pub(crate) fn holds(
         Callee::Parameter { .. }
         | Callee::DeferredOperator(_)
         | Callee::UnreadWithConnection
+        | Callee::UnreadWithoutResult
         | Callee::Unread => return None,
         _ => return Some(false),
     };

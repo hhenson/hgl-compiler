@@ -393,6 +393,9 @@ impl Typer<'_> {
         expected: Option<&Type>,
         at: Location,
     ) -> (ExprKind, Type) {
+        // FN-7: "A direct call in composition gives the anonymous function
+        // kind `fn`. Elsewhere it gives it kind `const fn`."
+        self.callback_constructs(function, !self.modes.graph());
         if let Some(unread) = self.unread_pack_call(list) {
             return unread;
         }
@@ -513,6 +516,10 @@ impl Typer<'_> {
                     ..Default::default()
                 },
             }))
+        } else if result.is_none() {
+            // FN-7, FN-17c: a graph's call that keeps no callee still
+            // says that its body gives no result.
+            Callee::UnreadWithoutResult
         } else {
             Callee::Unread
         };

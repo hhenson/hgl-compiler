@@ -241,6 +241,9 @@ pub mod codes {
     pub const NODE_NESTED: &str = "node.nested";
     /// A node's construct in a `const fn` (FN-1, FN-2).
     pub const NODE_IN_VALUE_FUNCTION: &str = "node.in_value_function";
+    /// A node's construct in an anonymous function of kind `fn`, whose
+    /// body is composed where the graph is built (FN-7, FN-17a).
+    pub const NODE_IN_COMPOSITION: &str = "node.in_composition";
     /// A `state`, `cache` or `inject` after a hook (TIME-5).
     pub const NODE_DECLARATION_ORDER: &str = "node.declaration_order";
     /// A second `start` or a second `stop` (TIME-5).
@@ -250,6 +253,9 @@ pub mod codes {
     pub const NODE_STATEMENT: &str = "node.statement";
     /// A node's construct or a `return` in a test (TST-3).
     pub const TEST_STATEMENT_PHASE: &str = "test.statement_phase";
+    /// An `assert` outside a test's own statements (TST-3, TST-22). The
+    /// catalogue row is proposed.
+    pub const ASSERT_POSITION: &str = "assert.position";
     /// `assert raises(...)` given what is no literal catalogued
     /// execution code (TST-10).
     pub const TEST_RAISES_CODE: &str = "test.raises_code";

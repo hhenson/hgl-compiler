@@ -453,6 +453,9 @@ else".
 | `inject` in a `const fn` | `node.in_value_function` | FN-9 |
 | `inject` in the contract of a native const implementation | `native.const_inject` | NATIVE-3 |
 | `inject`, `state`, `cache` or a hook in an anonymous function written in a node | `node.in_value_function` | FN-9, FN-3 |
+| The same in one written in a graph, a test or an application, of kind `const fn` by its place | `node.in_value_function` | FN-9, FN-17 |
+| The same, `inject global_state` aside, in one of kind `fn` by its place | `node.in_composition` | FN-7, FN-17 |
+| `assert` outside a test's own statements | `assert.position` | TST-3 |
 | A temporal input read in a `cache`'s initialiser | `cache.input_read` | TIME-5, TIME-6 |
 | A connection in a graph given to a value candidate's option by a symbol's configuration, `a =={abs: tolerance} b` | `connection.as_constant` | EXPR-14 |
 
@@ -561,8 +564,8 @@ The run statement is kept on its unit, `Module::run`, and read by the
 passes that read a test: its names are resolved in the unit's scope, the
 types it writes are read, and `Typer::run_statement` types it as
 `hir::Run` in `Module::run_body` (RUN-1). Its call is of an entry, a
-temporal function with no temporal parameters; anything else is
-`run.entry`. The call is read as a graph's call of the entry is. It
+temporal function with no temporal parameters, which may take a
+function (FN-1); anything else is `run.entry`. The call is read as a graph's call of the entry is. It
 gives no configuration (`run.configuration`): what starts the
 application supplies it, over the defaults of an `inject
 run_config{...}` among the statements before it (RUN-6), whose entries

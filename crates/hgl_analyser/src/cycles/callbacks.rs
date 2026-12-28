@@ -186,7 +186,10 @@ impl CallbackUses {
             }
             // UNIT-8: a directly invoked anonymous function, through its
             // kept bodies, as `reads_of` reads it; each location once.
-            Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall => {
+            Callee::Unread
+            | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
+            | Callee::DeferredPackCall => {
                 if gathered.expanded.insert(expression.at) {
                     for statements in self.direct_bodies(program, expression.at) {
                         self.gather(program, statements, gathered);

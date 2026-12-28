@@ -105,7 +105,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 85
+functions_over_150 = 84
 functions_over_400 = 2
 largest_cycle = 103
 largest_cycle_without_doors = 54

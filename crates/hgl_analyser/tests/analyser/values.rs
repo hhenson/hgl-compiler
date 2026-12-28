@@ -6788,3 +6788,109 @@ fn read{signature} -> i64 {{
         );
     }
 }
+
+/// FN-17c, EXPR-5: the returns of an anonymous function give one type,
+/// whichever is written first. An integer literal is an `f64` beside one,
+/// and an `i64` is not, also where a literal is returned before it.
+#[test]
+fn the_returns_of_an_anonymous_function_agree_in_any_order() {
+    let cases = [
+        ("1", "v", "2.5", false),
+        ("v", "1", "2.5", false),
+        ("1", "2.5", "v", false),
+        ("2.5", "v", "1", false),
+        ("2.5", "1", "v", false),
+        ("v", "2.5", "1", false),
+        ("if v > 3 { 1 } else { 2 }", "v", "2.5", false),
+        ("1", "w", "2.5", false),
+        ("1", "2.5", "-3", true),
+        ("1", "-3", "2.5", true),
+        ("if v > 3 { 1 } else { 2 }", "3", "2.5", true),
+        ("1", "null", "2.5", true),
+        ("1", "v", "2", true),
+    ];
+    // One module holds every case, each a function of `LINES` lines.
+    const LINES: usize = 8;
+    let mut text = String::new();
+    let mut expected = Vec::new();
+    for function in ["const fn", "fn"] {
+        for (first, second, third, agree) in cases {
+            let case = text.lines().count() / LINES;
+            text.push_str(&format!(
+                "{function} f{case}(x: i64) -> i64 {{\n\
+                 let z = (fn(v: i64, w: i64?) {{\n\
+                 if v > 1 {{ return {first} }}\n\
+                 if v > 0 {{ return {second} }}\n\
+                 return {third}\n\
+                 }})(1, null)\n\
+                 return x\n\
+                 }}\n"
+            ));
+            if !agree {
+                expected.push((case, "type/type.mismatch"));
+            }
+        }
+    }
+    let checked = module(&text);
+    let found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            let line = finding.at.split(':').nth(1).expect("a line");
+            let line: usize = line.parse().expect("a number");
+            // The module's own line is the first.
+            ((line - 2) / LINES, finding.code.as_str())
+        })
+        .collect();
+    assert_eq!(found, expected, "{}", checked.report);
+}
+
+/// FN-7, FN-17c: a direct call whose body gives no result is no value, in
+/// a graph as in value code, given ordinary values, a connection or none.
+/// It stands as a statement.
+#[test]
+fn a_direct_call_with_no_result_is_no_value_in_a_graph() {
+    let mut text = String::new();
+    let mut expected = Vec::new();
+    for function in ["fn", "const fn"] {
+        for (statement, value) in [
+            ("let y = (fn() { let z = 1 })()", true),
+            ("let y = (fn(v: i64) { let z = v })(1)", true),
+            ("let y = (fn(v: i64) { let z = v })(x)", true),
+            ("let y = [(fn() { let z = 1 })()]", true),
+            ("(fn() { let z = 1 })()", false),
+        ] {
+            let line = text.lines().count() + 3;
+            text.push_str(&format!(
+                "{function} g{line}(x: i64) -> i64 {{\n{statement}\nreturn x }}\n"
+            ));
+            if value {
+                let column = statement.find("(fn").expect("a call") + 1;
+                expected.push(format!("m.hgl:{line}:{column} type/type.mismatch FN-7"));
+            }
+        }
+    }
+    let checked = module(&text);
+    assert_eq!(checked.summary(), expected, "{}", checked.report);
+}
+
+/// FN-7, FN-17c, TYPE-8: a body that returns an `any` on one path gives a
+/// value on every path of value code.
+#[test]
+fn a_bare_return_beside_an_any_is_rejected() {
+    let checked = module(concat!(
+        "const fn use_any(flag: bool, x: any) -> any {\n",
+        "    let y = (fn(b: bool, a: any) {\n",
+        "        if b { return }\n",
+        "        return a\n",
+        "    })(flag, x)\n",
+        "    return y\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:16 type/type.mismatch FN-7"],
+        "{}",
+        checked.report
+    );
+}

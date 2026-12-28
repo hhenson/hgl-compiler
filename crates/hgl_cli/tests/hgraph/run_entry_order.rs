@@ -1,4 +1,5 @@
-//! RUN-4. Check the order of failures in application arguments on hgraph.
+//! RUN-1, RUN-4. Run entries that take a function, and check the order of
+//! failures in application arguments, on hgraph.
 
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
@@ -77,6 +78,71 @@ fn an_applications_failing_arguments_fail_its_construction_on_the_sdk() {
             last.contains(", construction, at "),
             construction,
             "{stderr}"
+        );
+    }
+}
+
+/// RUN-1, FN-1, FN-17a: an entry that takes a function runs with a named
+/// or an anonymous one, of either kind.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_entry_that_takes_a_function_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("run-entry-function");
+    write(
+        &root,
+        "audit.chosen.hgl",
+        "module audit.chosen\n\
+         export const fn square(n: i64) -> i64 => n * n\n\
+         export fn doubled(x: i64) -> i64 { when { return x + x } }\n\
+         export fn paced(g: const fn(i64) -> i64, const n: i64) -> i64 { yield 1us: g(n) }\n\
+         export fn composed(g: fn(i64) -> i64, const n: i64) -> i64 => g(paced(square, n))\n",
+    );
+    let calls = [
+        ("named", "paced(square, 3)", "9"),
+        ("written", "paced(fn(n) => n + 1, 3)", "4"),
+        ("node", "composed(doubled, 3)", "18"),
+        ("graph", "composed(fn(x) => doubled(doubled(x)), 3)", "36"),
+    ];
+    for (name, call, _) in calls {
+        write(
+            &root,
+            &format!("{name}.hgl"),
+            &format!(
+                "application audit.chosen.{name}\n\
+                 use audit.chosen::{{square, doubled, paced, composed}}\n\
+                 eval {call}\n"
+            ),
+        );
+    }
+    for (name, call, value) in calls {
+        let application = format!("audit.chosen.{name}");
+        let output = hgl_in(
+            &[
+                "run",
+                &argument(&root),
+                "--target",
+                "hgraph",
+                "--application",
+                &application,
+            ],
+            &[],
+            &[],
+        );
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{call}: {stdout}{}",
+            text(&output.stderr)
+        );
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.ends_with(&format!(" {value}"))),
+            "{call}: {stdout}"
         );
     }
 }

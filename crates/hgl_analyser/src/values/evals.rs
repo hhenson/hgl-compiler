@@ -814,7 +814,11 @@ impl<'a> Typer<'a> {
                 Some(Detail::Callable(signature)) => signature
                     .parameters
                     .iter()
-                    .any(|parameter| !parameter.constant),
+                    // FN-1: "A parameter that takes a function is neither
+                    // temporal nor `const`".
+                    .any(|parameter| {
+                        !parameter.constant && !matches!(parameter.ty, Type::Function(_))
+                    }),
                 _ => false,
             };
             temporal && !inputs

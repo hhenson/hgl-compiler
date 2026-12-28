@@ -99,7 +99,11 @@ pub(crate) fn has_dependent_index(
             unread_locations.push(value.at);
         }
         ExprKind::Call {
-            callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
+            callee:
+                Callee::Unread
+                | Callee::UnreadWithConnection
+                | Callee::UnreadWithoutResult
+                | Callee::DeferredPackCall,
             arguments,
             ..
         } => {

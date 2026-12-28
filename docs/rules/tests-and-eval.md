@@ -52,7 +52,7 @@ analyser: partial
 - Outside the call an `eval` or a `run` takes its statements are value code, with `assert` among them: a call of a node, a graph or a source is `call.role` (the code proposed), an operator selects among all its candidates and one that selects a temporal candidate is `call.role` too (GEN-5), a `const` parameter takes any value, and nothing is lifted; the call an `eval` or a `run` takes is read as composition is
 - An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace, or a value that holds one, stored in a field or given to a temporal function is `trace.escape`; one given to a `const fn` is the list of its publications there (TST-16)
 - A `var` declared with an `eval` or `run` trace reports `trace.variable` at its name.
-- Left: an `assert` in a block outside a test's own statements is not reported as `assert.position`, the code proposed (#2310).
+- An `assert` outside a test's own statements is `assert.position`, the code proposed, at the word: in a function, a helper or an anonymous function of a test among them, in a declaration's expression, and in an application. What it holds is not read
 - Left: `trace.escape` for elements, entries and values held as `any` (#2394).
 
 hgl-rust: partial
@@ -374,6 +374,6 @@ runner: done
 
 ## TST-22
 
-analyser: planned
+analyser: done
 
-- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position` (#2310).
+- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position`, at the word

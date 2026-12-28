@@ -881,6 +881,7 @@ fn calls(body: &Body) -> Vec<Called> {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => {}
         }
     });

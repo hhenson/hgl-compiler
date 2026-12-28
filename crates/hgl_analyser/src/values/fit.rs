@@ -2024,6 +2024,12 @@ fn fit_float_arms(float: &mut Expr, integer: &mut Expr) -> Option<Type> {
     Some(ty)
 }
 
+/// EXPR-5: true when every value `branch` gives is an integer literal, so
+/// that it is an `f64` where one is expected.
+pub(super) fn may_be_float(branch: &Expr) -> bool {
+    float_branch(branch).is_some()
+}
+
 /// CTRL-10, EXPR-5: widen the integer literals at a branch's value
 /// tails. Build a replacement only when all value paths can widen.
 fn float_branch(branch: &Expr) -> Option<Expr> {

@@ -1296,7 +1296,7 @@ fn one_injection_with_two_names_gets_one_callback_error() {
         "{}",
         checked.report
     );
-    assert_eq!(checked.findings[0].primary, "inject logger, clock");
+    assert_eq!(checked.findings[0].primary, "inject");
 }
 
 /// EXPR-5, FN-4, FN-17: the open capture search spends the allowance
@@ -1364,4 +1364,112 @@ fn recovered_words_do_not_add_lambda_parameters() {
             .collect();
         assert_eq!(findings, expected, "{body}: {}", checked.report);
     }
+}
+
+/// FN-2, FN-7, FN-9, FN-17a: an anonymous function is no node, whichever
+/// kind its place gives it. The body of a `fn` is composed where the graph
+/// is built, and that of a `const fn` is value code: each node-only
+/// construct rejects at its keyword, given as an argument or called where
+/// it is written.
+#[test]
+fn an_anonymous_function_in_composition_is_no_node() {
+    let source = concat!(
+        "module m\n",
+        "fn composed(f: fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "const fn valued(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+    );
+    let body = concat!(
+        "fn(a) {\n",
+        "inject clock, scheduler\n",
+        "state s: i64 = \"text\"\n",
+        "cache c: i64 = 0\n",
+        "start { c = 1 }\n",
+        "when a > \"x\" { s = \"y\" }\n",
+        "stop { c = 2 }\n",
+        "return missing }",
+    );
+    let mut text = source.to_string();
+    let mut expected = Vec::new();
+    for (case, (declaration, code)) in [
+        ("fn cCASE(x: i64) -> i64 => composed(BODY, x)", COMPOSED),
+        ("fn cCASE(x: i64) -> i64 => (BODY)(x)", COMPOSED),
+        // FN-7: "A direct call in composition gives the anonymous function
+        // kind `fn`", with ordinary arguments too.
+        ("fn cCASE(x: i64) -> i64 => x + (BODY)(1)", COMPOSED),
+        // The call an eval takes is composition (TST-5), and a test's own
+        // statements are value code (TST-3).
+        (
+            "test tCASE { assert eval composed(BODY, [3]) == [3] }",
+            COMPOSED,
+        ),
+        ("test tCASE { let y = (BODY)(1) }", VALUED),
+        ("fn cCASE(x: i64) -> i64 => valued(BODY, x)", VALUED),
+        // A callback in a callback has the kind of its own place.
+        (
+            "fn cCASE(x: i64) -> i64 => composed(fn(b) => valued(BODY, b), x)",
+            VALUED,
+        ),
+        (
+            "fn cCASE(x: i64) -> i64 => composed(fn(b) => composed(BODY, b), x)",
+            COMPOSED,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let declaration = declaration.replace("CASE", &case.to_string());
+        text.push_str(&declaration.replace("BODY", body));
+        text.push('\n');
+        for keyword in ["inject", "state", "cache", "start", "when", "stop"] {
+            expected.push((code, keyword));
+        }
+        expected.push(("name/name.unknown", "missing"));
+    }
+    let checked = check(&[("m.hgl", &text)]);
+    let found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+        .collect();
+    assert_eq!(found, expected, "{}", checked.report);
+}
+
+/// The code of a node's construct in an anonymous function of kind `fn`.
+const COMPOSED: &str = "phase/node.in_composition";
+/// The code of one in an anonymous function of kind `const fn`.
+const VALUED: &str = "phase/node.in_value_function";
+
+/// FN-9, FN-17a: a composed callback "injects `global_state` and no other
+/// capability, as a graph does", and the store's rules hold in it
+/// (TIME-12). A `yield` keeps its own code (SOURCE-1), and an instance
+/// repeats no report (GEN-2).
+#[test]
+fn a_composed_callback_injects_the_global_state_alone() {
+    let mut text = "fn composed<T>(f: fn(T) -> T, x: T) -> T => f(x)\n".to_string();
+    let mut expected = Vec::new();
+    for (case, (body, code)) in [
+        ("inject global_state\nput(global_state, \"k\", 1)", None),
+        ("inject global_state, clock", Some(COMPOSED)),
+        ("inject run_config", Some(COMPOSED)),
+        (
+            "inject global_state\nput(global_state, \"run.output\", 1)",
+            Some("injectable/store.reserved_key"),
+        ),
+        ("yield 1s: 1", Some("phase/yield.outside_source")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        text.push_str(&format!(
+            "fn c{case}(x: i64) -> i64 => composed(fn(a) {{ {body}\nreturn a }}, x)\n"
+        ));
+        expected.extend(code);
+    }
+    let checked = common::module(&text);
+    let found: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(found, expected, "{}", checked.report);
 }

@@ -729,3 +729,65 @@ fn duplicate_file_errors_report_once_in_the_rejection_owner() {
         ]
     );
 }
+
+/// TST-3, UNIT-14: an application has no `assert`, in the arguments of a
+/// store call or of its run statement.
+#[test]
+fn an_application_asserts_nothing() {
+    let application = |assertion: &str| {
+        format!(
+            "application app\n\nfn quote(const lots: i64) -> i64 => lots\n\n\
+             inject global_state\nput(global_state, \"lots\", if true {{\n{assertion}    1\n}} \
+             else {{ 2 }})\nrun quote(lots: if true {{\n{assertion}    1\n}} else {{ 2 }})\n"
+        )
+    };
+    for (assertion, expected) in [
+        (
+            "    assert false\n",
+            &[
+                "app.hgl:7:5 phase/assert.position TST-3",
+                "app.hgl:11:5 phase/assert.position TST-3",
+            ][..],
+        ),
+        ("", &[]),
+    ] {
+        let checked = check(&[("app.hgl", &application(assertion))]);
+        assert_eq!(checked.summary(), expected, "{}", checked.report);
+    }
+}
+
+/// RUN-1, FN-1: "A parameter that takes a function is neither temporal nor
+/// `const`", so an entry may have one, given a named or an anonymous
+/// function. One with a temporal parameter beside it is no entry, and
+/// FN-17a holds what the function given may be.
+#[test]
+fn an_entry_may_take_a_function() {
+    let source = concat!(
+        "application app\n",
+        "fn paced(g: const fn(i64) -> i64, const n: i64) -> i64 {\n",
+        "    for i in [1] { yield 1s: g(n) }\n",
+        "}\n",
+        "const fn square(n: i64) -> i64 => n * n\n",
+        "fn doubled(x: i64) -> i64 { when { return x + x } }\n",
+        "fn chosen(g: fn(i64) -> i64, const n: i64) -> i64 => g(paced(square, n))\n",
+        "fn mixed(g: fn(i64) -> i64, n: i64) -> i64 => g(n)\n",
+    );
+    for (call, expected) in [
+        ("paced(square, 3)", &[][..]),
+        ("paced(n: 3, g: fn(n) => n * n)", &[]),
+        ("chosen(doubled, 3)", &[]),
+        ("chosen(fn(x) => doubled(x), 3)", &[]),
+        ("mixed(doubled, 3)", &["app.hgl:9:6 type/run.entry RUN-1"]),
+        (
+            "paced(doubled, 3)",
+            &["app.hgl:9:12 type/type.mismatch FN-17"],
+        ),
+        (
+            "chosen(fn(x) { state s: i64 = 0\nreturn x }, 3)",
+            &["app.hgl:9:21 phase/node.in_composition FN-17"],
+        ),
+    ] {
+        let checked = check(&[("app.hgl", &format!("{source}eval {call}\n"))]);
+        assert_eq!(checked.summary(), expected, "{call}: {}", checked.report);
+    }
+}

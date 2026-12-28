@@ -10,7 +10,7 @@ parser: done
 
 analyser: done
 
-- An application's run statement calls an entry, a temporal function with no temporal parameters (`run.entry`), so the entry's `const` parameters take constants. A dispatch or a mesh has a temporal parameter (GEN-39a, MESH-1). A test's `run` follows TST-17.
+- An application's run statement calls an entry, a temporal function with no temporal parameters (`run.entry`), so the entry's `const` parameters take constants. A parameter that takes a function is not temporal (FN-1): the call gives it a named or an anonymous function. A dispatch or a mesh has a temporal parameter (GEN-39a, MESH-1). A test's `run` follows TST-17.
 - It gives no configuration (RUN-6)
 - The typed statement is `Module::run_body`
 
@@ -30,7 +30,7 @@ hgraph: partial
 driver: partial
 
 - `hgl run` runs the program's one application, or the one `--application` names, once the program is accepted and the target writes all the application needs
-- `--arg NAME=VALUE` replaces an argument of its entry: the value, one HGL expression, is put in the run statement's text and the program checked again, so it is held to the type it replaces and is a constant as a written argument is
+- `--arg NAME=VALUE` replaces an argument of its entry: the value, one HGL expression, is put in the run statement's text and the program checked again, so it is held to the type it replaces and is a constant as a written argument is. A parameter that takes a function is not replaced, and naming one is reported
 - `--config FIELD=VALUE` supplies a field of the run's configuration (RUN-6): written in the braces of the application's `inject run_config`, over the default of the field, or in an `inject run_config{...}` written before the run statement where the application has none
 - Left: interfaces and providers
 

@@ -42,6 +42,7 @@ fn called(checked: &Checked, body: &Body) -> Vec<String> {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => {
                 found.push("none".to_string());
                 return;

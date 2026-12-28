@@ -890,7 +890,10 @@ fn anonymous_key(
                 _ => None,
             };
             if let Some(target) = called
-                && !matches!(target, Callee::Unread | Callee::UnreadWithConnection)
+                && !matches!(
+                    target,
+                    Callee::Unread | Callee::UnreadWithConnection | Callee::UnreadWithoutResult
+                )
             {
                 let key = anonymous_key(program, target, Some(targets.len()))
                     .unwrap_or_else(|| declared_key(program, target));
