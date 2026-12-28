@@ -508,30 +508,18 @@ impl<'a> Typer<'a> {
             && !super::braces::contains_braced_literal(right.view())
             && let Some(identity) = identity
         {
-            // Read first, as it is written first (EXPR-13), so that the one
-            // reading serves the candidates and stands where none gives a schema.
-            let unplaced = self.mark();
-            let mut written = Some(self.operand(0, left.clone()));
+            // The right operand and the configuration are evidence alone here.
+            // Their effects are taken back before a candidate can ask for the
+            // left one's reading, which is then made where it is written, with
+            // nothing after it read yet (EXPR-13).
             let mark = self.mark();
             let entries = config
                 .as_ref()
                 .map(|config| self.configuration(operator.symbol(), config, identity).0)
                 .unwrap_or_default();
             let other = self.operand(1, right.clone());
-            let found = self.braced_symbol_place(
-                identity,
-                (&left, 0),
-                &other,
-                (&entries, place),
-                &mut written,
-            );
             self.take_back(mark, false);
-            if let Some(ty) = found {
-                self.take_back(unplaced, false);
-                let value = self.read_source(&left, Some(&ty));
-                written = Some(Given::read(0, left.clone(), value));
-            }
-            written
+            Some(self.braced_operand(identity, (left.clone(), 0), &other, &entries, place))
         } else {
             None
         };
@@ -614,27 +602,39 @@ impl<'a> Typer<'a> {
         if super::braces::contains_braced_literal(right.view())
             && let (Some(identity), Some(left)) = (identity, left)
         {
-            let mark = self.mark();
-            let mut written = None;
-            let schema = self.braced_symbol_place(
-                identity,
-                (&right, 1),
-                left,
-                (entries, place),
-                &mut written,
-            );
-            if let Some(ty) = schema {
-                self.take_back(mark, false);
-                let value = self.read_source(&right, Some(&ty));
-                return Given::read(1, right, value);
-            }
-            // The candidates' reading stands: it is not made, or paid
-            // for, a second time (EXPR-5).
-            if let Some(given) = written {
-                return given;
-            }
+            return self.braced_operand(identity, (right, 1), left, entries, place);
         }
         self.operand(1, right)
+    }
+
+    /// The operand `node`, which holds a brace literal, beside `other`: read
+    /// as the type the candidates give it, else as any operand is. It is read
+    /// with nothing expected of it only where a candidate asks for that or
+    /// none gives a type, and that reading then stands: it is not made, or
+    /// paid for, a second time (EXPR-5).
+    fn braced_operand(
+        &mut self,
+        identity: OperatorRef,
+        (node, position): (SourceUse, usize),
+        other: &Given,
+        entries: &[Given],
+        place: Option<&Type>,
+    ) -> Given {
+        let mark = self.mark();
+        let mut written = None;
+        let schema = self.braced_symbol_place(
+            identity,
+            (&node, position),
+            other,
+            (entries, place),
+            &mut written,
+        );
+        if let Some(ty) = schema {
+            self.take_back(mark, false);
+            let value = self.read_source(&node, Some(&ty));
+            return Given::read(position, node, value);
+        }
+        written.unwrap_or_else(|| self.operand(position, node))
     }
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if

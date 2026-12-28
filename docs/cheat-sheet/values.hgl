@@ -458,8 +458,6 @@ test collections_in_value_code {
     let gone: set<i64> = {2, 4}
     assert marks + gone == {1, 2, 4}
     assert marks + 3 == {1, 2, 3}
-    assert marks + {4,} == {1, 2, 4}
-    assert marks + {,} == marks
     assert marks - gone == {1,}
     assert marks - 2 == {1,}
     var next = book
@@ -478,6 +476,18 @@ test growing_list_with_a_nullable_combiner {
     let empty: list<i64> = []
     assert reduce{associative: true}(nullable_sum, sizes, 10) == 3
     assert reduce{associative: true}(nullable_sum, empty, 10) == 10
+}
+
+# EXPR-9, EXPR-19: the first takes a set in braces, the second a member.
+impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> set<T> requires C == set<T> => rhs
+impl const fn mul_<T>(lhs: set<T>, rhs: T) -> set<T> => lhs
+
+test a_brace_operand_of_overloads {
+    let marks: set<i64> = {1, 2}
+    let none: set<i64> = {,}
+    assert marks * {4,} == {4,}
+    assert marks * {,} == none
+    assert marks * 4 == marks
 }
 
 test tuples_part_by_part {

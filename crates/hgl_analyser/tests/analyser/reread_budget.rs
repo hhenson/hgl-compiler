@@ -315,6 +315,42 @@ fn a_brace_operand_past_the_allowance_keeps_its_report() {
     }
 }
 
+/// EXPR-5, EXPR-13: a brace operand whose candidates all have a concrete
+/// place is read as that place alone, on either side. The deepest entry that
+/// the allowance admits in a typed `let` is then admitted in the operand: a
+/// reading that no candidate asked for would spend it (#3666). `<=>` is the
+/// symbol core declares no generic candidate for.
+#[test]
+fn a_brace_operand_of_a_concrete_place_is_read_once() {
+    let findings = |depth: usize, statement: &str| {
+        let nested = format!("{}1{}", "pick([".repeat(depth), "])".repeat(depth));
+        on_sized_stack(format!(
+            "module m\noperator pick<T>(values: list<T>) -> T\n\
+             impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+             impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+             impl const fn compare_(lhs: set<i64>, rhs: set<i64>) -> CmpResult => .equivalent\n\
+             const fn spent(marks: set<i64>) -> i64 {{\n    {}\n    return 0\n}}\n",
+            statement.replace("NESTED", &nested)
+        ))
+    };
+    let typed = "let held: set<i64> = {NESTED,}";
+    let deepest = (1..40)
+        .take_while(|depth| findings(*depth, typed).is_empty())
+        .last()
+        .expect("one level is within the allowance");
+    assert!(deepest < 39, "the allowance bounds the depth");
+    for operand in [
+        "let held = ({NESTED,}) <=> marks",
+        "let held = marks <=> {NESTED,}",
+    ] {
+        assert_eq!(
+            findings(deepest, operand),
+            [""; 0],
+            "{operand} at {deepest}"
+        );
+    }
+}
+
 /// The findings of a module `m` of `text`, checked on the analyser's
 /// sized stack, as `hgl` checks it: deep nesting needs it.
 fn on_sized_stack(text: String) -> Vec<String> {
