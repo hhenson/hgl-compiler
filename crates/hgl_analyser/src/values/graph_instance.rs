@@ -17,7 +17,7 @@ use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
 };
-use super::fit::{field_value_type, fixed_list_for_parameter, not_null, open, whole};
+use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{atomic_payload, index_collection, indexed_payload, iterates, tagged_side};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
@@ -64,13 +64,25 @@ pub(crate) struct GraphDestinations {
     replay_source: bool,
 }
 
+/// ERR-7: captures whose calls still need roles from the instance.
+fn pending_captures(body: &Body) -> HashSet<Location> {
+    let mut captures = HashSet::new();
+    crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
+        if let ExprKind::Capture { call, .. } = &value.kind
+            && call.category == ValueCategory::Unsettled
+        {
+            captures.insert(call.at);
+        }
+    });
+    captures
+}
+
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
     pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
         let mut projections = HashSet::new();
-        let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut inferring = HashSet::new();
         let mut index_bases = HashSet::new();
@@ -151,11 +163,6 @@ impl GraphDestinations {
             {
                 unsettled_indices.insert(value.at);
             }
-            if let ExprKind::Capture { call, .. } = &value.kind
-                && call.category == ValueCategory::Unsettled
-            {
-                captures.insert(call.at);
-            }
             if let ExprKind::Call { arguments, .. } = &value.kind {
                 if super::lifting::pending_function_inference(&value.kind) {
                     inferring.insert(value.at);
@@ -204,7 +211,7 @@ impl GraphDestinations {
             sources,
             expressions,
             projections,
-            captures,
+            captures: pending_captures(body),
             unsettled_arguments,
             inferring,
             index_bases,
@@ -346,12 +353,20 @@ impl GraphDestinations {
         hir::walk_statements(&body.statements, &mut |value| {
             typer.report_unsettled_call(value, reported);
         });
-        if !self.captures.is_empty() || !self.unsettled_arguments.is_empty() {
-            hir::walk_statements(&body.statements, &mut |value| match &value.kind {
-                ExprKind::Capture { call, .. } if self.captures.contains(&call.at) => {
+        if !self.captures.is_empty() {
+            // ERR-7, FN-17: placement settles the calls in anonymous
+            // bodies using their own parameters and captures.
+            crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
+                if let ExprKind::Capture { call, .. } = &value.kind
+                    && self.captures.contains(&call.at)
+                {
                     typer.check_capture_phase(call, call.category, None);
                 }
-                kind @ ExprKind::Call { .. } if !self.unsettled_arguments.is_empty() => {
+            });
+        }
+        if !self.unsettled_arguments.is_empty() {
+            hir::walk_statements(&body.statements, &mut |value| {
+                if let kind @ ExprKind::Call { .. } = &value.kind {
                     // FN-9: use the graph's injected locals and typed
                     // aliases to recognize the same store as source typing.
                     let connected = |_: &Typer<'_>, value: &Expr| {
@@ -363,7 +378,6 @@ impl GraphDestinations {
                         typer.configuration_connections(&selected, connected);
                     }
                 }
-                _ => {}
             });
         }
         check_control(
@@ -1198,8 +1212,14 @@ impl GraphDestinations {
                     || "the function parameter".to_owned(),
                     |name| format!("the parameter `{name}`"),
                 );
-                if !fixed_list_for_parameter(input.ty(), &argument.value.ty) {
-                    self.fit(typer, &mut argument.value, input.ty(), &place, true);
+                // FN-12, FN-17: a value callback reads the same held input
+                // when the connection becomes known in this instance.
+                let ty = input.ty();
+                if !typer.fixed_list_input(ty, template.value, &argument.value)
+                    && !typer.lifted_window(ty, template.value, &argument.value, Takes::Parameters)
+                    && !typer.lifted_atomic(ty, template.value, &argument.value, Takes::Parameters)
+                {
+                    self.fit(typer, &mut argument.value, ty, &place, true);
                 }
             }
             return;
@@ -1243,7 +1263,7 @@ impl GraphDestinations {
             };
             if self.known(&argument.value)
                 && !matches!(ty, Type::Function(_))
-                && !fixed_list_for_parameter(&ty, &argument.value.ty)
+                && !typer.fixed_list_input(&ty, listed, &argument.value)
                 && !typer.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
                 && !typer.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
             {
@@ -1500,8 +1520,8 @@ fn check_control(
                             rule,
                         ));
                     }
-                }
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind
+                } else if let ExprKind::Local(local) | ExprKind::Narrowed(local) =
+                    Typer::root_through_parts(place).kind
                 {
                     let given = place_assignment_category(place, value, |part| part.category);
                     runtime.check_write(typer, local, *at, given, true);

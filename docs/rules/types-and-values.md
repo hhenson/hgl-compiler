@@ -125,7 +125,7 @@ analyser: partial
 - Constructors in value functions, graph composition and node hooks name the
   supplied fields. A graph also rejects a positional constructor argument.
 - Constructors and keyed literals take an ordinary value of `V` for a field of `atomic<V>` (and `null` for `atomic<W?>` or `atomic<V>?`), in value code, hooks and graphs (TYPE-4, TYPE-6, TYPE-9, FN-3). A non-optional `atomic<V>` field rejects `null` (TYPE-14), and in a graph a structural connection given to an `atomic<...>` field rejects with `type.mismatch` (EXPR-5).
-- A known concrete struct type admits a nonempty keyed literal with bare field names. Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
+- A known concrete struct type admits a nonempty keyed literal with bare field names, including reserved words (LEX-9). Required fields, defaults and source evaluation order follow the named constructor. Field names alone cannot select a schema.
 - A comparison's other whole operand supplies a keyed literal's struct when every admitted candidate that determines its place agrees. A candidate whose place still contains an unbound generic supplies no schema, including under core's OPS-12 defaults; a differing concrete struct still leaves the literal untyped (EXPR-10).
 - Once an inferred graph construction has concrete field types, its implied enum members, empty collections and null literals use those types, including in block tails (GEN-2, CTRL-10, TYPE-7, TYPE-14, EXPR-9).
 - A connection of `signal` or `signal?` given to a field of `T` or `T?` whose parameter it would decide, `Box(value: tick)`, rejects at that connection with `signal.position` (TYPE-12), in a keyed literal too; the parameter is then not known, and no other field is judged against it. Where the written generic arguments, the expected type or an earlier field decide the parameter, the signal is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. An instance that binds the parameter to `signal` rejects at the call that makes it (GEN-7, I11).
@@ -199,7 +199,8 @@ parser: done
 
 analyser: done
 
-- Numbering from zero or the number written; numbers are integers no two members share; overflow rejected
+- Numbering starts at zero or the written number. No two members share a number. A non-integer, including `null`, a bare member or an ill-typed operation, gets `enum.value`. A failed evaluation gets `constant.failure` (ERR-9). An unnumbered member after the largest `i64` gets `enum.overflow`.
+- The constant reader checks the operand of `!` (EXPR-6). Integer `//` and `%` fold with `.fail` or `ZeroPolicy.fail` as with the default policy. A floating-only policy gives `operator.no_candidate` at the symbol (NUM-12). Only an operator can await operator selection. A set literal gets `enum.value`.
 - A member is of its enum, and `.member` is given its enum by the type its place expects
 - A call of the enum's name constructs a member from an `i64` or a `str`, one argument by position; a constant that is no member's number or name is `member.unknown`
 - A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
@@ -282,8 +283,9 @@ analyser: partial
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
 - A constructor in an eval trace cell takes ordinary values for fields that hold atomics, including literal and bound dictionaries and lists (TST-5, #3838, analyser `evals` tests).
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
-- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
+- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic position in a tuple field of a struct
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
+- A standalone tuple can hold an atomic struct position. Its child schema supplies the whole struct as its delta, and lifting reads the position as the struct (FN-12, TYPE-16).
 - A lifted value helper's parameter that takes the complete ordinary V of an
   `atomic<V>` takes the atomic's payload read whole, one invocation per
   publication (FN-12, #962); in value code an atomic value is its payload.
@@ -380,8 +382,8 @@ hgraph: partial
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's or window's element,
-  bundles with unsupported field or type argument schemas, atomic children of
-  tuples, a nullable list, set or
+  bundles with unsupported field or type argument schemas, atomic positions
+  in tuple fields of structs, a nullable list, set or
   dictionary (#2351, #2587), nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
@@ -461,6 +463,7 @@ hgraph: partial
 analyser: partial
 
 - Size kind and bounds (`rolling_window.size_kind`, `rolling_window.size_bounds`) of sizes read by the one reader (`constant`): literals, generic value parameters, constants of a module and constant expressions of those, a duration and an `i64` multiplied in either order among them; a size of a type other than `i64` or `duration` is of the wrong kind; an omitted minimum is the maximum in identity. A graph local annotation's size read as a live connection has its resolved type's kind, so a runtime `i64` minimum under a duration maximum is rejected (`rolling_window.size_kind`; `values::sizes`), as is a live connection of neither kind, such as a `str` maximum or minimum. Constant size expressions whose operator pairing has no candidate (`duration // i64`, OPS-1) are diagnosed at the declaration (`operator.no_candidate`).
+- A window inside a dictionary passed to a lifted function contributes its list and holds the call back while valid but below its minimum (FN-11, FN-12).
 - `all_valid` takes a window (TIME-9), and a window's value read in a hook, of an input, of `out` or of a child of either, and given to a value function in composition, is a `list<V>` (FN-12, END-9); that list indexed is no child (TIME-9)
 - Read where the place takes a `result<list<V>, error>`, returned, bound or given, it is of that result (`CheckedWindow`, or `CheckedChild` where it is a child known when the program runs), as ERR-14 has it
 - Its delta is the V that arrived (TYPE-16), and of a nullable V `delta<atomic<V>>` (`delta<V>` for a scalar V by TYPE-9, and the atomic's optional delta for a composite V), which its result takes as well (TIME-7). A duration window's delta takes a result or nullable place and rejects a plain place (`payload.unguarded`); a tick-count window's delta can also take a plain place.
@@ -648,7 +651,9 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected. A nullable of a tuple with a collection or an atomic
+  `T?` is expected. A tuple input with an atomic struct position can be
+  omitted. Its `?` marks omission, and hgraph still declines a comparison
+  of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, a delta published to a nonempty nullable tuple or to a value that
   holds one, or written as a trace cell, even one that leaves the nonempty
   nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`

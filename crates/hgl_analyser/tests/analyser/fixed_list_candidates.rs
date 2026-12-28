@@ -747,6 +747,40 @@ fn to_omissible(p: list<atomic<Quote>, 2>) -> i64 => maybe_atoms(p)",
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// GEN-5d, TYPE-10, FN-12: decide the element type and check the
+/// unsized parameter against the held list, for functions and candidates.
+#[test]
+fn lifting_a_fixed_list_precedes_size_matching() {
+    let checked = module(
+        "const fn head<T>(xs: list<T>) -> T => xs[0]
+const fn oldest(xs: list<list<i64>>) -> i64 => xs[0][0]
+operator pick<T>(xs: T) -> i64
+impl const fn pick(xs: list<list<i64>>) -> i64 => oldest(xs)
+impl const fn pick(xs: list<i64>) -> i64 => head(xs)
+fn direct(xs: atomic<list<i64, 2>>) -> i64 => head(xs)
+fn selected(xs: atomic<list<i64, 2>>) -> i64 => pick(xs)
+fn wrapped(xs: atomic<list<i64, 2>>) -> i64 => head({ xs })
+fn windows(xs: list<rolling_window<i64, 2>, 2>) -> i64 => oldest(xs)
+fn chosen(xs: list<rolling_window<i64, 2>, 2>) -> i64 => pick(xs)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-2b: lifting cannot change a size already decided by another argument.
+#[test]
+fn a_held_fixed_list_keeps_its_size_at_an_inferred_parameter() {
+    let checked = module(
+        "const fn same<T>(a: T, b: T) -> i64 => 1
+fn wrong(xs: list<i64>, ys: atomic<list<i64, 2>>) -> i64 => same(xs, ys)",
+    );
+    assert_eq!(checked.judged().len(), 1, "{}", checked.report);
+    assert!(
+        checked.judged()[0].contains("type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2b, condition 3: a parameter an argument decided takes no list of
 /// another size. Another element type, a list inside a list and a result
 /// are no unsized parameter either, including at an omissible input (TYPE-14).
