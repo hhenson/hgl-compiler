@@ -231,7 +231,8 @@ fn signature_placed_value_types(
         program,
         first_only,
         cache: RefCell::new(HashMap::new()),
-        depth: Cell::new(0),
+        path: RefCell::new(Vec::new()),
+        partial: RefCell::new(HashMap::new()),
         cycle_start: Cell::new(usize::MAX),
     }
     .placed_types(&mut types, at)
@@ -243,8 +244,14 @@ struct PlacementLookup<'a> {
     program: &'a Program,
     first_only: bool,
     cache: RefCell<HashMap<Location, PlacementEntry>>,
-    depth: Cell<usize>,
+    path: RefCell<Vec<Location>>,
+    partial: RefCell<HashMap<Vec<Location>, CutPlacement>>,
     cycle_start: Cell<usize>,
+}
+
+struct CutPlacement {
+    types: Vec<Type>,
+    cycle: usize,
 }
 
 enum PlacementEntry {
@@ -264,15 +271,23 @@ impl PlacementLookup<'_> {
                 }
             };
         }
-        let depth = self.depth.get();
-        self.depth.set(depth + 1);
+        let depth = self.path.borrow().len();
+        self.path.borrow_mut().push(at);
+        // A cut lookup can be reused with the same active ancestors.
+        let partial = self.partial.borrow();
+        let cached = partial.get(self.path.borrow().as_slice());
+        if let Some(CutPlacement { types, cycle }) = cached {
+            self.path.borrow_mut().pop();
+            self.cycle_start.set(self.cycle_start.get().min(*cycle));
+            return types.clone();
+        }
+        drop(partial);
         let outer_cycle = self.cycle_start.replace(usize::MAX);
         self.cache
             .borrow_mut()
             .insert(at, PlacementEntry::Visiting(depth));
         let types = self.placed_types(types, at);
         let cycle = self.cycle_start.get();
-        self.depth.set(depth);
         self.cycle_start.set(outer_cycle.min(cycle));
         if depth < cycle {
             self.cache
@@ -280,7 +295,15 @@ impl PlacementLookup<'_> {
                 .insert(at, PlacementEntry::Complete(types.clone()));
         } else {
             self.cache.borrow_mut().remove(&at);
+            self.partial.borrow_mut().insert(
+                self.path.borrow().clone(),
+                CutPlacement {
+                    types: types.clone(),
+                    cycle,
+                },
+            );
         }
+        self.path.borrow_mut().pop();
         types
     }
 

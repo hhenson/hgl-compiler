@@ -630,15 +630,17 @@ fn shared_paths_to_recursive_structs_keep_the_value_placement() {
         "m.hgl",
         r#"module m
 struct Held<const n: i64> { v: i64 }
-struct Leaf<N> { tail: Leaf<N>? = null
+struct Leaf<N> { tail: Branch<N>? = null
     held: Held<N> }
-struct Fork<N> { left: Leaf<N>
-    right: Leaf<N> }
-struct Branch<N> { left: Fork<N>
-    right: Fork<N> }
+struct Fork<N> { left: Leaf<N>? = null
+    right: Leaf<N>? = null }
+struct Branch<N> { left: Fork<N>? = null
+    right: Fork<N>? = null }
 feed sample<N>() -> Branch<N>
-fn read() -> i64 => sample<1>().left.left.held.v
-fn bad() -> i64 => sample<"bad">().left.left.held.v #! type/type.mismatch EXPR-5
+fn read() -> Branch<1> => sample<1>()
+fn bad() {
+    let rejected = sample<"bad">() #! type/type.mismatch EXPR-5
+}
 "#,
     )]);
 }
