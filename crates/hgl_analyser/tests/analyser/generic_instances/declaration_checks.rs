@@ -205,7 +205,13 @@ const fn wrong() -> i64 => id<pair(1, 1)>()\n",
 
 // GEN-9, GEN-9a
 #[test]
-fn property_domains_and_identities_must_be_concrete() {
+fn property_domains_must_be_concrete_and_identities_constant() {
+    // GEN-1, GEN-8: the identity may read a generic constant even
+    // though the domain itself must be concrete.
+    clean(
+        "operator total<const N: i64>(l: i64, r: i64) -> i64 requires N == 3
+    properties<i64> { identity = N }\n",
+    );
     for domain in [
         "list<i64, n>",
         "list<i64, n + 1>",

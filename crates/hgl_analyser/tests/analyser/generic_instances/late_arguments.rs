@@ -638,8 +638,8 @@ fn late_graph_nested_calls() {
         checked.summary(),
         [
             "m.hgl:14:49 type/format.specifier FMT-4",
-            "m.hgl:16:24 type/format.specifier FMT-4",
-            "m.hgl:16:24 constraint/requires.unmet GEN-3"
+            "m.hgl:16:24 constraint/requires.unmet GEN-3",
+            "m.hgl:16:24 type/format.specifier FMT-4"
         ],
         "{}",
         checked.report

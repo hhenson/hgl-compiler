@@ -295,7 +295,7 @@ analyser: partial
 
 analyser: done
 
-- A generic size or value argument makes a property domain nonconcrete. An identity cannot read an operator input. A known evaluation failure rejects, while a cold call can supply the identity even if the analyser cannot fold it (GEN-9a, ERR-9).
+- A generic size or value argument makes a property domain nonconcrete. An identity may read a generic constant in scope (GEN-1, GEN-8). It cannot read an ordinary operator input. A known evaluation failure rejects, while a cold call can supply the identity even if the analyser cannot fold it (GEN-9a, ERR-9).
 - Property domains are ordinary concrete value types. A generic domain rejects with `property.domain`.
 - Each domain in a clause gets its laws and expects its own identity type (EXPR-5). A repeated domain in one or more clauses, or a repeated property in one clause, rejects at the later domain or property (`property.duplicate`).
 - Law queries read the public operator's metadata for the concrete operand type; an ordinary or anonymous function declares no guarantee. Metadata performs no arithmetic transformation.
@@ -707,7 +707,7 @@ parser: done
 analyser: partial
 
 - A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
-- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
+- Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding. A direct `eval` or test `run` reports at the dispatch's name (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
 - Check recursive calls on a part of the selector (GEN-39g, FN-3, #3847).
 
 lowering: planned

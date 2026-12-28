@@ -376,14 +376,14 @@ impl<'a> Typer<'a> {
             self.fit(value, expected, "the identity's domain");
             if self.results.diagnostics.len() == before {
                 // A cold call can be constant even when the evaluator
-                // cannot fold it. An operator input has no value here.
+                // cannot fold it. GEN-1, GEN-8: generic constants are
+                // in scope here, but an operator input has no value.
                 let body = self.env.tree().owner(identity.owner);
                 if walk::references(body, identity.used).any(|used| {
                     matches!(
                         self.env.program.binding_of(identity.owner, used),
                         Some(Binding::Local { at, .. })
                             if self.env.signature.parameters.iter().any(|p| p.at == *at)
-                                || self.env.signature.generics.iter().any(|p| p.at == *at)
                     )
                 }) {
                     self.results.diagnostics.emit(error(
