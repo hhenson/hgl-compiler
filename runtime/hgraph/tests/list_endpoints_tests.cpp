@@ -14,6 +14,7 @@
 #include <cmath>
 #include <exception>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -112,6 +113,141 @@ TEST_CASE("removing an invalid list position preserves the inner list's size (TY
         hgraph::wire<Sink<hgraph::TSL<Growing>>>(
             wiring, hgraph::wire<RemoveInvalidRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3})));
     });
+}
+
+using GrowingRows = hgraph::TSL<Growing>;
+using FixedRows = hgraph::TSL<Growing, 2>;
+using TupleRows = hgraph::TSL<hgraph::UnNamedTSB<hgraph::Field<"0", Growing>>>;
+
+template <class S>
+struct ObserveChanges {
+    static constexpr auto name = "test::observe_list_changes";
+    inline static std::vector<typename hglrt::endpoint_read<S>::delta_type> changes;
+
+    static void eval(hgraph::In<"rows", S> rows) {
+        changes.push_back(hglrt::fn_delta_value(rows));
+    }
+};
+
+template <class S, class Writer>
+const auto& changes_of(const Dense<i64>& steps) {
+    ObserveChanges<S>::changes.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ObserveChanges<S>>(wiring, hgraph::wire<Writer>(wiring, replayed(wiring, steps)));
+    });
+    return ObserveChanges<S>::changes;
+}
+
+template <class S>
+struct LoseRow {
+    static constexpr auto name = "test::lose_row";
+    using Delta = typename hglrt::endpoint_read<S>::delta_type;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<S> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{0, 1}, {1, 2}}}},
+                                                  {1, {.updated = {{0, 5}}}}}});
+            break;
+        case 1:
+            hglrt::publish(out, Delta{.updated = {{0, {.removed = {0, 1}}}}});
+            break;
+        case 2:
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{0, 3}}}}}, .removed = {1}});
+            break;
+        default:
+            REQUIRE_FALSE(hglrt::fn_valid(out[0]));
+            if (step.value() == 3) {
+                hglrt::publish(out, Delta{.updated = {{0, {.updated = {{0, 7}}}}}});
+            } else {
+                hglrt::publish(out, Delta{.removed = {0}});
+                CHECK(out[0].size() == 2);
+            }
+            hglrt::publish(out, Delta{.size_modified = 0});
+            hglrt::publish(out, Delta{.updated = {{1, {.updated = {{0, 6}}}}}});
+        }
+    }
+};
+
+TEST_CASE("losing the last inner value removes the row once (TIME-7, END-5, #2813)") {
+    const auto check = []<class S>() {
+        using Delta = typename hglrt::endpoint_read<S>::delta_type;
+        const auto& changes = changes_of<S, LoseRow<S>>(Dense<i64>{0, 1, 2});
+        REQUIRE(changes.size() == 3);
+        CHECK(changes[1] == Delta{.removed = {0}});
+        CHECK(changes[2].removed == std::set<i64>{1});
+        CHECK(changes[2].updated.contains(0));
+    };
+    check.operator()<FixedRows>();
+    check.operator()<GrowingRows>();
+}
+
+TEST_CASE("regrowth over a temporary write or ignored removal loses no row (TIME-7, END-5, #2816)") {
+    for (const i64 step : {i64{3}, i64{4}}) {
+        const auto& changes = changes_of<GrowingRows, LoseRow<GrowingRows>>(Dense<i64>{0, 1, step});
+        REQUIRE(changes.size() == 3);
+        CHECK(changes.back().removed.empty());
+        CHECK_FALSE(changes.back().updated.contains(0));
+        CHECK(changes.back().updated.contains(1));
+    }
+}
+
+struct ShrinkTupleRows {
+    static constexpr auto name = "test::shrink_tuple_rows";
+    using Delta = hglrt::endpoint_read<TupleRows>::delta_type;
+    using Inner = list_delta<list<i64>>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TupleRows> out) {
+        if (step.value() == 0) {
+            const Inner full{.updated = {{0, 1}}};
+            const Inner empty{.removed = {0}};
+            hglrt::publish(out, Delta{.updated = {{0, {{full}}}, {1, {{full}}}}});
+            hglrt::publish(out, Delta{.updated = {{0, {{empty}}}}});
+        } else if (step.value() == 1) {
+            REQUIRE_FALSE(hglrt::fn_valid(out[0]));
+            hglrt::publish(out, Delta{.removed = {0}});
+        } else {
+            hglrt::publish(out, Delta{.size_modified = 0});
+        }
+    }
+};
+
+TEST_CASE("shrinking past an already vacant tuple loses only the live row (TIME-7, TYPE-16, #2907)") {
+    const auto& changes = changes_of<TupleRows, ShrinkTupleRows>(Dense<i64>{0, 1, 2});
+    REQUIRE(changes.size() == 2);
+    CHECK(changes.front().removed.empty());
+    CHECK(changes.back() == ShrinkTupleRows::Delta{.removed = {1}, .size_modified = 0});
+}
+
+using SingleRow = hgraph::TSL<Growing, 1>;
+
+struct RestoreRemovedRow {
+    static constexpr auto name = "test::restore_removed_row";
+    using Delta = hglrt::endpoint_read<SingleRow>::delta_type;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<SingleRow> out) {
+        if (step.value() >= 2) {
+            hglrt::publish(out, Delta{.removed = {0}});
+        }
+        if (step.value() != 3) {
+            hglrt::publish(out, Delta{.updated = {{0, {}}}});
+            CHECK(hglrt::fn_last_modified(out) == start);
+            CHECK(hglrt::fn_last_modified(out[0]) == start);
+        }
+    }
+};
+
+TEST_CASE("restoring a removed empty row preserves both times and wakes neither reader (END-5, #2586)") {
+    list_seen.clear();
+    ObserveChanges<SingleRow>::changes.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto rows = hgraph::wire<RestoreRemovedRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3}));
+        hgraph::wire<ObserveChanges<SingleRow>>(wiring, rows);
+        hgraph::wire<ReadingsSeen>(wiring, hglrt::element_port(rows, 0));
+    });
+    CHECK(ObserveChanges<SingleRow>::changes.size() == 1);
+    CHECK(list_seen == std::vector<ListSeen>{{start, true, true, list_delta<list<i64>>{}},
+                                             {start + 3us, false, false, std::nullopt}});
 }
 
 TEST_CASE("a growing list whose every position lost its value keeps its size (TYPE-16)") {

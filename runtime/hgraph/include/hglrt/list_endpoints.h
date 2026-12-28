@@ -38,6 +38,7 @@
 #include <source_location>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 namespace hglrt {
@@ -293,6 +294,13 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
+/// TIME-7, END-5: the first validity of each composite position touched
+/// this cycle. A dropped slot may no longer be addressable by the reader.
+using PositionValues = std::unordered_map<std::size_t, bool>;
+const PositionValues* position_values(const hgraph::TSDataView& list, datetime now);
+void writing_position(const hgraph::TSOutputView& list, std::size_t index);
+bool removing_position(const hgraph::TSOutputView& list, std::size_t index);
+
 } // namespace detail
 
 /// A temporal list.
@@ -439,6 +447,20 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         }
         for (const std::size_t index : view.removed_positions()) {
             change.removed.insert(static_cast<i64>(index));
+        }
+        // TIME-7, END-5: a nested delta can lose the last value without
+        // clearing the child. Conversely a clear can undo a transient write.
+        if constexpr (detail::has_parts<C>) {
+            const auto* before = detail::position_values(view.base().data_view(), view.evaluation_time());
+            if (before) {
+                for (const auto& [index, held] : *before) {
+                    if (held && (index >= view.size() || !fn_valid(view[index]))) {
+                        change.removed.insert(static_cast<i64>(index));
+                    } else {
+                        change.removed.erase(static_cast<i64>(index));
+                    }
+                }
+            }
         }
         if constexpr (Shape::growing) {
             if (const std::optional<std::size_t> size = view.size_modified(); size.has_value()) {
@@ -693,6 +715,16 @@ void resized(const O& out, std::size_t size) {
     }
 }
 
+/// Record the position before descending into a composite write (END-5).
+template <class O>
+auto written_position(const O& out, std::size_t index) {
+    using C = typename list_schema<schema_of<O>>::element;
+    if constexpr (has_parts<C>) {
+        writing_position(out.base(), index);
+    }
+    return out[index];
+}
+
 /// Fails publication when a delta tries to resize a fixed list (TYPE-16).
 /// The catalogue assigns no code to this size change.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
@@ -720,7 +752,7 @@ struct publisher<hgraph::TSL<C, N>> {
             publish_empty(out);
         }
         for (std::size_t index = 0; index < value.size(); ++index) {
-            publish_part(out[index], value[index], where);
+            publish_part(detail::written_position(out, index), value[index], where);
         }
     }
 
@@ -805,13 +837,19 @@ struct publisher<hgraph::TSL<C, N>> {
             if (static_cast<std::uint64_t>(index) < size) {
                 const auto part = out[static_cast<std::size_t>(index)];
                 // An invalid position keeps what it holds, including a growing list's size (TYPE-16h.6).
-                if (fn_valid(part)) {
-                    detail::invalidated(part);
+                if (!fn_valid(part)) {
+                    continue;
                 }
+                if constexpr (detail::has_parts<C>) {
+                    if (detail::removing_position(out.base(), static_cast<std::size_t>(index))) {
+                        continue;
+                    }
+                }
+                detail::invalidated(part);
             }
         }
         for (const auto& [index, element] : delta.updated) {
-            change_part(out[static_cast<std::size_t>(index)], element, where);
+            change_part(detail::written_position(out, static_cast<std::size_t>(index)), element, where);
         }
     }
 
@@ -854,12 +892,11 @@ auto out_position(const O& out, i64 index, std::source_location where = std::sou
                     detail::invalidated(out[added]);
                 }
             }
-            return out[position];
+            return detail::written_position(out, position);
         }
-        return out[detail::list_position(index, held, where)];
-    } else {
-        return out[detail::list_position(index, Shape::size, where)];
     }
+    const auto position = detail::list_position(index, out.size(), where);
+    return detail::written_position(out, position);
 }
 
 /// A list's delta gives a list that is not valid a value where it leaves the
