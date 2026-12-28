@@ -186,36 +186,28 @@ fn body_depends_on_argument(program: &Program, statements: &[Stmt]) -> bool {
         }
         // FN-17: a callable merely passed as an argument does not run.
         // Map and reduction explicitly call their selected child.
-        match &value.kind {
-            ExprKind::Call {
-                callee: Callee::Anonymous(function),
-                ..
-            } => body_depends_on_argument(program, &function.body.statements),
-            ExprKind::Call { .. } => {
-                let map = crate::calls::keyed_map_call(program, value).and_then(Result::ok);
-                if let Some(map) = map {
-                    return match map.target {
-                        Callee::Anonymous(function) => {
-                            body_depends_on_argument(program, &function.body.statements)
-                        }
-                        Callee::Parameter { .. } | Callee::Required { .. } => true,
-                        _ => false,
-                    };
-                }
-                crate::calls::ordered_list_reduction(program, value).is_some_and(|fold| match &fold
-                    .combiner
-                    .kind
-                {
-                    ExprKind::Call {
-                        callee: Callee::Anonymous(function),
-                        ..
-                    } => body_depends_on_argument(program, &function.body.statements),
-                    _ => depends_on_argument(&fold.combiner),
-                })
-            }
-            _ => false,
+        if anonymous_graph_depends_on_argument(program, value) {
+            return true;
         }
+        if let Some(Ok(map)) = crate::calls::keyed_map_call(program, value) {
+            return anonymous_graph_depends_on_argument(program, &map.callback);
+        }
+        crate::calls::ordered_list_reduction(program, value)
+            .is_some_and(|fold| anonymous_graph_depends_on_argument(program, &fold.combiner))
     })
+}
+
+fn anonymous_graph_depends_on_argument(program: &Program, call: &Expr) -> bool {
+    // FN-6: the body of a lifted value callback runs in its compute node.
+    matches!(
+        &call.kind,
+        ExprKind::Call {
+            callee: Callee::Anonymous(function),
+            lifted: false,
+            ..
+        } if !function.template.value
+            && body_depends_on_argument(program, &function.body.statements)
+    )
 }
 
 /// Direct effects and calls whose answer depends on a specialization.

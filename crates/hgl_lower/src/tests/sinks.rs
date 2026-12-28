@@ -592,6 +592,13 @@ fn map_invoice(xs: dict<str, i64>) -> dict<str, i64> {
     maps_callback(charge, xs)
     return xs
 }
+const fn increase(x: i64) -> i64 => x + 1
+fn maps_value_callback(step: const fn(i64) -> i64, xs: dict<str, i64>) -> dict<str, i64> =>
+    map(const fn(x: i64) => step(x), xs)
+fn value_map_invoice(xs: dict<str, i64>) -> dict<str, i64> {
+    maps_value_callback(increase, xs)
+    return xs
+}
 fn invoice(x: i64) -> i64 {
     ignores_callback(charge, x)
     calls_callback(charge, x)
@@ -599,7 +606,14 @@ fn invoice(x: i64) -> i64 {
     return x
 }
 "#;
-    discarded_calls(source, &["ignores_callback(charge, x)", "identity(x)"]);
+    discarded_calls(
+        source,
+        &[
+            "maps_value_callback(increase, xs)",
+            "ignores_callback(charge, x)",
+            "identity(x)",
+        ],
+    );
 }
 
 fn discarded_calls(source: &str, expected: &[&str]) {
