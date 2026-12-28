@@ -155,6 +155,10 @@ lowering: partial
 - Wires a temporal error boundary and its two connections (`hgl_lower::wire`).
 - Finds the inputs the call may give to a reference input, so the boundary keeps
   their designations, and those it also projects (`hgl_lower::references`, #2105).
+- Finds the calls that may return a designation: a `ref` result, or a graph that
+  gives one or its own parameter on, also through another capture (#2111).
+- A temporal branch takes `.value` and `.error` of a capture around it as
+  connections of their own types (`hgl_lower::selection`, #2134).
 - Left: a `capture` of a call with no wiring, of an instance that is not written or of another form, and a read of a capture, are reported (`CAPTURE_CALL`, `CAPTURE_INSTANCE`, `CAPTURE_FORM`, `CAPTURE_READ`).
 
 hgraph: partial
@@ -176,6 +180,11 @@ hgraph: partial
   `S` where the call projects it. A `ref` result passed in is absent before its
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
+- A designation that the call returns crosses back as `::hgraph::REF<S>`, and `.value`
+  passes it on: a `ref` reader saves what it designates then, and an ordinary reader
+  follows it (FN-16, TIME-10, #2111). `.error` is an ordinary connection. A graph
+  that returns a part of its parameter, or the result of a temporal selection, gives
+  an ordinary connection.
 - A list written in the graph, or a struct or tuple with a field rebound, crosses
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).

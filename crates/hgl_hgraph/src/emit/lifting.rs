@@ -17,6 +17,7 @@
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
 //! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
+//! | A call that may return a designation: a `ref` result, or a graph that gives one or its own parameter on (ERR-7, FN-16) | the graph of the call returns `Port<REF<S>>`, which `::hglrt::captured_value` gives as a connection of S |
 //! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which is hgraph's `CanonicalError`; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
 //! | A cell of a trace of either (TST-5) | the value, `::hglrt::result<::hgraph::Int>{...}`, compared by its own equality, which excludes an error's provenance |
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
@@ -633,18 +634,30 @@ impl Emitter<'_> {
             parameters.push(parameter);
             outer.push(argument);
         }
-        let result = if let [Output::Returned(ty)] = capture.child.gives.as_slice() {
-            let schema = self.temporal_schema(ty, capture.at)?;
-            format!("::hgraph::Port<{schema}>")
-        } else {
-            "void".to_string()
+        let returned = match capture.child.gives.as_slice() {
+            [Output::Returned(ty)] => Some((ty, self.temporal_schema(ty, capture.at)?)),
+            _ => None,
+        };
+        // ERR-7, FN-16: a designation the call may return crosses back as a
+        // reference, and `.value` passes it on.
+        let (result, demand) = match &returned {
+            Some((_, schema)) if routes.returned => (
+                format!("::hgraph::Port<::hgraph::REF<{schema}>>"),
+                Demand::Reference,
+            ),
+            Some((_, schema)) => (format!("::hgraph::Port<{schema}>"), Demand::Ordinary),
+            None => ("void".to_string(), Demand::Ordinary),
         };
         let (before, inner) =
-            Printer::callback(self, scope, (producers, call), &given, &references);
-        let statement = if call.gives.is_some() {
-            format!("return {inner};")
-        } else {
-            format!("{inner};")
+            Printer::callback_for(self, scope, (producers, call), &given, &references, demand);
+        let statement = match &returned {
+            Some((ty, schema)) if routes.returned => {
+                let port = self.designated_port(ty, inner);
+                let library = runtime::NAMESPACE;
+                format!("return ::{library}::selection_reference<{schema}>({port});")
+            }
+            Some(_) => format!("return {inner};"),
+            None => format!("{inner};"),
         };
         let name = names::temporary("captured", self.temporary());
         let graph = &program.modules[self.module].path;

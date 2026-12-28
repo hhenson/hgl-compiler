@@ -59,8 +59,8 @@ use hgl_analyser::{LocalKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::{Arm, Block, Choice};
 use hgl_lower::reasons as lowering;
-use hgl_lower::references::{Demand, RouteDemands};
-use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Step};
+use hgl_lower::references::{Demand, RouteDemands, SwitchReferences};
+use hgl_lower::selection::{Branch, CapturedField, Form, Key, Output, Selection, Step};
 use hgl_lower::services::ChildKind;
 use hgl_lower::statement::{Evaluate, Inside, Ordinary, Statement};
 use hgl_lower::wire::Operand;
@@ -156,6 +156,28 @@ impl<'i> Alternatives<'i> for &'i Choice {
     ) {
         emitter.body(scope, arm, depth, text);
     }
+}
+
+/// A connection of a `capture` as the branches of a selection take it (ERR-7).
+struct BranchField {
+    /// The capture's local, and whether this is its error.
+    key: (usize, bool),
+    /// The schema of the connection.
+    schema: String,
+    /// The ports a branch reads it by.
+    ports: Ports,
+    /// The inputs of a branch it takes: its value, its designation, or both.
+    slots: Vec<FieldSlot>,
+}
+
+/// One input of a branch that a [`BranchField`] takes.
+struct FieldSlot {
+    /// The parameter's name.
+    name: String,
+    /// What the graph around gives.
+    given: String,
+    /// The parameter as `switch_` is given it.
+    erased: String,
 }
 
 impl Emitter<'_> {
@@ -388,10 +410,10 @@ impl Emitter<'_> {
             .temporal
             .as_mut()
             .map(|context| context.result.replace(ty.clone()));
-        let ports = if scope.ref_ports.is_empty() {
-            Ports::single(self.composed_value(scope, choice, (&schema, &tested)))
-        } else {
+        let ports = if scope.has_references() {
             self.composed_routes(scope, choice, (&schema, &tested), demand)
+        } else {
+            Ports::single(self.composed_value(scope, choice, (&schema, &tested)))
         };
         if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
             context.result = result;
@@ -477,6 +499,7 @@ impl Emitter<'_> {
             let mut branch_scope =
                 Scope::with_names(self.program, scope.body, scope.local_names.clone());
             branch_scope.ref_ports = scope.ref_ports.clone();
+            branch_scope.captured_fields = scope.captured_fields.clone();
             // CTRL-1, CTRL-13: the enclosing branch already followed both
             // routes through this arm's tail to every consumer of the choice.
             branch_scope.demands.clone_from(&scope.demands);
@@ -620,6 +643,11 @@ impl Emitter<'_> {
         // schema.
         let key_schema = self.temporal_schema(&selection.key_ty, selection.key_at)?;
         let key_type = self.written_type(&selection.key_ty, selection.key_at)?;
+        // ERR-7: a branch takes each connection it reads of a `capture`, with
+        // the type of that connection, and not the whole.
+        let whole = |local: &usize| selection.fields.iter().all(|f| f.capture != *local);
+        let inputs: Vec<usize> = inputs.iter().copied().filter(whole).collect();
+        let inputs = &inputs;
         let mut ports = Vec::new();
         for &local in inputs {
             let schema = self.temporal_schema(&locals[local].ty, locals[local].at)?;
@@ -674,6 +702,18 @@ impl Emitter<'_> {
             .filter(|(local, _)| switch_refs.needs_dual_route(**local))
             .map(|(local, (_, schema))| (*local, names::temporary("ref", *local), schema.clone()))
             .collect();
+        let mut fields = Vec::new();
+        for field in &selection.fields {
+            fields.push(self.branch_field(scope, &switch_refs, field, at)?);
+        }
+        let field_ports: Vec<String> = fields
+            .iter()
+            .flat_map(|field| field.slots.iter().map(move |slot| (field, slot)))
+            .map(|(field, slot)| {
+                let (schema, name) = (&field.schema, &slot.name);
+                format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}")
+            })
+            .collect();
         // SVC-13: the children that hold a client of a service.
         let holds = self.holds(at, &[ChildKind::If, ChildKind::Switch]);
         // The branches, each a child graph.
@@ -712,6 +752,7 @@ impl Emitter<'_> {
                     "[[maybe_unused]] ::hgraph::Port<{schema}> {ref_port}"
                 ));
             }
+            parameters.extend_from_slice(&field_ports);
             for (local, scalar, written) in &scalars {
                 // FN-1: as hgraph holds a configuration (`configuration`).
                 let held = super::configuration::held(program, &locals[*local].ty, written);
@@ -744,6 +785,7 @@ impl Emitter<'_> {
                 &branch_ref_ports,
                 demand,
                 inputs,
+                &fields,
             )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
@@ -825,6 +867,7 @@ impl Emitter<'_> {
                 "[[maybe_unused]] ::hgraph::Port<{schema}> {ref_port}"
             ));
         }
+        parameters.extend(field_ports);
         for (local, scalar, written) in &scalars {
             let taken = super::values::parameter_type(program, &locals[*local].ty, false, written);
             parameters.push(format!("[[maybe_unused]] {taken} {scalar}"));
@@ -856,6 +899,8 @@ impl Emitter<'_> {
         for (local, ref_port, schema) in &dual_ports {
             erased.push(self.preserved_port(&locals[*local].ty, schema, ref_port.clone()));
         }
+        let slots = || fields.iter().flat_map(|field| &field.slots);
+        erased.extend(slots().map(|slot| slot.erased.clone()));
         wiring.push_str(&format!(
             "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
             erased.len(),
@@ -967,6 +1012,7 @@ impl Emitter<'_> {
                     .unwrap_or_else(|| scope.local(*local)),
             );
         }
+        given.extend(slots().map(|slot| slot.given.clone()));
         for &local in configured {
             let read = Expr {
                 kind: ExprKind::Local(local),
@@ -1035,6 +1081,67 @@ impl Emitter<'_> {
         })
     }
 
+    /// ERR-7, CTRL-2: how the branches of a selection take `field`, a
+    /// connection of a `capture` in the graph around. The capture stays there.
+    /// A `.value` that may reach a `ref` reader keeps its designation, on a
+    /// port of its own where a branch also projects it, as any other input
+    /// does (TIME-10, FN-16).
+    fn branch_field(
+        &mut self,
+        scope: &Scope,
+        routes: &SwitchReferences,
+        field: &CapturedField,
+        at: Location,
+    ) -> Option<BranchField> {
+        let schema = self.temporal_schema(&field.ty, at)?;
+        let key = (field.capture, field.error);
+        let outer = match scope.captured_fields.get(&key) {
+            Some(ports) => ports.clone(),
+            None => {
+                let read = if field.error {
+                    "captured_error"
+                } else {
+                    "captured_value"
+                };
+                let (library, capture) = (runtime::NAMESPACE, scope.local(field.capture));
+                Ports::single(format!("::{library}::{read}({capture})"))
+            }
+        };
+        let designation = outer.reference.unwrap_or_else(|| outer.value.clone());
+        let preserved = !field.error && routes.preserved.contains(&field.capture);
+        let name = names::temporary("field", self.temporary());
+        let mut ports = Ports::single(name.clone());
+        let mut slots = Vec::new();
+        if !preserved || routes.projected.contains(&field.capture) {
+            slots.push(FieldSlot {
+                erased: format!("{name}.erased()"),
+                name,
+                given: outer.value,
+            });
+            if preserved {
+                let reference = names::temporary("ref_field", self.temporary());
+                slots.push(FieldSlot {
+                    erased: self.preserved_port(&field.ty, &schema, reference.clone()),
+                    name: reference.clone(),
+                    given: designation,
+                });
+                ports.reference = Some(reference);
+            }
+        } else {
+            slots.push(FieldSlot {
+                erased: self.preserved_port(&field.ty, &schema, name.clone()),
+                name,
+                given: designation,
+            });
+        }
+        Some(BranchField {
+            key,
+            schema,
+            ports,
+            slots,
+        })
+    }
+
     /// The statements of the child graph `branch`'s `compose`, which takes
     /// the connections and the configurations of `selection`, and gives a
     /// connection of its result or nothing. `key` is the selector's C++
@@ -1053,6 +1160,7 @@ impl Emitter<'_> {
         branch_ref_ports: &std::collections::BTreeMap<usize, String>,
         demand: &RouteDemands,
         inputs: &[usize],
+        fields: &[BranchField],
     ) -> Option<(String, bool)> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1126,10 +1234,15 @@ impl Emitter<'_> {
         for (&local, ref_port) in branch_ref_ports {
             branch_scope.ref_ports.insert(local, ref_port.clone());
         }
+        for field in fields {
+            let ports = field.ports.clone();
+            branch_scope.captured_fields.insert(field.key, ports);
+        }
+        let apart = branch_scope.has_references();
         // Keep a mutable ref-route mirror for any connection `var` declared or
         // captured inside a projecting branch so reassignments from dual-routed
         // locals preserve their reference route (CTRL-14, TIME-10, FN-16).
-        if !branch_ref_ports.is_empty() {
+        if apart {
             for &var in &branch.declares {
                 if locals[var].kind == LocalKind::Var
                     && self.role(var) == Role::Connection
@@ -1160,7 +1273,7 @@ impl Emitter<'_> {
         self.in_context(&mut context, |emitter| {
             // CTRL-4, CTRL-14: use the same demand as the captures, including
             // every output even when a multi-output tail stays in sources.
-            if !branch_ref_ports.is_empty() {
+            if apart {
                 branch_scope.demands.clone_from(demand);
             }
             let body = branch.body.body.as_slice();

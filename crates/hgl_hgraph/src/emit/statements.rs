@@ -89,6 +89,10 @@ pub(super) struct Scope<'b> {
     /// Separate reference-route parameter names for dual-routed captured
     /// inputs inside a `switch_` branch (CTRL-2, TIME-10, FN-16).
     pub(super) ref_ports: std::collections::BTreeMap<usize, String>,
+    /// Inside a `switch_` branch, the ports of each connection it reads of a
+    /// `capture` in the graph around, by the capture's local and whether it
+    /// is the error (ERR-7, CTRL-2).
+    pub(super) captured_fields: std::collections::BTreeMap<(usize, bool), super::graphs::Ports>,
     /// Uses of branch locals, including through wiring-time choices and
     /// every branch output (CTRL-1, CTRL-4, EXPR-7, TIME-10).
     pub(super) demands: hgl_lower::references::RouteDemands,
@@ -157,6 +161,7 @@ impl<'b> Scope<'b> {
             result: None,
             local_names,
             ref_ports: std::collections::BTreeMap::new(),
+            captured_fields: std::collections::BTreeMap::new(),
             demands: Default::default(),
         }
     }
@@ -167,6 +172,13 @@ impl<'b> Scope<'b> {
     /// (CTRL-2).
     pub(super) fn child(program: &Program, parent: &Scope<'b>) -> Scope<'b> {
         Self::with_names(program, parent.body, parent.local_names.clone())
+    }
+
+    /// Whether some connection here has its designation on a port of its own
+    /// (EXPR-7, FN-16).
+    pub(super) fn has_references(&self) -> bool {
+        let mut fields = self.captured_fields.values();
+        !self.ref_ports.is_empty() || fields.any(|ports| ports.reference.is_some())
     }
 
     /// The C++ identifier of local binding `id` in this body (UNIT-10, UNIT-12).

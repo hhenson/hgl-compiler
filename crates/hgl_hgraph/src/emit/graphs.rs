@@ -664,7 +664,7 @@ impl Emitter<'_> {
                                     "{indent}[[maybe_unused]] {qualifier}auto {ref_alias} = {src_ref};\n"
                                 ));
                                 scope.ref_ports.insert(local, ref_alias);
-                            } else if kind == LocalKind::Var && !scope.ref_ports.is_empty() {
+                            } else if kind == LocalKind::Var && scope.has_references() {
                                 let ref_alias = names::temporary("ref_alias", self.temporary());
                                 text.push_str(&format!(
                                     "{indent}[[maybe_unused]] auto {ref_alias} = {name};\n"
@@ -809,6 +809,7 @@ enum Called<'a> {
 /// The two routes of a single evaluated connection (EXPR-2, EXPR-7, FN-16).
 /// Each temporary has one consumer. Pass both routes to it together so that
 /// evaluating a sibling or projecting a child cannot change the pairing.
+#[derive(Clone)]
 pub(super) struct Ports {
     /// Ordinary connection, also used to project fields and elements.
     pub(super) value: String,
@@ -1016,9 +1017,23 @@ impl<'a> Printer<'a> {
     pub(super) fn callback(
         emitter: &mut Emitter,
         scope: &mut Scope,
+        child: (&[Step], &Wire),
+        given: &[(usize, String)],
+        references: &[(usize, String)],
+    ) -> (String, String) {
+        Self::callback_for(emitter, scope, child, given, references, Demand::Ordinary)
+    }
+
+    /// [`Printer::callback`] whose result is put to `demand`: the port is
+    /// that of the designation where a reference alone is asked for and the
+    /// call gives one apart (ERR-7, FN-16).
+    pub(super) fn callback_for(
+        emitter: &mut Emitter,
+        scope: &mut Scope,
         (steps, call): (&[Step], &Wire),
         given: &[(usize, String)],
         references: &[(usize, String)],
+        demand: Demand,
     ) -> (String, String) {
         let held = HeldInputs {
             given,
@@ -1029,9 +1044,19 @@ impl<'a> Printer<'a> {
         let mut body = String::new();
         let mut result = String::new();
         emitter.with_statement_prelude(scope, 2, &mut body, |emitter, scope, _| {
-            result = Printer::run(steps, held)
-                .wire(emitter, scope, call)
-                .unwrap_or_else(|| "0".into());
+            let ports = Printer::run(steps, held)
+                .wire_with_demand(emitter, scope, call, demand)
+                .unwrap_or_else(|| Ports::single("0".into()));
+            result = match ports.reference {
+                Some(reference) if demand == Demand::Reference => {
+                    // The value half is still evaluated once (EXPR-2).
+                    scope
+                        .before
+                        .push(format!("static_cast<void>({});", ports.value));
+                    reference
+                }
+                _ => ports.value,
+            };
         });
         (body, result)
     }
@@ -1136,6 +1161,12 @@ impl<'a> Printer<'a> {
                 })
             }
             Wired::Captured { capture, error, .. } => {
+                // ERR-7, CTRL-2: a branch takes the connection, not the whole.
+                if let Operand::Local { local, .. } = capture
+                    && let Some(ports) = scope.captured_fields.get(&(*local, *error))
+                {
+                    return Some(ports.clone());
+                }
                 let boundary = self
                     .operand(emitter, scope, capture)
                     .unwrap_or_else(|| "0".into());
@@ -1273,7 +1304,7 @@ impl<'a> Printer<'a> {
         has_value_dest: bool,
     ) -> Option<Ports> {
         let mut written = vec![String::new(); call.inputs.len()];
-        let routes = if scope.ref_ports.is_empty() && self.held.references.is_empty() {
+        let routes = if !scope.has_references() && self.held.references.is_empty() {
             Default::default()
         } else {
             hgl_lower::references::call_references(emitter.program, emitter.instances, call, demand)
@@ -1451,7 +1482,7 @@ impl Emitter<'_> {
         ));
         // UNIT-12, END-10: a switch can reserve a let as well
         // as a var. Its case initializes both ports of the alias.
-        if !scope.ref_ports.is_empty() && matches!(declared.kind, LocalKind::Var | LocalKind::Let) {
+        if scope.has_references() && matches!(declared.kind, LocalKind::Var | LocalKind::Let) {
             let ref_alias = names::temporary("ref_alias", self.temporary());
             text.push_str(&format!(
                 "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"

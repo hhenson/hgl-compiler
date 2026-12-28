@@ -56,6 +56,14 @@ hgraph::Port<S> captured_value(const hgraph::Port<captured<S>>& boundary) {
     return detail::captured_field<S>(boundary, 0);
 }
 
+/// `seen.value` of a capture of a call that returns a designation (ERR-7,
+/// FN-16): a connection of what it designates. A `ref` reader takes the
+/// designation the call returned, and an ordinary one follows it (TIME-10).
+template <class S>
+hgraph::Port<S> captured_value(const hgraph::Port<captured<hgraph::REF<S>>>& boundary) {
+    return detail::captured_field<hgraph::REF<S>>(boundary, 0).template as<S>();
+}
+
 /// `seen.error` of the capture `boundary` (ERR-7): a connection of `error`,
 /// which ticks with each failure of an evaluation the boundary covers.
 template <class S>

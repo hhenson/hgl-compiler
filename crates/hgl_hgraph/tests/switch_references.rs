@@ -1893,3 +1893,74 @@ fn a_callback_keeps_the_designation_of_a_whole_input() {
         "{inputs}"
     );
 }
+
+/// The module of `review.capture_results`: what a capture's `.value` passes on
+/// (#2111), and a branch that reads a capture made outside it (#2134).
+fn capture_results() -> &'static str {
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CPP.get_or_init(|| {
+        emit_modules(&[(
+            "review.capture_results.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_results.hgl"),
+        )])
+    })
+}
+
+/// ERR-7, FN-16, TIME-10 (#2111): the child of a capture gives a reference
+/// where its call may return a designation, and an ordinary connection where
+/// a node of the call makes the result.
+#[test]
+fn a_capture_returns_the_designation_of_its_call() {
+    const INT: &str = "::hgraph::TS<::hgraph::Int>";
+    let of = |name: &str| namespace_body(capture_results(), &format!("namespace n_::{name}_hgl\n"));
+    let reference = format!("static ::hgraph::Port<::hgraph::REF<{INT}>> compose(");
+    let returned = format!("return ::hglrt::selection_reference<{INT}>(");
+    for name in [
+        "prices",
+        "forwarded_prices",
+        "generic_prices",
+        "argument_prices",
+        "inner",
+        "nested_prices",
+        "inner_same",
+        "nested_argument",
+        "failed_prices",
+    ] {
+        let body = of(name);
+        assert_eq!(body.matches(&reference).count(), 1, "{name}: {body}");
+        assert_eq!(body.matches(&returned).count(), 1, "{name}: {body}");
+    }
+    for name in ["copied_prices", "priced", "fault"] {
+        let body = of(name);
+        assert!(body.contains("::hglrt::capture<captured_"), "{body}");
+        assert!(
+            !body.contains(&reference) && !body.contains(&returned),
+            "{name}: {body}"
+        );
+    }
+}
+
+/// ERR-7, CTRL-2 (#2134): a branch takes the connections it reads of a capture
+/// outside it, each once, and the capture is wired once around it.
+#[test]
+fn a_branch_takes_the_connections_of_a_capture() {
+    let of = |name: &str| namespace_body(capture_results(), &format!("namespace n_::{name}_hgl\n"));
+    for (name, values, errors) in [("priced", 1, 0), ("fault", 0, 1), ("both_fields", 1, 1)] {
+        let body = of(name);
+        let count = |text: &str| body.matches(text).count();
+        assert_eq!(count("::hglrt::captured_value(a_hgl)"), values, "{body}");
+        assert_eq!(count("::hglrt::captured_error(a_hgl)"), errors, "{body}");
+        assert_eq!(count("::hglrt::capture<captured_"), 1, "{body}");
+    }
+    // A branch in a branch takes what the outer one was given.
+    let body = of("in_two_branches");
+    let taken = body.matches("::hglrt::captured_value(a_hgl)").count();
+    assert_eq!((taken, all_switch_inputs(body).len()), (1, 2), "{body}");
+    // FN-16: a `ref` reader in the branch gets the designation.
+    let body = of("saved_inside");
+    let inputs = all_switch_inputs(body);
+    assert!(
+        inputs[0].contains(".as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()"),
+        "{body}"
+    );
+}
