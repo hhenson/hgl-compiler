@@ -2806,19 +2806,21 @@ impl<'a> Typer<'a> {
                 None,
             )
             .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
-        if held == Some(true) && self.solver.held_by(id) {
-            *guard = Some(Box::new(GuardFacts {
-                laws,
-                stated,
-                options,
-            }));
-        }
         // ERR-9: the operator the condition names is reported where
         // it is declared.
         let reported = self.solver.misdeclared() > misdeclared;
         let below = self.solver.replace_unjudged(earlier);
         match held {
-            Some(true) => Admits::Yes,
+            Some(true) => {
+                if self.solver.held_by(id) {
+                    *guard = Some(Box::new(GuardFacts {
+                        laws,
+                        stated,
+                        options,
+                    }));
+                }
+                Admits::Yes
+            }
             Some(false) if option_guard || quantified => {
                 // GEN-5i, GEN-5j: a failed guard can settle R3 only if
                 // the types alone do not rule out the integer reading.
