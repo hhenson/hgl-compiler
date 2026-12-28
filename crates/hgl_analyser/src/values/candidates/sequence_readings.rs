@@ -5,15 +5,15 @@
 use super::{AdmissionOptions, Candidate, Chosen, Given, Typer, not_null, parameter_type};
 use crate::body::{
     Term,
-    terms::{Aggregate, CollectionMode, Literal},
+    terms::{Aggregate, Literal},
 };
 use crate::hir::{Node, TypePackArgument};
 use crate::program::{OperatorRef, Program};
 use crate::types::{Detail, Scalar, Signature, Type};
+use crate::values::braces::contextual_parts;
 use crate::values::call_terms::{Place, Wanted};
 use crate::values::candidates::GivenOperands;
 use crate::values::fit::whole;
-use crate::values::forms::tagged_side;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::each_member_sets;
 use crate::values::selection::Specific;
@@ -313,28 +313,9 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
                 collect(entry, ty, lists, out);
             }
         }
-        (None, _) => {
-            if let Type::Result { value, error } = ty
-                && let Some((success, payload)) = node.tagged_payload()
-            {
-                collect(payload, tagged_side(success, value, error).0, lists, out);
-            }
-            let expected = if let Term::Iterate {
-                collect: CollectionMode::List,
-                ..
-            } = node.term()
-            {
-                let Type::List { element, .. } = ty else {
-                    return;
-                };
-                element.as_ref()
-            } else {
-                ty
-            };
-            for part in node.contextual_values() {
-                collect(part, expected, lists, out);
-            }
-        }
+        (None, _) => contextual_parts(node, ty, |part, expected| {
+            collect(part, expected, lists, out);
+        }),
         _ => {}
     }
 }
@@ -508,7 +489,9 @@ impl<'a> Typer<'a> {
             unexpected(node, &mut sources);
             // CTRL-10, EXPR-17: a block tail or comprehension can name
             // locals that are in scope only while reading the whole operand.
-            if sources.len() > first && arg.retried && arg.explicit.is_none() {
+            // An explicit tuple can still leave an entry at `any`. Filter
+            // fixed readings by their individual source sites below.
+            if sources.len() > first && arg.retried {
                 arg.value.walk_nodes(&mut |node| {
                     if let Node::Expression(read) = node
                         && matches!(read.ty, Type::List { .. })

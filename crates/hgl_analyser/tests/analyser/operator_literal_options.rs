@@ -726,6 +726,25 @@ fn a_default_list_survives_a_tag_or_a_local_binding() {
     assert_eq!(common::selected(&checked, "local"), ["pick(any)"]);
 }
 
+/// GEN-5g, CTRL-10: the explicit tuple fixes the first list only. The
+/// second list needs the local binding from the block where it was read.
+#[test]
+fn an_explicit_tuple_keeps_the_block_default_in_its_any_slot() {
+    let checked = module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:tuple<list<i64>,any>)->i64=>1\n",
+        "impl const fn pick(x:tuple<list<i64>,set<i64>>)->i64=>2\n",
+        "const fn local()->i64=>pick<tuple<list<i64>,any>>(([1], { let j = 3\n",
+        "    [j] }))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:5 warning/operator.sequence_reading GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
 /// EXPR-9, GEN-5g: brackets whose entries make no list are none at an `any`
 /// either, and a set that its place supplies is no choice (#2387).
 #[test]

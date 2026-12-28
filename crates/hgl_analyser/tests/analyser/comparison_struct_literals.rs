@@ -218,3 +218,19 @@ impl const fn alone(row: Pair) -> bool => true
         );
     }
 }
+
+/// GEN-5d, TYPE-5, EXPR-9: a dictionary or set with its own type can
+/// identify the candidate that supplies a sibling's struct schema.
+#[test]
+fn a_braced_collection_can_type_a_sibling_field_literal() {
+    let checked = module(
+        r#"struct Pair { p: i64 }
+operator joined<L, R>(lhs: L, rhs: R) -> bool
+impl const fn joined(lhs: dict<str, i64>, rhs: Pair) -> bool => true
+impl const fn joined(lhs: set<i64>, rhs: Pair) -> bool => true
+const fn dictionary() -> bool => joined({"x": 1}, {p: 1})
+const fn members() -> bool => joined(rhs: {p: 1}, lhs: {1, 2})
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

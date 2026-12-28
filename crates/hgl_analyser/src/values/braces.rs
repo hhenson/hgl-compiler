@@ -6,7 +6,8 @@ use crate::values::operands::SourceOperands;
 use std::collections::HashMap;
 
 use super::Written;
-use crate::body::terms::{Aggregate, Operand};
+use crate::body::Term;
+use crate::body::terms::{Aggregate, CollectionMode, Operand};
 use crate::body::walk;
 
 use super::Typer;
@@ -17,7 +18,7 @@ use crate::declared::substitute_within;
 use crate::hir::{Expr, ExprKind, Node};
 
 use crate::program::OperatorRef;
-use crate::types::{Detail, Type};
+use crate::types::{Detail, NamedKind, Type};
 
 impl Typer<'_> {
     /// EXPR-19, TYPE-5: both spellings take a schema only when the other
@@ -266,13 +267,86 @@ fn common_evidence<'a>(
 /// TYPE-5: candidate evidence is only needed where a key could be a field.
 /// A quoted dictionary key, for example, already has its own reading.
 pub(super) fn contains_field_literal(node: Written<'_>) -> bool {
-    contains_collection(node, |part| {
-        part.keyed()
-            && part
-                .entries()
-                .filter_map(|entry| entry.operand(Operand::Key))
-                .any(|key| key.retain().field_name().is_some())
-    })
+    contains_collection(node, field_literal)
+}
+
+fn field_literal(node: Written<'_>) -> bool {
+    node.keyed()
+        && node
+            .entries()
+            .filter_map(|entry| entry.operand(Operand::Key))
+            .any(|key| key.retain().field_name().is_some())
+}
+
+/// TYPE-5, EXPR-9: follow the expected type to the actual field literal.
+/// A set of structs gives no schema to the keys of a dictionary.
+pub(super) fn supplies_field_schema(node: Written<'_>, ty: &Type) -> bool {
+    let node = node.ungrouped();
+    let ty = not_null(Some(ty)).unwrap_or(ty);
+    match (node.aggregate(), ty) {
+        (
+            Some(Aggregate::Braces),
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            },
+        ) => field_literal(node),
+        (Some(Aggregate::Product), Type::Tuple(types)) => node
+            .entries()
+            .zip(types)
+            .any(|(entry, ty)| supplies_field_schema(entry, ty)),
+        (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
+            node.entries().filter(|entry| entry.pair()).any(|pair| {
+                pair.entries()
+                    .zip([key.as_ref(), value.as_ref()])
+                    .any(|(part, ty)| supplies_field_schema(part, ty))
+            })
+        }
+        (Some(Aggregate::Sequence), Type::List { element, .. })
+        | (Some(Aggregate::Sequence | Aggregate::Braces), Type::Set(element))
+            if !node.keyed() =>
+        {
+            node.entries()
+                .any(|entry| supplies_field_schema(entry, element))
+        }
+        (None, _) => {
+            let mut found = false;
+            contextual_parts(node, ty, |part, expected| {
+                found |= supplies_field_schema(part, expected);
+            });
+            found
+        }
+        _ => false,
+    }
+}
+
+/// ERR-2, CTRL-10, EXPR-17: pass the expected type to a tag's payload,
+/// a branch or block tail, or the element produced by a comprehension.
+pub(super) fn contextual_parts<'a>(
+    node: Written<'a>,
+    ty: &Type,
+    mut visit: impl FnMut(Written<'a>, &Type),
+) {
+    if let Type::Result { value, error } = ty
+        && let Some((success, payload)) = node.tagged_payload()
+    {
+        visit(payload, super::forms::tagged_side(success, value, error).0);
+    }
+    let expected = if let Term::Iterate {
+        collect: CollectionMode::List,
+        ..
+    } = node.term()
+    {
+        let Type::List { element, .. } = ty else {
+            return;
+        };
+        element.as_ref()
+    } else {
+        ty
+    };
+    for part in node.contextual_values() {
+        visit(part, expected);
+    }
 }
 
 fn contains_collection(node: Written<'_>, sought: fn(Written<'_>) -> bool) -> bool {

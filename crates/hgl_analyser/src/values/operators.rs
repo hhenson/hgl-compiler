@@ -3,7 +3,9 @@
 //! operator's value candidates (GEN-5, GEN-6, EXPR-2). Part of the typing
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
-use super::braces::{bracket_evidence, contains_braced_literal, contains_field_literal};
+use super::braces::{
+    bracket_evidence, contains_braced_literal, contains_field_literal, supplies_field_schema,
+};
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
     Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, contains_sequence,
@@ -847,8 +849,8 @@ impl<'a> Typer<'a> {
         schemas
     }
 
-    /// GEN-5d: try the other arguments without using the target's field
-    /// names, or those of another untyped brace, as evidence.
+    /// GEN-5d: a sibling dictionary or set may have its own type. Read
+    /// siblings on trial so unresolved field names cannot supply evidence.
     fn argument_brace_schema(
         &mut self,
         (operator, public): (OperatorRef, &Signature),
@@ -860,13 +862,7 @@ impl<'a> Typer<'a> {
             .iter()
             .enumerate()
             .find(|(_, (key, ..))| key.public_parameter(public) == Some(slot))?;
-        if written.len() < 2
-            || !contains_field_literal(*literal)
-            || written.iter().enumerate().any(|(at, (_, node, ready))| {
-                at != target && ready.is_none() && contains_braced_literal(*node)
-            })
-            || !self.may_reread()
-        {
+        if written.len() < 2 || !contains_field_literal(*literal) || !self.may_reread() {
             return None;
         }
         let mark = self.mark();
@@ -892,18 +888,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let schema = self.candidate_brace_schema(operator, &mut given, target, expected)?;
-        // TYPE-5: only a struct can turn a key into a field. In particular,
-        // remove({key: 1}, key) must not acquire a set type from its key.
-        let structure = |ty: &Type| {
-            matches!(
-                ty,
-                Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-            )
-        };
-        schema.any_part(&structure, &|_| false).then_some(schema)
+        supplies_field_schema(*literal, &schema).then_some(schema)
     }
 
     /// Reads the arguments of a named call in source order, against what

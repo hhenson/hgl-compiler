@@ -541,6 +541,10 @@ fn a_dictionary_literal_given_to_remove_is_not_a_place() {
     remove({"a": 1}, "a")
     remove({key: 1}, key)
 }
+struct Pair { p: i64 }
+const fn from_struct_key(key: Pair) {
+    remove({key: 1}, key)
+}
 "#,
     );
     assert_eq!(
@@ -548,6 +552,7 @@ fn a_dictionary_literal_given_to_remove_is_not_a_place() {
         [
             "m.hgl:3:12 type/argument.place FN-15",
             "m.hgl:4:12 type/argument.place FN-15",
+            "m.hgl:8:12 type/argument.place FN-15",
         ],
         "{}",
         checked.report
