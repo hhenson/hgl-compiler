@@ -2853,11 +2853,7 @@ impl<'a> Typer<'a> {
         let provisional = pending.contains(&generic.at) && !pack.types.iter().all(whole);
         if !bound_reported && !provisional {
             let at = Location::new(self.env.file, name.span);
-            if takes == Takes::Fields {
-                self.check_tuple_pack_as(at, generic, &pack, codes::GENERIC_ARGUMENT_COUNT);
-            } else {
-                self.check_tuple_pack(at, generic, &pack);
-            }
+            self.check_tuple_pack_for(at, generic, &pack, takes);
         }
         if provisional
             || places
@@ -4084,15 +4080,16 @@ impl<'a> Typer<'a> {
         generic: &GenericParameter,
         pack: &hir::TypePackArgument,
     ) -> bool {
-        self.check_tuple_pack_as(at, generic, pack, codes::PACK_CARDINALITY)
+        self.check_tuple_pack_for(at, generic, pack, Takes::Parameters)
     }
 
-    fn check_tuple_pack_as(
+    /// GEN-10: an inferred struct pack uses the generic argument count code.
+    pub(super) fn check_tuple_pack_for(
         &mut self,
         at: Location,
         generic: &GenericParameter,
         pack: &hir::TypePackArgument,
-        code: &'static str,
+        takes: Takes,
     ) -> bool {
         if tuple_pack_fits(
             pack,
@@ -4107,6 +4104,10 @@ impl<'a> Typer<'a> {
         };
         let (lower, upper) =
             tuple_pack_cardinality(pack, &self.env.signature.generics, self.env.program);
+        let code = match takes {
+            Takes::Fields => codes::GENERIC_ARGUMENT_COUNT,
+            Takes::Parameters => codes::PACK_CARDINALITY,
+        };
         if upper == Some(lower) {
             self.report_pack_width(code, at, &generic.name, (minimum, maximum), lower);
         } else {

@@ -2538,7 +2538,12 @@ impl Typer<'_> {
                 Some(Some(binding)) if pending.contains(&at) => {
                     *pack = binding;
                     pack.bounds_judged = true;
-                    self.check_tuple_pack(given.at, &given.generics[pack.parameter], pack);
+                    self.check_tuple_pack_for(
+                        given.at,
+                        &given.generics[pack.parameter],
+                        pack,
+                        given.takes,
+                    );
                 }
                 Some(None) if pending.contains(&at) => {
                     late.insert(at);
