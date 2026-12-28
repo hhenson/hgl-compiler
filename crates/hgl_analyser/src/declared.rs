@@ -22,7 +22,7 @@ use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use crate::body::terms::{Aggregate, CoreName, Head, Primitive};
-use crate::body::{OwnerId, Slot, Term, WrittenForm, walk};
+use crate::body::{OwnerId, Slot, Term, Use, WrittenForm, walk};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 use petgraph::algo::kosaraju_scc;
@@ -227,81 +227,7 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
             .default
             .filter(|used| walk::form(body, *used) != WrittenForm::Missing);
         let value = match number {
-            // `buy = 1`: the number written. LEX-7: "Enum numbering
-            // admits the full signed minimum", which `fold` reads as a
-            // minus before 2^63.
-            // `buy = BASE + 1`: a constant expression (TYPE-7: `enum_member
-            // = member_name, [ "=", const_expression ]`), read as an `i64`.
-            Some(number) => {
-                let integer = Type::Scalar(Scalar::I64);
-                let at = Location::new(file, body.origin(number.at).span);
-                match crate::constant::typed((owner, number), Some(&integer), scope) {
-                    // ERR-9: evaluation can fail even when the type is right.
-                    Ok(read) if read.evaluation_failed() => {
-                        diagnostics.emit(error(
-                            Category::Type,
-                            codes::CONSTANT_FAILURE,
-                            at,
-                            format!("evaluating the number of `{}` fails", name.text.as_ref()),
-                            "TYPE-7",
-                        ));
-                        None
-                    }
-                    Ok(read) if read.invalid_operands => {
-                        not_an_integer(at, "an operation with invalid operands", diagnostics);
-                        None
-                    }
-                    Ok(read) => match (&read.value, read.ty()) {
-                        // One of another type than `i64`, a `const A:
-                        // i64? = 0` among them (TYPE-14: "It does not
-                        // make null an admitted value of unqualified T").
-                        (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
-                            let what = crate::constant::kind_of(value, ty);
-                            not_an_integer(at, &what, diagnostics);
-                            None
-                        }
-                        (ConstantValue::Int(value), _) => Some(*value),
-                        (ConstantValue::Null, _) => {
-                            not_an_integer(at, "`null`", diagnostics);
-                            None
-                        }
-                        // Only an operator can await operator selection.
-                        // A set literal also has no type in an integer place.
-                        (_, None) => {
-                            let operator = matches!(
-                                body.term(number.term),
-                                Term::Apply {
-                                    head: Head::Identity(CoreName::Unary(_) | CoreName::Binary(_)),
-                                    ..
-                                }
-                            );
-                            if !operator || !read.defers_to_expected_operator(Some(&integer)) {
-                                not_an_integer(at, "an invalid expression", diagnostics);
-                            }
-                            None
-                        }
-                        // A constant whose value is not worked out.
-                        _ => None,
-                    },
-                    // ERR-9: a failed module constant is reported at its
-                    // declaration. Calls can still await evaluation.
-                    Err(Fault::Reported | Fault::Failed | Fault::NotConstant) => None,
-                    Err(fault @ Fault::IntegerZeroPolicy(_)) => {
-                        if let Some(report) = fault.report(at, "an enum number", &integer) {
-                            diagnostics.emit(report);
-                        }
-                        None
-                    }
-                    Err(Fault::NoEnum) => {
-                        not_an_integer(at, "a bare enum member", diagnostics);
-                        None
-                    }
-                    Err(_) => {
-                        not_an_integer(at, "an invalid constant expression", diagnostics);
-                        None
-                    }
-                }
-            }
+            Some(number) => written_enum_number(owner, number, &name.text, scope, diagnostics),
             None => match previous {
                 None => Some(0),
                 Some(None) => None,
@@ -350,6 +276,86 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
         });
     }
     EnumType { members }
+}
+
+/// TYPE-7, LEX-7: read the written constant as an i64, including the
+/// signed minimum. ERR-9: a rejected number leaves its successors unknown.
+fn written_enum_number(
+    owner: OwnerId,
+    number: Use,
+    name: &str,
+    scope: &Scope,
+    diagnostics: &mut Diagnostics,
+) -> Option<i64> {
+    let body = scope.program.body_tree.owner(owner);
+    let integer = Type::Scalar(Scalar::I64);
+    let at = Location::new(scope.file, body.origin(number.at).span);
+    match crate::constant::typed((owner, number), Some(&integer), scope) {
+        // ERR-9: evaluation can fail even when the type is right.
+        Ok(read) if read.evaluation_failed() => {
+            diagnostics.emit(error(
+                Category::Type,
+                codes::CONSTANT_FAILURE,
+                at,
+                format!("evaluating the number of `{name}` fails"),
+                "TYPE-7",
+            ));
+            None
+        }
+        Ok(read) if read.invalid_operands => {
+            not_an_integer(at, "an operation with invalid operands", diagnostics);
+            None
+        }
+        Ok(read) => match (&read.value, read.ty()) {
+            // One of another type than `i64`, a `const A:
+            // i64? = 0` among them (TYPE-14: "It does not
+            // make null an admitted value of unqualified T").
+            (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
+                let what = crate::constant::kind_of(value, ty);
+                not_an_integer(at, &what, diagnostics);
+                None
+            }
+            (ConstantValue::Int(value), _) => Some(*value),
+            (ConstantValue::Null, _) => {
+                not_an_integer(at, "`null`", diagnostics);
+                None
+            }
+            // Only an operator can await operator selection.
+            // A set literal also has no type in an integer place.
+            (_, None) => {
+                let operator = matches!(
+                    body.term(number.term),
+                    Term::Apply {
+                        head: Head::Identity(CoreName::Unary(_) | CoreName::Binary(_)),
+                        ..
+                    }
+                );
+                if !operator || !read.defers_to_expected_operator(Some(&integer)) {
+                    not_an_integer(at, "an invalid expression", diagnostics);
+                }
+                None
+            }
+            // A constant whose value is not worked out.
+            _ => None,
+        },
+        // ERR-9: a failed module constant is reported at its
+        // declaration. Calls can still await evaluation.
+        Err(Fault::Reported | Fault::Failed | Fault::NotConstant) => None,
+        Err(fault @ Fault::IntegerZeroPolicy(_)) => {
+            if let Some(report) = fault.report(at, "an enum number", &integer) {
+                diagnostics.emit(report);
+            }
+            None
+        }
+        Err(Fault::NoEnum) => {
+            not_an_integer(at, "a bare enum member", diagnostics);
+            None
+        }
+        Err(_) => {
+            not_an_integer(at, "an invalid constant expression", diagnostics);
+            None
+        }
+    }
 }
 
 fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {

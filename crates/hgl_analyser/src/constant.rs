@@ -2627,6 +2627,12 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
             Some(boolean),
         ));
     }
+    Ok(fold_binary(operator, left, right))
+}
+
+/// Fold two checked operands, retaining the literal widening options
+/// (EXPR-5) and any required-constant failure (ERR-9).
+fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> Typed {
     // An integer literal beside an `f64` in arithmetic is taken as the
     // `f64` it is nearest: core's mixed candidates make it one (NUM-1,
     // "Unconfigured mixed i64/f64 and f64 arithmetic returns f64"). A
@@ -2685,14 +2691,14 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         || (evaluates_right && right.failed)
         || (matches!(value, ConstantValue::Unevaluated)
             && fails(operator, &left.value, &right.value));
-    Ok(Typed {
+    Typed {
         value,
         ty,
         open,
         parts: Vec::new(),
         failed,
         invalid_operands,
-    })
+    }
 }
 
 /// The operands of `==` or `!=`, each written at its node, as the values
