@@ -2512,10 +2512,11 @@ impl<'a> Typer<'a> {
         } else {
             None
         };
-        let diagnostic = if selected.is_empty() && let Some(missing) = missing {
+        if let Some(missing) = missing.filter(|_| selected.is_empty()) {
             self.results.diagnostics.emit(missing);
             return (ExprKind::Unread, Type::Unknown);
-        } else if selected.is_empty() {
+        }
+        let diagnostic = if selected.is_empty() {
             error(
                 Category::Operator,
                 codes::OPERATOR_NO_CANDIDATE,

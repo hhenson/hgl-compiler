@@ -38,9 +38,8 @@ impl<'a> Typer<'a> {
             return None;
         };
         let program = self.env.program;
-        if Some(*module) != program.core()
-            || program.modules[*module].declarations[*declaration].name != CoreName::GetAttr.identity()
-        {
+        let name = &program.modules[*module].declarations[*declaration].name;
+        if Some(*module) != program.core() || name != CoreName::GetAttr.identity() {
             return None;
         }
         let [base, name] = arguments.as_slice() else {
@@ -160,8 +159,7 @@ impl<'a> Typer<'a> {
         let MemberName::Field(field) = read else {
             return self.awaited_member(base, name, at);
         };
-        let (kind, ty) =
-            self.member_of(base, &field, at, Some((call.owner, call.used)), None);
+        let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)), None);
         // GEN-8: V is the type of the field. The read stays as the dot
         // gives it, for its own checks in a hook (TIME-1, FN-16).
         self.written_result(field_type, kind, ty, call.at())

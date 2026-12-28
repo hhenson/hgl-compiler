@@ -813,11 +813,8 @@ impl<'a> Typer<'a> {
                 return Some((base, key));
             }
             let named = [operator.declaration];
-            let (_, base, key) = self.projection_operands(
-                source,
-                CoreName::GetAttr,
-                (operator.module, &named),
-            )?;
+            let found = (operator.module, named.as_slice());
+            let (_, base, key) = self.projection_operands(source, CoreName::GetAttr, found)?;
             Some((base, key))
         });
         let Some((value_source, name_source)) = operands else {
