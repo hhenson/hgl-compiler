@@ -352,8 +352,8 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
 // The second group must be able to send its result back to the main thread.
 type HarnessResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-// Unix shells report a signal as 128 plus its number.
-fn exit_code(status: ExitStatus) -> u8 {
+/// Unix shells report a signal as 128 plus its number.
+pub(crate) fn exit_code(status: ExitStatus) -> u8 {
     let code = status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap());

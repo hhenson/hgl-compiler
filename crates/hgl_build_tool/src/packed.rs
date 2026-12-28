@@ -75,7 +75,6 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         .parse::<std::num::NonZeroUsize>()?
         .get();
     let report = programs::Report::from_env()?;
-    let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
     let mut plan = match suite {
         Suite::Gate if report.enabled => {
             vec![Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]
@@ -95,13 +94,13 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         }
     }
     children::watch()?;
-    let run = |job, slots| run_job(job, slots, root, harness, &report);
+    let run = |job, slots| run_job(job, slots, root, standalone, &report);
     let group = |tasks: &[Job], slots| -> Result<u8> {
-        let mut failed = 0;
+        let mut code = 0;
         for &job in tasks {
-            failed |= run(job, slots)?;
+            code = first_failure(code, run(job, slots)?);
         }
-        Ok(failed)
+        Ok(code)
     };
     report.run(
         io::stdout(),
@@ -117,18 +116,22 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
                     .spawn(|| group(&plan[..split], jobs.div_ceil(2)).map_err(|e| e.to_string()));
                 let core = group(&plan[split..], jobs / 2);
                 let sdk = sdk.join().expect("SDK group panicked")?;
-                Ok(sdk | core?)
+                Ok(first_failure(sdk, core?))
             })
         },
         |job| run(job, jobs),
     )
 }
 
+fn first_failure(first: u8, next: u8) -> u8 {
+    if first == 0 { next } else { first }
+}
+
 fn run_job(
     job: Job,
     jobs: usize,
     root: &Path,
-    harness: &Path,
+    standalone: Option<&Path>,
     report: &programs::Report,
 ) -> Result<u8> {
     let hgl = root.join("target/debug/hgl");
@@ -137,6 +140,7 @@ fn run_job(
     let cases = work.path().join("cases.json");
     let mut command = match job {
         Job::Harness(mode) => {
+            let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
             let threads = if cfg!(target_os = "macos") {
                 jobs
             } else {
@@ -188,7 +192,8 @@ fn run_job(
     log.rewind()?;
     let mut out = io::stdout().lock();
     report.replay(io::BufReader::new(log), &mut out)?;
-    let mut passed = status?.success();
+    let status = status?;
+    let mut passed = status.success();
     if matches!(job, Job::Docs) {
         // A failed command may leave no usable report. It still finished,
         // so allow the tester to retry just the documentation.
@@ -202,7 +207,20 @@ fn run_job(
         }
     }
     report.result(out, &job.id(), passed)?;
+    // Standalone packed sdk previously exec'd the script directly. Keep
+    // its status even when the tester also requests a Boolean record.
+    #[cfg(unix)]
+    if standalone.is_some() {
+        return Ok(crate::test_pack::exit_code(status));
+    }
     Ok(u8::from(!passed))
+}
+
+#[test]
+fn sdk_batches_keep_the_first_failure_code() {
+    for (codes, expected) in [([0, 137], 137), ([101, 137], 101), ([137, 0], 137)] {
+        assert_eq!(codes.into_iter().fold(0, first_failure), expected);
+    }
 }
 
 /// TST-15: preserve the individual outcomes and their full explanations
