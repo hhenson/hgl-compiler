@@ -1027,7 +1027,7 @@ impl<'a> Typer<'a> {
                             // constant before the call's requirement is tested.
                             if !crate::constant::worked_out(&constant.value)
                                 && !crate::constant::has_deferred_type_query(&constant.value)
-                                && self.default_inputs_settled(&default, &own, found)
+                                && self.default_inputs_settled(&default, declared, &own, found)
                             {
                                 self.results.diagnostics.emit(error(
                                     Category::Type,
@@ -1072,35 +1072,50 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-2d.7: check the written dependencies even if specialization
-    /// lost a symbolic operand while folding the expression. A default
-    /// with no generic reads is checked at its declaration (GEN-2d.8).
+    /// GEN-2d.7: check the dependencies of the default and its place,
+    /// even if folding lost an operand. A default independent of generics
+    /// is checked where it is declared (GEN-2d.8).
     fn default_inputs_settled(
         &self,
         default: &SourceUse,
+        declared: &Type,
         own: &[Location],
         found: &[Option<Argument>],
     ) -> bool {
-        let mut reads = default.generic_reads(self.env.program).peekable();
-        if reads.peek().is_none() {
+        let type_reads = own.iter().copied().filter(|at| mentions(declared, &[*at]));
+        if type_reads.clone().next().is_none()
+            && default.generic_reads(self.env.program).next().is_none()
+        {
             return false;
         }
+        let given: Vec<_> = own
+            .iter()
+            .zip(found)
+            .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
+            .collect();
+        let reads = self.read_by_value(default, &given);
         let mut symbolic = own.to_vec();
         symbolic.extend(self.env.signature.generics.iter().map(|generic| generic.at));
-        reads.all(|at| {
-            let Some(index) = own.iter().position(|own| *own == at) else {
-                return false;
-            };
-            match &found[index] {
-                Some(Argument::Constant(constant)) => {
-                    !matches!(constant.value, ConstantValue::Unknown)
-                        && !constant.value.names_one_of(&symbolic)
-                        && !crate::constant::has_deferred_type_query(&constant.value)
+        type_reads
+            .chain(reads.into_iter().map(|(at, _)| at))
+            .all(|at| {
+                let Some(index) = own.iter().position(|own| *own == at) else {
+                    return false;
+                };
+                match &found[index] {
+                    Some(Argument::Constant(constant)) => {
+                        !matches!(constant.value, ConstantValue::Unknown)
+                            && !constant.value.names_one_of(&symbolic)
+                            && !crate::constant::has_deferred_type_query(&constant.value)
+                    }
+                    Some(Argument::Type(ty)) => {
+                        whole(ty)
+                            && !mentions(ty, &symbolic)
+                            && !crate::constant::type_has_deferred_query(ty)
+                    }
+                    _ => false,
                 }
-                Some(Argument::Type(ty)) => whole(ty) && !names_parameter(ty),
-                _ => false,
-            }
-        })
+            })
     }
 
     /// The default `default` of a generic value parameter of
