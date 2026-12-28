@@ -200,8 +200,16 @@ fn cardinalities(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) 
             .filter(|token| token.is_integer())
             .filter_map(|token| Some((token, decode_integer(&token.text).ok()?)))
             .collect();
+        for (token, _) in bounds
+            .iter()
+            .filter(|(_, bound)| *bound == MAX_INTEGER_MAGNITUDE)
+        {
+            report_integer_range(file, token, diagnostics);
+        }
         // `as_slice` lets the pattern say "exactly two".
         if let [(_, lower), (upper_token, upper)] = bounds.as_slice()
+            && *lower < MAX_INTEGER_MAGNITUDE
+            && *upper < MAX_INTEGER_MAGNITUDE
             && upper < lower
         {
             diagnostics.emit(error(
@@ -275,18 +283,23 @@ fn integer_range(
             continue;
         }
         if !under_minus.contains(&site) {
-            diagnostics.emit(
-                error(
-                    Category::Parse,
-                    codes::NUMBER_INTEGER_RANGE,
-                    Location::new(file, token.span),
-                    format!("integer literal `{}` is outside the i64 domain", token.text),
-                    "LEX-7",
-                )
-                .with_note("it is an integer only directly under a minus: the least i64"),
-            );
+            report_integer_range(file, token, diagnostics);
         }
     }
+}
+
+/// LEX-7: report the magnitude reserved for the signed minimum.
+fn report_integer_range(file: FileId, token: &TokenSite, diagnostics: &mut Diagnostics) {
+    diagnostics.emit(
+        error(
+            Category::Parse,
+            codes::NUMBER_INTEGER_RANGE,
+            Location::new(file, token.span),
+            format!("integer literal `{}` is outside the i64 domain", token.text),
+            "LEX-7",
+        )
+        .with_note("it is an integer only directly under a minus: the least i64"),
+    );
 }
 
 /// FN-8: "Packs have no defaults, cannot be const, and follow all fixed

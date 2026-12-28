@@ -20,6 +20,11 @@ const fn reverse(lots: i64) -> i64 => transform(neg_, lots)
 
 test a_function_written_in_place {
     assert reverse(3) == -3
+    # FN-17c, GEN-2b: the body supplies the open result type.
+    let lots = 3
+    let adjusted = transform(fn(n) => n + 1, lots)
+    assert adjusted == 4
+    # With the result open, transform(fn(n) => ([], n), lots) rejects at [].
     # EXPR-1, FN-17: grouping preserves the named callee.
     assert (one_more)(3) == 4
 }

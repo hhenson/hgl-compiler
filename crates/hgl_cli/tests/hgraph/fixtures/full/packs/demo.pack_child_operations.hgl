@@ -53,4 +53,63 @@ test packed_timestamp_keeps_the_selected_child_time {
         delta<Quote>(ask: 8),
     ]) == [null, t + 1us, t + 1us]
 }
-# eval-run: compiler, 2 tests: baseline 2026-12-06
+
+# FN-19, TIME-4 and END-3: a packed delta uses the selected input's
+# type and admits only its own update, even through a forwarding call.
+fn entry_delta(items: ...i64) -> i64 {
+    when valid([]) {
+        if modified(items[0]) { return delta_value(items[0]) }
+    }
+}
+
+fn relay_delta(items: ...i64) -> i64 => entry_delta(...items)
+fn bid_delta(bid: i64, ask: i64) -> i64 => relay_delta(bid, ask)
+
+# FN-19 and END-6: a packed timestamp can observe an invalid entry.
+fn entry_time<...As>(sample: bool, items: ...{As}) -> datetime? {
+    when modified(sample) && valid([]) { return last_modified(items["bid"]) }
+}
+
+fn bid_time(sample: bool, bid: i64, ask: i64) -> datetime? =>
+    entry_time(sample, ask: ask, bid: bid)
+
+test packed_operations_keep_the_selected_entry {
+    let t = earliest_start
+    assert eval bid_delta([7, _, 8], [_, 9, 10]) == [7, _, 8]
+    assert eval bid_time(
+        [true, true, true, true],
+        [_, 7, _, 8],
+        [5, _, 6, _],
+    ) == [null, t + 1us, t + 1us, t + 3us]
+}
+
+# FN-19, GEN-7 and TIME-4: each fitted key guards its own delta read.
+fn positional_deltas<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        var total = 0
+        for key in arg_keys(As) {
+            if modified(items[key]) { total += delta_value(items[key]) }
+        }
+        return total
+    }
+}
+
+fn named_deltas<...As>(items: ...{As}) -> i64 {
+    when valid([]) {
+        var total = 0
+        for key in arg_keys(As) {
+            if modified(items[key]) { total += delta_value(items[key]) }
+        }
+        return total
+    }
+}
+
+fn positional_changes(first: i64, second: i64) -> i64 => positional_deltas(first, second)
+fn named_changes(first: i64, second: i64) -> i64 => named_deltas(first: first, second: second)
+
+test fitted_keys_read_only_the_updated_entries {
+    assert eval positional_changes([7, _, 8], [_, 9, 10]) == [7, 9, 18]
+    assert eval named_changes([7, _, 8], [_, 9, 10]) == [7, 9, 18]
+}
+
+# eval-run: compiler, 4 tests: packed endpoint selection and admission

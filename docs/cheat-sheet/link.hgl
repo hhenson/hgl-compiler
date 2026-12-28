@@ -5,7 +5,9 @@ module sheet.link
 
 # In C++ an offer may come with a token: examples/venue-link has one.
 channel venue(symbols: atomic<set<str>>) -> f64
-native adaptor socket{host: str} serves venue
+native
+adaptor
+socket{host: str} serves venue
 
 # Its C++ offers what changed: examples/venue-link has one of these too.
 channel book(symbols: atomic<set<str>>) -> dict<str, f64>
@@ -41,9 +43,12 @@ native const fn age<T>(input: endpoint<T>) -> duration
 # expect-error(type, "endpoint.position")
 native const fn fixed_age(const input: endpoint<i64>) -> duration
 
+# TIME-5, TIME-7: start cannot pass price or out to age.
 # FN-14, TIME-9, TIME-1: the callback can ask about an unticked input.
 fn price_age(price: f64, trigger: bool) -> duration {
+    inject out
     when modified(trigger) && valid([]) {
+        if valid(out) { return age(out) }
         return (fn() -> duration => age(price))()
     }
 }

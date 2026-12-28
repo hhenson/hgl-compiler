@@ -20,14 +20,14 @@ use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{held_type, ordinary_place, struct_with_a_window};
-use super::lifting::{captured_binding, captured_output};
+use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
 use crate::hir::{
     BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, Value,
     ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
 };
-use crate::program::{DeclarationKind, Injectable, LocalKind};
+use crate::program::{Binding, DeclarationKind, Injectable, LocalKind};
 use crate::program_tables::Entry;
 use crate::types::Type;
 use crate::{codes, error};
@@ -88,6 +88,39 @@ fn null_return(mut value: Expr, ty: &Type) -> Stmt {
         value: Some(value),
         at,
     }
+}
+
+/// GEN-2, FN-17c: gives each `return` of `body` that is written as a tuple
+/// the types its entries have, where its place left them unknown. A tuple
+/// takes the type of its place as it is (EXPR-8), and so keeps its holes.
+fn fill_returned_tuples(body: &mut [Stmt]) {
+    fn filled(value: &mut Expr) {
+        if whole(&value.ty) {
+            return;
+        }
+        let own = match &mut value.kind {
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => {
+                filled(tail);
+                tail.ty.clone()
+            }
+            ExprKind::Tuple(entries) => {
+                entries.iter_mut().for_each(filled);
+                Type::Tuple(entries.iter().map(|entry| entry.ty.clone()).collect())
+            }
+            _ => return,
+        };
+        fill_type(&mut value.ty, own);
+    }
+    walk_statement_nodes_mut(body, &mut |node| {
+        if let NodeMut::Statement(Stmt::Return {
+            value: Some(value), ..
+        }) = node
+        {
+            filled(value);
+        }
+    });
 }
 
 /// Gives each `return` of `body` the nullable `ty` they settle on: a null
@@ -281,6 +314,7 @@ impl<'a> Typer<'a> {
         result: &Type,
         at: Location,
     ) -> Option<Type> {
+        fill_returned_tuples(body);
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
         let mut null = None;
@@ -362,10 +396,12 @@ impl<'a> Typer<'a> {
         } else {
             ValueUse::Required
         };
+        let reported = self.results.diagnostics.len();
         let (value, outcome) = self.flow(node, Some(result), value_use);
         let null_end = matches!(outcome, Outcome::Null);
         let last = match outcome {
             Outcome::Value(_) => {
+                self.check_return_context(node, &value, result, reported);
                 let value = self.fit_return(value, result);
                 self.flow.record_return();
                 Stmt::Return {
@@ -640,12 +676,35 @@ impl<'a> Typer<'a> {
             return self.published(node, result, "the function's result").0;
         }
         if let Some(result) = &result {
+            let reported = self.results.diagnostics.len();
             let value = self.expression(node, Some(result));
+            self.check_return_context(node, &value, result, reported);
             self.fit_return(value, result)
         } else {
             // The return statement itself reports a value written in
             // a function with no result (FN-7).
             self.expression_in_flow(node, None, ValueUse::Discarded)
+        }
+    }
+
+    /// FN-17c, GEN-2b: an incomplete callback result supplies no type
+    /// evidence. Recover the missing context at the expression that needs
+    /// it, while the locals of this return are still in scope. A bare null
+    /// can take its type from another return and is checked at the join.
+    fn check_return_context(
+        &mut self,
+        node: &SourceUse,
+        value: &Expr,
+        result: &Type,
+        reported: usize,
+    ) {
+        if self.env.anonymous.is_some()
+            && !whole(result)
+            && !whole(&value.ty)
+            && !null_alone(value)
+            && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
+        {
+            self.report_missing_context(node, result, (&[], &[]), (reported, false));
         }
     }
 
@@ -1008,25 +1067,7 @@ impl<'a> Typer<'a> {
             // EXPR-3: "`let` is immutable; `var` may be assigned"; a
             // constant is no `var`, and a compound assignment is an
             // assignment too (EXPR-18, UNIT-13, GEN-20).
-            if let Some((declaration, ty)) = self.module_constant(&place) {
-                self.results.diagnostics.emit(
-                    error(
-                        Category::Name,
-                        codes::BINDING_IMMUTABLE,
-                        place.at(),
-                        format!(
-                            "`{}` is a constant and cannot be assigned: only a `var` can",
-                            place.text()
-                        ),
-                        "EXPR-3",
-                    )
-                    .with_related(declaration.at, "declared here"),
-                );
-                // The value is still read, against the constant's type,
-                // for what it reports itself (UNIT-13, TYPE-14).
-                self.expression(&value, ty);
-            }
-            return self.unread(node);
+            return self.rejected_assignment(node, &place, &place, &value);
         };
         let at = node.at();
         let target = self.flow.locals()[local].ty.clone();
@@ -1136,20 +1177,49 @@ impl<'a> Typer<'a> {
                 self.fit(value, &target, "the type of the `var`")
             }
             Some(operator) => {
-                // `name += value` assigns what `name + value` is: the
-                // target is the left operand, and is read.
-                let left = self.read_local(local, &place);
-                let left = Given::read(0, place.clone(), left);
-                let right = self.operand(1, value.clone());
+                let atomic_out = is_out && matches!(target, Type::Atomic(_));
+                let whole = atomic_out.then(|| ordinary_place(self.env.program, &target));
+                let expected = whole.as_deref().unwrap_or(&target);
                 let identity = self.symbol_operator(operator.identity(), operator_at);
                 self.report_compound_site(identity, node.at(), operator_at);
+                // EXPR-18: a value is read after the right operand.
+                // Graph connections, including ones that may settle in
+                // an instance, use the binding selected before it.
+                let rebind = self.modes.graph()
+                    && self.flow.assigned()[local]
+                    && self.flow.locals()[local].category != ValueCategory::Value;
+                let left = rebind.then(|| self.read_local(local, &place));
+                // A brace may need the left type before the right operand
+                // can be checked. Roll back this probe, including any
+                // unassigned read, until the actual read.
+                let schema = if left.is_none()
+                    && identity.is_some()
+                    && super::braces::contains_braced_literal(value.view())
+                {
+                    let mark = self.mark();
+                    let read = self.read_local(local, &place);
+                    self.take_back(mark, false);
+                    Some(read)
+                } else {
+                    left.clone()
+                };
+                let schema = schema.map(|read| Given::read(0, place.clone(), read));
+                let right = self.right_operand(
+                    value.clone(),
+                    identity,
+                    schema.as_ref(),
+                    &[],
+                    Some(expected),
+                );
+                let left = left.unwrap_or_else(|| self.read_local(local, &place));
+                let left = Given::read(0, place.clone(), left);
                 // What the sum is given to says what it is to be.
                 let (kind, result) = self.symbol(
                     (operator, operator_at),
                     identity,
                     (left, right),
                     (Vec::new(), false, false),
-                    Some(&target),
+                    Some(expected),
                 );
                 // What the operator gives is given to the `var`, in the
                 // form the place takes (ERR-15).
@@ -1160,7 +1230,13 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                     widened: false,
                 };
-                let mut given = self.fit(given, &target, "the type of the `var`");
+                // TIME-7, TYPE-9: the operator gives a whole payload.
+                let mut given = if atomic_out {
+                    let given = self.relayed(given, expected);
+                    self.fit(given, expected, "the node's result")
+                } else {
+                    self.fit(given, expected, "the type of the `var`")
+                };
                 given.at = at;
                 given
             }
@@ -1185,6 +1261,70 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-3: a declaration or generic parameter names no writable
+    /// place. Diagnose it and check the value without invalidating flow
+    /// for the rest of the body. UNIT-10 reports unresolved names.
+    fn rejected_assignment(
+        &mut self,
+        node: &SourceUse,
+        root: &SourceUse,
+        place: &SourceUse,
+        value: &SourceUse,
+    ) -> Stmt {
+        let (declared, what, expected) = if let Some((declaration, ty)) = self.module_constant(root)
+        {
+            (declaration.at, "a constant", ty)
+        } else {
+            match self.binding(root) {
+                Some(Binding::Local {
+                    at,
+                    kind:
+                        kind @ (LocalKind::GenericParameter
+                        | LocalKind::PackKey
+                        | LocalKind::PackIterationKey),
+                }) => (*at, kind.describe(), None),
+                Some(Binding::Declarations {
+                    module,
+                    declarations,
+                }) => {
+                    let Some(first) = declarations.first() else {
+                        return self.unread(node);
+                    };
+                    let declaration = &self.env.program.modules[*module].declarations[*first];
+                    let what = match declaration.kind {
+                        DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_) => {
+                            "a function"
+                        }
+                        DeclarationKind::Dispatch => "a dispatch",
+                        DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
+                        DeclarationKind::Operator => "an operator",
+                        DeclarationKind::Struct
+                        | DeclarationKind::Enum
+                        | DeclarationKind::NativeType => "a type",
+                        _ => return self.unread(node),
+                    };
+                    (declaration.at, what, None)
+                }
+                _ => return self.unread(node),
+            }
+        };
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::BINDING_IMMUTABLE,
+                place.at(),
+                format!(
+                    "`{}` is {what} and cannot be assigned: only a `var` can",
+                    root.text()
+                ),
+                "EXPR-3",
+            )
+            .with_related(declared, "declared here"),
+        );
+        self.expression(value, Some(expected.unwrap_or(&Type::Unknown)));
+        Stmt::Unread { at: node.at() }
+    }
+
     /// `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: an assignment to
     /// a place inside a value.
     ///
@@ -1195,8 +1335,7 @@ impl<'a> Typer<'a> {
     /// of the field's type; of a list's element type, under an `i64`
     /// index; of a dictionary's value type, under a key of its key
     /// type; or of a tuple's position, under a constant index ... A set
-    /// has no place to assign. A compound assignment reads the place
-    /// first".
+    /// has no place to assign."
     ///
     /// The place is read as the expression it is: what a field or an
     /// element is said to be where it is read is what it takes where
@@ -1261,7 +1400,7 @@ impl<'a> Typer<'a> {
                     at: node.at(),
                 };
             }
-            return self.unread(node);
+            return self.rejected_assignment(node, &root, place, value);
         };
         let at = node.at();
         // TIME-7: "`out` is read in a `when` and in `stop`, and written
@@ -1424,8 +1563,9 @@ impl<'a> Typer<'a> {
                 // `place += value` assigns what `place + value` is: the
                 // place is the left operand, and has been read.
                 let left = Given::read(0, place.clone(), target.clone());
-                let right = self.operand(1, value.clone());
                 let identity = self.symbol_operator(operator.identity(), operator_at);
+                let right =
+                    self.right_operand(value.clone(), identity, Some(&left), &[], Some(&target.ty));
                 self.report_compound_site(identity, node.at(), operator_at);
                 let (kind, result) = self.symbol(
                     (operator, operator_at),
@@ -1587,12 +1727,14 @@ pub(super) fn place_assignment_category(
 /// Adds to `indices` each index of the place `place`, from the
 /// outermost in: the `i` and the `j` of `rows[i].cells[j]`.
 fn place_indices<'e>(place: &'e Expr, indices: &mut Vec<&'e Expr>) {
-    match &place.kind {
-        ExprKind::Index { base, index } => {
+    let mut part = place;
+    loop {
+        if let ExprKind::Index { index, .. } = &part.kind {
             indices.push(index);
-            place_indices(base, indices);
         }
-        ExprKind::Field { base, .. } => place_indices(base, indices),
-        _ => {}
+        let Some(base) = Typer::place_base(part) else {
+            break;
+        };
+        part = base;
     }
 }
