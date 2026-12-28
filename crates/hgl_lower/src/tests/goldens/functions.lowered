@@ -14,7 +14,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -70,7 +70,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("f64"))],
           requirements: [],
         },
@@ -126,7 +126,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -182,7 +182,7 @@
       answers: [
         Candidate {
           operator: (0, 38),
-          declaration: (0, 523),
+          declaration: (0, 533),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },

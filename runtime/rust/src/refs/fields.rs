@@ -27,7 +27,7 @@ impl<T: Stored + Copy + Default> Selected for T {
 
 /// A small record of like-typed fields in a dictionary entry. For example,
 /// a quote with independently valid bid and ask is a `Fields<i64, 2>`.
-/// Moving mesh readers require cloneable fields so that a partial edit
+/// Moving mesh readers require cloneable leaves so that a partial edit
 /// can preserve the entire previous record.
 pub struct Fields<T, const N: usize> {
     parts: [Stamped<T>; N],
@@ -63,13 +63,25 @@ registered! {
 
 // CTRL-13. Both resolver delivery and set_field edit a record in place.
 // Preserve the reader's stamps, including the baseline of each child.
-impl<T: Clone, const N: usize> Clone for Fields<T, N> {
-    fn clone(&self) -> Self {
+// Keep this copy private. Clone would opt records into whole-value
+// capture, which would republish even the fields that did not change.
+trait SnapshotField {
+    fn snapshot_field(&self) -> Self;
+}
+
+impl<T: Clone> SnapshotField for T {
+    fn snapshot_field(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl<T: SnapshotField, const N: usize> SnapshotField for Fields<T, N> {
+    fn snapshot_field(&self) -> Self {
         Self {
             parts: self
                 .parts
                 .each_ref()
-                .map(|part| Stamped::with(*part.history(), part.inside().clone())),
+                .map(|part| Stamped::with(*part.history(), part.inside().snapshot_field())),
             entry: self.entry,
             written: self.written,
             revision: self.revision,
@@ -77,8 +89,8 @@ impl<T: Clone, const N: usize> Clone for Fields<T, N> {
     }
 }
 
-impl<T: Stored + Clone, const N: usize> crate::mesh::Moving for Fields<T, N> {
-    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|record, _| record.clone());
+impl<T: Stored + SnapshotField, const N: usize> crate::mesh::Moving for Fields<T, N> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|record, _| record.snapshot_field());
 }
 
 /// TIME-7, END-5. Whole and partial writes use the same evaluation
@@ -275,6 +287,52 @@ mod tests {
         q
     }
 
+    // A private mesh snapshot must not rebase the quiet ask onto the
+    // bid's publication time, even when the quote is a child record.
+    #[test]
+    fn nested_snapshot_preserves_a_quiet_field() {
+        type Nested = Fields<Quote, 1>;
+        let mut record = Nested::default();
+        let part = &mut record.parts[0];
+        Out::new(part, 1).write(quote(true));
+        Out::new(part, 2).set_field(0, 7);
+        let snapshot = <Nested as crate::mesh::Moving>::SNAPSHOT.unwrap()(&record, 2);
+        let child = In::new(&snapshot.parts[0], 2);
+        assert_eq!(child.field(0).value(), Some(&7));
+        assert_eq!(child.field(1).value(), Some(&9));
+        assert_eq!(child.updated_fields().count(), 1);
+        assert_eq!(snapshot.parts[0].inside().parts[1].stamp(), 1);
+    }
+
+    struct PublishQuote;
+
+    impl crate::Piece for Box<PublishQuote> {
+        const DESC: &'static crate::NodeDesc = crate::common::members::MAP;
+        type Consts = ();
+        type In = (bool,);
+        type Out = Quote;
+
+        fn init(_: &()) -> Result<Self, crate::Fault> {
+            Ok(Box::new(PublishQuote))
+        }
+
+        fn run(
+            &mut self,
+            _: &(),
+            (ask,): (In<'_, bool>,),
+            out: &mut Out<'_, Quote>,
+            _: &mut Cx<'_>,
+        ) -> Result<(), crate::Fault> {
+            out.write(quote(*ask.value().unwrap()));
+            Ok(())
+        }
+    }
+
+    fn quotes(w: &mut crate::Wiring, updates: Vec<(Time, bool)>) -> crate::Wire<Quote> {
+        let ask = w.replay(updates);
+        w.node::<Box<PublishQuote>>((), (ask,))
+    }
+
     // CTRL-13. The former member loses its ask before the moving
     // reader runs. Exercise both whole writes and in-place delivery.
     #[test]
@@ -300,22 +358,20 @@ mod tests {
             );
             host.wire(
                 |w, key| {
-                    let updates = vec![(0, quote(true)), (1, quote(false))];
+                    let updates = vec![(0, true), (1, false)];
                     if selected {
                         let input = crate::common::keys::play(w, vec![(0, vec![(1_i64, Some(1))])]);
-                        let book =
-                            w.map(MAP, Join::Inner, (input,), |inner, _| inner.replay(updates));
+                        let book = w.map(MAP, Join::Inner, (input,), |inner, _| {
+                            quotes(inner, updates)
+                        });
                         w.select(book, key)
                     } else {
-                        w.replay(updates)
+                        quotes(w, updates)
                     }
                 },
                 |_| Quote::default(),
             );
-            host.wire(
-                |w, _| w.replay(vec![(0, quote(false))]),
-                |_| Quote::default(),
-            );
+            host.wire(|w, _| quotes(w, vec![(0, false)]), |_| Quote::default());
             host.request(id, 0);
             host.request(id, 1);
             host.cycle(1).unwrap();

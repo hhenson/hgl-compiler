@@ -1050,6 +1050,8 @@ impl<K: Key> Graphs<K> {
     // Slab::clear marks the slot empty before running destructors.
     // Detach it first so neither rollback nor end can retry this frame.
     fn release_frame(&mut self, s: u32, index: usize, local: u32) -> Result<(), Failure> {
+        self.hints
+            .retire(super::super::number(s, self.keys.generation(s)));
         self.keys.leave(s);
         let kind = &mut self.kinds[index];
         let cleared = caught(|| kind.slab.clear(local));
@@ -1189,4 +1191,25 @@ impl<K: Key> Graphs<K> {
         self.running = false;
         result
     }
+}
+
+// TIME-11, MESH-4. Only the surviving member keeps its future wake.
+#[test]
+fn retiring_members_unlink_their_pending_hints() {
+    let mut host = Graphs::new(|_, _: &i64| 0);
+    let id = InstanceKey::default();
+    host.wire(|w, _| w.replay(vec![(0, 1_i64), (1000, 2)]), |_| -1);
+    host.request(id, 0);
+    for turn in 1..=64 {
+        host.request(id, 1);
+        host.cycle(2 * turn - 1).unwrap();
+        assert_eq!(host.hints.len(), 2);
+        host.release(id, 1);
+        host.cycle(2 * turn).unwrap();
+        assert_eq!(host.hints.len(), 1);
+    }
+    host.cycle(1001).unwrap();
+    assert_eq!(host.read::<i64>(id, &0), Some((1001, Some(&2))));
+    assert_eq!(host.hints.len(), 0);
+    host.end().unwrap();
 }

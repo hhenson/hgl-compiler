@@ -834,8 +834,7 @@ impl<K: Key> Template<K> {
             } else {
                 own.members.len()
             };
-            own.hints
-                .reserve_for_flip(plan.nodes(), plan.starts.len(), frames);
+            own.hints.reserve_for_flip(plan.nodes(), frames);
         }
         let member = &mut own.members[slot as usize];
         let number = number(slot, turn.keys.generation(slot));
@@ -844,6 +843,7 @@ impl<K: Key> Template<K> {
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         cx.walk = turn.walk;
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
+            own.hints.retire(number);
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
                 own.unstopped.get_or_insert(self.of_member(*stop, key));
@@ -869,6 +869,7 @@ impl<K: Key> Template<K> {
         let started = turn.started(slot);
         let own = &mut *turn.own;
         own.due.remove(slot);
+        own.hints.retire(number(slot, turn.keys.generation(slot)));
         own.wants.leave(slot);
         own.members[slot as usize].flags &= !Member::LIVE;
         let (frame, _) = turn.slab.one(slot);
@@ -1038,7 +1039,13 @@ impl<K: Key> Template<K> {
             keys.reserve_for_flip();
             wants.reserve_for_flip();
         }
-        let first = hints.first_wake(|at, hint| find(&self.plan, (keys, slab), members, at, hint));
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.member_hints = counts.member_hints.max(hints.len()));
+        let first = hints.first_wake(|at, hint| {
+            #[cfg(test)]
+            crate::trial::count(|counts| counts.hint_lookups += 1);
+            find(&self.plan, (keys, slab), members, at, hint)
+        });
         wakes.pending = first.unwrap_or(NEVER);
         wakes.after(turn.now + 1, cx);
     }
