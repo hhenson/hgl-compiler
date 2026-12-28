@@ -43,7 +43,7 @@ use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program, Role};
-use crate::services::{callable_value_pattern, callable_value_patterns, inferred_value_place};
+use crate::services::{callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -3291,9 +3291,8 @@ impl<'a> Typer<'a> {
             // GEN-2d, GEN-13: a sized constant can supply a size,
             // but an unsized literal needs its default before fitting.
             for (slot, source) in supplied {
-                if let Some(pattern) = callable_value_pattern(program, signature, *slot) {
-                    self.probe_written_value(source, &pattern, generics, found);
-                }
+                let patterns = callable_value_patterns(program, signature, *slot);
+                self.probe_written_value(source, &patterns, generics, found);
             }
             if missing(found) < before {
                 continue;

@@ -577,11 +577,47 @@ fn all_signature_placements_are_checked() {
         "m.hgl",
         r#"module m
 struct Held<T, const n: T> { v: T }
-feed both<T, U, N>() -> tuple<Held<T, N>, Held<U, N>>
-fn good() -> tuple<Held<i64, 1>, Held<i64, 1>> => both<i64, i64, 1>()
+struct Outer<T, N> { held: Held<T, N> }
+feed both<T, U, N>() -> tuple<Outer<T, N>, Outer<U, N>>
+fn good() -> tuple<Outer<i64, 1>, Outer<i64, 1>> => both<i64, i64, 1>()
 fn bad() -> i64 {
     let pair = both<i64, str, 1>() #! type/type.mismatch EXPR-5
     return 1
+}
+"#,
+    )]);
+}
+
+/// GEN-2, GEN-13a: either order of struct slots exposes the same bindings.
+#[test]
+fn any_signature_placement_can_infer_an_open_type() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: T }\n",
+        "feed left<N, T>() -> tuple<Held<i64, N>, Held<T, N>>\n",
+        "feed right<N, T>() -> tuple<Held<T, N>, Held<i64, N>>\n",
+        "fn use_both() -> i64 {\n",
+        "    let a = left<1>()\n",
+        "    let b = right<1>()\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// CTRL-12, GEN-13a, EXPR-5: a field name is checked in every struct slot.
+#[test]
+fn a_field_name_must_fit_all_signature_placements() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Row { bid: str }
+struct Held<T, const n: T> { v: T }
+feed both<T, U, N>() -> tuple<Held<T, N>, Held<U, N>>
+fn scan(row: Row) {
+    for field in row {
+        let good = both<str, str, field>()
+        let bad = both<str, i64, field>() #! type/type.mismatch EXPR-5
+    }
 }
 "#,
     )]);
