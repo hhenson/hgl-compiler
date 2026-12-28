@@ -196,7 +196,7 @@ impl Called for Notify {
             Job::Init(start) => start.make(self.0, ()),
             Job::Run(..) => return Flow::Ran(readers),
             Job::Describe(desc) => *desc = Some(self.1),
-            Job::Start(..) | Job::Stop(..) | Job::Find(..) => {}
+            Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Mesh(..) => {}
         }
         Flow::Idle
     }

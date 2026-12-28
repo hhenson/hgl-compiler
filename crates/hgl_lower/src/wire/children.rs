@@ -112,6 +112,8 @@ pub enum Position {
         key: Box<Result<Operand, Unwritten>>,
         /// Which entries can receive the right hand side.
         source: IndexSource,
+        /// EXPR-7: where a nested write needs a live read of a growing list.
+        live_growing_index: Option<Location>,
     },
 }
 
@@ -620,6 +622,9 @@ impl Builder<'_, '_> {
                         Position::Indexed {
                             key: Box::new(key),
                             source,
+                            live_growing_index: (index.is_connection()
+                                && super::shape::moving_offset(parent.ty.omission_removed(), None))
+                            .then_some(index.at),
                         }
                     }
                     Level::At(index) => {

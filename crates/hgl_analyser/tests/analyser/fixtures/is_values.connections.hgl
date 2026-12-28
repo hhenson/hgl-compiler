@@ -144,9 +144,13 @@ fn count_entries(book: dict<str, Shape>) -> i64 {
 
 fn by_graph(shape: Shape) -> Shape => shape
 
-# TST-5: replay may give a concrete input but a trace expects a delta.
+fn by_atomic(shape: atomic<Shape>) -> atomic<Shape> => shape
+
+# TST-5, TYPE-16: an atomic publishes the whole leaf. A plain abstract
+# result has only the declared fields, even with the same input.
 test declared_shape {
     let round = Round(name: "a", radius: 2.0)
+    assert eval by_atomic(shape: [round]) == [round]
     assert eval by_graph(shape: [round]) == [delta<Shape>(name: "a")]
     # expect-error(type, "type.mismatch")
     assert eval by_graph(shape: [round]) == [round]

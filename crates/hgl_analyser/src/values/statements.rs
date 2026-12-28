@@ -707,6 +707,24 @@ impl<'a> Typer<'a> {
         Type::Unknown
     }
 
+    /// TIME-8, ERR-7: retain the capability or capture behind a binding.
+    fn record_bound_source(
+        &mut self,
+        local: LocalId,
+        kind: LocalKind,
+        value: Option<&Expr>,
+        binds_capture: bool,
+    ) {
+        // TIME-8: a local a capability is bound to is that capability.
+        if let Some(capability) = value.and_then(|value| self.capability_of(value)) {
+            self.flow.record_alias(local, capability);
+        }
+        if binds_capture && let Some(call) = value.and_then(|value| captured_binding(kind, value)) {
+            let output = captured_output(self.env.program, self.flow.locals(), call);
+            self.flow.record_capture(local, output);
+        }
+    }
+
     /// EXPR-3: "Initialization fixes a binding's value/connection
     /// category and type; an annotation checks that category rather
     /// than changing it ... An uninitialized typed var supplies no value
@@ -843,18 +861,7 @@ impl<'a> Typer<'a> {
         if let Some(origin) = child.or(whole) {
             self.flow.record_child(local, origin);
         }
-        // TIME-8: a local a capability is bound to is that capability.
-        if let Some(capability) = value.as_ref().and_then(|value| self.capability_of(value)) {
-            self.flow.record_alias(local, capability);
-        }
-        if binds_capture
-            && let Some(call) = value
-                .as_ref()
-                .and_then(|value| captured_binding(kind, value))
-        {
-            let output = captured_output(self.env.program, self.flow.locals(), call);
-            self.flow.record_capture(local, output);
-        }
+        self.record_bound_source(local, kind, value.as_ref(), binds_capture);
         self.settle_local_category(local, value.as_ref());
         if kind == LocalKind::Let
             && let Some(value) = &value

@@ -331,8 +331,11 @@ impl<'a> Typer<'a> {
         // an abstract parameter, but can only observe the declared delta.
         for (expected, trace) in [(&left, &right), (&right, &left)] {
             if let ExprKind::Trace(cells) = &expected.kind
-                && let Some(payload) = trace.ty.trace_payload()
-                && super::held::has_abstract_child(self.env.program, &payload)
+                // TYPE-16: atomic<S> publishes S itself. Only a distinct
+                // delta cell retains a structural endpoint to inspect.
+                && let Type::Trace { cell, .. } = &trace.ty
+                && let Type::Delta(payload) = cell.as_ref()
+                && super::held::has_abstract_child(self.env.program, payload)
             {
                 for cell in cells {
                     if !cell.publication.is_delta()

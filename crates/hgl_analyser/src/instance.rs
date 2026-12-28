@@ -91,6 +91,28 @@ pub(crate) struct InstanceArguments<'a> {
 }
 
 impl InstanceArguments<'_> {
+    /// EXPR-34: contextual arguments may rely on an enclosing proof.
+    fn project_argument_facts(&self, kind: &mut ExprKind) {
+        let contextual = match kind {
+            ExprKind::Call {
+                callee: Callee::Function { contextual, .. },
+                ..
+            } => Some(contextual),
+            ExprKind::Construct { pending, .. } => Some(&mut pending.contextual),
+            _ => None,
+        };
+        if let Some(arguments) = contextual {
+            for fact in arguments
+                .iter_mut()
+                .flat_map(|argument| &mut argument.facts)
+            {
+                if let crate::hir::ArgumentFact::Struct(_, ty) = fact {
+                    *ty = self.project(ty);
+                }
+            }
+        }
+    }
+
     fn project(&self, ty: &Type) -> Type {
         if ty.any_part(
             &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
@@ -711,25 +733,7 @@ impl Program {
         {
             *of = instance.project(of);
         }
-        // EXPR-34: contextual arguments may rely on an enclosing proof.
-        let contextual = match &mut expression.kind {
-            ExprKind::Call {
-                callee: Callee::Function { contextual, .. },
-                ..
-            } => Some(contextual),
-            ExprKind::Construct { pending, .. } => Some(&mut pending.contextual),
-            _ => None,
-        };
-        if let Some(arguments) = contextual {
-            for fact in arguments
-                .iter_mut()
-                .flat_map(|argument| &mut argument.facts)
-            {
-                if let crate::hir::ArgumentFact::Struct(_, ty) = fact {
-                    *ty = instance.project(ty);
-                }
-            }
-        }
+        instance.project_argument_facts(&mut expression.kind);
         // ERR-14 and ERR-15: the generic child can look nonnullable
         // before placement. A nullable child compares its own payload
         // with null and still fails if the endpoint is unset.

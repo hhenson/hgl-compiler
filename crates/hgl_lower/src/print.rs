@@ -813,7 +813,7 @@ impl<'a> Printer<'a> {
     fn position(&self, line: &mut Line, position: &Position) -> String {
         match position {
             Position::Member(index) => index.to_string(),
-            Position::Indexed { key, source } => {
+            Position::Indexed { key, source, .. } => {
                 format!("index {source:?} {}", self.result(line, key))
             }
             Position::At(index) => format!("at {}", self.ordinary(line, "index", index)),

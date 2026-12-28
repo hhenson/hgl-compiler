@@ -5,6 +5,7 @@
 
 use super::unification::{
     bare_parameter, expanded_pack, infer, infer_callback_parts, tuple_pack_cardinality, type_pack,
+    value_position,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
@@ -35,7 +36,7 @@ use super::quantifiers;
 use super::requirements::Omitted;
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, forwards_caller_pack, may_supply,
-    open_callback_inputs, open_pack, partial_packs, reopen, without_later_parts,
+    open_callback_inputs, open_pack, partial_packs, reopen, waiting_for_part, without_later_parts,
     without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
@@ -1829,7 +1830,7 @@ impl<'a> Typer<'a> {
             places,
             &given,
             &packs.bound,
-            &learned.late,
+            (&learned.late, &learned.pending_values),
             &mut learned.found,
         );
         let mut placed = self.place_arguments(
@@ -2289,6 +2290,10 @@ impl<'a> Typer<'a> {
         learned
             .pending
             .extend(self.pending_packs((node, value), pattern, generics));
+        // GEN-2d.2: an instance-dependent value call can still supply a
+        // generic value through its result type. Its fallback must not
+        // constrain the result of the argument that can supply it.
+        let input_waits = !self.env.signature.generics.is_empty() && waiting_for_part(self, value);
         let before: Vec<bool> = learned.found.iter().map(Option::is_some).collect();
         infer(pattern, actual, generics, &mut learned.found);
         for (index, was) in before.into_iter().enumerate() {
@@ -2321,11 +2326,16 @@ impl<'a> Typer<'a> {
                 // this parameter, in declared order.
                 learned.found[index] = None;
             }
-            if unsettled
-                && learned.found[index].is_none()
-                && may_supply(node, pattern, generics, generic)
-            {
-                learned.late.insert(generic.at);
+            if learned.found[index].is_none() {
+                if unsettled && may_supply(node, pattern, generics, generic) {
+                    learned.late.insert(generic.at);
+                }
+                if input_waits
+                    && matches!(generic.kind, GenericKind::Value(_))
+                    && value_position(pattern, generic.at)
+                {
+                    learned.pending_values.insert(generic.at);
+                }
             }
             learned.by_argument[index] |= learned.found[index].is_some();
         }
@@ -2395,7 +2405,7 @@ impl<'a> Typer<'a> {
         places: &Places,
         given: &GivenArguments,
         settled_packs: &[hir::TypePackArgument],
-        late: &HashSet<Location>,
+        (late, pending_values): (&HashSet<Location>, &HashSet<Location>),
         found: &mut [Option<Argument>],
     ) -> Omitted {
         let probed = self.probe_packs(places, given, found);
@@ -2415,11 +2425,24 @@ impl<'a> Typer<'a> {
                 }
             }
         }
+        // GEN-2d: reserve only values an argument can supply once its
+        // type settles. An unknown law placeholder carries context.
+        let mut defaults = Cow::Borrowed(places.defaults.as_slice());
+        for (index, generic) in places.generics.iter().enumerate() {
+            if pending_values.contains(&generic.at)
+                && defaults
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|default| !matches!(default.value, ConstantValue::Unknown))
+            {
+                defaults.to_mut()[index] = None;
+            }
+        }
         self.settle_omitted(
             places.declaration,
             places.generics,
             &packs,
-            (&places.defaults, &late),
+            (&defaults, &late),
             found,
         )
     }
@@ -2611,7 +2634,15 @@ impl<'a> Typer<'a> {
             // GEN-2d, GEN-17: the reflected pack may change the binding.
             // Keep the defaults for reading the callback private to this trial.
             let mut trial = learned.found.clone();
-            let defaulted = self.settle_defaults(places, given, &[], &learned.late, &mut trial).defaults();
+            let defaulted = self
+                .settle_defaults(
+                    places,
+                    given,
+                    &[],
+                    (&learned.late, &learned.pending_values),
+                    &mut trial,
+                )
+                .defaults();
             let unresolved = Argument::Type(Type::Unknown);
             let map = known_arguments(generics, &trial, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
@@ -3528,80 +3559,6 @@ impl<'a> Typer<'a> {
         Some(packs)
     }
 
-    /// GEN-2d, FN-17d: apply defaults together after inference. A
-    /// list size may still come from a late argument. A member lookup
-    /// consumes its key without supplying a binding for it.
-    pub(super) fn callback_defaults(
-        &mut self,
-        at: Location,
-        declared: &Declaration,
-        generics: &[GenericParameter],
-        equations: &[(&Type, &Type)],
-        packs: &[hir::TypePackArgument],
-        found: &mut [Option<Argument>],
-    ) -> Option<(HashSet<Location>, Vec<usize>)> {
-        // GEN-2d: infer_value binds a parameter at a value position,
-        // including inside lists and tuples. An expression such as N * 2
-        // only reads N, so it cannot postpone the default.
-        fn binds(value: &ConstantValue, at: Location) -> bool {
-            match value {
-                ConstantValue::Parameter { at: named, .. } => *named == at,
-                ConstantValue::Tuple(items) | ConstantValue::List(items) => {
-                    items.iter().any(|item| binds(item, at))
-                }
-                _ => false,
-            }
-        }
-
-        let mut late = HashSet::new();
-        let mut defaults = vec![None; generics.len()];
-        for (index, generic) in generics.iter().enumerate() {
-            if found[index].is_some() {
-                continue;
-            }
-            let at = generic.at;
-            if equations.iter().any(|(pattern, actual)| {
-                !whole(actual)
-                    && pattern.any_part_within(
-                        &|part| matches!(part, Type::Parameter {at: named, ..} if *named == at),
-                        &|constant| binds(&constant.value, at),
-                        &|part| !matches!(part, Type::PackMember { .. }),
-                    )
-            }) {
-                late.insert(at);
-            } else {
-                defaults[index] = self.default_constant(declared, generic);
-            }
-        }
-        // Resolve dependencies in either declaration order, then check
-        // the defaults actually taken at their resolved types (GEN-8c).
-        let defaulted = self
-            .settle_omitted(declared, generics, packs, (&defaults, &late), found)
-            .defaults();
-        if !defaulted.is_empty() {
-            let reported = self.results.diagnostics.len();
-            self.generic_defaults(at, declared, generics, &defaulted, found);
-            if self.results.diagnostics.len() != reported {
-                return None;
-            }
-        }
-        // A default that reads a late argument also waits for it. A
-        // cycle with no such source supplies no value (GEN-2d.3).
-        loop {
-            let before = late.len();
-            for (generic, default) in generics.iter().zip(&defaults) {
-                if let Some(default) = default
-                    && late.iter().any(|at| default.value.names_one_of(&[*at]))
-                {
-                    late.insert(generic.at);
-                }
-            }
-            if late.len() == before {
-                return Some((late, defaulted));
-            }
-        }
-    }
-
     /// FN-8, GEN-10d: a captured tuple fixes both the number and
     /// the individual types of its pack's arguments. Expand only
     /// the template used for comparison, keeping the declaration
@@ -3884,9 +3841,10 @@ impl<'a> Typer<'a> {
     /// struct that a later one can still widen. It is read as that struct,
     /// which a keyed literal takes its fields from (TYPE-5). One that is
     /// another struct is read alone, for the wider one may take both. The
-    /// graph instance reads it again in the place it then has. A block with statements is not read
-    /// again, for they would run twice (CTRL-10): the instance fits the value
-    /// it has to that place. `kept` is the reading of it already made.
+    /// graph instance reads it again in the place it then has. For a block
+    /// with statements the instance fits its value there (CTRL-10), and
+    /// a keyed tail of a constructor field takes the settled struct's schema.
+    /// `kept` is the reading of the argument already made.
     fn reopened_field(
         &mut self,
         (position, index): (usize, usize),
@@ -4653,6 +4611,8 @@ struct Learned<'s> {
     /// The parameters that an unsettled argument is the first to supply,
     /// in the instance (GEN-2, GEN-12).
     late: HashSet<Location>,
+    /// GEN-2d: value bindings an argument can supply once its type settles.
+    pending_values: HashSet<Location>,
     /// GEN-1c, GEN-2: the parameters a field or an argument can still widen in
     /// the instance.
     reopened: Vec<Location>,
@@ -4679,6 +4639,7 @@ impl Learned<'_> {
                 .collect(),
             found,
             late: HashSet::new(),
+            pending_values: HashSet::new(),
             reopened: Vec::new(),
             pending: HashSet::new(),
             evidence: Vec::new(),

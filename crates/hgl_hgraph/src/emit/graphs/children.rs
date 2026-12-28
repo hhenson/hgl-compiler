@@ -192,7 +192,28 @@ impl Printer<'_> {
                 for position in place.iter().flat_map(Replacement::positions) {
                     slots.push(match position {
                         Position::Member(index) => Slot::Field(*index),
-                        Position::Indexed { .. } => return emitter.missing_reason(at, &WIRE_PLACE),
+                        Position::Indexed { .. } => {
+                            // GEN-21e.2: a nested replacement needs the
+                            // selected child only if its parents can be
+                            // rebuilt. The final position is never read.
+                            let refusal = emitter.missing_reason(at, &WIRE_PLACE);
+                            if let Ok(place) = place {
+                                for (position, parent) in place.path.iter().rev() {
+                                    if !emitter.rebound_parent(parent) {
+                                        break;
+                                    }
+                                    if let Position::Indexed {
+                                        live_growing_index: Some(index),
+                                        ..
+                                    } = position
+                                    {
+                                        emitter.refuse(*index, &reasons::LIVE_LIST_INDEX);
+                                        break;
+                                    }
+                                }
+                            }
+                            return refusal;
+                        }
                         Position::At(index) => {
                             let index = emitter.ordinary(scope, index);
                             Slot::Element(Self::hold(

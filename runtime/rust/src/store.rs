@@ -93,6 +93,25 @@ impl Store {
         Store { entries }
     }
 
+    /// Join independently wired mesh plans in registration order.
+    /// A read without a value must not erase an earlier write (CAP-6).
+    pub(crate) fn include(&mut self, entries: Entries) {
+        let slots = &mut self.entries.get_mut().0;
+        for (key, slot) in entries.0 {
+            if let Some(old) = slots.get(&key) {
+                assert_eq!((**old).type_id(), (*slot).type_id(), "store.key_type");
+                if !slot.is_there() {
+                    continue;
+                }
+            }
+            slots.insert(key, slot);
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Self {
+        Self::new(self.entries.borrow().clone())
+    }
+
     pub(crate) fn into_entries(self) -> Entries {
         self.entries.into_inner()
     }
