@@ -1,0 +1,118 @@
+module given.outputs
+
+# CTRL-14: each of several connections that a selection gives has a sample of its
+# own, also where a branch takes a plain abstract struct.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
+
+fn count(x: f64) -> i64 {
+    state n: i64 = 0
+    when modified(x) { 
+        n += 1
+        return n
+    }
+}
+
+fn plain(side: bool, a: f64, b: f64) -> i64 {
+    var x = a
+    var y = b
+    if side {
+        x = b
+        y = a
+    }
+    return count(y)
+}
+
+fn given_two(side: bool, round: Round, a: f64, b: f64) -> i64 {
+    let shape: Shape = round
+    var x = a
+    var y = b
+    if side {
+        x = radius(shape)
+        y = a
+    }
+    return count(y)
+}
+
+fn given_first(side: bool, round: Round, a: f64, b: f64) -> f64 {
+    let shape: Shape = round
+    var x = a
+    var y = b
+    if side {
+        x = radius(shape)
+        y = a
+    }
+    return x + y
+}
+
+fn same_plain(side: bool, a: f64, b: f64) -> i64 {
+    var x = a
+    var y = a
+    if side {
+        x = b
+        y = b
+    } else {
+        x = a
+        y = b
+    }
+    return count(y) * 10 + count(x)
+}
+
+fn same_given(side: bool, round: Round, a: f64, b: f64) -> i64 {
+    let shape: Shape = round
+    var x = a
+    var y = a
+    if side {
+        x = radius(shape)
+        y = b
+    } else {
+        x = a
+        y = b
+    }
+    return count(y) * 10 + count(x)
+}
+
+fn inner_plain(side: bool, deep: bool, a: f64, b: f64) -> i64 {
+    var x = a
+    var y = a
+    if side {
+        x = b
+        if deep { y = b } else { y = b }
+    }
+    return count(y) * 10 + count(x)
+}
+
+fn inner_given(side: bool, deep: bool, round: Round, a: f64, b: f64) -> i64 {
+    let shape: Shape = round
+    var x = a
+    var y = a
+    if side {
+        x = radius(shape)
+        if deep { y = b } else { y = b }
+    }
+    return count(y) * 10 + count(x)
+}
+
+test outputs {
+    let round = Round(name: "r", radius: 2.0)
+    assert eval plain(side: [false, true, false], a: [1.0], b: [4.0]) == [1, 2, 3]
+    assert eval given_two(side: [false, true, false], round: [round], a: [1.0], b: [4.0]) == [1, 2, 3]
+    assert eval given_two(side: [false, _, _], round: [round], a: [1.0, 2.0], b: [4.0]) == [1, _, _]
+    assert eval given_first(side: [false, true, false], round: [round], a: [1.0], b: [4.0]) == [5.0, 3.0, 5.0]
+    assert eval same_plain(side: [false, true, false], a: [1.0], b: [4.0]) == [11, 22, 33]
+    assert eval same_given(side: [false, true, false], round: [round], a: [1.0], b: [4.0]) == [11, 22, 33]
+    assert eval inner_plain(side: [true, _, _], deep: [true, false, true], a: [1.0], b: [4.0]) == [11, 21, 31]
+    assert eval inner_given(side: [true, _, _], deep: [true, false, true], round: [round], a: [1.0], b: [4.0]) == [11, 21, 31]
+}
+
+# eval-run: compiler, 1 test: Hgraph samples of each output of a selection composed before its branches close #3967

@@ -949,18 +949,6 @@ impl<'a> Printer<'a> {
             Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
             Step::Choice(choice) => return emitter.composed_if(scope, choice, demand),
             Step::Block(block) => Self::block(emitter, scope, block, demand)?,
-            // TIME-9a.1: "what core's `map` gives a child graph" is composed as
-            // a key comes, and has no way yet to say what its entry was given.
-            Step::KeyedMap(map)
-                if (map
-                    .inputs
-                    .iter()
-                    .any(|input| emitter.keeps_given(&input.ty)))
-                    || (map.gives.iter())
-                        .any(|output| emitter.keeps_given(output.ty(&scope.body.locals))) =>
-            {
-                Ports::single(emitter.missing_reason(map.at, &reasons::PLAIN_ABSTRACT))
-            }
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
             Step::Reduction(fold)
                 if emitter.keeps_given(&fold.member)

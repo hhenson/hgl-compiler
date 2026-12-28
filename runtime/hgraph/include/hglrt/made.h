@@ -256,51 +256,60 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
     }
 }
 
-/// `xs[index]` in a graph of a growing list whose elements have a plain abstract
-/// struct in them, as [`given_entry`]. "So does an ordinary index below zero of
-/// a list that grows" move.
+namespace detail {
+/// A connection that `select` wires, selected from every one of `parts`
+/// (TIME-9a.1).
 template <class V, class Select>
-hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const i64* index, const Select& select) {
-    const auto* parts = values.parts();
-    const bool moves = index == nullptr || *index < 0;
-    if (parts != nullptr && !moves && static_cast<std::size_t>(*index) < parts->size()) {
-        return hgraph::Port<V>{values.wiring(), (*parts)[static_cast<std::size_t>(*index)].second};
-    }
-    hgraph::Port<V> selected = select();
-    if (parts != nullptr && moves) {
-        std::vector<hgraph::WiringPortRef> given;
-        for (const auto& part : *parts) {
-            given.push_back(part.second);
+hgraph::Port<V> selected_from(const GivenParts& parts, const Select& select) {
+    hgraph::Port<V> made = select();
+    if constexpr (plain_abstract<V>) {
+        SelectedStruct selected{hgraph::schema_descriptor<V>::ts_meta()};
+        for (const auto& part : parts) {
+            selected.take(part.second);
         }
-        selected.set_known(detail::common_struct(given, hgraph::schema_descriptor<V>::ts_meta()));
+        made.set_selected(selected);
     }
-    return selected;
+    return made;
+}
+} // namespace detail
+
+/// `xs[index]` in a graph of a growing list whose elements have a plain abstract
+/// struct in them, as [`given_entry`]. `index` is null for a live one.
+template <class V, class Select>
+hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const i64* index, IndexSource source,
+                              const Select& select) {
+    const auto* parts = values.parts();
+    if (parts == nullptr) {
+        return select();
+    }
+    if (index == nullptr || moves(source, *index)) {
+        return detail::selected_from<V>(*parts, select);
+    }
+    if (*index >= 0 && static_cast<std::size_t>(*index) < parts->size()) {
+        return values.part((*parts)[static_cast<std::size_t>(*index)].second);
+    }
+    return select();
 }
 
 /// `book[key]` in a graph of a dictionary whose entries have a plain abstract
-/// struct in them (TIME-9a.1). `select` wires the entry that a key selects. An
-/// ordinary `key` selects what a graph gave it. One that moves, null here,
-/// selects from every entry.
+/// struct in them (TIME-9a.1). `select` wires the entry that a key selects, and
+/// `source` says what it selects from. `key` is null for one that moves.
 template <class K, class V, class Select>
 hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const std::type_identity_t<K>* key,
-                            const Select& select) {
+                            IndexSource source, const Select& select) {
     const auto* parts = book.parts();
-    if (parts != nullptr && key != nullptr) {
-        for (const auto& [held, given] : *parts) {
-            if (held.view().template checked_as<K>() == *key) {
-                return hgraph::Port<V>{book.wiring(), given};
-            }
+    if (parts == nullptr) {
+        return select();
+    }
+    if (key == nullptr || source == IndexSource::moving) {
+        return detail::selected_from<V>(*parts, select);
+    }
+    for (const auto& [held, given] : *parts) {
+        if (held.view().template checked_as<K>() == *key) {
+            return book.part(given);
         }
     }
-    hgraph::Port<V> selected = select();
-    if (parts != nullptr && key == nullptr) {
-        std::vector<hgraph::WiringPortRef> given;
-        for (const auto& part : *parts) {
-            given.push_back(part.second);
-        }
-        selected.set_known(detail::common_struct(given, hgraph::schema_descriptor<V>::ts_meta()));
-    }
-    return selected;
+    return select();
 }
 
 } // namespace hglrt

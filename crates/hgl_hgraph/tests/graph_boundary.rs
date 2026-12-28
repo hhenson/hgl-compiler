@@ -60,7 +60,8 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 42, 37),
     ("composites.rs", 60, 48),
-    ("endpoints.rs", 32, 11),
+    // TYPE-9: whole atomic outputs use the checked output reader.
+    ("endpoints.rs", 32, 12),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     ("composites/layouts.rs", 113, 63),
     // TYPE-16 starts at 9105421ef (#3585).

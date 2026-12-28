@@ -1,5 +1,7 @@
 module is_values.proved
 
+# EXPR-34, conditions 1, 3 and 4. The analyser's `is_tests` checks this module too.
+
 abstract struct Shape { name: str }
 
 abstract struct Flat : Shape { sides: i64 }
@@ -273,8 +275,7 @@ const fn proved_in_instance<T>(x: T, frame: Frame, d: dict<str, Shape>) -> f64 {
         for k, v in d { if v is Round { sum = sum + v.radius } }
         let first = first_of([frame.inner])
         if first is Round { sum = sum + first.radius }
-        let f = fn(a: Shape) -> f64 => if a is Round { a.radius } else { 0.0 }
-        sum = sum + f(inner) + x.radius
+        sum = sum + x.radius
     }
     return sum
 }
@@ -323,6 +324,6 @@ test is_values {
     assert [flat_first(square, 1), flat_first(square, 2), flat_first(square, 3)] == [4, 0, 4]
     assert [stated_met<Square>(rect), stated_met<Square>(round)] == [4, 0]
     assert [list_is([1]), list_is([round])] == [false, false]
-    assert proved_in_instance(round, Frame(inner: round), {"a": round, "b": square}) == 10.0
+    assert proved_in_instance(round, Frame(inner: round), {"a": round, "b": square}) == 8.0
     assert left_to_instance(round, [round]) == [false, false, false, true]
 }

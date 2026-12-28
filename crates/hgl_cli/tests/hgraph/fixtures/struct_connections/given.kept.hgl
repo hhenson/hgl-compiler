@@ -1,0 +1,157 @@
+module given.kept
+
+# TIME-9a, condition 1: what a graph has of the struct a connection was given,
+# where the connection is rebuilt, taken by a branch or selected.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
+
+# EXPR-15: a field replaced leaves the struct, and its other fields
+fn renamed(round: Round, name: str) -> f64 {
+    var shape: Shape = round
+    shape.name = name
+    return radius(shape)
+}
+
+fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }
+
+fn renamed_name(round: Round, name: str) -> str {
+    var shape: Shape = round
+    shape.name = name
+    return name_of(shape)
+}
+
+test rebound {
+    let round = Round(name: "r", radius: 2.0)
+    assert eval renamed(round: [round, delta<Round>(radius: 3.0)], name: ["n"]) == [2.0, 3.0]
+    assert eval renamed_name(round: [round], name: ["n"]) == ["n"]
+}
+
+# what a branch takes: an entry, an element, and one that a moving key selects
+fn entry(side: bool, round: Round, square: Square) -> f64 {
+    let book: dict<str, Shape> = {"x": round, "y": square}
+    return if side { radius(book["x"]) } else { 0.5 }
+}
+
+fn element(side: bool, deep: bool, round: Round, square: Square) -> f64 {
+    let xs: list<Shape> = [square, round]
+    return if side { if deep { radius(xs[1]) } else { 0.25 } } else { 0.5 }
+}
+
+fn asked(shape: Shape) -> str {
+    if shape is Round { return "round" }
+    return "other"
+}
+
+fn moving(side: bool, key: str, a: Round, b: Round) -> str {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    let shape = book[key]
+    return if side { asked(shape) } else { "no" }
+}
+
+fn moving_in(side: bool, key: str, a: Round, b: Round) -> str {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    return if side { asked(book[key]) } else { "no" }
+}
+
+fn chosen(side: bool, key: str, a: Round, b: Round) -> str {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    let shape: Shape = if side { book[key] } else { a }
+    return asked(shape)
+}
+
+fn made(side: bool, deep: bool, name: str, size: f64, square: Square) -> f64 {
+    let book: dict<str, Shape> = {"x": Round(name: name, radius: size), "y": square}
+    return if side { if deep { radius(book["x"]) } else { radius(book["y"]) } } else { 0.5 }
+}
+
+fn renamed_entry(key: str, name: str, a: Round, b: Round) -> str {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    var shape = book[key]
+    shape.name = name
+    return asked(shape)
+}
+
+test taken {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", side: 3.0)
+    assert eval entry(side: [true, false], round: [round], square: [square]) == [2.0, 0.5]
+    assert eval element(side: [true, _, false], deep: [true, false], round: [round], square: [square]) == [2.0, 0.25, 0.5]
+    assert eval made(
+        side: [true, _, false], deep: [true, false], name: ["m"], size: [1.5], square: [square]
+    ) == [1.5, 0.0, 0.5]
+}
+
+test known {
+    let round = Round(name: "r", radius: 2.0)
+    assert eval moving(side: [true, false], key: ["x"], a: [round], b: [round]) == ["round", "no"]
+    assert eval moving_in(side: [true, false], key: ["x"], a: [round], b: [round]) == ["round", "no"]
+    assert eval chosen(side: [true], key: ["x"], a: [round], b: [round]) == ["round"]
+    assert eval renamed_entry(key: ["x"], name: ["n"], a: [round], b: [round]) == ["round"]
+}
+
+# EXPR-34, conditions 8 and 9: the right of an `&&` wires nothing where it is not reached
+fn by_graph(shape: Shape) -> Shape => shape
+
+fn flagged(shape: Shape, const flag: bool) -> f64 {
+    if flag && (shape as Round) != null { return 1.0 }
+    return 0.0
+}
+
+fn flagged_call(shape: Shape, const flag: bool) -> f64 {
+    if flag && by_graph(shape) is Round { return 1.0 }
+    return 0.0
+}
+
+fn go(round: Round, const flag: bool) -> f64 => flagged(round, flag) + flagged_call(round, flag)
+
+fn quiet(shape: Shape) -> f64 => flagged(shape, false)
+
+test reached {
+    let round = Round(name: "ab", radius: 2.0)
+    assert eval go(round: [round], flag: true) == [2.0]
+    assert eval go(round: [round], flag: false) == [0.0]
+    assert eval quiet(shape: [round]) == [0.0]
+}
+
+# a part that stands for none does not count among those that a key selects from
+fn sparse(const flag: bool, key: str, round: Round, square: Square) -> str {
+    let none: Shape = if flag { round }
+    let book: dict<str, Shape> = {"x": none, "y": square}
+    if book[key] is Square { return "square" }
+    return "other"
+}
+
+fn sparse_end(const flag: bool, round: Round, square: Square) -> str {
+    let none: Shape = if flag { round }
+    let xs: list<Shape> = [none, square]
+    if xs[-1] is Square { return "square" }
+    return "other"
+}
+
+fn sparse_fixed(const flag: bool, at: i64, round: Round, square: Square) -> str {
+    let none: Shape = if flag { round }
+    let xs: list<Shape, 2> = [none, square]
+    if xs[at] is Square { return "square" }
+    return "other"
+}
+
+test sparse {
+    let round = Round(name: "ab", radius: 2.0)
+    let square = Square(name: "s", side: 2.0)
+    assert eval sparse(flag: false, key: ["y"], round: [round], square: [square]) == ["square"]
+    assert eval sparse_end(flag: false, round: [round], square: [square]) == ["square"]
+    assert eval sparse_fixed(flag: false, at: [1], round: [round], square: [square]) == ["square"]
+    assert raises("struct.unknown") { eval sparse(flag: true, key: ["y"], round: [round], square: [square]) }
+}
+
+# eval-run: compiler, 5 tests: Hgraph ports whose given struct outlives a rebound field, a child graph's capture, a short circuit and a part that stands for none #3967

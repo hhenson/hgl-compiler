@@ -180,6 +180,36 @@ fn struct_tests_and_casts_ask_a_value_or_the_connection_given() {
     }
 }
 
+/// TIME-9a.1: what an entry of a dictionary or a list may be is lowering's
+/// decision, also for an ordinary index whose sign the graph's building gives.
+/// FN-3: a cast on the right of an `&&` is made where it is reached.
+#[test]
+fn a_selection_says_what_it_selects_from_and_a_cast_waits_for_its_turn() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "fn asked(shape: Shape) -> bool => if shape is Round { true } else { false }\n",
+        "fn fixed(book: dict<str, Shape>) -> bool => asked(book[\"x\"])\n",
+        "fn moving(xs: list<Shape>) -> bool => asked(xs[-1])\n",
+        "fn at_build(xs: list<Shape>, const at: i64) -> bool => asked(xs[at])\n",
+        "fn flagged(shape: Shape, const flag: bool) -> f64 {\n",
+        "    if flag && (shape as Round) != null { return 1.0 }\n",
+        "    return 0.0\n",
+        "}\n",
+        "const fn number() -> bool => 3 is i64\n",
+    ));
+    for expected in [
+        "::hglrt::IndexSource::fixed, ",
+        "::hglrt::IndexSource::moving, ",
+        "::hglrt::IndexSource::at_build, ",
+        "(flag_hgl && (::hglrt::graph_cast<",
+        "::hglrt::is_struct<::hgraph::Int>(::hgraph::Int(3))",
+    ] {
+        assert!(unit.contains(expected), "no `{expected}` in\n{unit}");
+    }
+}
+
 /// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
 /// connection is reported where it is, and blocks its callers alone.
 #[test]
@@ -199,6 +229,9 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
             "fn deferred(side: bool, shape: Shape) -> f64 =>\n",
             "    if side { radius(shape) } else { -1.0 }\n",
             "fn mapped(book: dict<str, Shape>) -> dict<str, f64> => map(radius, book)\n",
+            // MAP-10: a map with no result is a statement of its own.
+            "fn seen(shape: Shape) { when { return } }\n",
+            "fn mapped_sink(book: dict<str, Shape>) { map(seen, book) }\n",
             "test independent { assert true }\n",
         ),
     )]);
@@ -211,6 +244,7 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
                 .to_string(),
             format!("m.hgl:11:5 the hgraph target does not write {form}"),
             format!("m.hgl:12:56 the hgraph target does not write {form}"),
+            format!("m.hgl:14:42 the hgraph target does not write {form}"),
         ]
     );
     assert_eq!(emitted.blocked("independent"), None);

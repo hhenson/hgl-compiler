@@ -5,6 +5,7 @@ use hgl_analyser::Type;
 use hgl_diagnostics::Location;
 use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
 use hgl_lower::types::fixed_list_size;
+use hgl_lower::wire::shape::IndexSource;
 use hgl_lower::wire::{
     Follow, Member, Operand, Parts, Position, Replacement, Selector, Unwritten, Wire,
 };
@@ -58,7 +59,7 @@ impl Printer<'_> {
             return emitter.missing_reason(at, &WIRE_CHILD);
         }
         let ns = runtime::NAMESPACE;
-        let (key, node, label) = match by {
+        let (key, node, label, source) = match by {
             Selector::Member {
                 index,
                 ty,
@@ -110,7 +111,7 @@ impl Printer<'_> {
                 key,
                 at: key_at,
                 by,
-                ..
+                source,
             } => match by {
                 Follow::Position => {
                     // The runtime only supports a live index into a fixed list.
@@ -119,13 +120,13 @@ impl Printer<'_> {
                     {
                         return emitter.missing_reason(*key_at, &reasons::LIVE_LIST_INDEX);
                     }
-                    (key, None, "list")
+                    (key, None, "list", *source)
                 }
                 Follow::Offset(index) => {
                     let Some(node) = emitter.selected_element(at, parent, index, *key_at) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "list")
+                    (key, Some(node), "list", *source)
                 }
                 Follow::Key => {
                     let node = match parent {
@@ -137,7 +138,7 @@ impl Printer<'_> {
                     let Some(node) = node else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "dictionary")
+                    (key, Some(node), "dictionary", *source)
                 }
             },
         };
@@ -151,7 +152,7 @@ impl Printer<'_> {
         if emitter.keeps_given(parent)
             && let Some((name, element)) = &node
         {
-            return self.given_entry(emitter, scope, parent, (&port, name, element), key);
+            return self.given_entry(emitter, scope, parent, (&port, name, element), key, source);
         }
         let key = self.supply(emitter, scope, key);
         match node {
@@ -163,8 +164,8 @@ impl Printer<'_> {
     }
 
     /// TIME-9a.1: the entry or the element that `key` selects of a dictionary
-    /// or a growing list with a plain abstract struct in it. An ordinary key
-    /// selects what a graph gave for it, and one that moves selects from all.
+    /// or a growing list with a plain abstract struct in it. Lowering says what
+    /// it selects from, `source`: the part the graph gave for it, or any part.
     fn given_entry(
         &mut self,
         emitter: &mut Emitter,
@@ -172,12 +173,19 @@ impl Printer<'_> {
         parent: &Type,
         (port, node, element): (&str, &str, &str),
         key: &Result<Operand, Unwritten>,
+        source: IndexSource,
     ) -> String {
         let port = Self::hold(emitter, scope, "parent", "auto", port.to_string());
         let native = match parent {
             Type::Dict { .. } => "given_entry",
             _ => "given_element",
         };
+        let source = match source {
+            IndexSource::Fixed => "fixed",
+            IndexSource::Moving => "moving",
+            IndexSource::AtBuild => "at_build",
+        };
+        let ns = runtime::NAMESPACE;
         let (ordinary, key) = match self.constant_value(key) {
             Some((value, ty, at)) => {
                 let Some(written) = emitter.written_type(ty, at) else {
@@ -195,8 +203,7 @@ impl Printer<'_> {
             }
         };
         format!(
-            "::{}::{native}({port}, {ordinary}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})",
-            runtime::NAMESPACE
+            "::{ns}::{native}({port}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
         )
     }
 

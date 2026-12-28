@@ -17,6 +17,7 @@ analyser: partial
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)
 - Left: a function value kept in a `state` or a `cache`, which carries a read into a later evaluation, and which the rules give no type
 - A struct, a tuple or a fixed list read whole, an input or a child named when the program is compiled, `return quote`, `rows[0]`, is admitted only by its own `all_valid`, in a header or as a guard: `valid` of it, and `all_valid` of what holds it, do not admit it (`payload.unguarded`); a dictionary and an unsized list are read whole where `valid` holds, an `atomic<V>` as any value that publishes whole
+- A whole read in a generic hook needs `all_valid` at the declaration when the requirement already proves a struct or another shape that needs whole-value admission (GEN-7 D1, #2430).
 - A generic hook checks a whole read against the instance's input shape, including the `all_valid` guard for a fixed composite and the nullable form of a failing dictionary or unsized-list read (GEN-7, ERR-14).
 
 lowering: partial
@@ -80,7 +81,7 @@ analyser: partial
 
 - A `when` inside another block is rejected
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name: `valid(a, b)` each input it names, `valid([])` none
-- `valid(out)` names no input: the handler requires `out`, and the default stands beside it, so every temporal input is required too; with `valid([])` beside it none is (#2392)
+- `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order; with `valid([])` beside it none is (#2392, #2496)
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
 - What a header admits is its record's (`hir::Header`), which lowering reads, and by which the header's and the body's reads are judged: core's `valid` named through an alias, `c::valid(a)`, is the selector; under a configured `&&{...}`, the call of a candidate its configuration selects, nothing is a top-level conjunct and the default stands, which TIME-3 does not say in words
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
@@ -130,7 +131,8 @@ hgl-rust: partial
 
 analyser: partial
 
-- In a `when`, a payload read of an input its header does not admit needs a `valid(input)` that holds where it stands: in the branch it holds for, in the right operand of the `&&` it guards, after a branch that returns (`payload.unguarded`)
+- In a `when`, a payload read of an input its header does not admit needs a `valid(input)` that holds where it stands: in the branch it holds for, in the right operand of the `&&` it guards, after a branch that returns, or where every path reaching the read has guarded it (ERR-3, `payload.unguarded`)
+- One path can guard a child directly and another with `all_valid` of its parent. Together they admit the child read. They do not prove its presence (ERR-14).
 - A child's guard is `all_valid` of the type with children or `valid` of the child as the read names it, in a body or as a header's test; for a tuple or a fixed-length list `list<T, N>`, a negative constant position counts from the end so `xs[2]` and `xs[-1]` of length 3 share one guard key, while an unsized list keeps the written index (#2934); a child's `valid` in a header names no input, and the default admission stands with it
 - A direct pack entry has its own guards, such as `valid(items[0])` and `all_valid(items["prior"])` (FN-19). Its validity does not admit another entry.
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
@@ -140,6 +142,7 @@ analyser: partial
 - An uncalled generic declaration checks admission for `delta_value(items[0].bid)`. When alternative guards conditionally select the same entry, their joined collection shape still excludes atomic projection for that entry. Positions counted from opposite ends can share a guard when the pack admits the length at which they coincide. For a pack of one type, the join preserves the fixed field path and fitting checks both alternatives against the resolved selectors (TIME-1, TIME-9, GEN-7a, GEN-7l/p, TYPE-9, #3605).
 - For a dictionary or an unsized list, `all_valid(xs) || valid(xs[3])` admits a read of that child but leaves its presence to be checked at runtime. This includes the error form for a `result` return (TIME-1, ERR-14, #3066).
 - An endpoint argument is read through its grouping (EXPR-1) by every check: `valid((quote.bid))` is `valid(quote.bid)`
+- Grouping a field read or placing it at the end of an expression block preserves the selected field's admission (EXPR-1, #2345).
 - The guard of a whole read of a struct, a tuple or a fixed list, a child among them, is `all_valid` of what it reads (TIME-1)
 - A test of `modified(input)` guards what `valid(input)` does, in a header's top-level conjunct, `when modified(a) && valid([])`, and in a body, in `stop` too, and `modified` of a child as the read names it guards that child: "An input is not modified without being valid"; `modified(a, b)` and `modified()` guard none, nor does a saved bool
 - Not settled: whether `modified` of a collection admits a read of its child, which `valid` of it does not; such a read is left rejected (`payload.unguarded`)
@@ -173,6 +176,7 @@ analyser: done
 - A state's initialiser reads no temporal input (`state.input_read`)
 - `start` reads no temporal input and gives none to an endpoint operation (`input.lifecycle`); `stop` reads one under manual admission, each read under a guard (`payload.unguarded`), a struct's, a tuple's or a fixed list's whole read under its `all_valid` (TIME-4)
 - `valid()` and `modified()` select every temporal input (TIME-3). In `start` they report one `input.lifecycle` per call if the node has a temporal input (#2336); a pack that admits no entry, `...i64{0}`, is none (GEN-10c). The explicit empty selections `valid([])` and `modified([])` are allowed there.
+- Native endpoint parameters and packs cannot borrow an input in `start` (`input.lifecycle`) or borrow `out` there (`out.lifecycle`, TIME-7, #2345).
 - Inputs are passive in `stop`; `activate` and `passivate` there are `input.lifecycle`.
 - A cache's initialiser reads no temporal input (`cache.input_read`, TIME-6).
 - A read in an anonymous function written in any of them is held to the same
@@ -338,7 +342,7 @@ analyser: partial
 - A plain struct test in a graph composes a branch. A node rejects tests, casts, ordinary local bindings and atomic publications that need the whole value of a plain abstract input, including a pack entry or the result of a block or conditional (TIME-9a, EXPR-34, #3868).
 - Lowering keeps the source of a graph call, joins temporal alternatives per part, and checks the parts supplied to lifted calls. A live index or a negative offset into a growing list can select or replace any position (TIME-9a.1, GEN-21a, #3868).
 - In `examples.shape_held`, `moved_end` can select either struct, so the cast requires `struct.unknown` at graph construction. In `fixed_end`, the same offset selects the square alone, so the cast to a round gives null and the expected trace is `[0.0]`. The declared list type decides this even when the supplied list has a fixed size.
-- On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). Tests: `fixtures/struct_connections`.
+- On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). Tests: `fixtures/struct_connections`.
 - Left on hgraph: `moved` and `moved_end`, whose writes the target does not have for any type (#4054), and the forms of #4055, each reported. On Rust, all (#3968).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
@@ -356,7 +360,7 @@ analyser: partial
 - `scheduled<T>()` is the selector and is judged as `scheduled()` is, and takes no generic argument (`generic.argument_count`): core declares no function of the name
 - `is_active`, `activate` and `passivate` take only a direct temporal input, and `all_valid` only a list, tuple, struct, dictionary or window (`endpoint.argument`); a test of `all_valid` guards as one of `valid` does
 - `valid`, `modified` and `all_valid` name direct temporal pack entries by constant key (FN-19). `is_active`, `activate` and `passivate` on an entry obey the direct input's lifecycle checks (TIME-5).
-- `delta_value` and `last_modified` observe a child of a fitted heterogeneous pack entry. `is_active` reports the fitted child as an indirect input at the instantiating call (GEN-7).
+- `delta_value` and `last_modified` take a pack entry by constant key, including through a pack alias. The delta requires that entry's admission and uses its endpoint type. Both operations also observe a child of a fitted heterogeneous pack entry. `is_active` reports the fitted child as an indirect input at the instantiating call (GEN-7).
 - The core function `is_active` resolves by its declaration and returns a `bool` in a handler or in stop
 - Core's `removed_value` resolves by its declaration, which takes a window's endpoint; where its place takes `result<V, error>` the place says what V is, and the read is of that result (ERR-14); given no window it binds nothing of the window's sizes (`generic.unresolved`)
 - In a guard it sets neither subscription nor validity

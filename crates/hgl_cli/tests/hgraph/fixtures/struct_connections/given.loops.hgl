@@ -1,0 +1,44 @@
+module given.loops
+
+# TIME-9a, condition 3: what a node reads of the child that a loop binds.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Pair { parts: tuple<Shape, i64> }
+
+fn initials(shapes: list<Shape>) -> str {
+    when {
+        var all = ""
+        for shape in shapes { all = all + shape.name[0] }
+        return all
+    }
+}
+
+fn sizes(pairs: list<Pair>) -> i64 {
+    when {
+        var all = 0
+        for pair in pairs { all += pair.parts[1] }
+        return all
+    }
+}
+
+fn names(pairs: list<Pair>) -> str {
+    when {
+        var all = ""
+        for pair in pairs { all = all + pair.parts[0].name }
+        return all
+    }
+}
+
+test loops {
+    let round = Round(name: "ab", radius: 2.0)
+    assert eval initials(shapes: [[round, round]]) == ["aa"]
+    assert eval sizes(pairs: [[Pair(parts: (round, 2)), Pair(parts: (round, 3))]]) == [5]
+    assert eval names(pairs: [[Pair(parts: (round, 2))]]) == ["ab"]
+}
+
+# eval-run: compiler, 1 test: Hgraph views of a tuple's position and an ordinary part of a field in a loop #3967

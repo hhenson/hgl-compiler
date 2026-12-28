@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace hglrt::detail {
@@ -49,6 +51,18 @@ WiringPortRef child_of(const WiringPortRef& source, std::size_t at) {
 bool is_other_struct(const SchemaMeta* schema, const SchemaMeta* declared) {
     return schema != declared && is_struct(schema) && is_abstract(declared) &&
            schema->value_schema != declared->value_schema && inherits_from(schema, declared);
+}
+
+/// Where the struct of `schema` has the field at `at` of `declared`, its parent:
+/// each field of a parent has a place of its own in it (TYPE-3).
+std::size_t place_in(const SchemaMeta* schema, std::size_t at, const SchemaMeta* declared) {
+    const std::string_view name{declared->fields()[at].name};
+    for (std::size_t from = 0; from < schema->field_count(); ++from) {
+        if (name == schema->fields()[from].name) {
+            return from;
+        }
+    }
+    throw std::logic_error("hglrt: a struct has no field of its parent's");
 }
 
 bool same_shape(const SchemaMeta* schema, const SchemaMeta* declared) {
@@ -149,17 +163,21 @@ WiringPortRef declared_view(const WiringPortRef& source, const SchemaMeta* decla
 }
 
 WiringPortRef given_child(const WiringPortRef& own, std::size_t at, const SchemaMeta* declared) {
+    return child_of(own, is_other_struct(own.schema, declared) ? place_in(own.schema, at, declared) : at);
+}
+
+std::optional<WiringPortRef> replaced_given_child(const WiringPortRef& own, std::size_t at, WiringPortRef part,
+                                                  const SchemaMeta* declared) {
     if (!is_other_struct(own.schema, declared)) {
-        return child_of(own, at);
+        return std::nullopt;
     }
-    // TYPE-3: a struct has each field of its parent in a place of its own.
-    const std::string_view name{declared->fields()[at].name};
+    const std::size_t place = place_in(own.schema, at, declared);
+    std::vector<WiringPortRef> children;
+    children.reserve(own.schema->field_count());
     for (std::size_t from = 0; from < own.schema->field_count(); ++from) {
-        if (name == own.schema->fields()[from].name) {
-            return child_of(own, from);
-        }
+        children.push_back(from == place ? std::move(part) : child_of(own, from));
     }
-    throw std::logic_error("hglrt: a struct has no field of its parent's");
+    return WiringPortRef::structural_source(own.schema, std::move(children));
 }
 
 WiringPortRef within_child(hgraph::Wiring& child, const WiringPortRef& own, const WiringPortRef& boundary,
@@ -179,16 +197,24 @@ WiringPortRef within_child(hgraph::Wiring& child, const WiringPortRef& own, cons
     return WiringPortRef::structural_source(own.schema, std::move(children));
 }
 
-const SchemaMeta* common_struct(const std::vector<WiringPortRef>& given, const SchemaMeta* declared) {
-    if (given.empty()) {
-        return nullptr;
+bool stands_for_none(const WiringPortRef& source) {
+    const auto* node = source.peered_node_or_null();
+    const auto* type = node != nullptr ? node->builder.type().schema() : nullptr;
+    if (type == nullptr) {
+        return false;
     }
-    for (const auto& source : given) {
-        if (source.schema != given.front().schema || !is_other_struct(source.schema, declared)) {
-            return nullptr;
-        }
+    const std::string_view name{type->name()};
+    return name == never_name || name == unmatched_name;
+}
+
+void SelectedStruct::take(const SchemaMeta* given) {
+    if (given != nullptr) {
+        selected_ = selected_ == nullptr || selected_ == given ? given : declared_;
     }
-    return given.front().schema;
+}
+
+const SchemaMeta* SelectedStruct::common() const {
+    return selected_ != nullptr && is_other_struct(selected_, declared_) ? selected_ : nullptr;
 }
 
 void not_carried(const SchemaMeta* known, std::source_location where) {

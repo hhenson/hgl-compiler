@@ -1,0 +1,58 @@
+module given.lifted
+
+# FN-11: a struct that is valid and not all valid binds no fallback, whether the
+# connection is declared as the struct or as its parent.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+const fn title_or(n: i64, shape: Shape?) -> str {
+    if shape == null { return "none" }
+    return shape.name
+}
+
+const fn title_by(n: i64, shape: Shape = Square(name: "default", side: 0.0)) -> str => shape.name
+
+fn plain(round: Round, n: i64) -> str => title_or(n, round)
+
+fn nullable(round: Round, n: i64) -> str {
+    let shape: Shape = round
+    return title_or(n, shape)
+}
+
+fn defaulted(round: Round, n: i64) -> str {
+    let shape: Shape = round
+    return title_by(n, shape)
+}
+
+test lifted {
+    assert eval plain(
+        round: [_, delta<Round>(name: "a"), _, delta<Round>(radius: 1.0), _],
+        n: [1, 2, 3, 4, 5]
+    ) == ["none", _, _, "a", "a"]
+    assert eval nullable(
+        round: [_, delta<Round>(name: "a"), _, delta<Round>(radius: 1.0), _],
+        n: [1, 2, 3, 4, 5]
+    ) == ["none", _, _, "a", "a"]
+    assert eval defaulted(
+        round: [_, delta<Round>(name: "a"), _, delta<Round>(radius: 1.0), _],
+        n: [1, 2, 3, 4, 5]
+    ) == ["default", _, _, "a", "a"]
+    assert eval plain(
+        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: ["radius"]), _, delta<Round>(removed: ["name"])],
+        n: [1, _, 3, _, 5]
+    ) == ["a", _, _, "none", "none"]
+    assert eval nullable(
+        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: ["radius"]), _, delta<Round>(removed: ["name"])],
+        n: [1, _, 3, _, 5]
+    ) == ["a", _, _, "none", "none"]
+    assert eval defaulted(
+        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: ["radius"]), _, delta<Round>(removed: ["name"])],
+        n: [1, _, 3, _, 5]
+    ) == ["a", _, _, "default", "default"]
+}
+
+# eval-run: compiler, 1 test: Hgraph admission of a lifted call's whole-value node, told apart from an invalid input #3967

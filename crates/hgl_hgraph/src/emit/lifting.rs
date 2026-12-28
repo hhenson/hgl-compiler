@@ -29,6 +29,7 @@
 use super::Emitter;
 use super::equality::Written;
 use super::forms::Family;
+use super::given::{Given, HeldBack};
 use super::graphs::{Printer, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, OUT, Role};
@@ -312,6 +313,7 @@ impl Emitter<'_> {
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
         let mut unique = false;
+        let mut held_back = Vec::new();
         // UNIT-12: `eval` names and labels its parameters as the body it
         // holds reads them, two that share a name apart (FN-14, #3053).
         let mut lifted_scope = Scope::cold(program, body);
@@ -414,7 +416,13 @@ impl Emitter<'_> {
                         }
                     }
                     labels.push(None);
-                    let port = printer.supply(self, scope, &input.from);
+                    let mut port = printer.supply(self, scope, &input.from);
+                    if given.get(id) == Some(&Given::Whole) && admit.fallback.is_some() {
+                        port = Printer::hold(self, scope, "whole", "auto", port);
+                        let held = HeldBack::of(self, id, &port, &indent);
+                        admission.push_str(&held.admission);
+                        held_back.push(held);
+                    }
                     match given.get(id) {
                         Some(given) => given.wired(self, port, at),
                         None => port,
@@ -443,6 +451,11 @@ impl Emitter<'_> {
             } else {
                 argument
             });
+        }
+        for held in held_back {
+            parameters.push(held.parameter);
+            wired.push(held.port);
+            labels.push(None);
         }
         let schema = match result {
             Some(result) => {

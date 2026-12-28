@@ -10,13 +10,13 @@
 //! | `let round = shape as Round` (EXPR-34.9) | `const auto round = ::hglrt::graph_cast<R>(shape, where);`, the connection itself or none |
 //! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
 //! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held)` and `::hglrt::struct_cast<Round?, F>(wiring_, held)`, which asks each value |
-//! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)` |
-//! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>` (`control`) |
+//! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
+//! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>`, and `GivenBranches<S, true>` where it gives several (`control`) |
 
-use hgl_analyser::hir::{Expr, ExprKind, LocalId};
+use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};
 use hgl_analyser::{DeclarationKind, Detail, EndpointShapes, NamedKind, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::Value;
+use hgl_lower::code::Value as Code;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::statement::Statement;
 use hgl_lower::wire::{Lifted, Operand, StructOp, Unwritten, Wire, Wired};
@@ -61,7 +61,8 @@ impl Emitter<'_> {
         self.read_endpoint_view(scope, value)
     }
 
-    /// The view of `value`, a name in [`Scope::shown`] or a field of one.
+    /// The view of `value`, a name in [`Scope::shown`] or a child of one. `None`
+    /// for a part of an ordinary value that a child holds, `shape.name[0]`.
     pub(super) fn shown_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
         if let Some(local) = value.local_read() {
             return scope.shown.contains(&local).then(|| scope.local(local));
@@ -72,15 +73,26 @@ impl Emitter<'_> {
                 let view = self.shown_view(scope, base)?;
                 Some(format!("::{lib}::child<{member}>({view})"))
             }
-            ExprKind::Index { base, index } => {
-                let view = self.shown_view(scope, base)?;
-                let index = self.expression(scope, index);
-                Some(if matches!(base.ty, Type::Dict { .. }) {
-                    format!("::{lib}::keyed_child({view}, {index})")
-                } else {
-                    format!("::{lib}::child({view}, {index})")
-                })
-            }
+            ExprKind::Index { base, index } => match &base.ty {
+                Type::Tuple(_) => {
+                    let ExprKind::Literal(Value::Int(position)) = index.kind else {
+                        return None;
+                    };
+                    let view = self.shown_view(scope, base)?;
+                    Some(format!("::{lib}::child<{position}>({view})"))
+                }
+                Type::List { .. } => {
+                    let view = self.shown_view(scope, base)?;
+                    let index = self.expression(scope, index);
+                    Some(format!("::{lib}::child({view}, {index})"))
+                }
+                Type::Dict { .. } => {
+                    let view = self.shown_view(scope, base)?;
+                    let index = self.expression(scope, index);
+                    Some(format!("::{lib}::keyed_child({view}, {index})"))
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -115,10 +127,18 @@ impl Emitter<'_> {
             ExprKind::StructTest { of, .. } => of,
             _ => &value.ty,
         };
-        let held = self.expression(scope, inner);
+        let mut held = self.expression(scope, inner);
         let Some(written) = self.written_type(asked, value.at) else {
             return "0".to_string();
         };
+        // The library asks the C++ type, and a literal is of another: `3` is an
+        // `int` where an `i64` is `::hgraph::Int`.
+        if let Type::Scalar(_) = &inner.ty {
+            let Some(own) = self.written_type(&inner.ty, inner.at) else {
+                return "0".to_string();
+            };
+            held = format!("{own}({held})");
+        }
         let question = match &value.kind {
             ExprKind::StructTest { .. } => "is_struct",
             ExprKind::StructCast { .. } => "as_struct",
@@ -168,12 +188,9 @@ impl Emitter<'_> {
         else {
             return None;
         };
-        // FN-3: the right of an `&&` wires nothing where it is not evaluated.
-        if scope.conditional > 0 && !producers.is_empty() {
-            return Some(self.missing_reason(value.at, &reasons::CONNECTION_HERE));
-        }
+        let outer = std::mem::take(&mut scope.before);
         let mut printer = Printer::run(producers, HeldInputs::default());
-        Some(match operation {
+        let asked = match operation {
             StructOp::Test => {
                 self.struct_question_of(scope, &mut printer, "graph_is", of, ty, value.at)
             }
@@ -183,7 +200,14 @@ impl Emitter<'_> {
                 format!("({not}{cast}.present())")
             }
             _ => unreachable!("a question gives a `bool`"),
-        })
+        };
+        let wired = std::mem::replace(&mut scope.before, outer);
+        if scope.conditional == 0 || wired.is_empty() {
+            scope.before.extend(wired);
+            return Some(asked);
+        }
+        // FN-3: the right of an `&&` wires nothing where it is not evaluated.
+        Some(format!("[&] {{ {}\nreturn {asked}; }}()", wired.join("\n")))
     }
 
     /// The cast that `of` names: a `let` that holds one, or the cast itself.
@@ -325,6 +349,8 @@ impl Emitter<'_> {
                 continue;
             };
             if self.plain_abstract(&admits.input) {
+                // FN-11: the node of the whole value asks for all of it. Only a
+                // fallback has to know why there is none.
                 let whole = Type::Atomic(Box::new(admits.input.omission_removed().clone()));
                 admits.input = whole.clone();
                 if admits.fallback.is_none() {
@@ -367,6 +393,32 @@ impl Given {
     }
 }
 
+/// FN-11: "one that is valid and not all valid binds no fallback, its default
+/// included, and the helper is not invoked." The input of a lifted call's node
+/// that says so of an argument it takes whole, and the test of it in `eval`.
+pub(super) struct HeldBack {
+    /// The parameter of `eval`.
+    pub(super) parameter: String,
+    /// The connection wired to it.
+    pub(super) port: String,
+    /// The statement of `eval`.
+    pub(super) admission: String,
+}
+
+impl HeldBack {
+    /// That of the argument `id`, wired as `port`.
+    pub(super) fn of(emitter: &mut Emitter, id: usize, port: &str, indent: &str) -> Self {
+        let name = super::names::temporary("held_back", emitter.temporary());
+        Self {
+            parameter: format!(
+                "::hgraph::In<\"held_back_{id}\", ::hgraph::TS<::hgraph::Bool>, ::hgraph::InputValidity::Unchecked> {name}"
+            ),
+            port: format!("::{}::held_back_port({WIRING}, {port})", runtime::NAMESPACE),
+            admission: format!("{indent}if ({name}.valid() && {name}.value()) return;\n"),
+        }
+    }
+}
+
 /// The name of the `let` that holds the cast `of` names.
 pub(super) fn held_cast(scope: &Scope, of: &Result<Operand, Unwritten>) -> Option<String> {
     match of {
@@ -378,7 +430,7 @@ pub(super) fn held_cast(scope: &Scope, of: &Result<Operand, Unwritten>) -> Optio
 }
 
 /// The typed form of `value`, a read of `local`.
-pub(super) fn local_leaf(value: &Value, local: LocalId) -> Expr {
+pub(super) fn local_leaf(value: &Code, local: LocalId) -> Expr {
     leaf(value, ExprKind::Local(local))
 }
 

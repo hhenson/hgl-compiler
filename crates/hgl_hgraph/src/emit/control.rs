@@ -893,9 +893,11 @@ impl Emitter<'_> {
                 taken.push(self.reference_port(&locals[*local].ty, schema, ref_port.clone()));
             }
             wiring.push_str(&format!(
-                "{deeper}::{}::GivenBranches<{}> branches_{{{}}};\n",
+                "{deeper}::{}::GivenBranches<{}{}> branches_{{{}}};\n",
                 runtime::NAMESPACE,
                 output.as_deref().unwrap_or("void"),
+                // CTRL-14: each of several connections has its own sample.
+                if schemas.len() > 1 { ", true" } else { "" },
                 taken.join(", ")
             ));
             for graph in compiled.iter().chain(&fallback) {

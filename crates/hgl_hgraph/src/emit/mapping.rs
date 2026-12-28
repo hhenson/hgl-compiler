@@ -25,6 +25,13 @@ impl Emitter<'_> {
         printer: &mut Printer,
         map: &KeyedMap,
     ) -> String {
+        // TIME-9a.1: "what core's `map` gives a child graph" is composed as a
+        // key comes, and has no way yet to say what its entry was given.
+        if (map.inputs.iter()).any(|input| self.keeps_given(&input.ty))
+            || (map.gives.iter()).any(|output| self.keeps_given(output.ty(&scope.body.locals)))
+        {
+            return self.missing_reason(map.at, &reasons::PLAIN_ABSTRACT);
+        }
         let split_refs = hgl_lower::references::map_split_references(
             self.program,
             self.instances,

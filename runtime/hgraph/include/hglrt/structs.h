@@ -215,20 +215,6 @@ using field_of = std::tuple_element_t<I, typename bundle_schema<S>::fields>;
 template <class S>
 inline constexpr std::size_t field_count = std::tuple_size_v<typename bundle_schema<S>::fields>;
 
-/// What the value bundle `T` of a struct's schema is a schema of: the struct,
-/// and of hgraph's held form of a struct (`HeldNominalBundle`, RFC 0046), whose
-/// fields' own forms are not the ones its ordinary bundle has, that struct.
-template <class T>
-struct bundle_origin {
-    using type = T;
-};
-template <class T, class Parents, class... F>
-struct bundle_origin<hgraph::HeldNominalBundle<T, Parents, F...>> {
-    using type = T;
-};
-template <class T>
-using bundle_origin_t = typename bundle_origin<T>::type;
-
 /// The members of the struct `T` and of its delta, `delta_t<T>`, each a
 /// pointer to a member in the order of its fields (collections.h).
 template <class T>
@@ -452,6 +438,14 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
 template <std::size_t I, class S>
 hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
                                const hgraph::Port<typename detail::field_of<I, S>::schema>& part) {
+    if constexpr (detail::holds_abstract<S>) {
+        // TIME-9a.1: `shape.name = name` leaves a `Round` a `Round`, with every
+        // field that `Shape` does not declare.
+        if (auto made = detail::replaced_given_child(whole.own(), I, own_source(part),
+                                                     hgraph::schema_descriptor<S>::ts_meta())) {
+            return hgraph::Port<S>{whole.wiring(), std::move(*made)};
+        }
+    }
     std::vector<hgraph::WiringPortRef> children;
     children.reserve(detail::field_count<S>);
     // A fold over the positions: each is `part` at `I`, and `whole`'s
@@ -459,9 +453,13 @@ hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
     [&]<std::size_t... J>(std::index_sequence<J...>) {
         ((children.push_back(J == I ? own_source(part) : own_source(field_port<J>(whole)))), ...);
     }(std::make_index_sequence<detail::field_count<S>>{});
-    return hgraph::Port<S>{whole.wiring(),
-                           hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<S>::ts_meta(),
-                                                                    std::move(children))};
+    hgraph::Port<S> made{whole.wiring(),
+                         hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<S>::ts_meta(),
+                                                                  std::move(children))};
+    if constexpr (detail::holds_abstract<S>) {
+        made.set_known(whole.known());
+    }
+    return made;
 }
 
 namespace detail {
@@ -1384,22 +1382,6 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
         return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
     }
 }
-
-/// The node of `whole_port`: the whole value of the struct `S`, as the abstract
-/// struct `A`, at each tick on which it has one (FN-11: a lifted call is not
-/// made "where one is valid and not all valid").
-template <class S, class A>
-struct WholeStruct {
-    static constexpr auto name = "hgl.whole_struct";
-
-    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<hgraph::TS<A>> out) {
-        if (detail::readable(fields)) {
-            detail::publish_part(out, A(detail::value_of(fields)), std::source_location::current());
-        } else if (fn_valid(out)) {
-            fn_invalidate(out);
-        }
-    }
-};
 
 /// The node of `whole_parts`: publishes each whole value it is given through
 /// the form `Form`, part by part (TYPE-9, TIME-7).

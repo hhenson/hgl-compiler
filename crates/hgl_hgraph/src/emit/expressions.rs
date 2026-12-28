@@ -367,9 +367,8 @@ impl Emitter<'_> {
         if let Some((place, written)) = &scope.read_as
             && place == value
         {
-            // EXPR-3: "A compound assignment reads its existing target",
-            // its left operand, first (EXPR-13); a read of a list's
-            // element is checked, and may fail (EXPR-7).
+            // EXPR-18: use the target bound after evaluating the right
+            // operand. Looking up a list element can fail (EXPR-7).
             scope.read = true;
             if reads_an_element(place) {
                 scope.acted = true;

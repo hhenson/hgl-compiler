@@ -1043,7 +1043,7 @@ template <class C, auto N>
 std::optional<hgraph::Port<C>> given_position(const hgraph::Port<hgraph::TSL<C, N>>& values, std::size_t at) {
     if constexpr (list_schema<hgraph::TSL<C, N>>::growing) {
         if (const auto* parts = values.parts(); parts != nullptr && at < parts->size()) {
-            return hgraph::Port<C>{values.wiring(), (*parts)[at].second};
+            return values.part((*parts)[at].second);
         }
     } else {
         const auto* declared = hgraph::schema_descriptor<hgraph::TSL<C, N>>::ts_meta();
@@ -1092,11 +1092,11 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
                              const hgraph::Port<hgraph::TS<i64>>& index) {
     auto element = hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
     if constexpr (detail::plain_abstract<C>) {
-        std::vector<hgraph::WiringPortRef> given;
+        detail::SelectedStruct selected{hgraph::schema_descriptor<C>::ts_meta()};
         for (std::size_t at = 0; at < static_cast<std::size_t>(N); ++at) {
-            given.push_back(own_source(element_port(values, static_cast<i64>(at))));
+            selected.take(element_port(values, static_cast<i64>(at)).given_struct());
         }
-        element.set_known(detail::common_struct(given, hgraph::schema_descriptor<C>::ts_meta()));
+        element.set_selected(selected);
     }
     return element;
 }
