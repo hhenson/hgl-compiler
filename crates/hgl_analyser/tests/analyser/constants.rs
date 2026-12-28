@@ -1218,3 +1218,67 @@ fn required_answers_are_reads_of_the_selected_default() {
         assert_eq!(findings("", supplied), NONE, "{pick}");
     }
 }
+
+/// GEN-7, GEN-16, UNIT-8 and UNIT-13: relaying evidence preserves the
+/// public arguments and the location of the initializer using it.
+#[test]
+fn relayed_requirements_keep_default_reads() {
+    for (pick, requirement, supplied) in [
+        (
+            "const fn pick<T>(input: T, fallback: T = make<T>()) -> T requires make() -> T => fallback",
+            "make() -> T",
+            "pick(v, v)",
+        ),
+        (
+            "operator pick<T>{fallback: T = make<T>()}(input: T) -> T requires make() -> T\nimpl const fn pick{fallback: i64}(input: i64) -> i64 => fallback",
+            "pick(T) -> T",
+            "pick{fallback: v}(v)",
+        ),
+    ] {
+        let findings = |call: &str, body: &str, entry: &str| {
+            let text = format!(
+                "module m\noperator make<T>() -> T\nimpl const fn make() -> i64 => {body}\n{pick}\nconst fn relay<T>(v: T) -> T requires {requirement} => {call}\n{entry}\n"
+            );
+            check(&[("m.hgl", &text)]).judged()
+        };
+        let entry = "const A: i64 = relay(1)";
+        let line = 6 + pick.matches('\n').count();
+        assert_eq!(
+            findings("pick(v)", "A", entry),
+            [format!("m.hgl:{line}:7 name/constant.cycle UNIT-13")],
+            "{pick}"
+        );
+        assert_eq!(findings(supplied, "A", entry), NONE, "{pick}");
+        let column = pick.find("make<T>").unwrap() + 1;
+        assert_eq!(
+            findings("pick(v)", "relay(1)", ""),
+            [format!("m.hgl:4:{column} name/default.cycle UNIT-8")],
+            "{pick}"
+        );
+        assert_eq!(findings(supplied, "relay(1)", ""), NONE, "{pick}");
+    }
+}
+
+/// GEN-13, GEN-6g: an unfolded call sees the types of sibling options.
+#[test]
+fn unfolded_defaults_read_sibling_types() {
+    for inherited in [false, true] {
+        let findings = |ty: &str, value: &str| {
+            let defaults = format!("<const flag: {ty} = {value}, const n: i64 = take(flag)>");
+            let (public, own) = if inherited {
+                (defaults, format!("<const flag: {ty}, const n: i64>"))
+            } else {
+                (String::new(), defaults)
+            };
+            let text = format!(
+                "module m\nconst fn take(x: i64) -> i64 => x\noperator hold{public}(x: i64) -> i64\nimpl const fn hold{own}(x: i64) -> i64 => n\nconst fn use_it() -> i64 => hold(1)\n"
+            );
+            check(&[("m.hgl", &text)]).judged()
+        };
+        assert_eq!(findings("i64", "1"), NONE);
+        assert_eq!(
+            findings("bool", "true"),
+            ["m.hgl:5:29 operator/operator.no_candidate GEN-5"]
+        );
+    }
+}

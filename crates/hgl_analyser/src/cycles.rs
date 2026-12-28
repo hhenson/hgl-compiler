@@ -502,7 +502,14 @@ fn read_call_defaults(
         callbacks,
         packs,
     }
-    .read(called, callee.requirements(), supplied, public, reads);
+    .read(
+        called,
+        callee.generics(),
+        callee.requirements(),
+        supplied,
+        public,
+        reads,
+    );
 }
 
 fn read_generics(owner: Declared, slots: &[usize], reads: &mut Vec<Part>) {
@@ -521,29 +528,38 @@ impl AnswerReads<'_> {
     fn read(
         &mut self,
         called: Declared,
+        arguments: &[crate::types::Argument],
         answers: &[Answer],
         supplied: &[usize],
         public: Option<&[crate::types::Argument]>,
         reads: &mut Vec<Part>,
     ) {
         let callbacks = self.callbacks;
-        for (origin, answer, given) in callbacks.of_answers(called, answers, supplied) {
-            if let Some(slot) = origin {
+        for (origin, answer, used) in callbacks.of_answers(called, answers, supplied) {
+            let placed = used.placed(self.program, called, arguments);
+            if let Some((owner, slot)) = origin {
                 let mut dependencies = Vec::new();
-                self.answer(answer, given, &mut dependencies);
-                self.bind_default(called, slot, dependencies, reads);
+                self.answer(answer, &used.supplied, &placed, &mut dependencies);
+                self.bind_default(owner, slot, dependencies, reads);
             } else {
-                self.answer(answer, given, reads);
+                self.answer(answer, &used.supplied, &placed, reads);
             }
         }
         self.parameters(called, supplied, public, reads);
     }
 
-    fn answer(&mut self, answer: &Answer, given: &[usize], reads: &mut Vec<Part>) {
+    fn answer(
+        &mut self,
+        answer: &Answer,
+        given: &[usize],
+        public: &[crate::types::Argument],
+        reads: &mut Vec<Part>,
+    ) {
         let Answer::Candidate {
             operator,
             module,
             declaration,
+            generics,
             defaulted,
             operator_defaulted,
             requirements,
@@ -557,7 +573,7 @@ impl AnswerReads<'_> {
         read_generics(target, defaulted, reads);
         read_generics(*operator, operator_defaulted, reads);
         let slots = answer_slots(self.program, *operator, target, given);
-        self.read(target, requirements, &slots, None, reads);
+        self.read(target, generics, requirements, &slots, Some(public), reads);
     }
 
     // UNIT-8: keep evidence local to the omission. Attaching it to the
@@ -628,7 +644,7 @@ impl AnswerReads<'_> {
         let callbacks = self.callbacks;
         let uses: Vec<_> = callbacks
             .default_uses(operator, slot)
-            .map(|(index, _)| (index, at))
+            .map(|used| (used.slot, at))
             .collect();
         if uses.is_empty() {
             return;
@@ -642,9 +658,10 @@ impl AnswerReads<'_> {
             &mut Diagnostics::new(),
         );
         let mut dependencies = Vec::new();
-        for (index, given) in callbacks.default_uses(operator, slot) {
-            if let Some(answer) = answers.get(index) {
-                self.answer(answer, given, &mut dependencies);
+        for used in callbacks.default_uses(operator, slot) {
+            if let Some(answer) = answers.get(used.slot) {
+                let placed = used.placed(self.program, operator, arguments);
+                self.answer(answer, &used.supplied, &placed, &mut dependencies);
             }
         }
         self.bind_default(operator, slot, dependencies, reads);

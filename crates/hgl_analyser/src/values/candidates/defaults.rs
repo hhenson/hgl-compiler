@@ -84,7 +84,7 @@ pub(in crate::values) type Implementation<'c> = (
     (&'c Declaration, &'c Signature),
 );
 
-impl Typer<'_> {
+impl<'a> Typer<'a> {
     /// FN-8, GEN-17: apply only defaults that decide which arguments
     /// reflection excludes. The remaining generics may depend on the pack.
     pub(in crate::values) fn arguments_for_reflection(
@@ -126,8 +126,9 @@ impl Typer<'_> {
     /// trial diagnostics. A repeated omission is for the cycle walk.
     pub(super) fn default_expression_fits(
         &self,
-        module: &crate::program::Module,
-        owner: &Declaration,
+        reading: &AdmissionReading<'_, 'a>,
+        tried: &BoundCandidate<'_, 'a>,
+        taken: &TakenCandidate<'a>,
         default: &SourceUse,
         expected: &Type,
     ) -> bool {
@@ -137,9 +138,62 @@ impl Typer<'_> {
         }
         let program = self.env.program;
         let _apart = program.read_apart();
-        let readers = crate::values::tables::BareReaders::new(program, module);
+        // GEN-6g: the source refers to siblings by their declaration
+        // locations. Match inherited options by name before projection.
+        let public;
+        let (module, owner, signature, arguments) = if tried.candidate.owner == Some(default.owner)
+        {
+            (
+                tried.declared_in,
+                tried.candidate,
+                tried.signature,
+                &taken.generics,
+            )
+        } else {
+            let asked = reading
+                .asked_arguments(self, &taken.signature, &tried.given)
+                .0;
+            public = reading
+                .public
+                .generics
+                .iter()
+                .enumerate()
+                .map(|(slot, parameter)| {
+                    tried
+                        .signature
+                        .generics
+                        .iter()
+                        .position(|own| own.name == parameter.name)
+                        .and_then(|i| taken.generics.get(i))
+                        .or_else(|| asked.get(slot))
+                        .cloned()
+                        .unwrap_or(Argument::Type(Type::Unknown))
+                })
+                .collect();
+            (
+                &program.modules[reading.operator.module],
+                reading.operator_declaration,
+                reading.public,
+                &public,
+            )
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|g| g.at)
+            .zip(arguments)
+            .collect();
+        let signature = in_instance(signature, &map);
+        let (annotations, applications) = crate::values::tables::tables(module);
+        let tables = crate::values::tables::Tables {
+            annotations: &annotations,
+            applications: &applications,
+            selecting: &std::cell::RefCell::new(Vec::new()),
+        };
+        let env = crate::values::Env::new(program, module, owner, &signature, tables)
+            .with_arguments(map.into_iter().map(|(at, arg)| (at, arg.clone())).collect());
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        let mut reader = readers.reader(owner, &mut diagnostics);
+        let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
         reader.checking_defaults.clone_from(&self.checking_defaults);
         reader.checking_defaults.push(at);
         reader.fits_place(default, expected, true)

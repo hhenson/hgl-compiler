@@ -317,10 +317,21 @@ Each tick of `atomic<Mark>` supplies the whole trade or indication, so
 `marked_price` can read the price even as the source changes from one kind
 of mark to the other ([TYPE-3][types], [TYPE-9][types]).
 
+The analyser also checks `trade_size`. The cast gives a trade or `null`,
+so the function checks for `null` before reading the size ([EXPR-34][expressions]).
+The targets cannot run the cast yet.
+
 ```hgl
 abstract struct Mark { price: f64 }
 struct Trade : Mark { size: i64 }
 struct Indication : Mark { venue: str }
+
+# EXPR-34: an indication has no trade size.
+const fn trade_size(mark: Mark) -> i64? {
+    let trade = mark as Trade
+    if trade == null { return null }
+    return trade.size
+}
 
 fn marked_price(mark: atomic<Mark>) -> f64 {
     when { return mark.price }

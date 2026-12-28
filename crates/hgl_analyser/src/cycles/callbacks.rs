@@ -5,7 +5,7 @@
 //! (FN-20), so what a condition invokes counts as the body's. A directly
 //! invoked anonymous function is read through its kept bodies (UNIT-8).
 //!
-//! The summary holds only a slot and the slots given at its invocation.
+//! Requirement summaries also keep the written call and its public bindings.
 //! Passing a callable to a body that does not invoke it adds no use. A
 //! recursive wrapper can repeat a use, but cannot enlarge the source
 //! body's set by producing another runtime instance.
@@ -16,7 +16,7 @@ use hgl_diagnostics::Location;
 
 use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
 use crate::program::{DeclarationKind, Program, Role};
-use crate::types::{Detail, Type};
+use crate::types::{Argument as Generic, Detail, Type};
 
 use super::{Declared, answer_slots, callback_slots};
 
@@ -36,12 +36,47 @@ struct Invocation {
 #[derive(Default)]
 struct Gathered {
     found: BTreeSet<Invocation>,
-    required: BTreeSet<Invocation>,
+    required: Vec<Required>,
     expanded: HashSet<Location>,
 }
 
 /// The invoking default parameter, if any, and the invocation (UNIT-8).
-type RequirementUses = BTreeSet<(Option<usize>, Invocation)>;
+type RequirementUses = Vec<(Option<usize>, Required)>;
+
+/// GEN-16: the public arguments belong to the invocation. A relay can
+/// supply its own requirement as evidence for a different owner's default.
+#[derive(Clone)]
+pub(super) struct Required {
+    at: Location,
+    pub(super) slot: usize,
+    pub(super) supplied: Vec<usize>,
+    pub(super) origin: Option<(Declared, usize)>,
+    public: Vec<Generic>,
+}
+
+impl Required {
+    /// Place the operator's arguments in the calling instance (GEN-7).
+    pub(super) fn placed(
+        &self,
+        program: &Program,
+        called: Declared,
+        arguments: &[Generic],
+    ) -> Vec<Generic> {
+        let Detail::Callable(signature) = &program.modules[called.0].details[called.1] else {
+            return Vec::new();
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|g| g.at)
+            .zip(arguments)
+            .collect();
+        self.public
+            .iter()
+            .map(|arg| crate::substitution::placed(arg, &map))
+            .collect()
+    }
+}
 
 /// Calls of the function parameters of each value declaration.
 #[derive(Default)]
@@ -151,11 +186,23 @@ impl CallbackUses {
         &mut self,
         declaration: Declared,
         slot: Option<usize>,
-        uses: BTreeSet<Invocation>,
+        uses: Vec<Required>,
     ) -> bool {
         let known = self.required.entry(declaration).or_default();
         let before = known.len();
-        known.extend(uses.into_iter().map(|used| (slot, used)));
+        for used in uses {
+            // Count written uses, so a recursive relay cannot grow the
+            // summary indefinitely by nesting its generic arguments.
+            if !known.iter().any(|(local, old)| {
+                *local == slot
+                    && old.at == used.at
+                    && old.origin == used.origin
+                    && old.slot == used.slot
+                    && old.supplied == used.supplied
+            }) {
+                known.push((slot, used));
+            }
+        }
         known.len() != before
     }
 
@@ -203,14 +250,18 @@ impl CallbackUses {
         called: Declared,
         answers: &'a [Answer],
         supplied: &'a [usize],
-    ) -> impl Iterator<Item = (Option<usize>, &'a Answer, &'a [usize])> + 'a {
+    ) -> impl Iterator<Item = (Option<(Declared, usize)>, &'a Answer, &'a Required)> + 'a {
         self.required
             .get(&called)
             .into_iter()
             .flatten()
             .filter(move |(slot, _)| slot.is_none_or(|slot| !supplied.contains(&slot)))
             .filter_map(move |(origin, used)| {
-                Some((*origin, answers.get(used.slot)?, used.supplied.as_slice()))
+                Some((
+                    used.origin.or_else(|| origin.map(|slot| (called, slot))),
+                    answers.get(used.slot)?,
+                    used,
+                ))
             })
     }
 
@@ -220,13 +271,13 @@ impl CallbackUses {
         &self,
         owner: Declared,
         slot: usize,
-    ) -> impl Iterator<Item = (usize, &[usize])> {
+    ) -> impl Iterator<Item = &Required> {
         self.required
             .get(&owner)
             .into_iter()
             .flatten()
             .filter(move |(origin, _)| *origin == Some(slot))
-            .map(|(_, used)| (used.slot, used.supplied.as_slice()))
+            .map(|(_, used)| used)
     }
 
     /// The enclosing declaration's own requirements that `called` calls
@@ -235,28 +286,32 @@ impl CallbackUses {
         &self,
         program: &Program,
         called: Declared,
+        arguments: &[Generic],
         answers: &[Answer],
         given: &[usize],
         gathered: &mut Gathered,
     ) {
-        for (_, answer, supplied) in self.of_answers(called, answers, given) {
+        for (origin, answer, used) in self.of_answers(called, answers, given) {
             match answer {
                 Answer::Stated(position) => {
-                    gathered.required.insert(Invocation {
+                    gathered.required.push(Required {
                         slot: *position,
-                        supplied: supplied.to_vec(),
+                        origin,
+                        public: used.placed(program, called, arguments),
+                        ..used.clone()
                     });
                 }
                 Answer::Candidate {
                     operator,
                     module,
                     declaration,
+                    generics,
                     requirements,
                     ..
                 } => {
                     let target = (*module, *declaration);
-                    let slots = answer_slots(program, *operator, target, supplied);
-                    self.gather_answers(program, target, requirements, &slots, gathered);
+                    let slots = answer_slots(program, *operator, target, &used.supplied);
+                    self.gather_answers(program, target, generics, requirements, &slots, gathered);
                 }
                 Answer::Unread => {}
             }
@@ -286,8 +341,15 @@ impl CallbackUses {
                     supplied: supplied_slots(arguments),
                 });
             }
-            Callee::Required { requirement, .. } => {
-                gathered.required.insert(Invocation {
+            Callee::Required {
+                requirement,
+                operator_generics,
+                ..
+            } => {
+                gathered.required.push(Required {
+                    at: expression.at,
+                    origin: None,
+                    public: operator_generics.clone(),
                     slot: *requirement,
                     supplied: supplied_slots(arguments),
                 });
@@ -312,6 +374,7 @@ impl CallbackUses {
                     self.gather_answers(
                         program,
                         called,
+                        callee.generics(),
                         callee.requirements(),
                         &supplied_slots(arguments),
                         gathered,
@@ -328,8 +391,15 @@ impl CallbackUses {
                                 supplied: supplied.to_vec(),
                             });
                         }
-                        Callee::Required { requirement, .. } => {
-                            gathered.required.insert(Invocation {
+                        Callee::Required {
+                            requirement,
+                            operator_generics,
+                            ..
+                        } => {
+                            gathered.required.push(Required {
+                                at: expression.at,
+                                origin: None,
+                                public: operator_generics.clone(),
                                 slot: *requirement,
                                 supplied: supplied.to_vec(),
                             });
@@ -343,6 +413,7 @@ impl CallbackUses {
                                 self.gather_answers(
                                     program,
                                     called,
+                                    target.generics(),
                                     target.requirements(),
                                     &slots,
                                     gathered,
