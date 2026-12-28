@@ -993,6 +993,26 @@ impl Typer<'_> {
             return crate::declared::same_type(actual, expected) == Some(false);
         };
         let enclosing = &self.env.signature.generics;
+        // A single pack left after cancellation contributes a multiple
+        // of its occurrence count, even when its width is unbounded.
+        let mut occurrences = vec![0isize; enclosing.len()];
+        let mut fixed = 0isize;
+        for (types, direction) in [(given, 1), (wanted, -1)] {
+            for ty in types {
+                if let Some(index) = expanded_pack(ty, enclosing) {
+                    occurrences[index] += direction;
+                } else {
+                    fixed += direction;
+                }
+            }
+        }
+        let mut unmatched = occurrences.into_iter().filter(|&count| count != 0);
+        if let Some(count) = unmatched.next()
+            && unmatched.next().is_none()
+            && fixed % count != 0
+        {
+            return true;
+        }
         let remaining_width = |types: &[Type], other: &[Type]| {
             let mut shared = vec![0usize; enclosing.len()];
             for index in other.iter().filter_map(|ty| expanded_pack(ty, enclosing)) {

@@ -477,6 +477,8 @@ impl<T: Selected> Resolver<T> {
         let mut name = Out::new(cell, now);
         let want = &mut own.own;
         let mut value = Out::new(&mut node.out, now);
+        value.mesh_result(lower, self.at.link());
+        name.mesh_result(lower, self.at.second());
         let (asked, said) = self.source.read(lower, now, cx.report());
         let had = name.value().map(|had| had.to);
         let Selection {
@@ -561,7 +563,7 @@ impl<T: Selected> Called for Resolver<T> {
                 node.own.own.out.replace_stamp(stamp);
             }
             Job::Describe(node) => *node = Some(DESC),
-            Job::Start(..) | Job::Find(..) => {}
+            Job::Start(..) | Job::Mesh(..) | Job::Find(..) => {}
         }
         Flow::Idle
     }

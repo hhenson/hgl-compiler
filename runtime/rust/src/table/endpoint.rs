@@ -61,13 +61,26 @@ registered! {
     [K: Key, V: Stored] Store<K, V> { Self::Own(dict), Self::Members(keys, slab, result) }
 }
 registered! {
-    [K: Key, V: Stored] Dict<K, V> { Self { store } }
+    @checked [K: Key, V: Stored] Dict<K, V> { Self { store } }
     fn keys_at(&self) -> Time {
         each!(self, table => table.keys_changed_at())
     }
     fn invalidate_children(out: &mut Out<'_, Self>) {
         out.edit().table.invalidate_all();
     }
+}
+
+// CTRL-13. A map keeps its frames. Copy only the visible entries into
+// an owned dictionary, including keys with no published value.
+impl<K: Key, V: Stored + Clone> crate::mesh::Moving for Dict<K, V> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|source, now| {
+        let mut copy = Self::default();
+        let dict = copy.own();
+        dict.begin(now);
+        source.copy_entries(dict, now, true);
+        dict.finish();
+        copy
+    });
 }
 
 impl<K: Key, V> Default for Dict<K, V> {
@@ -80,6 +93,42 @@ impl<K: Key, V> Default for Dict<K, V> {
 }
 
 impl<K: Key, V: Stored> Dict<K, V> {
+    // Capture and mesh snapshots share the distinction between an
+    // absent key and an existing member without a published value.
+    fn copy_entries(&self, target: &mut dict::Dict<K, V>, now: Time, replace: bool)
+    where
+        V: Clone,
+    {
+        let slots = self.slots();
+        if replace {
+            target.table.remove_all();
+        }
+        let mut copy = |at| {
+            let entry = slots.look(at);
+            if !entry.held {
+                target.remove(entry.key);
+            } else if let Some(value) = self.value(at) {
+                target.set(entry.key.clone(), value.clone());
+            } else {
+                let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
+                if target.table.valid(slot) {
+                    target.table.invalidate(slot);
+                }
+            }
+        };
+        if replace {
+            for at in 0..slots.count() {
+                if slots.look(at).held {
+                    copy(at);
+                }
+            }
+        } else {
+            for &at in slots.walked(now) {
+                copy(at);
+            }
+        }
+    }
+
     /// The result of a `map` whose members lie in `slab`.
     pub(crate) fn of_members(slab: Slab, result: Link<V>) -> Self {
         const { assert!(K::KEY, "not a dictionary key") };
@@ -233,36 +282,8 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
                 News::None
             };
         };
-        let slots = source.slots();
         let now = self.now();
-        let target = self.edit();
-        if replace {
-            target.table.remove_all();
-        }
-        let mut copy = |at| {
-            let entry = slots.look(at);
-            if !entry.held {
-                target.remove(entry.key);
-            } else if let Some(value) = source.value(at) {
-                target.set(entry.key.clone(), value.clone());
-            } else {
-                let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
-                if target.table.valid(slot) {
-                    target.table.invalidate(slot);
-                }
-            }
-        };
-        if replace {
-            for at in 0..slots.count() {
-                if slots.look(at).held {
-                    copy(at);
-                }
-            }
-        } else {
-            for &at in slots.walked(now) {
-                copy(at);
-            }
-        }
+        source.copy_entries(self.edit(), now, replace);
         // ERR-8.5, CTRL-13. Entry into the new part publishes even
         // when both dictionaries are empty and the delta is empty.
         if replace && input.valid() {

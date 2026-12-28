@@ -683,13 +683,18 @@ fn forwarded_tuple_widths_count_repeated_splices_of_the_same_pack() {
 const fn take<const M: tuple<...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
 const fn nonempty<const N: tuple<...Us, ...Us>, ...Us{1:*}>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
 const fn may_be_empty<const N: tuple<...Us, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn take_one<const M: tuple<i64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+const fn odd_width<const N: tuple<...Us, ...Us, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take_one<N, ...Us>(tag)
 ",
     );
-    assert_eq!(checked.len(), 1, "{checked:?}");
-    assert!(
-        checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
-        "{checked:?}"
-    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([2, 5]) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
 }
 
 /// GEN-10, EXPR-5: an integer literal can take the type of a fixed
