@@ -64,13 +64,25 @@ pub(crate) struct GraphDestinations {
     replay_source: bool,
 }
 
+/// ERR-7: captures whose calls still need roles from the instance.
+fn pending_captures(body: &Body) -> HashSet<Location> {
+    let mut captures = HashSet::new();
+    crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
+        if let ExprKind::Capture { call, .. } = &value.kind
+            && call.category == ValueCategory::Unsettled
+        {
+            captures.insert(call.at);
+        }
+    });
+    captures
+}
+
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
     pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
         let mut projections = HashSet::new();
-        let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
         let mut inferring = HashSet::new();
         let mut index_bases = HashSet::new();
@@ -189,13 +201,6 @@ impl GraphDestinations {
                 _ => false,
             };
         });
-        crate::instance_set::walk_nested_calls(&body.statements, &mut |value| {
-            if let ExprKind::Capture { call, .. } = &value.kind
-                && call.category == ValueCategory::Unsettled
-            {
-                captures.insert(call.at);
-            }
-        });
         replay_source |= !projections.is_empty()
             && sources.records.as_ref().is_some_and(|records| {
                 records
@@ -206,7 +211,7 @@ impl GraphDestinations {
             sources,
             expressions,
             projections,
-            captures,
+            captures: pending_captures(body),
             unsettled_arguments,
             inferring,
             index_bases,

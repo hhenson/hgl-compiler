@@ -1242,22 +1242,15 @@ struct ForwardingParent {
     shape: PackShape,
 }
 
-/// Check pack spreads and reads under the concrete shapes that reach them
-/// (FN-19). A pack error belongs to the call that supplies its shape.
-/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
-pub(super) fn check_instances(
-    program: &crate::Program,
-    discovered: &mut Vec<super::requirements::Made>,
-    source: &IndependentSourceBodies,
-    store_keys: &mut crate::store_keys::KeyUses,
-    diagnostics: &mut hgl_diagnostics::Diagnostics,
-) {
-    use super::operator_defaults::checks_callback_defaults;
-    use super::requirements::{
-        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
-        past_the_limit, rejected_instance,
-    };
-    use std::collections::{HashMap, HashSet, VecDeque};
+/// Declarations that can reach pack checks and sites that invoke a callback.
+struct ForwardingSites {
+    forwarding: HashSet<(usize, usize)>,
+    callback_calls: HashSet<Location>,
+}
+
+/// Find the source sites before placing the concrete callbacks (FN-18, FN-19).
+fn forwarding_sites(program: &crate::Program) -> ForwardingSites {
+    use std::collections::VecDeque;
 
     let mut forwarding = program.callback_phase_bodies.clone();
     forwarding.extend(&program.deferred_list_sizes);
@@ -1317,6 +1310,41 @@ pub(super) fn check_instances(
             }
         }
     }
+    let mut waiting: VecDeque<_> = forwarding.iter().copied().collect();
+    while let Some(called) = waiting.pop_front() {
+        for &owner in callers.get(&called).into_iter().flatten() {
+            if forwarding.insert(owner) {
+                waiting.push_back(owner);
+            }
+        }
+    }
+    ForwardingSites {
+        forwarding,
+        callback_calls,
+    }
+}
+
+/// Check pack spreads and reads under the concrete shapes that reach them
+/// (FN-19). A pack error belongs to the call that supplies its shape.
+/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
+pub(super) fn check_instances(
+    program: &crate::Program,
+    discovered: &mut Vec<super::requirements::Made>,
+    source: &IndependentSourceBodies,
+    store_keys: &mut crate::store_keys::KeyUses,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    use super::operator_defaults::checks_callback_defaults;
+    use super::requirements::{
+        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
+        past_the_limit, rejected_instance,
+    };
+    use std::collections::VecDeque;
+
+    let ForwardingSites {
+        forwarding,
+        callback_calls,
+    } = forwarding_sites(program);
     if forwarding.is_empty() && callback_calls.is_empty() {
         return;
     }
@@ -1326,14 +1354,6 @@ pub(super) fn check_instances(
             .iter()
             .any(|(_, callee)| checks_callback_defaults(program, callee))
     };
-    let mut waiting: VecDeque<_> = forwarding.iter().copied().collect();
-    while let Some(called) = waiting.pop_front() {
-        for &owner in callers.get(&called).into_iter().flatten() {
-            if forwarding.insert(owner) {
-                waiting.push_back(owner);
-            }
-        }
-    }
     let mut roots = Vec::new();
     let mut independent = HashMap::<Location, Vec<ForwardingInstance>>::new();
     for (module, unit) in program.modules.iter().enumerate() {
