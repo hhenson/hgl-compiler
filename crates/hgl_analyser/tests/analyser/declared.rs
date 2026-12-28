@@ -1470,6 +1470,80 @@ fn an_enums_numbers_are_integers_no_two_alike() {
     );
 }
 
+/// TYPE-7, ERR-9: report a failed evaluation once at the written
+/// number. Only a new explicit number can restart numbering.
+#[test]
+fn an_enum_number_whose_evaluation_fails_rejects() {
+    let of = |number: &str| {
+        module(&format!(
+            "const BIG: i64 = 9223372036854775807\n\
+             const Z: i64 = 0\n\
+             enum E {{ a = {number}, b, c }}\n"
+        ))
+    };
+    for number in [
+        "(9223372036854775807 + 1)",
+        "9223372036854775807 + 1",
+        "BIG + 1",
+        "1 // 0",
+        "1 // Z",
+        "-9223372036854775807 - 2",
+    ] {
+        let checked = of(number);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:14 type/constant.failure TYPE-7"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?", "c=?"]);
+    }
+    for (number, numbers) in [
+        ("(2 + 1)", ["a=3", "b=4", "c=5"]),
+        ("Z", ["a=0", "b=1", "c=2"]),
+        (
+            "-9223372036854775808",
+            [
+                "a=-9223372036854775808",
+                "b=-9223372036854775807",
+                "c=-9223372036854775806",
+            ],
+        ),
+    ] {
+        let checked = of(number);
+        assert_eq!(checked.summary(), NONE, "{number}: {}", checked.report);
+        assert_eq!(numbering(&checked, "E"), numbers, "{number}");
+    }
+    assert_eq!(
+        of("BIG").summary(),
+        ["m.hgl:4:19 type/enum.overflow TYPE-7"]
+    );
+    // UNIT-13: a failed constant is reported only where declared.
+    let checked = module("const DIV: i64 = 1 // 0\nenum E { a = DIV, b, c }\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:18 type/constant.failure UNIT-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-7, ERR-9: a bare member, null and an ill-typed operation
+/// cannot give an integer to an enum member.
+#[test]
+fn an_invalid_enum_number_rejects_at_the_expression() {
+    for number in ["null", ".x", "1 + \"x\""] {
+        let checked = module(&format!("enum E {{ a = {number}, b, c = 3, d }}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:14 type/enum.value TYPE-7"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?", "c=3", "d=4"]);
+    }
+}
+
 // ---- Integer literals ----
 
 /// LEX-7: each of many least integers in one list is under its own minus,

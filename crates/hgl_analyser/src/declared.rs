@@ -28,7 +28,7 @@ use hgl_source::FileId;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
-use crate::constant::{Constants, Scope};
+use crate::constant::{Constants, Fault, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
 use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
@@ -234,25 +234,52 @@ fn enum_members(owner: OwnerId, scope: &Scope, diagnostics: &mut Diagnostics) ->
             // = member_name, [ "=", const_expression ]`), read as an `i64`.
             Some(number) => {
                 let integer = Type::Scalar(Scalar::I64);
+                let at = Location::new(file, body.origin(number.at).span);
                 match crate::constant::typed((owner, number), Some(&integer), scope) {
+                    // ERR-9: evaluation can fail even when the type is right.
+                    Ok(read) if read.evaluation_failed() => {
+                        diagnostics.emit(error(
+                            Category::Type,
+                            codes::CONSTANT_FAILURE,
+                            at,
+                            format!("evaluating the number of `{}` fails", name.text.as_ref()),
+                            "TYPE-7",
+                        ));
+                        None
+                    }
                     Ok(read) => match (&read.value, read.ty()) {
                         // One of another type than `i64`, a `const A:
                         // i64? = 0` among them (TYPE-14: "It does not
                         // make null an admitted value of unqualified T").
                         (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
                             let what = crate::constant::kind_of(value, ty);
-                            not_an_integer(
-                                Location::new(file, body.origin(number.at).span),
-                                &what,
-                                diagnostics,
-                            );
+                            not_an_integer(at, &what, diagnostics);
                             None
                         }
                         (ConstantValue::Int(value), _) => Some(*value),
+                        (ConstantValue::Null, _) => {
+                            not_an_integer(at, "`null`", diagnostics);
+                            None
+                        }
+                        // An operation such as 1 + "x" has no result type.
+                        (_, None) => {
+                            not_an_integer(at, "an invalid expression", diagnostics);
+                            None
+                        }
                         // A constant whose value is not worked out.
                         _ => None,
                     },
-                    Err(_) => None,
+                    // ERR-9: a failed module constant is reported at its
+                    // declaration. Calls can still await evaluation.
+                    Err(Fault::Reported | Fault::Failed | Fault::NotConstant) => None,
+                    Err(Fault::NoEnum) => {
+                        not_an_integer(at, "a bare enum member", diagnostics);
+                        None
+                    }
+                    Err(_) => {
+                        not_an_integer(at, "an invalid constant expression", diagnostics);
+                        None
+                    }
                 }
             }
             None => match previous {
