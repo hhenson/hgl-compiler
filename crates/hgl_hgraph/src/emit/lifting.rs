@@ -611,8 +611,8 @@ impl Emitter<'_> {
                 (port.argument, port.written, port.designation)
             };
             // EXPR-2: an argument asked about its route is evaluated once.
-            let asked = routes.chosen.contains(&index)
-                && !matches!(input.from, Ok(Operand::Local { .. }));
+            let asked =
+                routes.chosen.contains(&index) && !matches!(input.from, Ok(Operand::Local { .. }));
             let snapshot = (sequenced || asked) && !printer.holds(&input.from);
             let argument = if snapshot {
                 Printer::hold(self, scope, "argument", "auto", argument)
