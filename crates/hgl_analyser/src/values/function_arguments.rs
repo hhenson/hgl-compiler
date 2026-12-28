@@ -6,8 +6,8 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, matches_template, missing_callback_configuration, open, operator_callback_type,
-    plain_parameter, takes_input_count, whole,
+    function_type, lifted_template, matches_template, missing_callback_configuration, open,
+    operator_callback_type, plain_parameter, takes_input_count, whole,
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
@@ -68,10 +68,12 @@ impl<'a> Typer<'a> {
         // FN-17 resolves the callback's template before dependent
         // arguments supply evidence (GEN-2, GEN-3). In particular, a
         // concrete input stays fixed even in a generic function.
+        let value = declared.kind.role() == Some(Role::Value);
+        let read = lifted_template(template, value);
         let known = inputs
             .evidence
             .filter(|_| node.bare_function())
-            .map(|_| ReferenceShape::new(signature, template));
+            .map(|_| ReferenceShape::new(signature, &read));
         let given = inputs
             .supplied
             .map(|_| {
@@ -154,7 +156,7 @@ impl<'a> Typer<'a> {
             ));
             return None;
         }
-        let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
+        let actual = function_type(&taken, value);
         let matched = matches_template(template, &actual);
         let reported = self.results.diagnostics.len();
         // Whether the callback's `requires` was tested here.
@@ -1008,10 +1010,12 @@ impl<'a> Typer<'a> {
         (template, given, anonymous_entries): (&FunctionType, Option<&[Given]>, &[&SourceUse]),
     ) -> Option<ReferenceArguments> {
         let mut found = bindings.explicit.fixed.clone();
+        // GEN-5d, FN-17a: a lifted value function reads a window as its list.
+        let read = lifted_template(template, declared.kind.role() == Some(Role::Value));
         // GEN-3, GEN-10: a later input can settle a pack that an earlier
         // tuple could not split, so the equations are read to a fixed
         // point. A split nothing decides stays open.
-        let mut equations = reference_equations(signature, template);
+        let mut equations = reference_equations(signature, &read);
         equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
             let index = callback_parameter(signature, &given.key)?;
             Some((&signature.parameters[index].ty, given.inference_type()))

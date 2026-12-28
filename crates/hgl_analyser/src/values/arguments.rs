@@ -18,7 +18,8 @@ use hgl_source::Span;
 
 use super::Typer;
 use super::fit::{
-    field_value_type, fixed_list_for_parameter, is_atomic_field, whole, window_value,
+    field_value_type, fixed_list_for_parameter, is_atomic_field, is_callback_operand, whole,
+    window_value,
 };
 use super::held::{holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
@@ -1201,6 +1202,16 @@ impl<'a> Typer<'a> {
     /// the T of a `dict<str, T>` given a `dict<str, atomic<Order>>` is
     /// `Order`.
     pub(super) fn inferred_from(&self, listed: bool, value: &Expr, takes: Takes) -> Type {
+        let window = value.ty.omission_removed();
+        // GEN-5d, FN-17b: an input that a function type writes stands for
+        // the connection the function is to be given.
+        if takes == Takes::Parameters
+            && listed
+            && is_callback_operand(value)
+            && matches!(window, Type::RollingWindow { .. })
+        {
+            return window_value(window);
+        }
         if takes != Takes::Parameters || !self.composes(value) {
             return value.ty.clone();
         }

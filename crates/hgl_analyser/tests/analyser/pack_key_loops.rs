@@ -116,6 +116,37 @@ fn the_issue_example_unrolls_one_pass_per_key() {
     assert_eq!(increments, 2, "one `count += 1` per key");
 }
 
+/// GEN-17: a tuple that captures the caller's pack beside the function that
+/// names it keeps those names where the instance is made (#1976).
+#[test]
+fn a_tuple_capture_keeps_the_keys_of_a_forwarded_callback() {
+    let checked = module(concat!(
+        "const fn column_names<...Ps>(writer: const fn(...{Ps}{1:*}) -> str, cells: tuple<...Ps>) -> str {\n",
+        "    var names = \"\"\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        names += format(\"{};\", key)\n",
+        "    }\n",
+        "    return names\n",
+        "}\n",
+        "const fn money_columns<...Us>(writer: const fn(...{Us}{1:*}) -> str, cells: tuple<...Us>) -> str =>\n",
+        "    column_names(writer, cells)\n",
+        "const fn write_money(currency: str, minor: i64) -> str => format(\"{} {}\", currency, minor)\n",
+        "test labels {\n",
+        "    assert money_columns(write_money, (\"GBP\", 150)) == \"currency;minor;\"\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    // The instance is found by its keys: `currency` and `minor`, not 0 and 1.
+    instance_with_keys(
+        &checked,
+        "column_names",
+        &[
+            ("currency", Type::Scalar(Scalar::Str)),
+            ("minor", Type::Scalar(Scalar::I64)),
+        ],
+    );
+}
+
 /// UNIT-2 and GEN-17: an import alias used bare rejects at the callee,
 /// even when the argument is a valid type pack and the domain is grouped.
 #[test]

@@ -361,9 +361,7 @@ export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 ```
 
 The example leaves out column headings read from a forwarded writer's
-parameter names ([GEN-17][generics]). When a tuple supplies the cell
-types, the compiler can still give `arg_keys` positions instead of those
-names (hgl-compiler#1976).
+parameter names ([GEN-17][generics]).
 
 `AuditRow` holds the same cells in a struct. Its pack takes the types a
 use writes, `AuditRow<str, i64>`, so `row.cells` is a

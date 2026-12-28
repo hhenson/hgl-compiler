@@ -716,6 +716,56 @@ fn partial_pack_is_decided_beside_an_unrelated_one() {
     );
 }
 
+/// GEN-2, FN-17: a callback that names a pack an earlier tuple settled
+/// still decides the other pack it names, before a later tuple does (#2100).
+#[test]
+fn settled_pack_leaves_a_callback_to_decide_another() {
+    let declaration = "const fn whole(t: tuple<f64>, u: tuple<i64>) -> bool => true\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Ps>, tuple<...Qs>) -> bool, b: tuple<...Ps>) -> bool => true";
+    let call = "f((1,), whole, (1,))";
+    let early = early_pack_call(declaration, "1", call);
+    assert_eq!(early.summary(), NONE, "{}", early.report);
+    assert_eq!(pack_types(body(&early, "run_it")), [["i64"], ["f64"]]);
+    check_both_codes(
+        declaration,
+        &[
+            ("1", call, &[]),
+            ("1", "f((chosen,), whole, (1,))", &[]),
+            ("1", "f((1,), whole, (true,))", &[MISMATCH]),
+            ("1", "f((1.5,), whole, (1,))", &[MISMATCH]),
+        ],
+    );
+}
+
+/// GEN-2, GEN-7, GEN-17, FN-17: the instance holds a callback to the pack
+/// that a graph value settles, as the direct call does, and selects a generic
+/// function or an operator by it (#2103).
+#[test]
+fn settled_pack_checks_a_named_callback() {
+    let declaration = format!(
+        "const fn text(t: tuple<f64, str>) -> bool => true\n\
+         const fn second<T>(t: tuple<f64, T>) -> bool => true\n\
+         operator judged<T>(t: T) -> bool\n\
+         impl const fn judged(t: tuple<f64, f64>) -> bool => true\n\
+         {TUPLE_AND_CALLBACK}"
+    );
+    check_both_codes(
+        &declaration,
+        &[
+            ("1.5", "f((1.5, chosen), text)", &[MISMATCH]),
+            (
+                "1.5",
+                "f((1.5, chosen), fn(t: tuple<f64, str>) => true)",
+                &[MISMATCH],
+            ),
+            ("\"a\"", "f((1.5, chosen), text)", &[]),
+            ("1.5", "f((1.5, chosen), second)", &[]),
+            ("1.5", "f((1.5, chosen), judged)", &[]),
+            ("\"a\"", "f((1.5, chosen), judged)", &[MISMATCH]),
+        ],
+    );
+}
+
 /// GEN-2b (item 4), FN-8: what a partial tuple says of a type is no place
 /// for the values, whether they decide the pack or lack context too.
 #[test]
