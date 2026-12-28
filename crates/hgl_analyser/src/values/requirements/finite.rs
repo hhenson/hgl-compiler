@@ -239,19 +239,29 @@ impl Typer<'_> {
         let named: Vec<_> = (generics.iter().map(|generic| generic.at))
             .filter(|at| mentions(only, &[*at]))
             .collect();
-        let related = self.related_parameters(condition, generics, named.iter().copied());
-        let mut choices = domains.memberships();
-        choices.retain(|(at, _)| related.contains(at));
-        if !(named.iter()).all(|at| choices.iter().any(|(of, _)| of == at)) {
+        let memberships = domains.memberships();
+        if !(named.iter()).all(|at| memberships.iter().any(|(of, _)| of == at)) {
             return false;
         }
-        let trials = self.admitted_trials(domains, &choices);
-        !trials.is_empty()
-            && trials.len() <= crate::INSTANCES
-            && trials.iter().all(|trial| {
-                let given: Vec<_> = trial.iter().map(|(at, one)| (*at, one)).collect();
-                self.exact_alone(&substitute_within(only, &given))
-            })
+        let exact_with = |choices: &[(Location, Vec<Argument>)]| {
+            let trials = self.admitted_trials(domains, choices);
+            !trials.is_empty()
+                && trials.len() <= crate::INSTANCES
+                && trials.iter().all(|trial| {
+                    let given: Vec<_> = trial.iter().map(|(at, one)| (*at, one)).collect();
+                    self.exact_alone(&substitute_within(only, &given))
+                })
+        };
+        let of = |wanted: &dyn Fn(&Location) -> bool| -> Vec<_> {
+            (memberships.iter().filter(|(at, _)| wanted(at)).cloned()).collect()
+        };
+        // What the named parameters can be on their own often tells, and
+        // keeps a long chain of `A is B && B is C` from multiplying the
+        // choices of each before the first two are joined.
+        exact_with(&of(&|at| named.contains(at))) || {
+            let related = self.related_parameters(condition, generics, named.iter().copied());
+            exact_with(&of(&|at| related.contains(at)))
+        }
     }
 
     /// A positive named key in arg_keys(Ps) guarantees that Ps[key] exists

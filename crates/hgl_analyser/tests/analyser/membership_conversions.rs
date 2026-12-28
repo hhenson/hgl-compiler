@@ -221,3 +221,41 @@ const fn h<T, U>(x: list<T>, u: U) -> list<Base<i64>> requires U in {i64, Base<i
 ",
     );
 }
+
+/// GEN-3b.5, GEN-3e.3: a chain of exact types is joined link by link, so the
+/// product of what is listed for each, here 4 to the 7th, is not tried.
+#[test]
+fn a_long_chain_of_exact_types_is_one_type() {
+    let names = ["A", "B", "C", "D", "E", "F", "G"];
+    let chain = |listed: &str, excluded: &str, links: usize| {
+        let listed =
+            names.map(|name| format!("{name} in {{{listed}}}{}", excluded.replace('_', name)));
+        let linked =
+            (names.windows(2).take(links)).map(|pair| format!("{} is {}", pair[0], pair[1]));
+        listed
+            .into_iter()
+            .chain(linked)
+            .collect::<Vec<_>>()
+            .join(" && ")
+    };
+    let scalars = "i64, f64, str, bool";
+    let mixed = "i64, f64, str, Base<i64>";
+    let header = |name: &str| {
+        format!("const fn {name}<A, B, C, D, E, F, G>(x: list<A>) -> list<G> requires")
+    };
+    cases(&format!(
+        "{} {} => x
+{} {} => x #! type/type.mismatch EXPR-5
+{} {} => x
+{} {} => x #! type/type.mismatch EXPR-5
+",
+        header("whole"),
+        chain(scalars, "", 6),
+        header("broken"),
+        chain(scalars, "", 5),
+        header("excluded"),
+        chain(mixed, " && _ != Base<i64>", 6),
+        header("abstract_left"),
+        chain(mixed, "", 6),
+    ));
+}
