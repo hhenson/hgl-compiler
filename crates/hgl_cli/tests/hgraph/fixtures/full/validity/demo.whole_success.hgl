@@ -1,0 +1,110 @@
+module demo.whole_success
+# eval-run: compiler, 9 tests: the node that makes a success of a connection (#4072)
+
+# ERR-15: "a success holds a whole T". While the T is not whole the result is
+# not valid, "and the conversion raises no failure" (hgl-compiler#4072).
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Noted {
+    id: i64
+    note: str?
+}
+struct Keyed {
+    id: i64
+    quote: Quote
+}
+
+const fn whole(quote: Quote) -> result<Quote, error> => ok(quote)
+
+fn known(quote: result<Quote, error>) -> bool {
+    when { return is_ok(quote) }
+}
+fn by_ok(bid: f64, ask: f64) -> bool => known(ok(Quote(bid: bid, ask: ask)))
+fn by_a_value_function(bid: f64, ask: f64) -> bool => known(whole(Quote(bid: bid, ask: ask)))
+
+fn known_noted(noted: result<Noted, error>) -> bool {
+    when { return is_ok(noted) }
+}
+fn of_noted(noted: Noted) -> bool => known_noted(ok(noted))
+
+fn known_keyed(keyed: result<Keyed, error>) -> bool {
+    when { return is_ok(keyed) }
+}
+fn of_keyed(keyed: Keyed) -> bool => known_keyed(ok(keyed))
+
+fn known_pair(pair: result<tuple<f64, f64>, error>) -> bool {
+    when { return is_ok(pair) }
+}
+fn of_pair(pair: tuple<f64, f64>) -> bool => known_pair(ok(pair))
+
+fn known_fixed(xs: result<list<f64, 2>, error>) -> bool {
+    when { return is_ok(xs) }
+}
+fn of_fixed(xs: list<f64, 2>) -> bool => known_fixed(ok(xs))
+
+fn known_list(xs: result<list<i64>, error>) -> bool {
+    when { return is_ok(xs) }
+}
+fn of_list(xs: list<i64>) -> bool => known_list(ok(xs))
+
+fn known_rows(rows: result<dict<str, Quote>, error>) -> bool {
+    when { return is_ok(rows) }
+}
+fn of_rows(rows: dict<str, Quote>) -> bool => known_rows(ok(rows))
+
+# Whether the result is valid in each cycle in which `pulse` ticks.
+fn held(pulse: i64, quote: result<Quote, error>) -> bool {
+    when modified(pulse) && valid(pulse) { return valid(quote) }
+}
+fn held_ok(pulse: i64, quote: Quote) -> bool => held(pulse, ok(quote))
+
+test ok_waits_for_the_whole_struct {
+    assert eval by_ok(bid: [1.0, _, 2.0], ask: [_, 3.0, _]) == [_, true, true]
+}
+test a_value_function_waits_for_the_whole_struct {
+    assert eval by_a_value_function(bid: [1.0, _, 2.0], ask: [_, 3.0, _]) == [_, true, true]
+}
+test an_optional_field_is_not_waited_for {
+    assert eval of_noted(noted: [delta<Noted>(id: 1), delta<Noted>(note: "a")]) == [true, true]
+}
+test a_struct_in_a_struct_waits {
+    assert eval of_keyed(
+        keyed: [delta<Keyed>(id: 1, quote: delta<Quote>(bid: 1.0)), delta<Keyed>(quote: delta<Quote>(ask: 3.0))],
+    ) == [_, true]
+}
+test a_tuple_waits {
+    assert eval of_pair(pair: [(1.0, null), (null, 3.0), (2.0, null)]) == [_, true, true]
+}
+test a_fixed_list_waits {
+    assert eval of_fixed(
+        xs: [delta<list<f64, 2>>(updated: {0: 1.0}), delta<list<f64, 2>>(updated: {1: 3.0})],
+    ) == [_, true]
+}
+test a_gap_with_no_value_waits {
+    assert eval of_list(
+        xs: [delta<list<i64>>(updated: {1: 6}), delta<list<i64>>(updated: {0: 7})],
+    ) == [_, true]
+}
+test an_entry_in_part_waits {
+    assert eval of_rows(
+        rows: [
+            {"a": Quote(bid: 1.0, ask: 2.0)},
+            delta<dict<str, Quote>>(updated: {"b": delta<Quote>(bid: 1.0)}),
+            delta<dict<str, Quote>>(updated: {"b": delta<Quote>(ask: 2.0)}),
+        ],
+    ) == [true, _, true]
+}
+test a_lost_field_clears_the_success {
+    assert eval held_ok(
+        pulse: [1, 2, 3, 4],
+        quote: [
+            Quote(bid: 1.0, ask: 2.0),
+            delta<Quote>(removed: ["ask"]),
+            delta<Quote>(bid: 3.0),
+            delta<Quote>(ask: 4.0),
+        ],
+    ) == [true, false, false, true]
+}

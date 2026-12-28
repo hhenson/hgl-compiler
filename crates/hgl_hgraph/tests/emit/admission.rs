@@ -1,7 +1,7 @@
 //! Which inputs the hgraph target's nodes ask to be valid before they run:
-//! a handler's (TIME-3) and those of the node that reads a held result as a
-//! `T?` (ERR-15). The SDK cases of the second are `demo.nullable_branches`,
-//! run by `hgl_cli`.
+//! a handler's (TIME-3), and those of the nodes that read a held result as a
+//! `T?` and make a T a success (ERR-15). The SDK cases of the last two are
+//! `demo.nullable_branches` and `demo.whole_success`, run by `hgl_cli`.
 
 use super::keyed_unit;
 
@@ -96,6 +96,43 @@ export fn saved(x: i64) -> {read} {{
                 clears,
                 "{success} as {read}: {written} in\n{node}"
             );
+        }
+    }
+}
+
+/// ERR-15: the node that makes a T a success runs without a valid input, and
+/// clears its output while the T is not whole (hgl-compiler#4072).
+#[test]
+fn a_success_is_cleared_while_its_value_is_not_whole() {
+    for ty in [
+        "i64",
+        "Quote",
+        "tuple<f64, f64>",
+        "list<f64, 2>",
+        "list<i64>",
+        "dict<str, Quote>",
+    ] {
+        let source = format!(
+            r#"module m
+struct Quote {{
+    bid: f64
+    ask: f64
+}}
+export fn made(x: {ty}) -> result<{ty}, error> => ok(x)
+"#
+        );
+        let unit = keyed_unit(&source, ty);
+        let node = unit
+            .split("\"m:read:")
+            .nth(1)
+            .and_then(|node| node.split("};").next())
+            .unwrap_or_else(|| panic!("no node makes a success of {ty} in\n{unit}"));
+        for written in [
+            "InputValidity::Unchecked> input_",
+            "if (!::hglrt::fn_whole(input_))\n",
+            "if (::hglrt::fn_valid(out_)) ::hglrt::fn_invalidate(out_);",
+        ] {
+            assert!(node.contains(written), "{ty}: {written} in\n{node}");
         }
     }
 }

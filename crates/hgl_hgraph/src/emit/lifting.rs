@@ -15,6 +15,7 @@
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
 //! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
+//! | `ok(quote)` of a connection (ERR-15) | a read node, whose input is `InputValidity::Unchecked`: it publishes the success while `::hglrt::fn_whole(input_)`, and otherwise clears its output and fails nothing |
 //! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
 //! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which is hgraph's `CanonicalError`; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
@@ -179,6 +180,10 @@ impl Emitter<'_> {
     /// The node that reads a result as a `T?`, its success's own type or
     /// not, also runs when its input is not valid, and then clears its own
     /// output (END-4).
+    ///
+    /// "Once the T is not valid or not whole, the result is cleared", and
+    /// "the conversion raises no failure": the node that makes a T a success
+    /// does the same while its input is not whole (`fn_whole`).
     fn read_node(
         &mut self,
         form: &Read,
@@ -199,13 +204,20 @@ impl Emitter<'_> {
         let label = names::string(&format!("{graph}:read:{line}"));
         let nullable_form = matches!(form.kind, ReadKind::OrNull | ReadKind::Raised(_))
             && matches!(form.ty, Type::Nullable(_));
-        let (policy, withdraw) = if nullable_form {
+        let clears_unless = if nullable_form {
+            Some("fn_valid")
+        } else if form.kind == ReadKind::Tagged {
+            Some("fn_whole")
+        } else {
+            None
+        };
+        let (policy, withdraw) = if let Some(asked) = clears_unless {
             let library = runtime::NAMESPACE;
             let indent = INDENT.repeat(2);
             (
                 ", ::hgraph::InputValidity::Unchecked",
                 format!(
-                    "{indent}if (!::{library}::fn_valid(input_))\n{indent}{{\n\
+                    "{indent}if (!::{library}::{asked}(input_))\n{indent}{{\n\
                      {indent}{INDENT}if (::{library}::fn_valid({OUT})) ::{library}::fn_invalidate({OUT});\n\
                      {indent}{INDENT}return;\n{indent}}}\n"
                 ),
