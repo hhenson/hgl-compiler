@@ -15,6 +15,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
+use crate::layout_queries::LayoutChecks;
 use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
