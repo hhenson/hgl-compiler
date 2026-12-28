@@ -6,7 +6,8 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use hgl_analyser::{
@@ -39,6 +40,12 @@ const SAMPLE: &[(&str, Option<&str>)] = &[
         "module m\nstruct Tag {}\nimpl const fn eq_(lhs: Tag, rhs: Tag) -> bool => missing\n",
         Some("name.unknown"),
     ),
+    // LEX-2 and TST-13: malformed explicit source without either corpus trigger.
+    ("module m\n/* never closed\n", Some("comment.unclosed")),
+    (
+        "module m\nfn f(x: i64) -> 5 => x\n",
+        Some("syntax.expected_token"),
+    ),
     // TST-13: the candidate exists only in the restored case.
     (
         "module m\nstruct Tag {}\n# expect-error(name, \"name.unknown\")\nimpl const fn eq_(lhs: Tag, rhs: Tag) -> bool => missing\n",
@@ -67,6 +74,24 @@ fn shared_core_matches_fresh() {
     if cfg!(feature = "nightly") {
         corpus(&mut cases);
     }
+    let mut cases: Vec<_> = cases.into_iter().map(|files| (files, None)).collect();
+    // TST-18 and TST-20: the annotated part sorts first, but its duplicate
+    // diagnostic must still belong to the restored file, not the surviving part.
+    cases.push((
+        vec![
+            (
+                "b.hgl".into(),
+                b"module examples.shared_part part curves\nexport const FLAT: f64 = 0.0\n"
+                    .to_vec(),
+            ),
+            (
+                "a.hgl".into(),
+                b"# expect-error(module, \"module.duplicate_part\")\nmodule examples.shared_part part curves\nexport const STEEP: f64 = 1.0\n"
+                    .to_vec(),
+            ),
+        ],
+        Some(("module.duplicate_part", 1)),
+    ));
     eprintln!("comparing {} programs", cases.len());
     // Respect the test runner's configured parallelism. Each worker owns
     // its red trees, diagnostics and program, sharing only the bundled base.
@@ -75,14 +100,19 @@ fn shared_core_matches_fresh() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(2usize)
         .clamp(1, cases.len());
+    let next = AtomicUsize::new(0);
     thread::scope(|scope| {
-        for worker in 0..jobs {
+        for _ in 0..jobs {
             let cases = &cases;
+            let next = &next;
             thread::Builder::new()
                 .stack_size(hgl_analyser::stack_size(Limits::DEFAULT))
                 .spawn_scoped(scope, move || {
-                    for files in cases.iter().skip(worker).step_by(jobs) {
-                        compare(files);
+                    // The counter only assigns distinct indices into immutable cases.
+                    while let Some((files, rejection)) =
+                        cases.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        compare(files, *rejection);
                     }
                 })
                 .unwrap();
@@ -90,7 +120,7 @@ fn shared_core_matches_fresh() {
     });
 }
 
-fn compare(files: &[(String, Vec<u8>)]) {
+fn compare(files: &[(String, Vec<u8>)], rejection: Option<(&str, usize)>) {
     let name = files[0].0.as_str();
     let input = ProgramSources {
         files: files.to_vec(),
@@ -144,7 +174,7 @@ fn compare(files: &[(String, Vec<u8>)]) {
         analysis_dump(&fresh),
         analysis_dump(&shared),
     );
-    if name.starts_with("hgl_analyser/src/body/goldens/") {
+    if name.starts_with("hgl_program/src/body/goldens/") {
         let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join(name)
@@ -176,11 +206,15 @@ fn compare(files: &[(String, Vec<u8>)]) {
             );
         }
     }
-    if files
-        .iter()
-        .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("expect-error"))
-    {
-        rejection_cases(name, &fresh, &shared, sample.is_some());
+    // Plain analysis does not omit and restore owners. Exercise both
+    // declaration and whole-file restoration through the runner.
+    let rejection = rejection.or_else(|| {
+        sample
+            .filter(|(text, _)| text.contains("expect-error"))
+            .and_then(|(_, code)| code.map(|code| (code, 0)))
+    });
+    if let Some((code, owner)) = rejection {
+        rejection_cases(name, &fresh, &shared, code, owner);
     }
     // TST-1, SDOC-6: production checks the source without runnable examples.
     let production = |use_base| {
@@ -198,11 +232,8 @@ fn compare(files: &[(String, Vec<u8>)]) {
     outputs(name, &a, &b, &left);
 }
 
-/// TST-13: check that a candidate really is restored and rejected.
-fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, sample: bool) {
-    // The runner has its own worker pool. Run one group of cases at a time.
-    static CASES: Mutex<()> = Mutex::new(());
-    let _guard = CASES.lock().unwrap();
+/// TST-13, TST-18: check which owner is restored and rejected.
+fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, code: &str, owner: usize) {
     let check = |parsed: &Parsed| {
         hgl_driver::checked::check(
             &parsed.sources,
@@ -214,14 +245,15 @@ fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, sample: bool) {
     };
     let a = check(fresh);
     let b = check(shared);
-    if sample {
-        assert_eq!(
-            (a.passed, a.failed, a.expected.len()),
-            (1, 0, 1),
-            "{:?}",
-            a.diagnostics
-        );
-    }
+    assert_eq!(
+        (a.passed, a.failed, a.expected.len()),
+        (1, 0, 1),
+        "{:?}",
+        a.diagnostics
+    );
+    let diagnostic = &a.expected[0].diagnostic;
+    assert_eq!(diagnostic.code.as_str(), code, "{name}");
+    assert_eq!(diagnostic.primary.file, fresh.files[owner].file, "{name}");
     assert_eq!((a.passed, a.failed), (b.passed, b.failed), "{name}");
     assert_eq!(a.expected.len(), b.expected.len(), "{name}");
     for (x, y) in a.expected.iter().zip(&b.expected) {
@@ -251,6 +283,7 @@ fn outputs(name: &str, a: &Program, b: &Program, reports: &Diagnostics) {
         let mut text = hgl_lower::print::lowered(&lowered);
         text.push_str(&hgl_lower::print::graphs(&lowered, None));
         text.push_str(&hgl_lower::print::nodes(&lowered, None));
+        text.push_str(&hgl_lower::print::functions(&lowered, None));
         (ds, text)
     };
     let (left, first) = lower(a);
@@ -271,9 +304,23 @@ fn same(name: &str, stage: &str, left: String, right: String) {
     }
 }
 
-/// Every pinned file and fence, including fragments and known rejections.
-/// Keep companion modules, conformance parts and application roots together.
+/// Keep whole programs that may declare an operator candidate (GEN-4) or
+/// inherit from a core struct (TYPE-3). Search the original text so declarations
+/// in tests, documentation examples and rejection owners count too. A match
+/// may be in a comment, or target a user operator or parent. Resolving either
+/// target would require the analysis this filter is meant to save.
+fn may_extend_core(files: &[(String, Vec<u8>)]) -> bool {
+    files.iter().any(|(_, bytes)| {
+        let text = String::from_utf8_lossy(bytes);
+        text.contains("impl") || (text.contains("struct") && text.contains(':'))
+    })
+}
+
+/// Collect pinned files and fences, preserving companion modules,
+/// conformance parts and application roots. Always include compiler goldens
+/// and lowering fixtures, which exercise the dumps directly.
 fn corpus(cases: &mut Vec<Files>) {
+    let first = cases.len();
     let samples = common::spec_hgl();
     let modules = common::example_modules();
     let applications = samples
@@ -329,9 +376,17 @@ fn corpus(cases: &mut Vec<Files>) {
         }
     }
     cases.extend(directories.into_values());
+    let total = cases.len() - first;
+    let selected = cases
+        .drain(first..)
+        .filter(|files| may_extend_core(files))
+        .collect::<Vec<_>>();
+    eprintln!("selected {} of {total} corpus programs", selected.len());
+    cases.extend(selected);
+
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for root in [
-        "hgl_analyser/src/body/goldens",
+        "hgl_program/src/body/goldens",
         "hgl_lower/src/tests/fixtures",
     ] {
         for entry in walkdir::WalkDir::new(crates.join(root)).sort_by_file_name() {

@@ -21,15 +21,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.temporal::add_one"};
-        return body_(wiring_, value_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::add_one", call_site_};
+        return body_(wiring_, value_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Int>(1));
     }
 };
@@ -37,9 +37,9 @@ struct impl_
 namespace w_
 {
 // add_one(value: i64) -> i64 (graph), module demo.temporal, line 7
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> add_one_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> add_one_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::temporal_hgl::m_::n_::add_one_hgl::impl_::compose(wiring_, value_hgl);
+    return ::hgl::demo_hgl::temporal_hgl::m_::n_::add_one_hgl::impl_::compose(wiring_, value_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -59,15 +59,15 @@ struct impl_
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Float>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Float>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.temporal::scaled"};
-        return body_(wiring_, value_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::scaled", call_site_};
+        return body_(wiring_, value_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Float>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Float>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Float>(2.5));
     }
 };
@@ -75,9 +75,9 @@ struct impl_
 namespace w_
 {
 // scaled(value: f64) -> f64 (graph), module demo.temporal, line 12
-::hgraph::Port<::hgraph::TS<::hgraph::Float>> scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Float>> scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::temporal_hgl::m_::n_::scaled_hgl::impl_::compose(wiring_, value_hgl);
+    return ::hgl::demo_hgl::temporal_hgl::m_::n_::scaled_hgl::impl_::compose(wiring_, value_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -275,15 +275,15 @@ namespace n_::counted_ticks_hgl
 // counted_ticks(const values: list<i64>) -> i64 (graph), module demo.temporal, line 40
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.temporal::counted_ticks"};
-        return body_(wiring_, values_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::counted_ticks", call_site_};
+        return body_(wiring_, values_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::temporal_hgl::m_::w_::ticks_hgl(wiring_, values_hgl);
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_hgl = ::hgl::demo_hgl::temporal_hgl::m_::w_::count_publications_hgl(wiring_, port_00_);
         const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, 5);
@@ -294,9 +294,9 @@ struct impl_
 namespace w_
 {
 // counted_ticks(const values: list<i64>) -> i64 (graph), module demo.temporal, line 40
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::temporal_hgl::m_::n_::counted_ticks_hgl::impl_::compose(wiring_, values_hgl);
+    return ::hgl::demo_hgl::temporal_hgl::m_::n_::counted_ticks_hgl::impl_::compose(wiring_, values_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -384,15 +384,15 @@ namespace n_::compose_hgl
 // compose(value: i64) -> i64 (graph), module demo.temporal, line 62
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.temporal::compose"};
-        return body_(wiring_, value_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::compose", call_site_};
+        return body_(wiring_, value_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::temporal_hgl::m_::w_::name_hgl(wiring_, value_hgl);
     }
 };
@@ -400,9 +400,9 @@ struct impl_
 namespace w_
 {
 // compose(value: i64) -> i64 (graph), module demo.temporal, line 62
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::temporal_hgl::m_::n_::compose_hgl::impl_::compose(wiring_, value_hgl);
+    return ::hgl::demo_hgl::temporal_hgl::m_::n_::compose_hgl::impl_::compose(wiring_, value_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -437,15 +437,15 @@ namespace n_::chosen_hgl
 // chosen(value: bool) -> bool (graph), module demo.temporal, line 72
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.temporal::chosen"};
-        return body_(wiring_, value_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::chosen", call_site_};
+        return body_(wiring_, value_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] ::hglrt::list<::hgraph::Bool> flags_hgl = ::hglrt::list<::hgraph::Bool>{false};
         const auto argument_00_ = value_hgl;
         const ::hgraph::Bool argument_01_ = ::hglrt::item(flags_hgl, 0);
@@ -460,9 +460,9 @@ struct impl_
 namespace w_
 {
 // chosen(value: bool) -> bool (graph), module demo.temporal, line 72
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> chosen_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> chosen_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::temporal_hgl::m_::n_::chosen_hgl::impl_::compose(wiring_, value_hgl);
+    return ::hgl::demo_hgl::temporal_hgl::m_::n_::chosen_hgl::impl_::compose(wiring_, value_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -501,15 +501,15 @@ namespace n_::startup_pair_hgl
 // startup_pair() -> tuple<i64, str> (graph), module demo.temporal, line 130
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> compose(::hgraph::Wiring& wiring_)
+    static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> compose(::hgraph::Wiring& wiring_, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.temporal::startup_pair"};
-        return body_(wiring_);
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::startup_pair", call_site_};
+        return body_(wiring_, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> body_(::hgraph::Wiring& wiring_)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> body_(::hgraph::Wiring& wiring_, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hglrt::constant<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>(wiring_, ::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"a"}});
     }
 };
@@ -517,9 +517,9 @@ struct impl_
 namespace w_
 {
 // startup_pair() -> tuple<i64, str> (graph), module demo.temporal, line 130
-::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> startup_pair_hgl(::hgraph::Wiring& wiring_)
+::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> startup_pair_hgl(::hgraph::Wiring& wiring_, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::temporal_hgl::m_::n_::startup_pair_hgl::impl_::compose(wiring_);
+    return ::hgl::demo_hgl::temporal_hgl::m_::n_::startup_pair_hgl::impl_::compose(wiring_, call_site_);
 }
 }  // namespace w_
 

@@ -35,10 +35,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
-use super::rules::{rule_parts, rules_defined};
+use super::markdown::{markdown, markdown_in, read_text};
+use super::rules::{rule_parts, rule_shaped, rules_defined};
 use super::workspace;
 
 /// The sections of an example's README, in order: each a level-two
@@ -102,15 +103,7 @@ pub fn cheat_sheet() -> Checked {
 /// `docs/releases/VERSION/`, in name order (docs/releases.md).
 pub fn release_notes() -> Vec<Checked> {
     let root = workspace().join("docs/releases");
-    let entries = fs::read_dir(&root)
-        .unwrap_or_else(|error| panic!("cannot list {}: {error}", root.display()));
-    let mut notes: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
-        .collect();
-    // read_dir promises no order; sorting keeps failure messages stable.
-    notes.sort();
-    notes
+    markdown_in(&root)
         .into_iter()
         .map(|note| {
             // `with_extension("")` drops `.md`: the note's directory.
@@ -258,6 +251,7 @@ pub struct Document {
     headings: Vec<Heading>,
     links: Vec<Link>,
     citations: Vec<Citation>,
+    rows: Vec<Row>,
 }
 
 impl Document {
@@ -277,26 +271,41 @@ impl Document {
             headings: Vec::new(),
             links: Vec::new(),
             citations: Vec::new(),
+            rows: Vec::new(),
         };
         document.parse(&text);
         document
     }
 
-    /// Collects the fences, headings, links and citations of `text`.
+    /// Destinations in source order, including the rule index's chapters.
+    pub fn destinations(&self, section: &str) -> impl Iterator<Item = &str> {
+        self.links
+            .iter()
+            .filter(move |link| link.section.as_deref() == Some(section))
+            .map(|link| link.destination.as_str())
+    }
+
+    /// Collect the headings, fences, links, citations and table rows together.
     fn parse(&mut self, text: &str) {
-        let line_of = |offset: usize| text[..offset].matches('\n').count() + 1;
+        let mut cell = None;
         let mut section: Option<String> = None;
         // What is being read: a heading's text, a fence, a link's target.
         let mut heading: Option<(usize, String, usize)> = None;
         let mut fence: Option<Fence> = None;
         let mut link: Option<String> = None;
-        // `into_offset_iter` gives each event with the byte range it
-        // was read from, from which its line follows.
-        for (event, range) in Parser::new(text).into_offset_iter() {
-            let line = line_of(range.start);
+        for (event, range, line) in markdown(text) {
             match event {
+                Event::Start(Tag::TableRow) => {
+                    cell = Some(0);
+                    self.rows.push(Row {
+                        line,
+                        ..Row::default()
+                    });
+                }
+                Event::End(TagEnd::TableCell) => cell = cell.map(|n| n + 1),
+                Event::End(TagEnd::TableRow) => cell = None,
                 Event::Start(Tag::Heading { level, .. }) => {
-                    heading = Some((heading_level(level), String::new(), line));
+                    heading = Some((level as usize, String::new(), line));
                 }
                 Event::End(TagEnd::Heading(_)) => {
                     let (level, text, line) = heading.take().expect("a heading ends once begun");
@@ -344,6 +353,13 @@ impl Document {
                     if let Some((_, text, _)) = &mut heading {
                         text.push_str(&words);
                     }
+                    if let Some(column) = cell {
+                        let row = self.rows.last_mut().unwrap();
+                        if column == 0 && text[range].starts_with('`') {
+                            row.code.push(words.to_string());
+                        }
+                        row.text.push_str(&words);
+                    }
                     for rule in rule_shaped(&words) {
                         self.citations.push(Citation {
                             rule: rule.to_owned(),
@@ -372,44 +388,12 @@ impl Document {
     }
 }
 
-/// The level of a heading as a number.
-fn heading_level(level: HeadingLevel) -> usize {
-    match level {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
-}
-
-/// The words of `text` that have the form of a rule ID, `TYPE-11`.
-fn rule_shaped(text: &str) -> impl Iterator<Item = &str> {
-    // Cutting at every character that cannot be part of an ID leaves the
-    // IDs, and many other words, as whole pieces.
-    text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '-'))
-        .filter(|piece| rule_parts(piece).is_some())
-}
-
-/// A file as text, with each line ending in `\n` alone: a checkout on
-/// Windows may end lines in `\r\n`.
-fn read_text(path: &Path) -> String {
-    fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
-        .replace("\r\n", "\n")
-}
-
 /// A path as messages show it: relative to the workspace, with `/`.
 fn relative_name(path: &Path) -> String {
     let Ok(relative) = path.strip_prefix(workspace()) else {
         return path.display().to_string();
     };
-    let parts: Vec<String> = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    parts.join("/")
+    relative.to_string_lossy().replace('\\', "/")
 }
 
 /// Lines without the indentation they all share, blank lines as empty.
@@ -706,7 +690,7 @@ pub fn links(document: &Document) -> Vec<String> {
             )),
         }
     }
-    problems.extend(unresolved_links(document));
+    problems.extend(check_doc_links(document, &BTreeMap::new()));
     problems
 }
 
@@ -714,36 +698,13 @@ pub fn links(document: &Document) -> Vec<String> {
 /// is read on GitHub: `spec/hgl_spec/spec/language/types-and-values.md`
 /// is `https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md`.
 fn chapter_url(chapter: &Path) -> String {
-    let parts: Vec<String> = chapter
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    // `spec`, the repository, then the path within it.
-    let [_, repository, rest @ ..] = parts.as_slice() else {
-        panic!("{} is not under spec/", chapter.display());
-    };
-    format!(
-        "https://github.com/hhenson/{repository}/blob/main/{}",
-        rest.join("/")
-    )
-}
-
-/// The document's links to a path, relative to it, that names nothing.
-fn unresolved_links(document: &Document) -> Vec<String> {
-    document
-        .links
-        .iter()
-        .filter_map(|link| {
-            let path = local_path(&link.destination)?;
-            let target = document.directory.join(path);
-            (!target.exists()).then(|| {
-                document.at(
-                    link.line,
-                    format!("the link `{}` names nothing", link.destination),
-                )
-            })
-        })
-        .collect()
+    let path = chapter
+        .strip_prefix("spec")
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let (repository, rest) = path.split_once('/').unwrap();
+    format!("https://github.com/hhenson/{repository}/blob/main/{rest}")
 }
 
 /// The path of a link to a file or a directory relative to the
@@ -802,7 +763,7 @@ pub fn example_sections(document: &Document) -> Vec<String> {
 pub fn index(index: &Path, examples: &[PathBuf]) -> Vec<String> {
     let directory = index.parent().expect("the index is in a directory");
     let document = Document::read(&Checked::new(index, directory));
-    let mut problems = unresolved_links(&document);
+    let mut problems = check_doc_links(&document, &BTreeMap::new());
     let mut listed: BTreeMap<PathBuf, usize> = BTreeMap::new();
     for link in &document.links {
         let Some(path) = local_path(&link.destination) else {
@@ -874,7 +835,7 @@ pub fn sources_accepted(checked: &Checked) -> Vec<String> {
 const NOT_YET: &str = "not_yet";
 
 /// A row of a table of a document.
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Row {
     /// The code spans of its first cell.
     code: Vec<String>,
@@ -882,38 +843,6 @@ struct Row {
     text: String,
     /// Its line.
     line: usize,
-}
-
-/// The rows of the tables of `text`, their headings left out.
-fn table_rows(text: &str) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
-    // The cell of the row being read, from 0: none outside a row.
-    let mut cell = None;
-    // `Document::parse` reads CommonMark, which has no tables: they are
-    // an extension, asked for here alone.
-    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
-        match event {
-            Event::Start(Tag::TableRow) => {
-                cell = Some(0);
-                rows.push(Row {
-                    line: text[..range.start].matches('\n').count() + 1,
-                    ..Row::default()
-                });
-            }
-            Event::End(TagEnd::TableCell) => cell = cell.map(|cell| cell + 1),
-            Event::End(TagEnd::TableRow) => cell = None,
-            Event::Text(words) | Event::Code(words) if cell.is_some() => {
-                let row = rows.last_mut().expect("a row is being read");
-                // Only a code span's source begins with a backtick.
-                if cell == Some(0) && text[range].starts_with('`') {
-                    row.code.push(words.to_string());
-                }
-                row.text.push_str(&words);
-            }
-            _ => {}
-        }
-    }
-    rows
 }
 
 /// Whether `code` stands in `source` as whole words, so that `day` is
@@ -947,7 +876,7 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
         sources.iter().any(|(_, text)| stands_in(text, code))
     };
     let mut problems = Vec::new();
-    for row in table_rows(&read_text(&checked.document)) {
+    for row in Document::read(checked).rows {
         let says_not_yet = row.text.to_lowercase().contains("not yet");
         let mut refused = false;
         for code in row.code.iter().map(|code| one_line(code)) {
@@ -1158,14 +1087,7 @@ pub fn architecture_stage_links(architecture_index: &Path, stage_dir: &Path) -> 
         .filter_map(|link| local_path(&link.destination))
         .filter_map(|path| dir.join(path).canonicalize().ok())
         .collect();
-    let entries = fs::read_dir(stage_dir)
-        .unwrap_or_else(|error| panic!("cannot list {}: {error}", stage_dir.display()));
-    let mut stages: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-        .collect();
-    stages.sort();
-    stages
+    markdown_in(stage_dir)
         .into_iter()
         .filter_map(|stage| {
             let canonical = stage.canonicalize().unwrap_or_else(|_| stage.clone());

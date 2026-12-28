@@ -106,13 +106,49 @@ mod values {
 
 /// Starts a frame with `inits`, none of which fails.
 fn start(layout: &Arc<Layout>, inits: impl FnOnce(&mut Start)) -> Frame {
-    let made = Frame::start(layout, 1, |start| {
+    let mut frame = Frame::empty(layout.size());
+    let made = frame.make(layout, 1, |start| {
         inits(start);
         Ok::<(), Infallible>(())
     });
-    match made {
-        Ok(frame) => frame,
-    }
+    let Ok(()) = made;
+    frame
+}
+
+/// CTRL-2. A stopped arm releases every owner. A failed replacement
+/// drops only what it made and leaves room for a different layout.
+#[test]
+fn one_region_holds_successive_layouts() {
+    let (large, [a, b, c]) = loud();
+    let mut frame = Frame::empty(large.size());
+    frame
+        .make(&large, 1, |start| {
+            start.make(a, Loud(1));
+            start.make(b, Loud(2));
+            start.make(c, Loud(3));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    frame.clear();
+    assert_eq!(dropped(), [3, 2, 1]);
+    let failed = frame.make(&large, 2, |start| {
+        start.make(a, Loud(4));
+        Err(())
+    });
+    assert!(failed.is_err());
+    assert_eq!(dropped(), [4]);
+    let mut small = Layout::new();
+    let only = small.place();
+    frame
+        .make(&Arc::new(small), 3, |start| {
+            start.make(only, Loud(5));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(frame.read().started(), 3);
+    assert_eq!(frame.read().at(only).0, 5);
+    drop(frame);
+    assert_eq!(dropped(), [5]);
 }
 
 /// A frame of one value.
@@ -318,7 +354,7 @@ fn the_cells_of_a_trace_are_dropped_with_what_they_hold() {
 #[test]
 fn an_init_that_fails_drops_what_was_made() {
     let (layout, [a, b, _]) = loud();
-    let failed = Frame::start(&layout, 1, |start: &mut Start| {
+    let failed = Frame::empty(layout.size()).make(&layout, 1, |start: &mut Start| {
         start.make(a, Loud(1));
         start.make(b, Loud(2));
         Err("no third")
@@ -353,7 +389,7 @@ fn a_start_that_fails_drops_only_what_it_made() {
     );
     let layout = Arc::new(layout);
     let dropped_after = |made| {
-        let failed = Frame::start(&layout, 1, |start: &mut Start| {
+        let failed = Frame::empty(layout.size()).make(&layout, 1, |start: &mut Start| {
             let mut steps: [&mut dyn FnMut(&mut Start); 4] = [
                 &mut |start| start.make(a, 1_i64),
                 &mut |start| start.make(b, Loud(2)),
@@ -388,7 +424,7 @@ fn a_drop_that_panics_leaks_the_rest() {
     assert_eq!(dropped(), [3, -2]);
 
     let failed = || {
-        Frame::start(&layout, 1, |start: &mut Start| {
+        Frame::empty(layout.size()).make(&layout, 1, |start: &mut Start| {
             start.make(a, Loud(1));
             start.make(b, Loud(-2));
             Err(())
@@ -606,9 +642,12 @@ impl Called for Loud {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Run(..) => Flow::Ran(readers),
-            Job::Init(_) | Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Describe(_) => {
-                Flow::Idle
-            }
+            Job::Init(_)
+            | Job::Start(..)
+            | Job::Stop(..)
+            | Job::Mesh(..)
+            | Job::Find(..)
+            | Job::Describe(_) => Flow::Idle,
         }
     }
 }
@@ -726,6 +765,8 @@ fn up(host: Lower<'_>) -> Up<'_> {
         valid: 0,
         started: 5,
         stops: false,
+        mesh: None,
+        step: (0, 0),
         others: None,
     }
 }
@@ -1354,7 +1395,7 @@ fn last_modified_of_an_output_is_from_before_the_evaluation() {
     out.write(2);
     assert_eq!(out.last_modified(), Some(10));
     assert_eq!(Out::new(&mut place, 30).last_modified(), Some(20));
-    let mut never = Stamped::never(0);
+    let mut never = Stamped::never(0_i64);
     let mut out = Out::new(&mut never, 20);
     out.write(2);
     assert_eq!(out.last_modified(), None);

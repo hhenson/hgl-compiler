@@ -232,6 +232,9 @@ const fn fixed(xs: list<i64, 3>) -> list<i64, 3> => xs[::1 - 1] #! type/slice.st
 const fn row(row: tuple<i64, str>) -> tuple<> => row[::0] #! type/slice.step EXPR-35
 const fn empty() -> tuple<> => ()[::0] #! type/slice.step EXPR-35
 const fn named(xs: list<i64>) -> list<i64> => slice(xs, step: 0) #! type/slice.step EXPR-35
+fn direct(s: str) -> str => slice(s, step: 0) #! type/slice.step EXPR-35
+fn covered(s: str) -> str => capture{restart: false}(slice, s, step: 0).value #! type/slice.step EXPR-35
+fn covered_positional(s: str) -> str => capture(slice, s, null, null, ZERO).value #! type/slice.step EXPR-35
 const fn runs(xs: list<i64>, by: i64) -> list<i64> => xs[::by]
 const fn stepped<const N: i64>(xs: list<i64>) -> list<i64> => xs[::N]
 const fn stepped_row<const N: i64>(row: tuple<i64, str>) -> i64 {
@@ -246,6 +249,55 @@ const fn instances() -> i64 {
 const fn row_instance() -> i64 => stepped_row<0>((1, "a")) #! type/slice.step EXPR-35
 "#,
     );
+}
+
+/// ERR-7, FN-19, EXPR-35: a named step is known even when a spread still
+/// has to fill the optional ends.
+#[test]
+fn a_captured_slice_checks_its_step_after_expansion() {
+    for ends in ["", ", 1, 2"] {
+        sliced(&format!(
+            "module m
+fn covered(s: str, ends: ...i64) -> str => capture(slice, s, ...ends, step: 0).value #! type/slice.step EXPR-35
+fn instance(s: str) -> str => covered(s{ends})
+"
+        ));
+    }
+}
+
+/// FN-19, ERR-12, EXPR-35: an expanded integer or present nullable step
+/// retains the constant pack key from the pass in which it was read.
+#[test]
+fn a_captured_slice_rejects_a_zero_step_from_a_computed_spread() {
+    let template = r#"module m
+const STEPS: list<i64?> = [0]
+fn covered<...Ts>(s: str, items: ...Ts) -> str =>
+    capture(slice, s, 0, 0, ...{for k in arg_keys(Ts): STEP_VALUE}).value
+fn instance(s: str) -> str => covered(s, 1)
+"#;
+    for step in ["k", "STEPS[k]"] {
+        let source = template.replace("STEP_VALUE", step);
+        let mut files = vec![("m.hgl", source.as_str())];
+        files.extend(hgl_analyser::CORE_FILES);
+        let checked = check(&files);
+        if checked.rejected {
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, "type/slice.step");
+        } else {
+            let limits = hgl_analyser::CallableLimits {
+                size: 200_000,
+                depth: 512,
+                growth: 64,
+            };
+            let mut emitted = hgl_diagnostics::Diagnostics::new();
+            hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+            assert_eq!(emitted.len(), 1, "computed step {step}: {emitted:?}");
+            assert_eq!(
+                emitted.as_slice()[0].code.as_str(),
+                hgl_analyser::codes::SLICE_STEP
+            );
+        }
+    }
 }
 
 /// GEN-7j, condition 5: what a generic argument decides of a slice, its type
@@ -413,45 +465,169 @@ const fn failing() -> tuple<str, i64> => ROW[THREE[7]:] #! type/constant.failure
     );
 }
 
-/// GEN-21h is part 3 of #2936: until then a slice of a connection, or by one,
-/// is refused where it is written. GEN-21h, condition 2: a connection is no
-/// constant for a tuple. `a_const_input` is an ordinary value.
+/// GEN-21h, condition 1: which slice each row of the table is, by its type.
+/// `a_const_input` is an ordinary value.
 #[test]
-fn a_slice_in_a_graph_waits_for_its_part() {
+fn a_slice_in_a_graph_is_what_the_table_says() {
     sliced(
         r#"module m
-fn fixed(xs: list<i64, 3>) -> list<i64, 2> => xs[-2:] #! local:type/slice.unsupported GEN-21
-fn row(price: f64, name: str) -> tuple<str, f64> => (price, name)[::-1] #! local:type/slice.unsupported GEN-21
-fn text(text: str, n: i64) -> str => text[:n] #! local:type/slice.unsupported GEN-21
-fn ordinary_text(n: i64) -> str => "abc"[:n] #! local:type/slice.unsupported GEN-21
-fn named_row(row: tuple<i64, str>) -> tuple<str> => slice(row, 1) #! local:type/slice.unsupported GEN-21
-fn named_fixed(xs: list<i64, 3>) -> list<i64> => slice(xs, 1) #! local:type/slice.unsupported GEN-21
-fn ordinary_row(n: i64) -> tuple<i64> => (1, "a")[:n] #! phase/connection.as_constant FN-3
+fn fixed(xs: list<i64, 3>) -> list<i64, 2> => xs[-2:]
+fn fixed_unsized(xs: list<i64, 3>) -> list<i64> => xs[:2] #! type/type.mismatch EXPR-5
+fn fixed_wrong(xs: list<i64, 3>) -> list<i64, 2> => xs[:1] #! type/type.mismatch EXPR-5
+fn row(price: f64, name: str) -> tuple<str, f64> => (price, name)[::-1]
+fn built(xs: list<i64, 3>, const n: i64) -> list<i64> => xs[:n]
+fn built_sized(xs: list<i64, 3>, const n: i64) -> list<i64, 2> => xs[:n] #! type/type.mismatch TYPE-10
+fn live(xs: list<i64, 3>, n: i64) -> list<i64> => xs[:n]
+fn live_sized(xs: list<i64, 3>, n: i64) -> list<i64, 2> => xs[:n] #! type/type.mismatch TYPE-10
+fn unsized(xs: list<i64>) -> list<i64> => xs[1:]
+fn atomic_list(xs: atomic<list<i64>>, n: i64) -> list<i64> => xs[1:n]
+fn atomic_sized(xs: atomic<list<i64>>) -> list<i64, 2> => xs[:2] #! type/type.mismatch TYPE-10
+fn window(xs: rolling_window<i64, 3>, n: i64) -> list<i64> => xs[:n]
+fn text(text: str, n: i64) -> str => text[:n]
+fn octets(data: bytes) -> bytes => data[1:]
+fn ordinary_text(n: i64) -> str => "abc"[:n]
+fn named_row(row: tuple<i64, str>) -> tuple<str> => slice(row, 1)
+fn named_fixed(xs: list<i64, 3>) -> list<i64, 2> => slice(xs, 1)
+fn named_closed(xs: list<i64, 3>) -> list<i64, 2> => slice{closed: .both}(xs, 0, 1)
+fn nothing(row: tuple<i64>) -> tuple<> => row[1:]
 fn a_const_input(const row: tuple<i64, str>, const text: str) -> str => row[1:][0] + text[1:]
 "#,
     );
 }
 
-/// GEN-21h, condition 4, GEN-19f: brackets wait for an end or a step that is a
-/// connection, of a program's own type too, and a lifted call of its candidate
-/// would not: `n` has the default null there (FN-11). The call by name is that
-/// lifted call. In a node, and with ends that are no connections, a slice is
-/// the call of the candidate.
+/// TYPE-10, GEN-21h: a type can name any length, and no position of one is
+/// written out where a slice is read.
 #[test]
-fn a_slice_of_a_programs_own_type_by_a_connection_waits_for_its_part() {
+fn a_slice_in_a_graph_of_the_longest_list_is_read() {
     sliced(
+        r#"module m
+fn clip(xs: list<i64, 9223372036854775807>, const n: i64) -> list<i64> => xs[:n]
+fn named(xs: list<i64, 9223372036854775807>, const k: i64) -> list<i64> => slice(xs, step: k)
+fn pair(xs: list<i64, 9223372036854775807>) -> list<i64, 2> => xs[:2]
+fn all(xs: list<i64, 9223372036854775807>) -> list<i64, 9223372036854775807> => xs[:]
+"#,
+    );
+}
+
+/// GEN-7, GEN-21h: where the size is generic, the ends that are no constants
+/// are judged in the declaration, and the slice is a `list<T>`.
+#[test]
+fn a_slice_in_a_graph_of_a_generic_size_is_judged_where_it_is_written() {
+    sliced(
+        r#"module m
+fn built<N>(xs: list<i64, N>, const n: i64) -> list<i64> => xs[:n]
+fn named<N>(xs: list<i64, N>, const n: i64) -> list<i64> => slice(xs, end: n)
+fn of_three(xs: list<i64, 3>) -> list<i64> => built(xs, 2) + named(xs, 1)
+fn sized<N>(xs: list<i64, N>, const n: i64) -> list<i64, 2> => xs[:n] #! type/type.mismatch TYPE-10
+fn text<N>(xs: list<i64, N>) -> list<i64> => xs[:"a"] #! type/type.mismatch EXPR-5
+fn zero<N>(xs: list<i64, N>, const n: i64) -> list<i64> => xs[:n:0] #! type/slice.step EXPR-35
+"#,
+    );
+}
+
+/// GEN-21h, condition 4: an end is a connection by what its block gives, a
+/// local of the block among them, and the call is lifted with the list whole.
+#[test]
+fn a_slice_in_a_graph_is_lifted_by_an_end_that_a_block_gives() {
+    let checked = sliced(
+        r#"module m
+fn inner(xs: list<i64, 3>, n: i64) -> list<i64> => xs[:{
+    let end = n + 1
+    end
+}]
+"#,
+    );
+    let mut lifted = 0;
+    walk_statement_nodes(&body(&checked, "inner").statements, &mut |node| {
+        if let Node::Expression(value) = node {
+            assert!(!matches!(value.kind, ExprKind::ListComprehension { .. }));
+            lifted += usize::from(
+                matches!(
+                    &value.kind,
+                    ExprKind::Call {
+                        form: Form::Slice,
+                        ..
+                    }
+                ) && value.is_lifted(),
+            );
+        }
+    });
+    assert_eq!(lifted, 1);
+}
+
+/// GEN-21h, GEN-7: a candidate that a test declares has each graph's instance
+/// read its destinations again. The slice keeps the size it has.
+#[test]
+fn a_slice_in_a_graph_keeps_its_size_beside_a_tests_candidate() {
+    sliced(
+        r#"module m
+test candidate {
+    impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
+    assert true
+}
+fn fixed(xs: list<f64, 3>) -> list<f64, 2> => xs[-2:]
+fn turned(xs: list<f64, 3>) -> list<f64, 3> => xs[::-1]
+fn named(xs: list<f64, 3>) -> list<f64, 2> => slice(xs, 1)
+fn counted(xs: list<f64, 3>) -> i64 => len(xs[1:])
+fn built(xs: list<f64, 3>, const n: i64) -> list<f64> => xs[n:]
+fn row(row: tuple<f64, i64>) -> tuple<i64> => row[1:]
+test slices {
+    assert eval fixed(xs: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
+    assert eval turned(xs: [[1.0, 2.0, 3.0]]) == [[3.0, 2.0, 1.0]]
+    assert eval named(xs: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
+    assert eval counted(xs: [[1.0, 2.0, 3.0]]) == [2]
+    assert eval built(xs: [[1.0, 2.0, 3.0]], n: 1) == [[2.0, 3.0]]
+    assert eval row(row: [(1.0, 1)]) == [(1,)]
+}
+"#,
+    );
+}
+
+/// GEN-21h, conditions 2, 3, 4 and 6: what a slice in a graph takes no
+/// connection of. The first two rows select through a `T?`.
+#[test]
+fn a_slice_in_a_graph_rejects_what_it_cannot_read() {
+    sliced(
+        r#"module m
+fn live_row(row: tuple<i64, str>, n: i64) -> tuple<i64> => row[:n] #! phase/connection.as_constant FN-3
+fn ordinary_row(n: i64) -> tuple<i64> => (1, "a")[:n] #! phase/connection.as_constant FN-3
+fn built_row(row: tuple<i64, str>, const n: i64) -> tuple<i64> => row[:n] #! type/tuple.index EXPR-35
+fn null_fixed(xs: list<i64, 3>?) -> list<i64, 2> => xs[1:]
+fn null_row(row: tuple<i64, str>?) -> tuple<str> => row[1:]
+fn null_list(xs: list<i64>?) -> list<i64> => xs[1:] #! type/type.mismatch GEN-21
+fn null_live(n: i64, xs: list<i64, 3>?) -> list<i64> => xs[:n] #! type/type.mismatch GEN-21
+fn null_text(text: str?) -> str => text[1:] #! type/type.mismatch GEN-21
+fn failed_text(text: result<str, error>) -> str => text[1:] #! type/type.mismatch GEN-21
+fn null_end(xs: list<i64>, n: i64? = null) -> list<i64> => xs[:n]
+fn null_step(xs: list<i64>, k: i64?) -> list<i64> => xs[::k] #! type/type.mismatch ERR-12
+fn null_fixed_step(xs: list<i64, 3>, k: i64?) -> list<i64> => xs[::k] #! type/type.mismatch ERR-12
+fn zero(xs: list<i64>) -> list<i64> => xs[::0] #! type/slice.step EXPR-35
+fn zero_fixed(xs: list<i64, 3>) -> list<i64, 0> => xs[::0] #! type/slice.step EXPR-35
+fn of_text(xs: list<i64, 3>, n: str) -> list<i64> => xs[:n] #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-21h, condition 4, GEN-19f: a slice of a program's own type by a
+/// connection is the lifted call of its candidate. The brackets are
+/// `Form::Slice`, which waits for the end and the step written; the call by
+/// name is `Form::Named`, which follows FN-11 alone (condition 5).
+#[test]
+fn a_slice_of_a_programs_own_type_by_a_connection_is_lifted() {
+    let checked = sliced(
         r#"module m
 struct Track { points: list<f64> }
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
-fn by_end(n: i64, const t: Track) -> Track => t[:n] #! local:type/slice.unsupported GEN-21
-fn by_begin(n: i64, const t: Track) -> Track => t[n:] #! local:type/slice.unsupported GEN-21
-fn by_step(k: i64, const t: Track) -> Track => t[::k] #! local:type/slice.unsupported GEN-21
-fn by_both(n: i64, k: i64, const t: Track) -> Track => t[:n:k] #! local:type/slice.unsupported GEN-21
-fn by_nullable(const t: Track, n: i64?) -> Track => t[:n] #! local:type/slice.unsupported GEN-21
-fn by_sum(n: i64, const t: Track) -> Track => t[:n + 1] #! local:type/slice.unsupported GEN-21
-fn connected(t: Track) -> Track => t[1:] #! local:type/slice.unsupported GEN-21
+fn by_end(n: i64, const t: Track) -> Track => t[:n]
+fn by_begin(n: i64, const t: Track) -> Track => t[n:]
+fn by_step(k: i64, const t: Track) -> Track => t[::k]
+fn by_both(n: i64, k: i64, const t: Track) -> Track => t[:n:k]
+fn by_nullable(const t: Track, n: i64?) -> Track => t[:n]
+fn by_null_step(const t: Track, k: i64?) -> Track => t[::k] #! type/type.mismatch ERR-12
+fn by_sum(n: i64, const t: Track) -> Track => t[:n + 1]
+fn connected(t: Track) -> Track => t[1:]
 fn in_an_instance<T>(n: i64, const t: T) -> T => t[:n]
-fn of_a_track(n: i64, const t: Track) -> Track => in_an_instance(n, t) #! local:type/slice.unsupported GEN-21
+fn of_a_track(n: i64, const t: Track) -> Track => in_an_instance(n, t)
 fn named(n: i64, k: i64, const t: Track) -> Track => slice(t, end: n, step: k)
 fn configured(const n: i64, const t: Track) -> Track => t[:n]
 fn in_a_node(n: i64, const t: Track) -> Track {
@@ -459,14 +635,34 @@ fn in_a_node(n: i64, const t: Track) -> Track {
 }
 "#,
     );
+    for name in ["by_end", "by_begin", "by_step", "by_both", "connected"] {
+        assert_eq!(slice_forms(&checked, name), [Form::Slice], "{name}");
+    }
+    assert_eq!(slice_forms(&checked, "named"), [Form::Named]);
 }
 
-/// GEN-21h, condition 4, GEN-7j: a part of a known type can be a connection in
+/// The form of each call of `slice` in the function `name` of module `m`.
+fn slice_forms(checked: &Checked, name: &str) -> Vec<Form> {
+    let mut forms = Vec::new();
+    walk_statement_nodes(&body(checked, name).statements, &mut |node| {
+        if let Node::Expression(Expr {
+            kind: ExprKind::Call { form, .. },
+            ..
+        }) = node
+            && matches!(form, Form::Slice | Form::Named)
+        {
+            forms.push(*form);
+        }
+    });
+    forms
+}
+
+/// GEN-21h, condition 4, GEN-7e: a part of a known type can be a connection in
 /// one instance and an ordinary value in another. Brackets are read again in
-/// each, and refused where one is a connection. The call by name is not.
+/// each.
 #[test]
 fn a_slice_by_a_part_whose_category_an_instance_settles_is_read_there() {
-    let source = |result: &str, row: &str, slice: &str, temporal: &str| {
+    let source = |result: &str, row: &str, slice: &str| {
         format!(
             r#"module m
 struct Track {{ points: list<f64> }}
@@ -488,11 +684,10 @@ fn cut<T>() -> {result} requires pick(list<T>, bool) -> i64 && held(list<T>) -> 
 }}
 
 fn ordinary() -> {result} => cut<i64>()
-fn temporal() -> {result} => cut<f64>(){temporal}
+fn temporal() -> {result} => cut<f64>()
 "#
         )
     };
-    let refused = " #! local:type/slice.unsupported GEN-21";
     for (result, row) in [
         ("Track", "Track(points: [1.0])"),
         ("list<i64>", "[1, 2]"),
@@ -505,10 +700,10 @@ fn temporal() -> {result} => cut<f64>(){temporal}
             "row[:n + 1]",
             "other[1:]",
         ] {
-            sliced(&source(result, row, slice, refused));
+            sliced(&source(result, row, slice));
         }
-        sliced(&source(result, row, "slice(row, end: n, step: k)", ""));
-        sliced(&source(result, row, "row[1:]", ""));
+        sliced(&source(result, row, "slice(row, end: n, step: k)"));
+        sliced(&source(result, row, "row[1:]"));
     }
 }
 
@@ -1348,6 +1543,157 @@ const fn labelled(x: result<str?, str>) -> result<str, str> => ok(slice(begin: 1
 const fn chosen(x: result<str?, str>, c: bool) -> result<str, str> => ok(slice(if c { x } else { made() }, 1))
 const fn elsewhere(x: result<str?, str>) -> str => x[1:] #! type/result.propagation_type ERR-5
 const fn elsewhere_named(x: result<str?, str>) -> str => slice(x, 1) #! type/result.propagation_type ERR-5
+"#,
+    );
+}
+
+/// EXPR-2, EXPR-3, EXPR-13: `closed`, the parts and what is sliced are read in
+/// the order written, so one written first reads no `var` that a later one
+/// assigns, and what it assigns is read by a later one.
+#[test]
+fn a_named_slice_in_a_graph_is_read_in_the_order_written() {
+    sliced(
+        r#"module m
+fn ordered(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
+    var p: i64
+    return slice{closed: {
+        p = 1
+        ends
+    }}({
+        let k = p
+        xs
+    }, 0, 2)
+}
+fn end_first(xs: list<i64, 3>, const n: i64) -> list<i64> {
+    var p: i64
+    return slice(end: {
+        p = n
+        p
+    }, sequence: {
+        let k = p
+        xs
+    }, begin: p)
+}
+fn late(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
+    var p: ClosedEnds
+    return slice{closed: p}({ #! name/binding.unassigned EXPR-3
+        p = ends
+        xs
+    }, 0, 2)
+}
+fn late_end(xs: list<i64, 3>) -> list<i64> {
+    var p: i64
+    return slice(end: p, sequence: { #! name/binding.unassigned EXPR-3
+        p = 2
+        xs
+    })
+}
+fn unassigned(xs: list<i64, 3>) -> list<i64> {
+    var n: i64
+    return slice(end: n, sequence: xs) #! name/binding.unassigned EXPR-3
+}
+fn unassigned_step(xs: list<i64, 3>) -> list<i64> {
+    var n: i64
+    return slice(step: n, sequence: xs, end: 2) #! name/binding.unassigned EXPR-3
+}
+fn unassigned_last(xs: list<i64, 3>) -> list<i64> {
+    var n: i64
+    return slice(xs, end: n) #! name/binding.unassigned EXPR-3
+}
+fn unassigned_row(xs: list<i64, 3>, const n: i64) -> list<i64> {
+    var ys: list<i64, 3>
+    return slice(end: n, sequence: ys) #! name/binding.unassigned EXPR-3
+}
+fn of_a_tuple(xs: tuple<i64, str>) -> tuple<str> {
+    var n: i64
+    return slice(begin: n, sequence: xs) #! name/binding.unassigned EXPR-3
+}
+fn of_any_list(xs: list<i64>) -> list<i64> {
+    var n: i64
+    return slice(end: n, sequence: xs) #! name/binding.unassigned EXPR-3
+}
+"#,
+    );
+}
+
+/// EXPR-14: a connection given to `closed` rejects, whatever the ends are and
+/// however it is written.
+#[test]
+fn a_connected_closed_of_a_slice_rejects() {
+    sliced(
+        r#"module m
+fn constant_ends(xs: list<i64, 3>, ends: ClosedEnds) -> list<i64> => slice{closed: ends}(xs, 0, 2) #! phase/connection.as_constant EXPR-14
+fn built_end(xs: list<i64, 3>, ends: ClosedEnds, const n: i64) -> list<i64> => slice{closed: ends}(xs, 0, n) #! phase/connection.as_constant EXPR-14
+fn live_end(xs: list<i64, 3>, ends: ClosedEnds, n: i64) -> list<i64> => slice{closed: ends}(xs, 0, n) #! phase/connection.as_constant EXPR-14
+fn any_list(xs: list<i64>, ends: ClosedEnds) -> list<i64> => slice{closed: ends}(xs, 0, 2) #! phase/connection.as_constant EXPR-14
+fn in_a_local(xs: list<i64, 3>, ends: ClosedEnds) -> list<i64> {
+    let how = ends
+    return slice{closed: how}(xs, 0, 2) #! phase/connection.as_constant EXPR-14
+}
+fn configured(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> => slice{closed: ends}(xs, 0, 2)
+"#,
+    );
+}
+
+/// GEN-21h, TYPE-13, ERR-15: even a zero-child slice cannot discard a
+/// connection's failure. ERR-5 reports an incompatible failure just once.
+#[test]
+fn result_connections_have_no_slice_children() {
+    let checked = sliced(
+        r#"module m
+fn empty(x: result<tuple<i64>, error>) -> tuple<> => x[1:] #! type/type.mismatch GEN-21
+fn named(x: result<tuple<i64>, error>) -> tuple<> => slice(x, 1) #! type/type.mismatch GEN-21
+fn tail(x: result<list<i64, 3>, error>) -> list<i64, 2> => x[1:] #! type/type.mismatch GEN-21
+fn built(x: result<list<i64, 3>, error>, const n: i64) -> list<i64> => slice(x, n) #! type/type.mismatch GEN-21
+fn nested(x: result<str?, error>) -> str => x[1:] #! type/type.mismatch GEN-21
+fn wrong(x: result<str, str>) -> str => x[1:] #! type/result.propagation_type ERR-5
+fn lifted(x: str?) -> str => slice(x, 1) #! type/type.mismatch GEN-21
+fn children(x: list<i64, 3>?) -> list<i64, 2> => slice(x, 1)
+"#,
+    );
+    assert!(
+        checked
+            .report
+            .contains("connection of `result<str?, error>`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7e, GEN-21h, ERR-12: only the temporal instance reads connections.
+/// Test each operand alone so one deferral cannot mask a missed one.
+#[test]
+fn nullable_slice_operands_are_checked_when_their_category_settles() {
+    for (ty, value, slice, rule) in [
+        ("i64?", "1", r#""abc"[::other]"#, "ERR-12"),
+        ("str?", r#""abc""#, "other[1:]", "GEN-21"),
+        ("str?", r#""abc""#, "slice(other, 1)", "GEN-21"),
+    ] {
+        sliced(&format!(
+            r#"module m
+operator held<T>(value: T) -> {ty}
+impl const fn held(value: list<i64>) -> {ty} => {value}
+impl fn held(value: list<f64>) -> {ty} {{ when valid(value) {{ return {value} }} }}
+fn cut<T>() -> str requires held(list<T>) -> {ty} {{
+    let empty: list<T> = []
+    let other = held(empty)
+    return {slice}
+}}
+fn ordinary() -> str => cut<i64>()
+fn temporal() -> str => cut<f64>() #! type/type.mismatch {rule}
+"#
+        ));
+    }
+}
+
+/// EXPR-1, GEN-19f, GEN-5: the candidate supplies the fixed slice size.
+#[test]
+fn grouped_slice_callees_take_the_candidates_size() {
+    sliced(
+        r#"module m
+operator take(xs: list<i64, 2>) -> i64
+impl const fn take(xs: list<i64, 2>) -> i64 => xs[0]
+const fn head_of(xs: list<i64, 3>) -> i64 => take(((slice))(xs, 0, 2))
 "#,
     );
 }

@@ -17,6 +17,7 @@ use std::hash::Hash;
 use super::slots::Slots;
 use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
 use crate::memory::{Link, Slab, Stamped, Stored};
+use crate::mesh::SnapshotField;
 use crate::outer::Divided;
 use crate::stored::registered;
 use crate::types::Value;
@@ -61,10 +62,26 @@ registered! {
     [K: Key, V: Stored] Store<K, V> { Self::Own(dict), Self::Members(keys, slab, result) }
 }
 registered! {
-    [K: Key, V: Stored] Dict<K, V> { Self { store } }
+    @checked [K: Key, V: Stored] Dict<K, V> { Self { store } }
     fn keys_at(&self) -> Time {
         each!(self, table => table.keys_changed_at())
     }
+    fn invalidate_children(out: &mut Out<'_, Self>) {
+        out.edit().table.invalidate_all();
+    }
+}
+
+// CTRL-13. A map keeps its frames. Copy only the visible entries into
+// an owned dictionary, including keys with no published value.
+impl<K: Key, V: Stored + SnapshotField> crate::mesh::Moving for Dict<K, V> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|source, now| {
+        let mut copy = Self::default();
+        let dict = copy.own();
+        dict.begin(now);
+        source.copy_entries(dict, now, true, V::snapshot_field);
+        dict.finish();
+        copy
+    });
 }
 
 impl<K: Key, V> Default for Dict<K, V> {
@@ -77,6 +94,45 @@ impl<K: Key, V> Default for Dict<K, V> {
 }
 
 impl<K: Key, V: Stored> Dict<K, V> {
+    // Capture and mesh snapshots share the distinction between an
+    // absent key and an existing member without a published value.
+    fn copy_entries(
+        &self,
+        target: &mut dict::Dict<K, V>,
+        now: Time,
+        replace: bool,
+        copy_value: impl Fn(&V) -> V,
+    ) {
+        let slots = self.slots();
+        if replace {
+            target.table.remove_all();
+        }
+        let mut copy = |at| {
+            let entry = slots.look(at);
+            if !entry.held {
+                target.remove(entry.key);
+            } else if let Some(value) = self.value(at) {
+                target.set(entry.key.clone(), copy_value(value));
+            } else {
+                let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
+                if target.table.valid(slot) {
+                    target.table.invalidate(slot);
+                }
+            }
+        };
+        if replace {
+            for at in 0..slots.count() {
+                if slots.look(at).held {
+                    copy(at);
+                }
+            }
+        } else {
+            for &at in slots.walked(now) {
+                copy(at);
+            }
+        }
+    }
+
     /// The result of a `map` whose members lie in `slab`.
     pub(crate) fn of_members(slab: Slab, result: Link<V>) -> Self {
         const { assert!(K::KEY, "not a dictionary key") };
@@ -126,11 +182,6 @@ impl<K: Key, V: Stored> Dict<K, V> {
     /// What lies at that entry, if it is still there (END-10).
     pub(crate) fn named(&self, entry: EntryId) -> Option<&Stamped<V>> {
         self.place(each!(self, table => table.resolve(entry))?)
-    }
-
-    /// Whether its entries are the results of a `map`'s members.
-    pub(crate) fn is_mapped(&self) -> bool {
-        matches!(self.store, Store::Members(..))
     }
 
     /// The slots that a reader looks at in the cycle at `now`: those touched in
@@ -200,9 +251,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
 
     /// Sets the entry of a key: `out[key] = value`.
     pub fn set(&mut self, key: K, value: V) {
-        self.edit().set(key, value);
-        // What `settle` would find: one entry at least is valid, and it ticks.
-        self.publish();
+        if self.edit().set_endpoint(key, value) {
+            self.publish();
+        } else {
+            self.settle();
+        }
     }
 
     /// Takes a key and its entry out, if it is there: `remove(out, key)`.
@@ -218,6 +271,33 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         self.settle();
     }
 
+    /// ERR-8. Copy the first result of a part as one replacement. Later
+    /// turns visit only the slots edited in this walk. Vacant members
+    /// still have keys, including when the last valid member lost its value.
+    pub(crate) fn retain_dict(&mut self, input: In<'_, Dict<K, V>>, replace: bool) -> News
+    where
+        V: Clone,
+    {
+        let Some(source) = input.delta_source() else {
+            self.invalidate();
+            return if self.changed() {
+                News::Value
+            } else {
+                News::None
+            };
+        };
+        let now = self.now();
+        source.copy_entries(self.edit(), now, replace, V::clone);
+        // ERR-8.5, CTRL-13. Entry into the new part publishes even
+        // when both dictionaries are empty and the delta is empty.
+        if replace && input.valid() {
+            self.publish();
+            News::Value
+        } else {
+            self.settle()
+        }
+    }
+
     /// Stamps the dictionary with what this evaluation did so far, and gives
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
@@ -228,7 +308,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             self.publish();
             News::Value
         } else if !valid && was {
-            self.invalidate();
+            self.lose_value();
             News::Value
         } else {
             self.take_back();
@@ -261,11 +341,23 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
         })
     }
 
+    /// END-4. A whole loss hides the delta on every walk of the cycle.
+    /// A map can lose its last value while retaining keys (MAP-10), so
+    /// readers and reductions still need its entry losses.
+    pub(crate) fn delta_source(self) -> Option<&'c Dict<K, V>> {
+        let dict = self.place()?.inside();
+        // A capture copies mapped entries into owned slots. A whole
+        // invalidation retires all keys, a mapped loss leaves some held.
+        (self.valid()
+            || matches!(dict.store, Store::Members(..))
+            || each!(dict, table => table.held != 0))
+        .then_some(dict)
+    }
+
     /// The slots to look at. Without a dictionary there is none.
     fn looked_at(self) -> LookedAt<'c, K, V> {
         let (now, all) = (self.now(), self.first_seen());
-        let dict = self.place().map(Stamped::inside);
-        dict.map_or(
+        self.delta_source().map_or(
             LookedAt {
                 dict: None,
                 all: 0..0,
@@ -291,5 +383,25 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
             let held = (0..dict.slots().count()).filter(|at| dict.held(*at));
             held.map(|at| dict.key(at))
         })
+    }
+}
+
+impl<V: Stored> Out<'_, Dict<i64, V>> {
+    /// Publish the positions of a tuple or list for indexed readers (FN-16).
+    /// One evaluation preserves the identities of positions that remain,
+    /// and ends the designations of a dropped tail (END-5, END-10).
+    pub fn positions(&mut self, values: impl IntoIterator<Item = V>) {
+        self.clear();
+        for (position, value) in (0_i64..).zip(values) {
+            self.set(position, value);
+        }
+    }
+}
+
+impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
+    /// Read a child in a node (IDX-6). Both a missing key and a key with
+    /// no value give an invalid view. Use `get` to distinguish membership.
+    pub fn child(self, key: K) -> In<'c, V> {
+        self.get(key).unwrap_or_else(In::absent)
     }
 }

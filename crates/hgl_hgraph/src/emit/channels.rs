@@ -27,6 +27,7 @@
 //! a native adaptor does and where one of HGL does, whose side is `services`'s.
 //! The library's `Call` finds out as the graph is composed.
 
+use hgl_analyser::ServiceInstances;
 use std::collections::BTreeMap;
 
 use hgl_analyser::hir::{Bind, Body, ReceivingForm, ServiceMember};

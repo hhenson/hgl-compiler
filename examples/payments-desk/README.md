@@ -92,7 +92,8 @@ fn payment(key: str, amount: i64) -> str {
   error.
 - `settled(...)` tells of the outcome, a struct of the amount and whether it
   was paid. It is a statement, as a `publish` gives nothing
-  ([SVC-51][services]).
+  ([SVC-51][services]). Publishing keeps the settlement node wired while the
+  graph returns status ([FN-3][functions], [ERR-10][errors]).
 
 `status` turns that outcome into text. `is_ok` proves which side it holds
 ([ERR-3][errors]):
@@ -137,12 +138,15 @@ as a payment settles, and `sum_refused` adds up those that were not made:
 export adaptor books serves settled, refused { refused = sum_refused(settled.payment) }
 ```
 
-A test binds the treasury it wants and evaluates the desk:
+A test binds the treasury it wants, checks its fee directly, and evaluates
+the desk:
 
 ```hgl
 test a_payment_is_priced_and_reserved {
     bind treasury{cash: 1_000, rates: ["EUR": 1.5]}
     bind books
+    # TST-5, SVC-3: check the default treasury's fee directly.
+    assert eval fee() == [25]
     # The rate comes one step after the client asks for it, and the reply two
     # steps after the request.
     assert eval desk(payments: [["EUR": 200]]) == [_, _, _, ["EUR": "reserved 325, 675 left"]]
@@ -207,6 +211,7 @@ ran examples.payments_desk.backtest on hgraph: 3 publications
 
 [services]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md

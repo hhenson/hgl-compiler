@@ -159,8 +159,9 @@ impl Checked {
             .collect();
         let chosen: Vec<_> = cases.iter().collect();
         let (compiled, ran) = build_and_run(&self.arguments, output, &chosen, true)?;
-        let ran = ran.into_iter();
-        let ran = ran.map(|(outcome, record)| (outcome, record.ending()));
+        let ran = ran
+            .into_iter()
+            .map(|(outcome, record)| (outcome, record.ending()));
         Ok((compiled, ran.collect()))
     }
 
@@ -228,7 +229,11 @@ fn cargo_by_hand(directory: &Path, command: &str) -> String {
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(output.status.success(), "{said}");
+    assert!(
+        output.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     said
 }
 

@@ -10,6 +10,11 @@ use crate::body::{
     terms::{Head, Literal, Operand, Primitive},
     walk,
 };
+use crate::values::control::StatementSource;
+use crate::values::node::NodeSource;
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 use hgl_source::FileId;
@@ -23,9 +28,7 @@ use crate::RUN_CONFIG;
 use crate::hir::{
     self, Body, Expr, ExprKind, Hook, LocalId, Publication, Run, Stmt, Value, ValueCategory,
 };
-use crate::program::{
-    Declaration, DeclarationKind, Injectable, InterfaceKind, LocalKind, Role, StoreStatement,
-};
+use crate::program::{Declaration, Injectable, InterfaceKind, LocalKind, Role, StoreStatement};
 use crate::signatures::report_run_position;
 use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
@@ -704,13 +707,10 @@ impl<'a> Typer<'a> {
         let kind_of =
             |declaration: usize| self.env.program.modules[module].declarations[declaration].kind;
         let of_role = |role: Role| {
-            declarations.iter().copied().find(|&declaration| {
-                matches!(
-                    kind_of(declaration),
-                    DeclarationKind::Function(found) | DeclarationKind::NativeFunction(found)
-                        if found == role
-                ) || (role == Role::Temporal && kind_of(declaration).interface().is_some())
-            })
+            declarations
+                .iter()
+                .copied()
+                .find(|&declaration| kind_of(declaration).binding_role() == Some(role))
         };
         of_role(Role::Temporal)
             .or_else(|| of_role(Role::Value))
@@ -1129,9 +1129,11 @@ impl<'a> Typer<'a> {
 fn run_target(form: &SourceUse) -> Option<SourceUse> {
     form.operand(Operand::Target)
 }
+/// The parts of an `eval`.
+#[ext(EvalSource)]
 impl SourceUse {
     /// RUN-3: real-time execution as opposed to simulated evaluation.
-    fn real_time(&self) -> bool {
+    pub(super) fn real_time(&self) -> bool {
         matches!(
             self.term(),
             Term::Apply {
@@ -1140,6 +1142,7 @@ impl SourceUse {
             }
         )
     }
+
     /// TST-7: an absent publication.
     pub(super) fn hole(&self) -> bool {
         self.direct() && matches!(self.term(), Term::Atom(Literal::Absent))

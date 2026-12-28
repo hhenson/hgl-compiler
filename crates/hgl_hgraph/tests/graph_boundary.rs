@@ -29,10 +29,11 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("nodes.rs", 17, 10),
     ("scheduling.rs", 6, 3),
     // N2 starts at 64ef43f29 (#3296).
-    ("statements.rs", 24, 13),
+    ("statements.rs", 24, 9),
     ("statements/hooks.rs", 0, 0),
     ("calls.rs", 27, 4),
-    ("expressions.rs", 77, 35),
+    // Includes the typed leaf for a materialized nullable generic value (GEN-8).
+    ("expressions.rs", 77, 34),
     ("values.rs", 2, 0),
     ("windows.rs", 25, 15),
     ("types.rs", 0, 0),
@@ -44,6 +45,11 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("endpoints.rs", 38, 16),
 ];
 
+// N5 at f9069c4ce8 (#3781). Stmt paths in statements.rs fell from 25
+// to 23. Track just assertions so value code can move independently.
+// Only the two refusals outside a test remain.
+const ASSERTIONS: &[(&str, usize, usize)] = &[("tests.rs", 0, 0), ("statements.rs", 4, 2)];
+
 // At 063d53667 hooks already had no expression paths. Count the
 // remaining escapes to a typed value in both hook writers too (#3556).
 // The observer walk uses handler.typed(body), with an argument.
@@ -54,7 +60,8 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 42, 37),
     ("composites.rs", 60, 48),
-    ("endpoints.rs", 32, 11),
+    // TYPE-9: whole atomic outputs use the checked output reader.
+    ("endpoints.rs", 32, 12),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     ("composites/layouts.rs", 113, 63),
     // TYPE-16 starts at 9105421ef (#3585).
@@ -65,6 +72,7 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
 enum Access {
     Path(&'static [&'static str]),
     TypedValue,
+    Assertion,
 }
 
 fn reads(stream: TokenStream, access: Access) -> usize {
@@ -78,8 +86,13 @@ fn reads(stream: TokenStream, access: Access) -> usize {
         .sum();
     nested
         + tokens
-            .windows(3)
+            .windows(if matches!(access, Access::Assertion) { 4 } else { 3 })
             .filter(|path| match access {
+                Access::Assertion => matches!(path,
+                    [TokenTree::Ident(name), TokenTree::Punct(first), TokenTree::Punct(second), TokenTree::Ident(kind)]
+                        if name == "Stmt" && first.as_char() == ':' && first.spacing() == Spacing::Joint
+                            && second.as_char() == ':' && (kind == "Assert" || kind == "AssertRaises")
+                ),
                 Access::TypedValue => matches!(path,
                     [TokenTree::Punct(dot), TokenTree::Ident(method), TokenTree::Group(args)]
                         if dot.as_char() == '.' && method == "typed" && args.stream().is_empty()
@@ -99,6 +112,7 @@ fn graph_form_reads_match_the_table() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit");
     for (forms, access) in [
         (TYPED_VALUES, Access::TypedValue),
+        (ASSERTIONS, Access::Assertion),
         (GRAPH_FORMS, Access::Path(&["ExprKind", "Callee"])),
         (
             TYPE_FORMS,
@@ -125,6 +139,8 @@ fn paths_in_groups_count_but_prose_and_single_colons_do_not() {
             let message = "ExprKind::Local";
         }
     "#;
+    let actions = "(Stmt::Assert, Stmt::AssertRaises, Stmt::Expr, TestStatement::Assert)";
+    assert_eq!(reads(actions.parse().unwrap(), Access::Assertion), 2);
     let uses = "value.typed(); handler.typed(body); f(value.typed());";
     assert_eq!(reads(uses.parse().unwrap(), Access::TypedValue), 2);
     assert_eq!(

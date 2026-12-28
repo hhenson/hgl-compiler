@@ -31,6 +31,7 @@
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
+#include <hgraph/types/metadata/type_realization.h>
 #include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value_builder.h>
 
@@ -46,13 +47,142 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
 
+// TYPE-3, TYPE-9: map the ordinary HGL class at the C++ boundary just as
+// nullables.h maps an optional. The endpoint and nested fields contain
+// HGraph's polymorphic bundle. Only an ordinary HGL read needs the C++
+// constructor corresponding to the active bundle schema.
+template <hglrt::abstract_value A>
+struct hgraph::native_value_detail::std_container<A> : std::true_type {};
+
+template <hglrt::abstract_value A>
+struct hgraph::native_value_detail::container<A> {
+    using Reader = A (*)(const ValueView&);
+
+    static auto& readers() {
+        static std::unordered_map<const ValueTypeMetaData*, Reader> constructors;
+        return constructors;
+    }
+
+    // The canonical exact binding has only the declared fields. An owning
+    // value needs the closed union of all registered descendants.
+    static void resolve(resolved_type& type) {
+        type.binding = value_type_for_wiring(type.schema);
+    }
+
+    static Value pack(const A& value) {
+        return Value{resolved<A>().binding, value.held_->bundle_().view()};
+    }
+
+    static A unpack(const ValueView& value) {
+        const auto leaf = value.concrete();
+        return readers().at(leaf.schema())(leaf);
+    }
+};
+
+// TYPE-9: a concrete aggregate can itself contain a polymorphic field.
+// Give BundleBuilder the owning layout with those fields realized too.
+template <hgraph::NativeBundleValue S>
+    requires hglrt::written_struct<S>
+struct hgraph::native_value_detail::container<S> {
+    static void resolve(resolved_type& type) {
+        type.binding = value_type_for_wiring(type.schema);
+    }
+};
+
+// TYPE-9: an atomic tuple uses the SDK's tuple packer. Its destination
+// must include the same leaf alternatives as its mapped elements.
+template <class... E>
+    requires (hgraph::NativeMappedValue<E> || ...)
+struct hgraph::native_value_detail::container<std::tuple<E...>>
+    : hgraph::native_value_detail::tuple_container<std::tuple<E...>, E...> {
+    static void resolve(resolved_type& type) {
+        type.binding = value_type_for_wiring(type.schema);
+    }
+};
+
+// TYPE-9, TYPE-10: the SDK's compact list builder already resolves E.
+// Its final copy also needs a fixed-size destination with that layout.
+template <hgraph::NativeMappedValue E, std::size_t N>
+struct hgraph::native_value_detail::container<std::array<E, N>>
+    : hgraph::native_value_detail::list_container<std::array<E, N>, E> {
+    static void resolve(resolved_type& type) {
+        list_container<std::array<E, N>, E>::resolve(type);
+        type.binding = value_type_for_wiring(type.schema);
+    }
+
+    static std::array<E, N> unpack(const ValueView& value) {
+        const auto list = value.as_list();
+        if (list.size() != N) {
+            throw std::logic_error("fixed list extent mismatch");
+        }
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return std::array<E, N>{unbox<E>(list.at(I))...};
+        }(std::make_index_sequence<N>{});
+    }
+};
+
 namespace hglrt {
 
+/// TYPE-3, TYPE-16: HGraph exposes the leaf on a TS read. Its delta and
+/// whole value are both that leaf, through the ordinary parent interface.
+template <abstract_value A>
+struct endpoint_read<hgraph::TS<A>> {
+    using delta_type = A;
+
+    template <class E>
+    static A atomic_value(const E& endpoint) {
+        using Mapping = hgraph::native_value_detail::container<A>;
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base(); }) {
+            return Mapping::unpack(view.base().value());
+        } else {
+            return Mapping::unpack(view.value());
+        }
+    }
+
+    template <class E>
+    static A delta(const E& endpoint) {
+        return atomic_value(endpoint);
+    }
+};
+
 namespace detail {
+
+/// TYPE-3: instantiate one reader for each ordinary parent of a leaf,
+/// including through intermediate parents. Register the leaf with HGraph
+/// before graph realization, even if its first construction is in a hook.
+template <class S, class A>
+inline const bool bundle_reader = [] {
+    using Mapping = hgraph::native_value_detail::container<A>;
+    Mapping::readers().emplace(hgraph::scalar_descriptor<S>::value_meta(),
+                               +[](const hgraph::ValueView& leaf) -> A { return leaf.checked_as<S>(); });
+    return true;
+}();
+
+template <class S>
+void register_leaf() {
+    if constexpr (hgraph::NativeBundleValue<S>) {
+        []<class... A>(std::tuple<A...>*) {
+            (static_cast<void>(bundle_reader<S, A>), ...);
+        }(static_cast<typename parents<S>::type*>(nullptr));
+    }
+}
+
+/// Only structs with a bundle schema can cross the temporal boundary.
+/// Ordinary value code also has classes for unsupported temporal forms.
+template <class S>
+hgraph::Value leaf_bundle(const S& value) {
+    if constexpr (hgraph::NativeBundleValue<S>) {
+        return hgraph::Value{value};
+    } else {
+        throw std::logic_error("struct has no nominal bundle");
+    }
+}
 
 /// The fields of a bundle schema `S`: a struct's `NominalTSB` or a tuple's
 /// `UnNamedTSB`, each a `hgraph::Field` of its name and its schema.
@@ -131,22 +261,33 @@ void publish_part(const E& view, const V& value, std::source_location where);
 template <std::size_t I, class D>
 inline constexpr std::string_view field_name = type_named<D>::fields[I];
 
-/// Fails where `change`, a struct's delta, names in `removed` what is no field
-/// of the struct (TYPE-16i, `value.no_field`).
-template <struct_change D>
-void check_removed(const D& change, std::source_location where) {
+/// Calls `visit` with the removed parts and their allowed names or bounds (TYPE-16i).
+template <struct_change D, class Visit>
+decltype(auto) visit_removed(const D& change, const Visit& visit) {
+    std::span<const std::string_view> fields;
     if constexpr (requires { type_named<D>::fields; }) {
-        no_strangers(change.removed_, type_named<D>::fields, where);
-    } else {
-        no_strangers(change.removed_, {}, where);
+        fields = type_named<D>::fields;
     }
+    return visit(change.removed_, fields);
 }
 
-/// The same of a tuple's delta: a position that the tuple does not have
-/// (TYPE-16i, `value.index_out_of_range`).
-template <class T, class... D>
-void check_removed(const tuple_delta<T, D...>& change, std::source_location where) {
-    no_strangers(change.removed, sizeof...(D), where);
+template <class T, class... D, class Visit>
+decltype(auto) visit_removed(const tuple_delta<T, D...>& change, const Visit& visit) {
+    return visit(change.removed, sizeof...(D));
+}
+
+/// Reports an unknown removed part at publication (TYPE-16i.4–5).
+template <class D>
+void check_removed(const D& change, std::source_location where) {
+    visit_removed(change, [&](const auto& removed, auto allowed) { no_strangers(removed, allowed, where); });
+}
+
+/// Whether a delta names an unknown removed part (TYPE-16i.4–5).
+template <class D>
+bool has_unknown_removed(const D& change) {
+    return visit_removed(change, [](const auto& removed, auto allowed) {
+        return first_stranger(removed, allowed) != nullptr;
+    });
 }
 
 /// The `I`-th part of `change`, the delta of a struct or of a tuple with
@@ -806,28 +947,33 @@ inline constexpr std::size_t part_count = [] {
     }
 }();
 
-/// Fails where `property`, a delta of a value of `F`, or a delta that it holds at
-/// any depth, names in `removed` what is no part of its type (TYPE-16i.4,
-/// TYPE-16i.5), whether or not what it is applied to has a value.
+/// Visits struct and tuple deltas within a delta of `F`, stopping when the
+/// visitor returns true. A nullable payload is visited even if its target is null
+/// (TYPE-16i.4–5).
+template <class F, class P, class Visit>
+bool any_removed_part(const P& property, const Visit& visit) {
+    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
+        return property.value.has_value() && any_removed_part<typename F::value_type>(*property.value, visit);
+    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+        return visit(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return ([&] {
+                using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
+                const auto& given = part_of<I>(property);
+                return given.has_value() && any_removed_part<Part>(*given, visit);
+            }() || ...);
+        }(std::make_index_sequence<part_count<F>>{});
+    } else {
+        return false;
+    }
+}
+
+/// Reports an unknown removed part at any depth, including from a null (TYPE-16i.4–5).
 template <class F, class P>
 void check_every_removed(const P& property, std::source_location where) {
-    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        if (property.value.has_value()) {
-            check_every_removed<typename F::value_type>(*property.value, where);
-        }
-    } else if constexpr (nullable_whole<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        check_removed(property, where);
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (
-                [&] {
-                    using Part = std::remove_cvref_t<decltype(held_part<I>(std::declval<F&>()))>;
-                    if (const auto& given = part_of<I>(property); given.has_value()) {
-                        check_every_removed<Part>(*given, where);
-                    }
-                }(),
-                ...);
-        }(std::make_index_sequence<part_count<F>>{});
-    }
+    any_removed_part<F>(property, [&](const auto& change) {
+        check_removed(change, where);
+        return false;
+    });
 }
 
 /// `delta`, the delta of a struct or a tuple, applied to `value`: each part it
@@ -1179,7 +1325,8 @@ struct AtomicParent {
     static void eval(hgraph::In<"value", hgraph::TS<Child>, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<hgraph::TS<Parent>> out) {
         if (fn_valid(input)) {
-            out.set(Parent(checked_value(input)));
+            // The standard library registers `convert` and is absent from the compiler SDK.
+            static_cast<void>(out.begin_mutation(out.evaluation_time()).copy_value_from(input.base().value()));
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -1195,6 +1342,7 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
     if constexpr (std::is_same_v<Child, Parent>) {
         return child;
     } else {
+        detail::register_leaf<Child>();
         return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
     }
 }
@@ -1587,23 +1735,53 @@ struct bundle_value { using type = T; };
 template <hgraph::NativeBundleValue T>
 struct bundle_value<T> { using type = typename hgraph::native_bundle<T>::schema; };
 
+/// TYPE-18: a type argument may be an ordinary-only struct (e.g. one
+/// containing Type). Use the same schema for the argument and its field.
+template <written_struct T>
+    requires (!hgraph::NativeBundleValue<T>)
+struct bundle_value<T> { using type = configured<T>; };
+
+// TYPE-6: an indirect edge has an ordinary owner, not a scalar schema.
 template <class T>
-struct bundle_value<std::optional<T>> { using type = hgraph::Optional<typename bundle_value<T>::type>; };
+struct bundle_value<recursive<T>> { using type = configured<recursive<T>>; };
+
+template <>
+struct bundle_value<type_value> { using type = configured<type_value>; };
+
+// TYPE-18: if a member needs the ordinary representation, keep the
+// complete field in that representation. Collection builders otherwise
+// expect each element to have its own native schema.
+template <class Field, class Schema, class... Parts>
+using collection_schema = std::conditional_t<
+    (std::is_same_v<typename bundle_value<Parts>::type, configured<Parts>> || ...), configured<Field>, Schema>;
 
 template <class T>
-struct bundle_value<list<T>> { using type = list_value<typename bundle_value<T>::type>; };
+struct bundle_value<std::optional<T>> {
+    using type = collection_schema<std::optional<T>, hgraph::Optional<typename bundle_value<T>::type>, T>;
+};
+
+template <class T>
+struct bundle_value<list<T>> {
+    using type = collection_schema<list<T>, list_value<typename bundle_value<T>::type>, T>;
+};
 
 template <class T, std::size_t N>
-struct bundle_value<std::array<T, N>> { using type = list_value<typename bundle_value<T>::type, N>; };
+struct bundle_value<std::array<T, N>> {
+    using type = collection_schema<std::array<T, N>, list_value<typename bundle_value<T>::type, N>, T>;
+};
 
 template <class... T>
-struct bundle_value<std::tuple<T...>> { using type = tuple_value<typename bundle_value<T>::type...>; };
+struct bundle_value<std::tuple<T...>> {
+    using type = collection_schema<std::tuple<T...>, tuple_value<typename bundle_value<T>::type...>, T...>;
+};
 
 template <class K>
-struct bundle_value<set<K>> { using type = hgraph::Set<K>; };
+struct bundle_value<set<K>> { using type = collection_schema<set<K>, hgraph::Set<K>, K>; };
 
 template <class K, class V>
-struct bundle_value<dict<K, V>> { using type = hgraph::Map<K, typename bundle_value<V>::type>; };
+struct bundle_value<dict<K, V>> {
+    using type = collection_schema<dict<K, V>, hgraph::Map<K, typename bundle_value<V>::type>, K, V>;
+};
 } // namespace detail
 
 template <class T>
@@ -1912,8 +2090,7 @@ struct keyed_member;
 template <class K>
 struct keyed_member<set<K>> {
     static hgraph::Value pack(const set<K>& value, const hgraph::ValueTypeMetaData& schema) {
-        auto& plans = hgraph::ValuePlanFactory::instance();
-        hgraph::SetBuilder builder{plans.type_for(schema.element_type)};
+        hgraph::SetBuilder builder{hgraph::value_type_for_wiring(schema.element_type)};
         for (const K& member : value) {
             static_cast<void>(builder.insert(hgraph::Value{member}.view()));
         }
@@ -1932,8 +2109,8 @@ struct keyed_member<set<K>> {
 template <class K, class V>
 struct keyed_member<dict<K, V>> {
     static hgraph::Value pack(const dict<K, V>& value, const hgraph::ValueTypeMetaData& schema) {
-        auto& plans = hgraph::ValuePlanFactory::instance();
-        hgraph::MapBuilder builder{plans.type_for(schema.key_type), plans.type_for(schema.element_type)};
+        hgraph::MapBuilder builder{hgraph::value_type_for_wiring(schema.key_type),
+                                   hgraph::value_type_for_wiring(schema.element_type)};
         for (const auto& [key, entry] : value) {
             builder.set_item(hgraph::Value{key}.view(), list_member_element<V>(entry, *schema.element_type).view());
         }
@@ -1965,13 +2142,13 @@ hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaDat
     if constexpr (list_member<T>) {
         return list_member_value(value, schema);
     } else if constexpr (is_tuple<T>::value) {
-        return tuple_member_value(value, hgraph::ValuePlanFactory::instance().type_for(&schema));
+        return tuple_member_value(value, hgraph::value_type_for_wiring(&schema));
     } else if constexpr (is_set<T>::value || is_dict<T>::value) {
         return keyed_member<T>::pack(value, schema);
     } else if constexpr (is_optional<T>::value) {
         // A nullable element's schema is hgraph's `Optional<...>`, not the
         // named scalar hglrt registers `std::optional` as (nullables.h).
-        const hgraph::ValueTypeRef binding = hgraph::ValuePlanFactory::instance().type_for(&schema);
+        const hgraph::ValueTypeRef binding = hgraph::value_type_for_wiring(&schema);
         hgraph::Value out{binding};
         if (value.has_value()) {
             hgraph::Value payload = list_member_element(*value, *schema.element_type);
@@ -1987,7 +2164,7 @@ hgraph::Value list_member_element(const T& value, const hgraph::ValueTypeMetaDat
 template <class T>
 hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema,
                                 hgraph::ValueTypeRef target) {
-    const hgraph::ValueTypeRef element = hgraph::ValuePlanFactory::instance().type_for(schema.element_type);
+    const hgraph::ValueTypeRef element = hgraph::value_type_for_wiring(schema.element_type);
     hgraph::ListBuilder list{element, schema};
     // Each element as the list's value type: libc++ gives an element of a
     // `const std::vector<bool>` as a reference to its bit, which this binds
@@ -2000,7 +2177,7 @@ hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData&
 
 template <class T>
 hgraph::Value list_member_value(const T& value, const hgraph::ValueTypeMetaData& schema) {
-    return list_member_value(value, schema, hgraph::ValuePlanFactory::instance().type_for(&schema));
+    return list_member_value(value, schema, hgraph::value_type_for_wiring(&schema));
 }
 
 /// The list `view`, unpacked into its C++ value.
@@ -2112,6 +2289,11 @@ void list_member_publish(const Output& output, const T& value) {
 
 namespace hgraph::static_schema_detail {
 
+/// TYPE-18: a field without a temporal form can still be carried as an
+/// ordinary scalar in a whole leaf. Its C++ member remains the original T.
+template <class T>
+inline constexpr bool native_field_matches<T, ::hglrt::configured<T>> = true;
+
 // hgraph matches a `native_bundle` member to its declared field by one
 // canonical spelling of each side (`canonical_scalar_schema`, hgraph 0.9.36):
 // a standard container and the schema marker it maps to compare equal. The
@@ -2175,10 +2357,38 @@ struct native_ts_field<std::tuple<T...>, ::hglrt::tuple_value<E...>> {
 
 namespace hgraph::native_bundle_detail {
 
+/// TYPE-3, TYPE-9: an inherited T? specialized to a collection uses the
+/// field's collection schema, even if T alone also has a scalar spelling.
+template <class T, class Schema>
+    requires (::hglrt::detail::list_member<T> || ::hglrt::detail::is_tuple<T>::value || ::hglrt::detail::is_set<T>::value ||
+              ::hglrt::detail::is_dict<T>::value)
+struct field_access<std::optional<T>, Optional<Schema>> {
+    static void pack(BundleBuilder& builder, std::size_t index, const std::optional<T>& value) {
+        builder.set(index, ::hglrt::detail::list_member_element(value, *builder.field_binding(index).schema()));
+    }
+
+    static std::optional<T> unbox(const ValueView& value) {
+        return ::hglrt::detail::list_member_read<std::optional<T>>(value);
+    }
+};
+
+/// TYPE-18: preserve an ordinary-only field in an atomic descendant (#3088).
+template <class T>
+struct field_access<T, ::hglrt::configured<T>> {
+    static void pack(BundleBuilder& builder, std::size_t index, const T& value) {
+        builder.set(index, Value{::hglrt::configured<T>{value}});
+    }
+
+    static T unbox(const ValueView& value) {
+        return value.checked_as<::hglrt::configured<T>>().held;
+    }
+};
+
 /// A keyed field across the whole-value boundary. The authored C++
 /// containers are converted by member, using the bundle field's schema.
 template <class Member, class Schema>
-    requires (::hglrt::detail::is_set<Member>::value || ::hglrt::detail::is_dict<Member>::value)
+    requires (!std::is_same_v<Schema, ::hglrt::configured<Member>> &&
+              (::hglrt::detail::is_set<Member>::value || ::hglrt::detail::is_dict<Member>::value))
 struct field_access<Member, Schema> {
     static void pack(BundleBuilder& builder, std::size_t index, const Member& value) {
         const ValueTypeRef field = builder.field_binding(index);

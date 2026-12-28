@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
-use hgl_parser::Limits;
 use hgl_source::SourceMap;
 
 use input::{parse_files, read_bundled_program, read_program};
@@ -39,6 +38,8 @@ mod atomic_arguments;
 mod atomic_constants;
 #[path = "emit/atomic_fields.rs"]
 mod atomic_fields;
+#[path = "emit/callable_limits.rs"]
+mod callable_limits;
 #[path = "emit/callback_lines.rs"]
 mod callback_lines;
 #[path = "emit/captured_names.rs"]
@@ -176,6 +177,44 @@ fn module(text: &str) -> String {
         .find(|file| file.path == "modules/mod-m.cpp")
         .expect("the module is written")
         .text
+}
+
+/// CTRL-1 and SVC-11 item 7: the emitted adaptor only needs the channel
+/// wired by the selected ordinary branch.
+#[test]
+fn an_unselected_channel_needs_no_binding_or_wiring() {
+    let text = r#"module m
+const LIVE: bool = false
+feed heard() -> i64
+channel first(send: i64) -> i64
+channel second(send: i64) -> i64
+adaptor listener serves heard {
+    heard = if LIVE { first(1) } else { second(2) }
+}
+adaptor echo serves second { second = second.send }
+fn listened() -> i64 => heard()
+test t {
+    bind listener
+    bind echo
+    let seen = eval listened()
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("t"), None);
+    let cpp = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the module is written")
+        .text;
+    assert!(
+        cpp.lines().any(|line| {
+            line.contains("::hglrt::channels::Call<") && line.contains("second_wake")
+        })
+    );
+    assert!(!cpp.contains("first_wake"));
 }
 
 /// [`emit_with`], where `named` gives the target the files' names, so that
@@ -359,6 +398,92 @@ fn parts_share_a_header_and_link_without_shadowing_a_sibling_module() {
     assert!(text(&linked[1].source).contains("void passes_hgl()"));
     assert!(text("modules/mod-desk-right.cpp").contains("// sibling("));
     assert_eq!(output.tests[0].identity(), "desk::passes");
+}
+
+/// #3790, GEN-2, TST-1, TST-15: the two tests share a unit. Follow the
+/// selected test's generic call across parts, leaving its neighbour's
+/// callee out. Registration changes without moving either statement map.
+#[test]
+fn a_named_link_follows_definitions_instead_of_whole_modules() {
+    use hgl_hgraph::provider::{Committed, ProviderFiles, no_provider};
+    use hgl_hgraph::{Entries, transpile_entries};
+
+    let inputs = [
+        (
+            "desk.hgl",
+            "module desk\n\
+            test first { assert keep(yes()) }\n\
+            test second { assert other() }\n",
+        ),
+        (
+            "generic.hgl",
+            "module desk part generic\n\
+            const fn keep<T>(value: T) -> T => value\n\
+            const fn yes() -> bool => nested()\n",
+        ),
+        (
+            "nested.hgl",
+            "module desk part nested\nconst fn nested() -> bool => true\n",
+        ),
+        (
+            "other.hgl",
+            "module desk part other\nconst fn other() -> bool => true\n",
+        ),
+    ];
+    let (sources, program, mut diagnostics) = analysed(&inputs);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let mut write = |entries| {
+        transpile_entries(
+            &lowered,
+            &|at, line| Some((sources.file(at.file).name().to_string(), line)),
+            ProviderFiles {
+                root: &no_provider,
+                header: &|_| Committed::Missing,
+            },
+            entries,
+            &mut diagnostics,
+        )
+    };
+    let all = write(Entries::All);
+    let names = ["desk::first".to_string()].into();
+    let selected = write(Entries::Named(&names));
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let executable = &selected.executables[0];
+    let linked: Vec<_> = executable
+        .units
+        .iter()
+        .map(|&unit| selected.units[unit].source.as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            "modules/mod-desk.cpp",
+            "modules/mod-desk.part-generic.cpp",
+            "modules/mod-desk.part-nested.cpp"
+        ]
+    );
+    assert_eq!(selected.tests.len(), 2);
+    for (before, after) in all.tests.iter().zip(&selected.tests) {
+        assert_eq!(before.executable, after.executable);
+        assert_eq!(before.statements(), after.statements());
+    }
+    for (before, after) in all.files.iter().zip(&selected.files) {
+        if after.path == executable.source {
+            assert!(after.text.contains("desk::first"));
+            assert!(!after.text.contains("desk::second"));
+        } else {
+            assert_eq!(before, after);
+        }
+    }
 }
 
 /// UNIT-1, UNIT-6. A part declaring only types contributes to the
@@ -693,7 +818,7 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
     // NUM-1: `/` of two `i64` is core's candidate `div_`, which the
     // library these tests take does not define.
     let division =
-        "demo.partial.hgl:4:35 the hgraph target does not write the candidate `div_(i64, i64)` yet";
+        "demo.partial.hgl:4:37 the hgraph target does not write the candidate `div_(i64, i64)` yet";
     assert_eq!(emitted.reported, [division]);
     assert_eq!(emitted.blocked("written"), None);
     assert_eq!(
@@ -714,6 +839,23 @@ fn a_form_not_written_yet_blocks_what_reaches_it() {
     assert!(!unit.contains("kept"), "{unit}");
     assert!(!unit.contains("halved"), "{unit}");
     assert!(!unit.contains("reaches_a_division"), "{unit}");
+}
+
+/// EXPR-18 and TYPE-9: a guarded compound update reads the atomic
+/// payload and publishes the operator result through the whole output.
+#[test]
+fn a_compound_update_publishes_a_whole_atomic_output() {
+    let unit = module(concat!(
+        "module m\n",
+        "struct Meter { total: f64 }\n",
+        "impl const fn add_(lhs: Meter, rhs: Meter) -> Meter => Meter(total: lhs.total + rhs.total)\n",
+        "export fn metered(x: atomic<Meter>) -> atomic<Meter> {\n",
+        "    inject out\n",
+        "    when { if valid(out) { out += x } else { out = x } }\n",
+        "}\n",
+    ));
+    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
+    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
 }
 
 /// TYPE-9: a whole atomic struct can carry supported set, map and growing
@@ -761,7 +903,7 @@ fn structs_with_tuple_fields_are_temporal_values() {
     let emitted = emit_with(
         &[(
             "demo.tuple_fields.hgl",
-            include_str!("fixtures/demo.tuple_fields.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/types/demo.tuple_fields.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -787,20 +929,18 @@ fn structs_with_tuple_fields_are_temporal_values() {
         types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>...>"),
         "{types}"
     );
-    // TYPE-11: each position keeps its own schema, a window's among them:
-    // the growing list of its samples (hgraph#2163).
-    assert!(
-        types.contains(
-            "::hglrt::tuple_value<::hglrt::bundle_value<::hgraph::Str>, ::hglrt::bundle_value<Ts_p_>...>"
-        ),
-        "{types}"
-    );
-    assert!(
-        types.contains(
-            "::hglrt::tuple_value<::hglrt::bundle_value<Ts_p_>..., ::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>>>"
-        ),
-        "{types}"
-    );
+    // GEN-10, TYPE-11: bundle_value maps each expanded tuple position to
+    // its schema in structs.h. A window contributes its list of samples.
+    for positions in [
+        "::hgraph::Str, Ts_p_...",
+        "Ts_p_..., ::hglrt::list<::hgraph::Int>",
+        "T_p_, ::hglrt::list<::hgraph::Int>",
+        "::hgraph::Int, ::hglrt::list<::hgraph::Int>",
+    ] {
+        let field =
+            format!("::hgraph::Field<\"cells\", ::hglrt::bundle_value<::std::tuple<{positions}>>>");
+        assert!(types.contains(&field), "missing {field} in\n{types}");
+    }
     // TYPE-11: a computed maximum has no spelling in the template, so no
     // schema names a bundle of its struct; a parameter's window has one.
     for computed in ["TickBound_hgl", "TimeBound_hgl", "DirectBound_hgl"] {
@@ -811,12 +951,12 @@ fn structs_with_tuple_fields_are_temporal_values() {
             "{types}"
         );
     }
-    for bound in [
-        "::hglrt::tuple_value<::hglrt::bundle_value<::hgraph::Int>, ::hglrt::list_value<::hglrt::bundle_value<::hgraph::Int>>>",
-        "struct hgraph::native_bundle<::hgl::demo_hgl::tuple_fields_hgl::m_::Bound_hgl<N_p_>>",
-    ] {
-        assert!(types.contains(bound), "{types}");
-    }
+    assert!(
+        types.contains(
+            "struct hgraph::native_bundle<::hgl::demo_hgl::tuple_fields_hgl::m_::Bound_hgl<N_p_>>"
+        ),
+        "{types}"
+    );
 }
 
 /// TYPE-3, TYPE-11, TYPE-16 (#1831): a window supplied as T loses its
@@ -920,7 +1060,7 @@ fn configurations_are_written() {
     let emitted = emit_with(
         &[(
             "demo.configurations.hgl",
-            include_str!("fixtures/demo.configurations.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.configurations.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1020,7 +1160,7 @@ fn temporal_code_is_written() {
     let emitted = emit_with(
         &[(
             "demo.temporal.hgl",
-            include_str!("fixtures/demo.temporal.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/temporal/demo.temporal.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1094,7 +1234,7 @@ fn control_flow_is_written() {
     let emitted = emit_with(
         &[(
             "demo.control.hgl",
-            include_str!("fixtures/demo.control.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.control.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1119,7 +1259,7 @@ fn control_flow_is_written() {
         )
     );
     // CTRL-3: "An outputless if has no synthetic result".
-    assert!(unit.contains("::hgraph::compiled::switch_sink_("));
+    assert!(unit.contains("::hglrt::if_sink_("));
     // An ordinary value a branch reads is its configuration.
     assert!(unit.contains("::hgraph::Scalar<\"factor\", ::hgraph::Int> factor"));
     // UNIT-10, UNIT-12, CTRL-5, CTRL-14 (#1506): distinct locals with the same
@@ -1130,6 +1270,26 @@ fn control_flow_is_written() {
     assert!(unit.contains("::hgraph::Scalar<\"answer#l4\", ::hgraph::Int> configuration_04_"));
 }
 
+/// CTRL-10, EXPR-5, TYPE-8, TYPE-14: nested conditionals emit with the
+/// common type of their value arms, including nullable float and any.
+#[test]
+fn conditional_values_emit_with_their_common_type() {
+    let emitted = emit_with(
+        &[(
+            "demo.conditional_types.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.conditional_types.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for name in [
+        "conditional_literals_widen_to_float",
+        "conditional_any_arms_keep_their_type",
+    ] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// CTRL-15: both passes project from the one producer wired before them.
 /// The sum in the executable case alone cannot distinguish two producer calls.
 #[test]
@@ -1137,7 +1297,9 @@ fn fixed_list_loop_wires_the_producer_once_before_both_positions() {
     let emitted = emit_with(
         &[(
             "audit.loop_nonlocal.hgl",
-            include_str!("fixtures/audit.loop_nonlocal.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.loop_nonlocal.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1305,7 +1467,9 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     let emitted = emit_with(
         &[(
             "audit.raise_temporal_branch.hgl",
-            include_str!("fixtures/audit.raise_temporal_branch.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/graph/audit.raise_temporal_branch.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1323,7 +1487,9 @@ fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     let emitted = emit_with(
         &[(
             "audit.wiring_switch_in_temporal_arm.hgl",
-            include_str!("fixtures/audit.wiring_switch_in_temporal_arm.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.wiring_switch_in_temporal_arm.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1360,7 +1526,9 @@ fn a_covering_switch_is_written_as_a_loop_return_continuation() {
     let emitted = emit_with(
         &[(
             "audit.covered_switch_loop_return.hgl",
-            include_str!("fixtures/audit.covered_switch_loop_return.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/branches/audit.covered_switch_loop_return.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1547,22 +1715,92 @@ fn a_default_that_may_fail_in_a_branch_is_deferred() {
     assert_eq!(emitted.blocked("literal_once"), None);
 }
 
+const STORE_CHILD_START: (&str, &str) = (
+    "demo.store.child_start.hgl",
+    include_str!("../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.store.child_start.hgl"),
+);
+
 /// FN-9, CRUN-7: a selected child can use a live store read to choose
 /// its wiring, including through a captured alias.
 #[test]
 fn a_store_read_that_drives_branch_wiring_is_written() {
-    let emitted = emit_with(
-        &[(
-            "demo.store.child_start.hgl",
-            include_str!("fixtures/demo.store.child_start.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = emit_with(&[STORE_CHILD_START], &hgl_hgraph::runtime::provides);
     assert_eq!(emitted.reported, Vec::<String>::new());
     assert_goldens("demo.store.child_start", &emitted.output);
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
+}
+
+/// FN-17: inserting another Core overload or renaming a generic binder
+/// of the selected overload leaves the user module's bytes unchanged.
+#[test]
+fn an_anonymous_callback_keeps_its_name_across_core_changes() {
+    const CAPABILITIES: &str = "<core>/native/capabilities.hgl";
+    let core = hgl_analyser::CORE_FILES;
+    let original = core
+        .iter()
+        .find(|(name, _)| *name == CAPABILITIES)
+        .unwrap()
+        .1;
+    let changed = original.replacen(
+        "native impl const fn get<V>(store: GlobalState",
+        concat!(
+            "struct CallbackNameProbe {}\n\n",
+            "impl const fn get(store: CallbackNameProbe, key: str) -> result<i64, error> => ok(0)\n\n",
+            "native impl const fn get<V>(store: GlobalState",
+        ),
+        1,
+    );
+    let renamed = original.replacen(
+        "native impl const fn get<V>(store: GlobalState, const key: str) -> result<V, error>",
+        "native impl const fn get<Value>(store: GlobalState, const key: str) -> result<Value, error>",
+        1,
+    );
+    assert_ne!(original, renamed);
+    assert_ne!(original, changed);
+    let written = |capabilities: &str| {
+        let files = core.into_iter().map(|(name, text)| {
+            let text = if name == CAPABILITIES {
+                capabilities
+            } else {
+                text
+            };
+            (name, text)
+        });
+        let emitted = emit_analysed(
+            accepted(read_program(files.chain([STORE_CHILD_START]))),
+            &hgl_hgraph::runtime::provides,
+            false,
+        );
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        emitted
+            .output
+            .files
+            .into_iter()
+            .filter(|file| file.path.starts_with("modules/mod-demo-store-child_start."))
+            .collect::<Vec<_>>()
+    };
+    let baseline = written(original);
+    assert_eq!(baseline.len(), 2);
+    assert_eq!(baseline, written(&changed));
+    assert_eq!(baseline, written(&renamed));
+}
+
+/// FN-17, GEN-21h: whitespace before an empty connected slice leaves
+/// the synthetic adapter's contribution to the callback key unchanged.
+#[test]
+fn an_anonymous_callback_with_an_empty_slice_ignores_whitespace() {
+    let source = r#"module m
+fn apply(step: fn(atomic<tuple<i64, str>>) -> tuple<>, row: atomic<tuple<i64, str>>) -> tuple<> => step(row)
+fn sliced(row: atomic<tuple<i64, str>>) -> tuple<> => apply(fn(x) => x[2:], row)
+test sliced_once {
+    assert eval sliced(row: [_, (1, "a")]) == [_, ()]
+}
+"#;
+    let baseline = module(source);
+    assert!(baseline.contains("synthetic"), "{baseline}");
+    assert_eq!(baseline, module(&source.replace("=> x[2:]", "=>    x[2:]")));
 }
 
 /// FN-9, MAP-7: direct, specialized and anonymous children compose on
@@ -1621,7 +1859,7 @@ fn activity_and_enums_are_written() {
     let emitted = emit_with(
         &[(
             "demo.activity.hgl",
-            include_str!("fixtures/demo.activity.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.activity.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1795,7 +2033,7 @@ fn windows_are_written() {
     let emitted = emit_with(
         &[(
             "demo.windows.hgl",
-            include_str!("fixtures/demo.windows.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.windows.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1851,7 +2089,7 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
     let emitted = emit_with(
         &[(
             "demo.window_trace.hgl",
-            include_str!("fixtures/demo.window_trace.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -1883,7 +2121,7 @@ fn list_and_tuple_traces_keep_the_window_arrival_delta() {
     let emitted = emit_with(
         &[(
             "demo.window_trace.hgl",
-            include_str!("fixtures/demo.window_trace.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -2220,7 +2458,7 @@ fn references_are_written() {
     let emitted = emit_with(
         &[(
             "demo.references.hgl",
-            include_str!("fixtures/demo.references.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/temporal/demo.references.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -2329,10 +2567,10 @@ fn child_designations_are_written() {
         // A position of a tuple, as a field is.
         "::hgraph::In<\"designated:data.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
         "::hglrt::field_port<1>(data_hgl)",
-        // FN-16, END-4, MAP-8: a missing position can be invalid without
-        // reporting either event. Only the chosen path may withdraw out.
+        // FN-16, MAP-8, TIME-10: a missing position can be invalid without
+        // reporting either event. The chosen path publishes an empty reference.
         "if (designates_ == 0 && (::hglrt::ticked(designated_00_f1_) || !designated_00_f1_.valid()))",
-        "::hglrt::follow_designation(designated_00_f1_, out_);",
+        "out_.set(::hglrt::designation(designated_00_f1_));",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
         "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx_hgl), state_.modify().designated_01_elem_, out_);",
@@ -2447,7 +2685,9 @@ fn a_field_assignment_rebinds_the_var() {
         &[
             (
                 "demo.rebind_place.hgl",
-                include_str!("fixtures/demo.rebind_place.hgl"),
+                include_str!(
+                    "../../hgl_cli/tests/hgraph/fixtures/full/places/demo.rebind_place.hgl"
+                ),
             ),
             (
                 "m.hgl",
@@ -2961,8 +3201,8 @@ fn a_statement_names_its_hgl_file_and_line() {
         }
     }
     assert!(module.contains("\"modules/mod-demo-apps.cpp\""));
-    // ERR-17. Calls set their own lines inside a test. Its statements
-    // are still told to the test host by the unit's lines.
+    // The host uses the unit's lines for test statements. Calls set their
+    // own HGL lines, for failures in wiring too (ERR-17).
     let test_unit = text("modules/test-mod-demo-apps.cpp");
     let test = test_unit
         .split("void the_store_is_set_where_the_graph_is_built_hgl()")
@@ -2970,6 +3210,10 @@ fn a_statement_names_its_hgl_file_and_line() {
         .unwrap();
     let body = &test[..test.find("\n}\n").unwrap()];
     assert!(body.contains("#line 48 \"demo.apps.hgl\""), "{body}");
+    assert!(
+        body.contains("return ::std::source_location::current();"),
+        "{body}"
+    );
     for &(line, _) in emitted.output.tests[0].statements() {
         assert!(
             test_unit
@@ -3207,7 +3451,7 @@ fn lifting_code_is_written() {
     let emitted = emit_with(
         &[(
             "demo.lifting.hgl",
-            include_str!("fixtures/demo.lifting.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.lifting.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -3393,7 +3637,10 @@ fn a_capture_of_an_unprovided_native_is_reported() {
 #[test]
 fn nested_forms_are_written() {
     let emitted = emit_with(
-        &[("demo.nested.hgl", include_str!("fixtures/demo.nested.hgl"))],
+        &[(
+            "demo.nested.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.nested.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -3639,7 +3886,9 @@ fn a_dictionary_of_atomic_structs_is_written() {
     let emitted = emit_with(
         &[(
             "demo.atomic_struct_dict.hgl",
-            include_str!("fixtures/demo.atomic_struct_dict.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.atomic_struct_dict.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -3860,7 +4109,10 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
 #[test]
 fn list_code_is_written() {
     let emitted = emit_with(
-        &[("demo.lists.hgl", include_str!("fixtures/demo.lists.hgl"))],
+        &[(
+            "demo.lists.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/collections/demo.lists.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -3930,7 +4182,10 @@ test generic_specializations_use_one_list_type {
 #[test]
 fn timing_is_written() {
     let emitted = emit_with(
-        &[("demo.timing.hgl", include_str!("fixtures/demo.timing.hgl"))],
+        &[(
+            "demo.timing.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.timing.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -3965,7 +4220,10 @@ fn timing_is_written() {
 #[test]
 fn keyed_temporal_code_is_written() {
     let emitted = emit_with(
-        &[("demo.keyed.hgl", include_str!("fixtures/demo.keyed.hgl"))],
+        &[(
+            "demo.keyed.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.keyed.hgl"),
+        )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -4422,13 +4680,16 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// whose delta the held value cannot take, one with an atomic position or a
+/// whose delta the held value cannot take, one with a
 /// `timezone?` or `zoned_time?` position, a connection of a tuple given where
 /// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
-/// or null (TIME-7, ERR-7).
+/// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
+/// tuple non-ordinary. Its `?` marks omission, so the input has a tuple
+/// schema (TYPE-9, TYPE-14). The comparison still requires a nullable
+/// schema and is reported at `x != null` (OPS-2).
 #[test]
 fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     let emitted = emit_with(
@@ -4491,7 +4752,7 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
-            "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
+            "m.hgl:9:54 the hgraph target does not write this connection yet",
         ]
     );
 }
@@ -5139,9 +5400,8 @@ integration_test live_helper {
     }
 }
 
-/// A unit holds every function of its module that is written, and is
-/// linked whole. The test has a separate entry (TST-2) and links every
-/// unit its own calls into, even for callees the test never uses.
+/// The test has a separate entry (TST-2) and supplies every unit its
+/// own calls into, even for callees the linker may discard.
 #[test]
 fn an_executable_links_what_its_units_call() {
     let emitted = emit(&[
@@ -5244,7 +5504,9 @@ fn defaults_naming_generic_parameters_are_written() {
     let emitted = emit_with(
         &[(
             "demo.generic_call_defaults.hgl",
-            include_str!("fixtures/demo.generic_call_defaults.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/generics/demo.generic_call_defaults.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5264,7 +5526,10 @@ fn defaults_naming_generic_parameters_are_written() {
 #[test]
 fn value_code_is_written() {
     let emitted = emit_with(
-        &[("demo.values.hgl", include_str!("fixtures/demo.values.hgl"))],
+        &[(
+            "demo.values.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.values.hgl"),
+        )],
         &provides_values,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
@@ -5348,8 +5613,8 @@ fn a_propagation_after_a_constant_read_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-3, EXPR-13: a compound assignment reads its place first, and a
-/// read of a list's element may fail before the value is evaluated (EXPR-7).
+/// EXPR-18: the right operand can propagate a failure before the
+/// compound assignment looks up the list element.
 #[test]
 fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     let emitted = emit(&[(
@@ -5367,8 +5632,8 @@ fn a_propagation_in_a_compound_assignment_to_an_element_is_written() {
     assert_propagation(&emitted);
 }
 
-/// EXPR-2: a `var` argument's place is read first, and an element's
-/// lookup is checked before a later argument reads a result.
+/// FN-15: a later argument can propagate a failure before the call
+/// looks up the element designated by the `var` argument.
 #[test]
 fn a_propagation_after_a_var_place_is_written() {
     let emitted = emit(&[(
@@ -5802,7 +6067,7 @@ fn temporal_structs_and_nullables_are_written() {
     let emitted = emit_with(
         &[(
             "demo.structs.hgl",
-            include_str!("fixtures/demo.structs.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/full/graph/demo.structs.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5855,8 +6120,8 @@ fn temporal_structs_and_nullables_are_written() {
 
 /// Report temporal shapes still beyond the target: a struct whose field
 /// has no form of its own (a set of sets), a struct with an
-/// unsupported generic value argument kind (`str`), and a tuple with an
-/// atomic position.
+/// unsupported generic value argument kind (`str`). A standalone tuple
+/// with an atomic struct position has a schema (TYPE-9, FN-12).
 #[test]
 fn temporal_structs_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -5888,7 +6153,6 @@ fn temporal_structs_not_written_yet_are_reported() {
         [
             "m.hgl:8:11 the hgraph target does not write a temporal value of `Listed` yet",
             "m.hgl:11:12 the hgraph target does not write a temporal value of `Labeled<\"a\">` yet",
-            "m.hgl:17:11 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>` yet",
         ]
     );
 }
@@ -5959,7 +6223,7 @@ fn composite_values_are_written() {
     let emitted = emit_with(
         &[(
             "demo.composites.hgl",
-            include_str!("fixtures/demo.composites.hgl"),
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/values/demo.composites.hgl"),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -5988,7 +6252,9 @@ fn generic_field_defaults_write_both_lambda_types() {
     let emitted = emit_with(
         &[(
             "demo.field_defaults.hgl",
-            include_str!("fixtures/demo.field_defaults.hgl"),
+            include_str!(
+                "../../hgl_cli/tests/hgraph/fixtures/full/generics/demo.field_defaults.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );
@@ -6012,7 +6278,9 @@ fn generic_field_defaults_write_both_lambda_types() {
 fn inherited_defaults_resolve_in_parent_order() {
     let emitted = emit(&[(
         "demo.inherited_defaults.hgl",
-        include_str!("fixtures/demo.inherited_defaults.hgl"),
+        include_str!(
+            "../../hgl_cli/tests/hgraph/fixtures/full/generics/demo.inherited_defaults.hgl"
+        ),
     )]);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     for name in [
@@ -6470,225 +6738,6 @@ fn a_struct_of_another_module_is_named_through_its_types_header() {
     assert!(file("modules/type-demo-c.h").contains("#include \"type-demo-b.h\""));
 }
 
-/// FN-17: the checker accepts the callable arguments. The target must
-/// finish when specializing a call keeps wrapping its current argument.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn growing_callable_specializations_are_reported_at_the_call() {
-    let cases = [
-        (
-            "grow",
-            "4:34",
-            concat!(
-                "module m\n",
-                "struct Harmless { a: i64 = grow(identity, 2) }\n",
-                "const fn grow(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
-                "    if step == 0 { f(1) } else { grow(fn(n) => f(n + 1), step - 1) }\n",
-                "const fn identity(value: i64) -> i64 => value\n",
-                "test growing { assert Harmless().a == 3 }\n",
-                "test independent { assert 2 + 2 == 4 }\n",
-            ),
-        ),
-        (
-            "first",
-            "5:34",
-            concat!(
-                "module m\n",
-                "const fn first(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
-                "    if step == 0 { f(1) } else { second(fn(n) => f(n + 1), step - 1) }\n",
-                "const fn second(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
-                "    if step == 0 { f(1) } else { first(fn(n) => f(n + 1), step - 1) }\n",
-                "const fn identity(value: i64) -> i64 => value\n",
-                "test growing { assert first(identity, 2) == 3 }\n",
-                "test independent { assert 2 + 2 == 4 }\n",
-            ),
-        ),
-    ];
-    for (function, at, source) in cases {
-        let emitted = emit_on_analysis_stack(source);
-        let expected = format!(
-            "m.hgl:{at} the hgraph target does not write a function argument to `{function}` with more than 64 deeper specializations on one call chain yet"
-        );
-        assert_eq!(emitted.reported, std::slice::from_ref(&expected));
-        assert_eq!(
-            emitted.blocked("growing").as_deref(),
-            Some(expected.as_str())
-        );
-        assert_eq!(emitted.blocked("independent"), None);
-    }
-}
-
-/// As in `hgl emit`, give nested and synthesized bodies the analyser's
-/// stack budget. The libtest worker's default stack is smaller.
-fn emit_on_analysis_stack(source: &str) -> Emitted {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(hgl_analyser::stack_size(Limits::default()))
-            .spawn_scoped(scope, || {
-                emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides)
-            })
-            .expect("allocate the compiler stack")
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
-}
-
-/// FN-17: reusing `apply` across a chain allows 64 requests for deeper
-/// arguments and declines the next. A shorter chain checks key growth.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn callable_growth_limit_counts_requests_on_one_chain() {
-    for (wrappers, expected) in [
-        (10, None),
-        (66, None),
-        (
-            67,
-            Some(
-                "m.hgl:68:61 the hgraph target does not write a function argument to `apply` with more than 64 deeper specializations on one call chain yet",
-            ),
-        ),
-    ] {
-        let mut source = String::from(concat!(
-            "module m\n",
-            "const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)\n",
-        ));
-        for index in 1..wrappers {
-            let next = index + 1;
-            writeln!(
-                source,
-                "const fn w{index}(f: const fn(i64) -> i64, value: i64) -> i64 => apply(fn(n) => w{next}(fn(m) => f(m + 1), n), value)"
-            )
-            .unwrap();
-        }
-        writeln!(
-            source,
-            "const fn w{wrappers}(f: const fn(i64) -> i64, value: i64) -> i64 => apply(fn(n) => f(n + 1), value)\n\
-             const fn identity(value: i64) -> i64 => value\n\
-             test chain {{ assert w1(identity, 0) == {wrappers} }}"
-        )
-        .unwrap();
-        let emitted = emit_on_analysis_stack(&source);
-        assert_eq!(emitted.reported, expected.into_iter().collect::<Vec<_>>());
-        assert_eq!(emitted.blocked("chain").as_deref(), expected);
-        if wrappers == 10 {
-            let module = emitted
-                .output
-                .files
-                .iter()
-                .find(|file| file.path == "modules/mod-m.cpp")
-                .expect("the accepted wrapper chain is written");
-            // Escaping an already serialized child key at every layer
-            // makes its spelling, and the names derived from it, grow exponentially.
-            assert!(module.text.len() < 128 * 1024);
-        }
-    }
-}
-
-/// FN-17: every occurrence of the same named target costs space in a
-/// copied anonymous callback. One more block crosses the exact size limit.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn callable_size_limit_counts_repeated_targets() {
-    for (returned, expected) in [
-        ("{ f(v1) }", None),
-        (
-            "{ { f(v1) } }",
-            Some(
-                "m.hgl:9:12 the hgraph target does not write a function argument to `apply` whose specialization copies more than 200000 nodes yet",
-            ),
-        ),
-    ] {
-        let mut source = String::from(concat!(
-            "module m\n",
-            "const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 {\n",
-            "    let v0 = value\n",
-            "    let v1 = v0\n",
-        ));
-        writeln!(source, "    return {returned}\n}}").unwrap();
-        source.push_str(concat!(
-            "const fn identity(value: i64) -> i64 => value\n",
-            "test wide {\n",
-            "    assert apply(fn(x) {\n",
-        ));
-        for index in 1..=19_998 {
-            writeln!(source, "        let a{index} = identity(x)").unwrap();
-        }
-        source.push_str(concat!(
-            "        return a19998\n",
-            "    }, 3) == 3\n",
-            "}\n",
-        ));
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported, expected.into_iter().collect::<Vec<_>>());
-        assert_eq!(emitted.blocked("wide").as_deref(), expected);
-    }
-}
-
-/// FN-17: a static argument can be copied only if its insertion into the
-/// called body stays within the structural nesting limit.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]
-#[test]
-fn callable_depth_limit_counts_the_specialized_body() {
-    for (returned, expected) in [
-        ("{ f(value) }", None),
-        (
-            "{ { f(value) } }",
-            Some(
-                "m.hgl:171:62 the hgraph target does not write a function argument to `apply` with a specialized body deeper than 512 nodes yet",
-            ),
-        ),
-    ] {
-        let mut source = String::from("module m\n");
-        writeln!(
-            source,
-            "const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => {returned}"
-        )
-        .unwrap();
-        for index in 1..169 {
-            let next = index + 1;
-            writeln!(
-                source,
-                "const fn w{index}(f: const fn(i64) -> i64, value: i64) -> i64 => w{next}(fn(n) => f(n + 1), value)"
-            )
-            .unwrap();
-        }
-        source.push_str(concat!(
-            "const fn w169(f: const fn(i64) -> i64, value: i64) -> i64 => apply(fn(n) => f(n + 1), value)\n",
-            "const fn identity(value: i64) -> i64 => value\n",
-            "test chain { assert w1(identity, 0) == 169 }\n",
-        ));
-        let emitted = emit_on_analysis_stack(&source);
-        assert_eq!(emitted.reported, expected.into_iter().collect::<Vec<_>>());
-        assert_eq!(emitted.blocked("chain").as_deref(), expected);
-    }
-}
-
-/// FN-17: instancing a wide wrapper would copy the callback into each of
-/// its calls. Check the copy budget before creating another such instance.
-#[test]
-fn callable_size_limit_checks_wide_growth_before_copying() {
-    let mut source = String::from(concat!(
-        "module m\n",
-        "const fn grow(f: const fn(i64) -> i64, step: i64) -> i64 =>\n",
-        "    if step == 0 { f(1) } else { grow(fn(n) {\n",
-    ));
-    for index in 1..=127 {
-        writeln!(source, "        let a{index} = f(n)").unwrap();
-    }
-    source.push_str(concat!(
-        "        return a127\n",
-        "    }, step - 1) }\n",
-        "const fn identity(value: i64) -> i64 => value\n",
-        "test growing { assert grow(identity, 2) == 1 }\n",
-        "test independent { assert 2 + 2 == 4 }\n",
-    ));
-    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-    let expected = "m.hgl:3:34 the hgraph target does not write a function argument to `grow` whose specialization copies more than 200000 nodes yet";
-    assert_eq!(emitted.reported, [expected]);
-    assert_eq!(emitted.blocked("growing").as_deref(), Some(expected));
-    assert_eq!(emitted.blocked("independent"), None);
-}
-
 /// TYPE-18, GEN-13: Type-valued generic struct arguments emit as structural
 /// `hglrt::type_tag` template arguments carrying canonical type identity,
 /// keeping identical types unified and distinct cross-module types separate.
@@ -6916,7 +6965,7 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         // child the index counts from the current end, the list an input
         // it observes and the index a constant connection (FN-3).
         "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list_",
-        "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>> index_",
+        "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> index_",
         "::hglrt::select_element(list_, index_, out_);",
         "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, (-1));",
         "::hgraph::wire<selected_00_>(wiring_, values_hgl, port_01_).as<::hgraph::TS<::hgraph::Int>>()",
@@ -7432,4 +7481,34 @@ fn an_applications_native_entry_is_wired_as_a_temporal_call() {
             "{call}"
         );
     }
+}
+
+/// EXPR-34.9: until #3967 writes casts, refusal reaches precisely the
+/// tests that depend on them.
+#[test]
+fn an_unwritten_struct_cast_blocks_its_caller() {
+    let emitted = emit(&[(
+        "m.hgl",
+        r#"module m
+struct Round { radius: f64 }
+const fn cast(value: Round) -> Round? => value as Round
+test uses_cast {
+    assert cast(Round(radius: 2.0)) != null
+}
+test independent {
+    assert true
+}
+"#,
+    )]);
+    let test = emitted
+        .output
+        .tests
+        .iter()
+        .find(|test| test.name == "uses_cast")
+        .unwrap();
+    assert_eq!(
+        test.blocked.as_ref().unwrap().code.as_str(),
+        "target.unsupported"
+    );
+    assert_eq!(emitted.blocked("independent"), None);
 }

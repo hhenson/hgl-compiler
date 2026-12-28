@@ -97,6 +97,16 @@ const fn describe(order: Order, outcome: result<i64, error>) -> str {
     return format("{}: refused: {}", order.id, outcome.error.message)
 }
 
+/** ERR-3. A refused amendment leaves the previous order size in force.
+    A refused new order contributes no lots. */
+const fn booked_lots(order: Order, previous: i64?) -> i64 {
+    let outcome = checked(order)
+    if previous == null {
+        if is_err(outcome) { return 0 }
+    } else if is_err(outcome) { return previous }
+    return outcome.value
+}
+
 /** Each order's outcome formatted as a line of text. */
 export fn described(order: atomic<Order>) -> str => describe(order, outcomes(order))
 
@@ -127,6 +137,15 @@ export fn refused_only(order: atomic<Order>) -> str => code_of(err_value(outcome
 /** The lots of each accepted order, read from the stream that has null for a refusal. */
 export fn lots_without_null(order: atomic<Order>) -> i64 => not_null(lots_or_null(order))
 
+struct OrderUpdate { order: Order? = null }
+
+/** The lots in an order update, or zero when the update carries no order. */
+fn updated_lots(update: atomic<OrderUpdate>) -> i64 {
+    let order = update.order
+    if order != null { return sized(order) }
+    return 0
+}
+
 /** Formats whichever side of a capture boundary ticked in the cycle. */
 fn report(lots: i64, refusal: error) -> str {
     when modified(lots) && valid(lots) { return format("accepted {} lots", lots) }
@@ -156,6 +175,9 @@ test a_refusal_is_a_value {
     let bad_limit = Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 0.0)
     assert is_ok(checked(good))
     assert is_err(checked(odd))
+    assert booked_lots(good, null) == 3
+    assert booked_lots(odd, null) == 0
+    assert booked_lots(odd, 3) == 3
     let size: i64 = checked(good)
     assert size == 3
     let none: i64? = checked(odd)
@@ -205,6 +227,9 @@ test a_filter_keeps_one_side {
     assert eval accepted_only(order: [good, odd, other]) == [3, _, 2]
     assert eval refused_only(order: [good, odd, other]) == [_, "order.lot", _]
     assert eval lots_without_null(order: [good, odd, other]) == [3, _, 2]
+    # ERR-12, TYPE-9: a present order is passed whole to sized.
+    assert eval updated_lots(update: [OrderUpdate(order: good), OrderUpdate(), OrderUpdate(order: other)]) ==
+        [3, 0, 2]
 }
 
 test an_unknown_instrument_fails_the_run {

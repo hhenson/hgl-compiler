@@ -1,7 +1,10 @@
-//! Why no candidate is selected, and what a dictionary read falls back on
-//! when none is (GEN-5, GEN-7).
+//! Candidate shape checks, selection diagnostics, and dictionary fallback
+//! when no candidate is selected (GEN-5, GEN-6, GEN-7).
 
 use super::*;
+use crate::values::call_terms::CallKeys;
+use crate::values::operands::SourceOperands;
+use crate::values::written::OperandUses;
 
 /// True when the call cannot bind the public or candidate pack slots.
 /// Duplicate packs and fixed candidate parameters in pack slots are
@@ -95,6 +98,51 @@ pub(in crate::values) fn written_tuple(node: &SourceUse) -> bool {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-5, GEN-6g, UNIT-8: every fixed candidate input must be given
+    /// or permit omission. This check also works before reflection has
+    /// supplied the types of a candidate's bound arguments.
+    pub(in crate::values) fn fixed_candidate_inputs_supplied(
+        &self,
+        (signature, written): (&Signature, &Signature),
+        (operator, public): (&Declaration, &Signature),
+        bound: &[Place],
+        excluded: Option<&[&str]>,
+    ) -> bool {
+        let mut declared = vec![None; signature.parameters.len()];
+        for (parameter, index) in public
+            .parameters
+            .iter()
+            .zip(public.candidate_parameters(signature))
+        {
+            if let Some(index) = index {
+                declared[index] = Some(parameter);
+            }
+        }
+        signature
+            .parameters
+            .iter()
+            .enumerate()
+            .all(|(index, parameter)| {
+                parameter.pack.is_some()
+                || bound.iter().any(|place| place.parameter() == Some(index))
+                || parameter.has_default
+                || excluded.is_some_and(|excluded| {
+                    let name = declared[index].map_or(&parameter.name, |public| &public.name);
+                    excluded.contains(&name.as_str())
+                })
+                || declared[index].is_some_and(|public| {
+                    public.has_default
+                        // GEN-6: the public default `null` does not
+                        // supply a narrowed, non-nullable candidate input.
+                        && (!matches!(public.ty, Type::Nullable(_))
+                            || default_at(self.env.program, operator, public)
+                                .is_none_or(|default| !written_null(&default)))
+                })
+                // Only a parameter written as nullable supplies implicit null.
+                || matches!(written.parameters[index].ty, Type::Nullable(_))
+            })
+    }
+
     /// The report of a call of an operator, named `name` and written at
     /// `at`, that no candidate admits, or that more than one
     /// most-specific candidate admits equally: GEN-5, "No match rejects;

@@ -359,8 +359,8 @@ fn activity_rejects_a_selected_pack_child_in_its_instance() {
     assert_eq!(checked.findings[0].message, checked.findings[1].message);
 }
 
-/// TIME-1 and TIME-9: a fitted delta read still needs the child's
-/// admission, and an atomic's element is no endpoint for a time read.
+/// TIME-1, TIME-9 and GEN-7a: an unguarded delta read rejects in its
+/// declaration. Fitting checks whether a time read names an endpoint.
 #[test]
 fn fitted_pack_child_observations_keep_the_ordinary_checks() {
     let checked = module(concat!(
@@ -383,8 +383,8 @@ fn fitted_pack_child_observations_keep_the_ordinary_checks() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:3:62 phase/payload.unguarded TIME-1",
             "m.hgl:6:62 phase/payload.unguarded TIME-1",
-            "m.hgl:8:64 phase/payload.unguarded TIME-1",
             "m.hgl:14:64 phase/endpoint.argument TIME-9",
             "m.hgl:16:72 phase/endpoint.argument TIME-9",
         ],
@@ -577,6 +577,56 @@ fn a_call_of_what_is_no_function_is_rejected() {
             "m.hgl:15:12 type/type.mismatch FN-7",
             "m.hgl:19:30 type/function.value FN-17",
         ]
+    );
+}
+
+/// FN-7, FN-17, TYPE-8: a function parameter can be called, and
+/// an ordinary parameter cannot, even when it is typed `any`.
+/// TYPE-14, EXPR-9: calling supplies no type to null or an empty list.
+/// UNIT-10: a missing name produces its own diagnostic once.
+#[test]
+fn a_callee_reports_its_value_type_or_its_own_error() {
+    let checked = module(concat!(
+        "const fn call(f: const fn() -> i64) -> i64 => f()\n",
+        "const fn boxed(value: any) { value() }\n",
+        "const fn integer(value: i64) { value() }\n",
+        "const fn absent() { null() }\n",
+        "const fn empty() { []() }\n",
+        "const fn unresolved() { missing() }\n",
+    ));
+    let findings: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("value", "type/type.mismatch"),
+            ("value", "type/type.mismatch"),
+            ("null", "type/null.context_type"),
+            ("[]", "type/sequence.context_type"),
+            ("missing", "name/name.unknown"),
+        ]
+    );
+}
+
+/// EXPR-1, FN-17: each grouping preserves the named call's result type.
+#[test]
+fn a_grouped_named_callee_has_the_same_result_type() {
+    let checked = module(concat!(
+        "const fn ident(x: i64) -> i64 => x\n",
+        "const fn calls() -> i64 {\n",
+        "    let direct = ident(1)\n",
+        "    let grouped = (ident)(1)\n",
+        "    let twice = ((ident))(1)\n",
+        "    return direct + grouped + twice\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(
+        locals(&checked, "calls"),
+        ["direct: i64", "grouped: i64", "twice: i64"]
     );
 }
 
@@ -937,4 +987,68 @@ fn a_temporal_body_rejects_what_a_value_function_does() {
             "m.hgl:25:24 operator/operator.no_candidate OPS-2",
         ]
     );
+}
+
+/// FN-19 and TYPE-9: iterating an atomic pack reads each atomic whole,
+/// even when its payload is a struct, tuple or fixed list.
+#[test]
+fn a_homogeneous_pack_loop_admits_atomics_before_projecting_the_payload() {
+    let checked = module(
+        "struct Point { x: i64 }
+fn points(items: ...atomic<Point>) -> i64 {
+    when {
+        var total = 0
+        for point in items { total += point.x }
+        return total
+    }
+}
+fn pairs(items: ...atomic<tuple<i64, i64>>) -> i64 {
+    when {
+        var total = 0
+        for pair in items { total += pair[0] }
+        return total
+    }
+}
+fn fixed(items: ...atomic<list<i64, 2>>) -> i64 {
+    when {
+        var total = 0
+        for row in items { total += row[0] }
+        return total
+    }
+}
+fn spread(items: ...atomic<Point>) -> i64 => points(...items)
+fn made(a: atomic<Point>, b: atomic<tuple<i64, i64>>, c: atomic<list<i64, 2>>) -> i64 =>
+    points(a) + spread(a) + pairs(b) + fixed(c)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TIME-1 and TIME-4: a pack loop still needs ordinary admission for
+/// atomic endpoints and whole-read admission for structural endpoints.
+#[test]
+fn a_homogeneous_pack_loop_checks_the_endpoint_admission() {
+    for (ty, guard, rule) in [
+        ("atomic<list<i64, 2>>", "valid([])", "TIME-4"),
+        ("list<i64, 2>", "", "TIME-1"),
+    ] {
+        let checked = module(&format!(
+            "fn sum(items: ...{ty}) -> i64 {{
+                when {guard} {{
+                    var total = 0
+                    for row in items {{ total += row[0] }}
+                    return total
+                }}
+            }}
+            fn used(row: {ty}) -> i64 => sum(row)
+"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.code == "phase/payload.unguarded" && finding.rule == rule
+            }),
+            "{}",
+            checked.report
+        );
+    }
 }

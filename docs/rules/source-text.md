@@ -31,6 +31,7 @@ parser: done
 parser: done
 
 - A line break is ignored in a list, in an incomplete statement, and before a token that cannot begin one; two or more always separate
+- An inject name and a constraint call’s result arrow can continue across one line break.
 - A body's opening brace may follow its incomplete header across one line break. A brace after a complete statement begins a separate statement.
 - A statement beginning with `switch` and an `assert raises(...)` both take their opening brace on the header's line or the next.
 
@@ -48,7 +49,7 @@ lexer: done
 
 analyser: done
 
-- 2^63 is an integer only directly under a minus; an enum's numbers are held as `i64`, the least included
+- 2^63 is an integer only directly under a minus. Pack cardinality bounds use the positive i64 range, including zero. Enum numbers admit the signed minimum.
 
 ## LEX-8
 
@@ -66,6 +67,7 @@ parser: done
 
 parser: partial
 
+- `dispatch` starts a declaration only before a name, including after `export` and in a named test (GEN-39a).
 - `restart` names the single option of `capture` (ERR-8). Elsewhere it remains an identifier.
 - `Type` stays an identifier in value, callable, parameter and member names; TYPE-18 reserves it in type names.
 - Contextual names take their meaning by position; `error(...)` is a constructor. `str(value)`, `bytes(value)` and `any(value)` are no expressions: each is `syntax.expected_token`, once, and a note gives `convert<str>(value)` or `convert<bytes>(value)` for the first two (`grammar/expressions.rs`, tested in `tests/rules.rs`)
@@ -155,7 +157,7 @@ parser: done
 
 lexer: done
 
-- A malformed numeric, duration or temporal run is one rejected token
+- A malformed numeric, duration or temporal run is one rejected token. A sign immediately after an offsetless date-time starts an offset if at least two digits follow it. Use whitespace before that sign to write arithmetic instead.
 
 ## LEX-19
 

@@ -14,11 +14,12 @@
 //! that `if`'s child, as [`crate::graphs::continued`] has it (CTRL-14), so
 //! a client there stands in the child too.
 
+use hgl_analyser::ConstInputs;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hgl_analyser::hir::{
-    Argument, Callee, Expr, ExprKind, Node, ReceivingForm, ServiceMember, Stmt, TypePackArgument,
-    walk_block_nodes_if,
+    Argument, Body, Callee, Expr, ExprKind, Node, ReceivingForm, ServiceMember, Stmt,
+    TypePackArgument, walk_block_nodes_if,
 };
 use hgl_analyser::monomorphise::Monomorphised;
 use hgl_analyser::{
@@ -499,14 +500,13 @@ impl<'a> Bodies<'a> {
             .map(|_| BodyId::Declared((module, declaration)))
     }
 
-    /// The statements of `body`.
-    pub(super) fn statements(self, body: BodyId) -> &'a [Stmt] {
+    /// The declared or specialized body identified by `body`.
+    fn body(self, body: BodyId) -> Option<&'a Body> {
         match body {
-            BodyId::Declared((module, declaration)) => self.program.modules[module].bodies
-                [declaration]
-                .as_ref()
-                .map_or(&[], |body| &body.statements),
-            BodyId::Instance(position) => &self.made.instances()[position].body.statements,
+            BodyId::Declared((module, declaration)) => {
+                self.program.modules[module].bodies[declaration].as_ref()
+            }
+            BodyId::Instance(position) => Some(&self.made.instances()[position].body),
         }
     }
 
@@ -552,9 +552,11 @@ impl<'a> Bodies<'a> {
         let mut read = BTreeMap::new();
         for body in waiting {
             let mut walk = Walk::new(self, table);
-            let statements = self.statements(body);
-            walk.block(statements, None);
-            walk.outputs(statements);
+            if let Some(mut selected) = self.body(body).cloned() {
+                super::ordinary::select(self.program, &mut selected);
+                walk.block(&selected.statements, None);
+                walk.outputs(&selected.statements);
+            }
             read.insert(body, walk.sites);
         }
         settle(&mut read, found);
@@ -773,6 +775,9 @@ impl<'a, 't> Walk<'a, 't> {
                     if returns {
                         self.returning.get_or_insert(child);
                     }
+                } else if cases.is_empty() {
+                    // A switch reduced to its default composes it once.
+                    arms(self);
                 } else {
                     self.counted(arms);
                 }

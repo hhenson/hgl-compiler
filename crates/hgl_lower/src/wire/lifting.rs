@@ -17,7 +17,7 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
 };
-use hgl_analyser::{Detail, LocalKind, Program, Type};
+use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
 
@@ -26,6 +26,9 @@ use std::collections::HashSet;
 pub struct Admits {
     /// The physical connection type before any read or fallback.
     pub input: Type,
+    /// TIME-9a.2–3: if no whole value exists, this call can fall back
+    /// to the valid entries or the list length.
+    pub structure_only: bool,
     /// The ordinary default or null when invalid, absent for required inputs.
     pub fallback: Option<Operand>,
     /// Whether the input is, or holds at some depth, a form that keeps the
@@ -209,19 +212,21 @@ impl Builder<'_, '_> {
                 // FN-12, TYPE-9, TYPE-11: the ordinary view of a window is
                 // a list, and that of an atomic connection is its whole value.
                 // An omission mark is not part of either view (TYPE-14).
-                let mut read = match ty.omission_removed() {
-                    Type::RollingWindow { value, .. } => Type::List {
-                        element: value.clone(),
-                        size: None,
-                    },
-                    Type::Atomic(payload) => (**payload).clone(),
-                    other => other.clone(),
-                };
+                let mut read = hgl_analyser::held_type(program, ty.omission_removed());
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
                 let (taken, omitted) =
                     left_out_with_parameter(program, callee, original(index), parameter);
+                // GEN-21h, condition 4: brackets wait for an end and a step of
+                // a type with no `?`. Neither a default nor a null stands in.
+                // What is sliced, the first ordinary parameter, follows FN-11.
+                let ordinary =
+                    (signature.parameters.iter()).position(|parameter| !parameter.configuration);
+                let waits = *form == Form::Slice
+                    && ordinary != Some(index)
+                    && !matches!(ty.omission_removed(), Type::Nullable(_));
+                let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
                     LeftOut::Default(default) => default_operand(original(index), default),
                     LeftOut::Null => Operand::Null {},
@@ -258,6 +263,7 @@ impl Builder<'_, '_> {
                 };
                 admits.push(Some(Admits {
                     input: ty.clone(),
+                    structure_only: ty.structure_only(program, callee),
                     fallback,
                     holds_back: may_hold_back(program, ty),
                     entries,

@@ -1,0 +1,48 @@
+module audit.nullable_wider
+
+# TYPE-6, TYPE-14, TYPE-3, TYPE-16g
+abstract struct Event { id: i64 }
+struct Link: Event { next: Link? = null }
+struct Holder { event: Event? = null }
+const fn returned(link: Link) -> Event? => link.next
+const fn absent(event: Event?) -> bool => event == null
+const fn passed(link: Link) -> bool => absent(link.next)
+const fn held(link: Link) -> Holder => Holder(event: link.next)
+const fn same(link: Link, event: Event?) -> bool => link.next == event
+const fn differ(link: Link, event: Event?) -> bool => event != link.next
+struct Row {
+    count: i64?
+    lines: atomic<list<i64>?>
+}
+const fn counted(count: i64?) -> delta<Row> => delta<Row>(count: count)
+const fn lined(lines: list<i64>?) -> delta<Row> => delta<Row>(lines: lines)
+const fn outer(count: i64?) -> delta<i64?>? => count
+const fn told(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
+test a_recursive_nullable {
+    let one = Link(id: 1)
+    let two = Link(id: 2, next: one)
+    let event: Event? = two.next
+    assert event == one
+    assert returned(one) == null
+    assert returned(two) == one
+    assert passed(one)
+    assert !passed(two)
+    assert held(one) == Holder()
+    assert held(two) == Holder(event: one)
+    assert same(two, one)
+    assert same(one, null)
+    assert !same(two, null)
+    assert differ(two, null)
+    assert !differ(one, null)
+}
+test a_delta_field {
+    assert counted(3) == delta<Row>(count: 3)
+    assert counted(null) == delta<Row>()
+    assert counted(null) != delta<Row>(count: delta<i64?>())
+    assert lined([1]) == delta<Row>(lines: [1])
+    assert lined(null) == delta<Row>()
+    assert outer(null) == null
+    assert outer(4) == told(4)
+    assert told(null) == delta<i64?>()
+    assert outer(null) != told(null)
+}

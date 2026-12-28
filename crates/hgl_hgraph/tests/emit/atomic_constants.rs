@@ -11,7 +11,9 @@ fn an_atomic_struct_constant_is_wired_on_one_endpoint() {
     let emitted = emit_with(
         &[(
             "demo.atomic_constants.hgl",
-            include_str!("../fixtures/demo.atomic_constants.hgl"),
+            include_str!(
+                "../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.atomic_constants.hgl"
+            ),
         )],
         &hgl_hgraph::runtime::provides,
     );

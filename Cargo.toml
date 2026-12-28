@@ -9,7 +9,7 @@ members = ["crates/*", "runtime/rust", "runtime/rust/alloc_count", "runtime/rust
 
 # Values each crate inherits with `field.workspace = true`.
 [workspace.package]
-version = "2026.12.16"
+version = "2026.12.18"
 edition = "2024"
 # No `rust-version` (minimum supported Rust): the project follows the
 # current stable release, pinned in rust-toolchain.toml.
@@ -37,6 +37,7 @@ hgl_lexer = { path = "crates/hgl_lexer" }
 hgl_parser = { path = "crates/hgl_parser" }
 hgl_value_rules = { path = "crates/hgl_value_rules" }
 hgl_analyser = { path = "crates/hgl_analyser" }
+hgl_program = { path = "crates/hgl_program" }
 hgl_doc = { path = "crates/hgl_doc" }
 hgl_lower = { path = "crates/hgl_lower" }
 hgl_runner = { path = "crates/hgl_runner" }
@@ -58,6 +59,8 @@ toml = "1"
 codespan-reporting = "0.13"
 # `termination`: a request to end is taken as an interrupt is.
 ctrlc = { version = "3.5", features = ["termination"] }
+# Writes a trait from the `impl` that a later stage has for a type of an earlier one.
+easy-ext = "1"
 # Only the graph type and the algorithms over it are used.
 petgraph = { version = "0.8", default-features = false, features = ["std"] }
 # More stack where the analyser runs low, as it tests requirements in turn.
@@ -92,7 +95,7 @@ too_many_lines = "warn"
 # the dependencies (every package that is not a workspace member) with
 # optimisation: the tests take about half the time, and a dependency is
 # built once and kept. The workspace's own crates stay at level 0 for
-# incremental work. scripts/run-test-programs uses level 1 for a full run.
+# incremental work. The test recipes use level 1 for workspace crates.
 # Debug assertions and overflow checks stay on at both levels.
 [profile.dev.package."*"]
 opt-level = 3

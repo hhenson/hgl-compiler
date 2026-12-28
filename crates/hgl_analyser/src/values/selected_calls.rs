@@ -8,7 +8,7 @@ use super::candidates::{
     AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type, written_tuple,
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
-use super::fit::{fixed_list_for_parameter, placed, whole};
+use super::fit::{placed, whole};
 use super::inference::{fixed, mentions};
 use super::modes::Modes;
 use super::operands::argument_place;
@@ -29,6 +29,9 @@ use crate::selections::{Basis, Requested};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Parameter, Signature, Type,
 };
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::SourceOperands;
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Location};
 use std::collections::HashSet;
@@ -657,12 +660,15 @@ impl<'a> Typer<'a> {
             value.clone()
         } else if given.by_function
             && let Type::Function(template) = ty
-            && (given.retried || !keeps_function_read(&given.value, template))
+            && (given.retried || !keeps_function_read(self.env.program, &given.value, template))
         {
             self.operator_function_argument(given.source(), template, &CallbackInputs::default())
         } else if given.retried && !matches!(given.value.kind, ExprKind::StaticCallable(_)) {
             // TYPE-12, EXPR-9: a `signal` says nothing of its argument.
-            self.read_source(given.source(), argument_place(ty, given.source()))
+            self.read_source(
+                given.source(),
+                argument_place(given.reread_place(ty), given.source()),
+            )
         } else {
             given.value
         };
@@ -691,7 +697,7 @@ impl<'a> Typer<'a> {
             input
         } else if (candidate.value
             || parameter.constant && self.category(&input) == hir::ValueCategory::Value)
-            && fixed_list_for_parameter(ty, &input.ty)
+            && self.fixed_list_input(ty, candidate.value, &input)
         {
             // TYPE-10: a value candidate, or a temporal candidate's
             // `const` parameter given a construction-time value, keeps

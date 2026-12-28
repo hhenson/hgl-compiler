@@ -12,6 +12,7 @@ mod lifting;
 mod mapping;
 pub mod readers;
 mod reads;
+pub mod shape;
 mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
@@ -114,9 +115,33 @@ pub struct Wire {
     pub discarded: bool,
 }
 
+/// EXPR-34, TIME-9a: how a graph uses a struct connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructOp {
+    /// A proved connection retains its original children.
+    Proved,
+    /// Keep the original connection on a match, otherwise wire null.
+    Cast,
+    /// Inspect the whole value at each tick and publish an atomic nullable.
+    LiftedCast,
+    /// Inspect the whole value at each tick and publish a boolean.
+    LiftedTest,
+}
+
 /// The operation of a wire, independent of a target.
 #[derive(Debug, Clone)]
 pub enum Wired {
+    /// EXPR-34: inspect one input once, retaining the requested type
+    /// separately from the (possibly atomic and nullable) result.
+    #[non_exhaustive]
+    Struct {
+        /// The input connection.
+        of: Result<Operand, Unwritten>,
+        /// The requested type.
+        ty: Type,
+        /// Whether this asks the connection or its payload.
+        operation: StructOp,
+    },
     /// A value helper over temporal inputs (FN-6, FN-11).
     #[non_exhaustive]
     Lifted {
@@ -647,6 +672,20 @@ impl<'a, 'p> Builder<'a, 'p> {
         if self.is_connection_expr(expr) {
             return self.port(expr);
         }
+        // TIME-9a.1: an ordinary leaf wired to a plain parent starts
+        // with its own fields. A node projects them at its boundary.
+        let ty = if matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        ) && crate::types::inherits(self.site.program, &expr.ty, ty)
+        {
+            &expr.ty
+        } else {
+            ty
+        };
         let value = self.ordinary(expr);
         Ok(self.push(
             expr.at,
@@ -692,6 +731,39 @@ impl<'a, 'p> Builder<'a, 'p> {
                     return Ok(self.refined(expr, *local, declared));
                 }
                 Ok(Operand::Local { local: *local })
+            }
+            ExprKind::StructCast { value, of, .. } | ExprKind::StructTest { value, of, .. } => {
+                let operation = if matches!(expr.kind, ExprKind::StructTest { .. }) {
+                    StructOp::LiftedTest
+                } else if matches!(expr.kind, ExprKind::StructCast { lifted: true, .. }) {
+                    StructOp::LiftedCast
+                } else {
+                    StructOp::Cast
+                };
+                let input = self.port(value);
+                Ok(self.push(
+                    expr.at,
+                    Wired::Struct {
+                        of: input,
+                        ty: of.clone(),
+                        operation,
+                    },
+                    &expr.ty,
+                    false,
+                ))
+            }
+            ExprKind::ProvedStruct(value) => {
+                let of = self.port(value);
+                Ok(self.push(
+                    expr.at,
+                    Wired::Struct {
+                        of,
+                        ty: expr.ty.clone(),
+                        operation: StructOp::Proved,
+                    },
+                    &expr.ty,
+                    false,
+                ))
             }
             ExprKind::Call { .. } if expr.is_lifted() => {
                 self.lift(expr, expr.at, &[], &[], Some(&expr.ty), None)

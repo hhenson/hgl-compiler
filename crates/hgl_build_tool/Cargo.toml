@@ -16,6 +16,7 @@ nightly = []
 
 [dependencies]
 hgl_driver.workspace = true
+hgl_release_notes = { path = "../hgl_release_notes" }
 hgl_runner.workspace = true
 clap.workspace = true
 regex.workspace = true
@@ -25,6 +26,13 @@ sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 walkdir.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+ctrlc.workspace = true
+rustix = { workspace = true, features = ["param", "process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["fs"] }
 
 # The engine's record is compared with hgraph's (tests/baseline.rs). The tool
 # itself does not use the engine.

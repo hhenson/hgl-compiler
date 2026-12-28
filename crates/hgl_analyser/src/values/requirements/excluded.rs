@@ -2,6 +2,9 @@
 //! `requires` lists, and that every call rejects for what a function called
 //! in the body, or a struct applied there, asks of an operator.
 
+use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
+use crate::values::tables::BranchTables;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 

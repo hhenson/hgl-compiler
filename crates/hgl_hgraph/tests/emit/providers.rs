@@ -1296,6 +1296,20 @@ fn a_call_is_of_the_providers_function() {
         .map(|executable| (executable.module.as_str(), executable.providers.as_slice()))
         .collect();
     assert_eq!(linked, [("demo.alone", &[][..]), ("demo.app", &[0])]);
+
+    // RUN-1, NATIVE-7: debug links include even unrelated providers
+    // without pulling in other test modules.
+    let debug = hgl_hgraph::transpile_for_debugger(
+        &lowered,
+        &|_, line| Some(("m.hgl".to_string(), line)),
+        files,
+        &mut diagnostics,
+    );
+    assert_eq!(debug.executables.len(), 2);
+    for (entry, ordinary) in debug.executables.iter().zip(&output.executables) {
+        assert_eq!(entry.providers, [0]);
+        assert_eq!(entry.units, ordinary.units);
+    }
 }
 
 /// NATIVE-7, LIB-12: a call of a native with no provider is not written,

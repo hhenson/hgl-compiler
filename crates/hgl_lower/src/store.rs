@@ -3,6 +3,7 @@
 //! fixes (FN-1) so targets can check them when the node attaches. Each
 //! operation still checks its key as it is evaluated.
 
+use hgl_analyser::StoreKeys;
 use std::cell::Cell;
 
 use hgl_analyser::hir::{
@@ -337,6 +338,7 @@ fn project(
             index: Box::new(read(index)?),
         },
         ExprKind::Widen(inner) => ExprKind::Widen(Box::new(read(inner)?)),
+        ExprKind::NullableValue(inner) => ExprKind::NullableValue(Box::new(read(inner)?)),
         ExprKind::Raised { result, .. } => ExprKind::Raised {
             result: Box::new(read(result)?),
             raise: Raise::Build,

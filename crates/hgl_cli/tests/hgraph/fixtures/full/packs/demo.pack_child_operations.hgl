@@ -1,0 +1,115 @@
+module demo.pack_child_operations
+
+# TIME-1, TIME-9 and GEN-7: the fitted pack supplies the endpoint and
+# delta type. Its sibling's update does not admit this child.
+fn packed_delta<...As>(items: ...As) -> i64 {
+    when modified(items[0][0]) { return delta_value(items[0][0]) }
+}
+
+fn child_delta(items: list<i64>) -> i64 => packed_delta(items)
+
+fn ordinary_delta(items: list<i64>) -> i64 {
+    when modified(items[0]) { return delta_value(items[0]) }
+}
+
+test packed_delta_reads_only_the_selected_child {
+    assert eval child_delta([
+        delta<list<i64>>(size_modified: 2, updated: [1: 7]),
+        delta<list<i64>>(updated: [0: 9]),
+    ]) == [_, 9]
+    assert eval ordinary_delta([
+        delta<list<i64>>(size_modified: 2, updated: [1: 7]),
+        delta<list<i64>>(updated: [0: 9]),
+    ]) == [_, 9]
+}
+
+# TIME-1, TIME-9 and END-6: metadata can observe an invalid child and
+# retains that child's last publication time through a sibling update.
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn packed_time<...As>(sample: bool, items: ...{As}) -> datetime? {
+    when modified(sample) && valid([]) { return last_modified(items["quote"].bid) }
+}
+
+fn child_time(sample: bool, quote: Quote) -> datetime? => packed_time(sample, quote: quote)
+
+fn ordinary_time(sample: bool, quote: Quote) -> datetime? {
+    when modified(sample) && valid([]) { return last_modified(quote.bid) }
+}
+
+test packed_timestamp_keeps_the_selected_child_time {
+    let t = earliest_start
+    assert eval child_time(sample: [true, true, true], quote: [
+        delta<Quote>(ask: 7),
+        delta<Quote>(bid: 9),
+        delta<Quote>(ask: 8),
+    ]) == [null, t + 1us, t + 1us]
+    assert eval ordinary_time(sample: [true, true, true], quote: [
+        delta<Quote>(ask: 7),
+        delta<Quote>(bid: 9),
+        delta<Quote>(ask: 8),
+    ]) == [null, t + 1us, t + 1us]
+}
+
+# FN-19, TIME-4 and END-3: a packed delta uses the selected input's
+# type and admits only its own update, even through a forwarding call.
+fn entry_delta(items: ...i64) -> i64 {
+    when valid([]) {
+        if modified(items[0]) { return delta_value(items[0]) }
+    }
+}
+
+fn relay_delta(items: ...i64) -> i64 => entry_delta(...items)
+fn bid_delta(bid: i64, ask: i64) -> i64 => relay_delta(bid, ask)
+
+# FN-19 and END-6: a packed timestamp can observe an invalid entry.
+fn entry_time<...As>(sample: bool, items: ...{As}) -> datetime? {
+    when modified(sample) && valid([]) { return last_modified(items["bid"]) }
+}
+
+fn bid_time(sample: bool, bid: i64, ask: i64) -> datetime? =>
+    entry_time(sample, ask: ask, bid: bid)
+
+test packed_operations_keep_the_selected_entry {
+    let t = earliest_start
+    assert eval bid_delta([7, _, 8], [_, 9, 10]) == [7, _, 8]
+    assert eval bid_time(
+        [true, true, true, true],
+        [_, 7, _, 8],
+        [5, _, 6, _],
+    ) == [null, t + 1us, t + 1us, t + 3us]
+}
+
+# FN-19, GEN-7 and TIME-4: each fitted key guards its own delta read.
+fn positional_deltas<...As>(items: ...As) -> i64 {
+    when valid([]) {
+        var total = 0
+        for key in arg_keys(As) {
+            if modified(items[key]) { total += delta_value(items[key]) }
+        }
+        return total
+    }
+}
+
+fn named_deltas<...As>(items: ...{As}) -> i64 {
+    when valid([]) {
+        var total = 0
+        for key in arg_keys(As) {
+            if modified(items[key]) { total += delta_value(items[key]) }
+        }
+        return total
+    }
+}
+
+fn positional_changes(first: i64, second: i64) -> i64 => positional_deltas(first, second)
+fn named_changes(first: i64, second: i64) -> i64 => named_deltas(first: first, second: second)
+
+test fitted_keys_read_only_the_updated_entries {
+    assert eval positional_changes([7, _, 8], [_, 9, 10]) == [7, 9, 18]
+    assert eval named_changes([7, _, 8], [_, 9, 10]) == [7, 9, 18]
+}
+
+# eval-run: compiler, 4 tests: packed endpoint selection and admission

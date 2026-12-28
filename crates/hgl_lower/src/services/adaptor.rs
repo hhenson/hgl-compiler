@@ -45,6 +45,8 @@
 //!
 //! No target knowledge is here.
 
+use hgl_analyser::InterfaceReads;
+use hgl_analyser::ServiceInstances;
 use hgl_analyser::hir::{
     Argument as Given, Body, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
     ValueCategory, remap_locals, walk_statement_nodes_mut,
@@ -412,6 +414,7 @@ impl AdaptorBody {
         }
         let mut signature = signature.clone();
         let mut body = body.clone();
+        super::ordinary::select(program, &mut body);
         // What is given stands after the options, so each other local moves.
         let slots: Vec<LocalId> = (0..body.locals.len())
             .map(|local| match local < options {

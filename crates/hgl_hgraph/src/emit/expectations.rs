@@ -35,8 +35,8 @@
 //! call in it selecting no candidate there (GEN-7), which the analyser
 //! reports at the call that makes the instance.
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Body, Expectation, Expectations, Stmt};
+use hgl_lower::code::{Function, Raises, Value};
 use hgl_lower::instances::Instance;
 
 use super::Emitter;
@@ -46,34 +46,15 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 
-/// What a false line does, as ERR-5 says for the place (FN-20).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Raising {
-    /// An execution failure (ERR-1) of what checks it: the call of a
-    /// value function, a node's evaluation or start, a graph's building.
-    Fails,
-    /// The value function's own failure, an `err(...)` it returns: one
-    /// that gives `result<U, error>`.
-    Returns,
-}
-
-impl Raising {
-    /// How a value function of `result` raises: [`Raising::Returns`] for
-    /// one that gives `result<U, error>`.
-    pub(super) fn of(result: Option<&Type>) -> Raising {
-        match result {
-            Some(Type::Result { error, .. }) if **error == Type::Error => Raising::Returns,
-            _ => Raising::Fails,
-        }
-    }
-}
-
 /// One line to write, with the C++ of what must hold before it is
 /// checked: the validity of each input a node's line reads. Empty where
 /// it is checked wherever it is reached.
 pub(super) struct Guard<'g> {
     /// The line.
     pub(super) line: &'g Expectation,
+    /// Its condition as lowering gave it, a value function's
+    /// (`hgl_lower::code::Check`). `None` where it is still typed.
+    pub(super) holds: Option<&'g Value>,
     /// What must hold for the line to be checked; the line is passed
     /// over where one does not.
     pub(super) admitted: Vec<String>,
@@ -88,6 +69,7 @@ impl<'g> Guard<'g> {
     pub(super) fn always(line: &'g Expectation) -> Self {
         Guard {
             line,
+            holds: None,
             admitted: Vec::new(),
             bound: Vec::new(),
         }
@@ -156,7 +138,9 @@ impl<'a> Emitter<'a> {
 
     /// Writes into `text`, `depth` levels in, the guard of each of
     /// `guards`, lines of `expectations`, in the order given, each
-    /// raising as `raising` says. `names` names the conditions' locals
+    /// raising as `function`, the value function they are lines of, does.
+    /// `None` is any other declaration, whose false line is an execution
+    /// failure. `names` names the conditions' locals
     /// (`LocalNames::with_parameters`). The caller holds the context the
     /// conditions are read in: none for value code, a hook's for a node.
     pub(super) fn guards(
@@ -164,7 +148,7 @@ impl<'a> Emitter<'a> {
         expectations: &Expectations,
         guards: &[Guard<'_>],
         names: &LocalNames,
-        raising: Raising,
+        function: Option<&Function>,
         depth: usize,
         text: &mut String,
     ) {
@@ -180,6 +164,10 @@ impl<'a> Emitter<'a> {
                 .collect(),
         };
         let mut scope = Scope::with_names(self.program, &body, names.clone());
+        if let Some(function) = function {
+            scope = scope.propagating(function.propagates);
+        }
+        let raises = function.map_or(Raises::Fails, |function| function.raises);
         let indent = INDENT.repeat(depth);
         for guard in guards {
             let line = guard.line;
@@ -187,8 +175,8 @@ impl<'a> Emitter<'a> {
             // written".
             let message = names::string(&format!("expect {}", line.written));
             let code = names::string(&line.code);
-            let raise = match raising {
-                Raising::Fails if self.position.is_some() => {
+            let raise = match raises {
+                Raises::Fails if self.position.is_some() => {
                     let site = self.source_location(line.at);
                     let caller = if matches!(self.kind(), Some(super::nodes::Kind::Hook(_))) {
                         "caller_.value().where"
@@ -197,8 +185,8 @@ impl<'a> Emitter<'a> {
                     };
                     format!("::{library}::failed_expect({code}, {message}, {caller}, {site});")
                 }
-                Raising::Fails => format!("::{library}::fail({code}, {message});"),
-                Raising::Returns => format!(
+                Raises::Fails => format!("::{library}::fail({code}, {message});"),
+                Raises::GivesErr => format!(
                     "return ::std::unexpected(::{library}::make_error({message}, ::std::string{{{code}}}));"
                 ),
             };
@@ -221,7 +209,10 @@ impl<'a> Emitter<'a> {
             }
             let within = INDENT.repeat(inner);
             self.with_statement_prelude(&mut scope, inner, &mut checked, |emitter, scope, out| {
-                let condition = emitter.expression(scope, &line.condition);
+                let condition = match guard.holds {
+                    Some(holds) => emitter.code_value(scope, holds),
+                    None => emitter.expression(scope, &line.condition),
+                };
                 out.push_str(&format!(
                     "{within}if (!({condition}))\n{within}{{\n{within}{INDENT}{raise}\n{within}}}\n"
                 ));

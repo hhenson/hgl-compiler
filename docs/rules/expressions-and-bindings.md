@@ -11,6 +11,8 @@ parser: done
 analyser: done
 
 - A chained comparison is typed as written, `(a < b) < c`, not as a conjunction
+- Parentheses preserve the declaration selected by a named call (FN-17) and the node requirement for `scheduled()` (TIME-9). Instance replay, result-tag checking and fixed-size slice arguments use the same callee through grouping (GEN-7, ERR-13, GEN-19f, #3834).
+- Parentheses around `ok` or `err` preserve the list or set reading of the payload during candidate ranking (ERR-13, GEN-5g, #3840). Tested in `operator_literal_options`.
 
 ## EXPR-2
 
@@ -41,14 +43,23 @@ hgraph: partial
   a failure. Calls with no resolved target or argument slot have defensive reports.
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- Scalar native calls in node handlers use lowering's hold decision. Named
+  arguments reach the native in parameter order after any ordered evaluations.
+  The release tests cover two failing operands in positional and named calls
+  and skip both operands in an untaken arm.
+- Left: HGL function calls and passing places.
+
 ## EXPR-3
 
 analyser: partial
 
+- A function, operator, type, constant or generic parameter used as an assignment root reports `binding.immutable`. The value and the rest of the body are still checked.
 - A local has the type written or its first value's; only a `var` is assigned, with a value of its type; a `var` is read only once assigned, through `if`, `switch` and loops (CTRL-11)
 - In a graph a local is a connection or an ordinary value by its first value
 - A `var` of a graph declared with no value takes the category of its first assignment
-- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment reads the place first
+- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment in value code reads the selected place after the right operand (EXPR-18)
 - A graph local's annotation checks its type. A typed binding keeps its
   initializer's value or connection category.
 - A clean by-place argument reading keeps the assignment and category it
@@ -62,7 +73,7 @@ optimiser: done
 
 lowering: partial
 
-- A hook’s value `let` records `Own` or `Refer` in `hgl_lower::code` (#3296).
+- A value `let` of a hook (#3296) or a value function (#3782) records `Own` or `Refer` in `hgl_lower::code`.
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -136,6 +147,7 @@ analyser: partial
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
 - In a handler with manual validity, a leading `valid(input)` guards a read of
   that input on the right of `&&`. The reversed order reports `payload.unguarded`.
+- Configured `&&` and `||` still let the left operand guard the right in value code. Eager evaluation without that guard remains pending (#3886).
 
 lowering: partial
 
@@ -165,6 +177,7 @@ analyser: partial
   An outer `?` allows omission. A nullable collection held inside an atomic
   needs a non-null payload for projection in composition (TYPE-14, ERR-12,
   GEN-19e, #3120). Tested in `element_reads`.
+- The analyser still wraps non-ordinary fields of an atomic struct in an extra `atomic`, as `map` over `what.legs` in `examples.atomic_fields` shows (#3865).
 - A bracket read or assignment on `list<V, N>` or `atomic<list<V, N>>` checks the same integer constants as a tuple. Positions from `-N` through `N - 1` are in range. Others report `list.index` at the index, including every constant position for an empty fixed list (GEN-21, GEN-33). A generic size or index waits for its instance (GEN-7i).
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15). For a fixed list, reads and assignments check the retained index with the instance's generic arguments (GEN-7i, GEN-7p).
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
@@ -234,6 +247,7 @@ hgraph: partial
 - Writes a tuple with an entry that is a connection as a structural port of its positions, which makes no node: each is the connection or the constant it is given (`hglrt::made`, FN-3) (#1327).
 - Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
 - Traces a connection of `tuple<>` and wires `()` as a constant one, which ticks once (TIME-7, #1173).
+- Prints the singleton comma in tuple values and tuple delta updates in application and trace failure text.
 
 ## EXPR-9
 
@@ -246,7 +260,7 @@ analyser: partial
 - An inferred struct keeps nested empty brackets until a sibling supplies the field type. A complete tuple key is checked at the literal even when a sibling waits for the graph instance. The instance checks newly inferred set and struct keys. A complete dictionary entry before or after a sibling can type a null inside that sibling’s nested tuples and collections. Without a place or such a sibling, the null needs a type (GEN-7, TYPE-1, TYPE-14, #3115).
 - A sequence of values is a list or a set by the type expected, and with none a list of its values' one type, nullable when a `null` is among them; entries of two types, and entries that give no type, rejected
 - An inferred list with unfinished entries keeps its element type open until graph specialization can join them and widen eligible literals (EXPR-5, GEN-7).
-- Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
+- Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets leave nested collection types to nonempty entries or branches beside them, in either order (#3080). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
 - Bracketed colon entries in an ordinary list abbreviate ordered tuples, including repeated first elements. A dictionary context reads each key and value as its declared type.
 - Braces give a set or dictionary its kind. Their contents and the surrounding type determine the member, key and value types. An empty set or dictionary requires these types from its context.
 - A keyed brace can construct a known concrete struct with bare field names, with the same field defaults, validation and written evaluation order as a named construction. A dictionary evaluates bare keys as expressions.
@@ -307,16 +321,18 @@ analyser: partial
 analyser: partial
 
 - The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
+- Configured `&&` and `||` still need eager operand checking (EXPR-20, #3886).
 
 lowering: partial
 
 - A value call keeps the order written apart from the order of its parameters (`code::Call::order`, #3713). Tested in `node_calls`.
 - Left: the forms the `hgraph` entry of EXPR-2 lists.
 
-hgraph: done
+hgraph: partial
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
   and of eval configuration before target arguments and defaults.
+- Eager evaluation of both operands of configured `&&` and `||` in written order remains pending (EXPR-20, #3886).
 
 ## EXPR-14
 
@@ -334,7 +350,7 @@ hgraph: done
 
 analyser: done
 
-- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`)
+- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, including through implicit nullable and result reads, or assigned in a branch selected at runtime is rejected (`binding.category`)
 
 lowering: partial
 
@@ -346,7 +362,8 @@ hgraph: partial
 - C++: a field of a struct or a constant position of a tuple of a `var`
   connection, at any depth, rebinds the `var` to a structural port of its other
   children and the assigned one (`hglrt::replaced_field`); a compound assignment
-  reads the place first, and an earlier `let` keeps what it took (#944). Whole
+  reads from the connection saved before the right operand, and an earlier
+  `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
 - An element of a fixed list is replaced in the same way, at an index evaluated
   once, before the value assigned (GEN-21e); one outside the list fails as the
@@ -395,9 +412,10 @@ analyser: partial
 lowering: partial
 
 - Where the count is known only when building the graph, the step's entry has none, and gives the connected `list<T>` (#1327).
-- Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
+- Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry. At every nesting level the return check visits the source and skips the entry when the extent is zero (CTRL-5, #3833).
 - Reads in the entry tail and in ordinary branches count when checking whether a binding escapes a temporal `switch`. This includes nested case declarations, captured reduction inputs and store injections (UNIT-12, CTRL-15, FN-14, RED-5, CAP-6). A refused branch keeps its `CASE_BINDING` diagnostic and skips its result expression (CTRL-13, #3489).
 - Left: a composed comprehension without a supported fixed size, and one over a connection without a fixed size, are reported (`COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
+- Left: a return to the enclosing graph needs the remaining passes and graph continuation (CTRL-5). Lowering reports `COMPREHENSION_RETURN` (#3833).
 
 hgraph: partial
 
@@ -418,12 +436,14 @@ parser: planned
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
+- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local in value code is checked for definite assignment after the right operand.
 - Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
 
 lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
+- A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
 - Left: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial
@@ -431,6 +451,7 @@ hgraph: partial
 - For graph compound assignments to fields and tuple positions, generated
   wiring saves the left operand's parents before the right operand can
   rebind the root (GEN-21e.3, Core IDX-7).
+- A guarded compound update of a whole atomic output publishes the new payload (TYPE-9, TIME-7).
 - One of an ordinary value evaluates its place's indices, then its right
   operand, and then reads the place, a `str` append included (`emit/calls.rs`).
 - Left: writes through list or dictionary indices and atomic fields.
@@ -439,6 +460,7 @@ hgraph: partial
 
 analyser: partial
 
+- Named calls and symbols give a keyed literal the struct type on which viable candidates agree from the other operands (GEN-5d, TYPE-5, #2265). A dictionary or set with a known type can supply that evidence. A struct used as a dictionary key leaves the literal a dictionary. Tested in `comparison_struct_literals` and `var_parameters`.
 - `==` and `!=` with a nullable operand are the call of `eq_` and `ne_` where a program declares a candidate that takes the pair whole, or the pair is no values of one type: selected as the named call is, ties reported (`operator.ambiguous`), contextual operands read as its parameters (#1748, #1749). Tests: `nullable_comparisons`, SDK `part_equality`.
 - A written `null` stands as it is only in a presence check, a `==` or `!=` with no configuration beside a value that may be null. Elsewhere it is an argument typed by the candidate's parameter, as a `T?` beside it in a configured `==` is (TYPE-14, #2303). Tests: `nullable_comparisons`.
 - Left: the other symbols, and `==` and `!=` of two values of one type where no candidate a program declares takes them, are not yet checked against this rule.
@@ -448,7 +470,8 @@ analyser: partial
 analyser: partial
 
 - Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
-- Left: a configured link in a longer chain selects `and_` or `or_`, not the chain's operator.
+- In graph composition a configured link selects its own `and_` or `or_` call. Adjacent unconfigured links can still form a chain (hgl_spec#640).
+- Value code still needs the configured call with both operands evaluated in source order (#3886).
 
 ## EXPR-21
 
@@ -545,9 +568,19 @@ hgraph: done
 
 ## EXPR-34
 
-analyser: planned
+parser: done
 
-- `x is S` of a value and `T is S` of a type, each a `bool` (#2779).
+- Parses `x is S` at comparison precedence, checked by `a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type`.
+- Parses `x as S` at the same precedence, including a generic target.
+
+analyser: partial
+
+- Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
+- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868).
+
+lowering: partial
+
+- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. The target implementations remain pending (#3967, #3968).
 
 ## EXPR-35
 
@@ -560,10 +593,11 @@ analyser: partial
 - In value code and in a hook, a slice of a `str`, a `bytes` or a list is the call of core's `slice`, and one of a type of a program the call of its candidate (GEN-19f). A tuple's slice is written out as the elements taken, and a fixed list's, where a fixed list is expected, is the loop form over the positions taken (EXPR-17): its ends and its step are constants, and `x` is evaluated once. A fixed list's is a `list<T, M>` too for an operator's candidate whose parameter is one (GEN-5), a branch of an `if` among them, whatever stands in its other branch: each is held to the place (CTRL-10). So is an entry of a tuple, a list or a loop form, `pick((xs[:2], 0))` (EXPR-8, EXPR-9, EXPR-17), and what `ok` or `err` takes (ERR-2). A generic function's parameter written `list<T, 2>` is such a place too, and the list sliced says what T is (GEN-2). Units: `values/slices`, `values/slice_constants`, `values/sliced_operands`, `values/slice_walks`. Tests: `slices`.
 - A constant step of 0 is `slice.step`, whatever the row's length, in an instance too where a generic argument gives it. A constant of a `T?` is read as its value, and a null one is `constant.failure` (ERR-9). A part that decides a tuple's elements and is no constant is `tuple.index`, or `connection.as_constant`.
 - Left: a slice of a tuple whose type is past the bound of a type's size (GEN-10) is `slice.unsupported`.
-- Left: a slice of a connection, or by one (GEN-21h), is `slice.unsupported` (#3720).
+- A slice of a connection, or by one, is as GEN-21 has it (#3720).
 
 hgraph: partial
 
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
 - A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
-- Left: a slice of a connection (#3720).
+- A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice forwards invalid children while the tuple holds null (#3771). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
+- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351), and wiring a nullable tuple slice without a runtime projection (#3935).

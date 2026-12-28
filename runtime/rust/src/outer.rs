@@ -71,9 +71,11 @@ pub(crate) struct Up<'c> {
     /// Whether it stops. Its host may not have seen yet what happened to the
     /// dictionaries in this cycle.
     pub(crate) stops: bool,
-    /// The other members of the host, for a graph whose members read each
-    /// other (#3022).
-    #[cfg_attr(not(test), expect(dead_code, reason = "a `mesh` is its user"))]
+    /// The mesh view at the root of an implementation (MESH-5).
+    pub(crate) mesh: Option<&'c dyn crate::mesh::Access>,
+    /// The enclosing node and the slot of this child, for nested wakes.
+    pub(crate) step: (u32, u32),
+    /// Other frames of the same implementation.
     pub(crate) others: Option<Others<'c>>,
 }
 
@@ -109,13 +111,6 @@ impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
     fn begun(&self) -> bool {
         self.stamp() != NEVER || self.inside().keys_at() != NEVER
     }
-}
-
-/// A failure can end the graph before the host sees a replacement. Its old slot
-/// might now belong to another key or be out of range.
-pub(crate) fn slot_at_stop<K>(keys: &dyn Slots<K>, key: &K, valid: bool) -> u32 {
-    let gone = if valid { GONE } else { LEFT };
-    keys.member(key).unwrap_or(gone)
 }
 
 impl<'c> Lower<'c> {

@@ -20,6 +20,11 @@ function compares two values of any struct field by field.
 
 ## Features
 
+- `magnitude` dispatches on a whole `Reading`. A `Count` has its own
+  candidate. A `Temperature` takes the candidate for its parent
+  `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of
+  the reading it contains ([GEN-39][generics]). Executing a dispatch is still pending.
+
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
@@ -50,12 +55,17 @@ function compares two values of any struct field by field.
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
   over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
+- A generic value argument selects the amount field to compare
+  ([GEN-8][generics], [CTRL-16][control]).
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
   it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
   through a call that hands its pack on, `audit_names<...Ts>`, sliced to its
   trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- `primary_update` publishes the primary reading's change from a pack of
+  live readings. It uses `modified(readings[0])` to admit that entry's
+  delta ([FN-19][functions], [TIME-4][temporal]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
@@ -64,6 +74,8 @@ function compares two values of any struct field by field.
   `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
   [GEN-7][generics]), and one with a branch for one kind,
   `if T is ForwardTrade` ([CTRL-16][control]).
+- An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
+  desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -237,6 +249,32 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 }
 ```
 
+To audit one part of an amount, `amount_field_changed` compares the
+field named by its generic argument. For `"minor"`, only the pass for
+the minor-unit field compares values ([CTRL-16][control]).
+
+```hgl
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+```
+
+The same constant-name read can select an endpoint in a temporal hook.
+`observed_minor` fits the name to `"minor"` on `Money`. The hook publishes
+that amount once the selected field is valid ([GEN-19][generics]).
+
+```hgl
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+```
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -343,9 +381,7 @@ export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 ```
 
 The example leaves out column headings read from a forwarded writer's
-parameter names ([GEN-17][generics]). When a tuple supplies the cell
-types, the compiler can still give `arg_keys` positions instead of those
-names (hgl-compiler#1976).
+parameter names ([GEN-17][generics]).
 
 `AuditRow` holds the same cells in a struct. Its pack takes the types a
 use writes, `AuditRow<str, i64>`, so `row.cells` is a
@@ -381,6 +417,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
 
@@ -390,6 +427,13 @@ tuple of the positions it takes, here one of the pack's types
 
 ```hgl
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+```
+
+`amount_cells` forwards the currency and amount as connections. A null
+row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
+
+```hgl
+export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 ```
 
 `audit_row` makes the row of a change to an amount. Called with
@@ -438,6 +482,14 @@ const fn reading_at<const Position: i64>(values: list<f64, 2>) -> f64
 /** Measure the change from a chosen reading to the latest one. */
 const fn reading_change<Position>(values: list<f64, 2>) -> f64
     requires type(Position) == i64 => values[1] - reading_at<Position>(values)
+```
+
+The two negative positions in `from_end` make `N` a value parameter
+([GEN-13a][generics]). Position `-2` selects the first of the two readings.
+
+```hgl
+const fn from_end<N>(values: list<f64, 2>) -> f64
+    requires N in {-1, -2} => values[N]
 ```
 
 The `reading` helper uses one module constant for the conversion policy
@@ -595,8 +647,11 @@ export struct SpotTrade : Trade {
     price: Money
 }
 
-/** A trade settled later. */
-export struct ForwardTrade : Trade {
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
     months: i64
 }
 
@@ -662,13 +717,35 @@ test reverse_active_fills {
 }
 ```
 
+The raw fill stream can be returned while the same graph still checks that
+fills can be used as the denominator of a ratio. The generic sink keeps
+the calculation live and has no wake of its own
+([GEN-2][generics], [FN-3][functions], [TIME-3][temporal]).
+
+```hgl
+@suppress_warning("node.no_activation")
+fn retain_check<T>(input: T) { when modified([]) { } }
+
+fn checked_fills(fills: i64) -> i64 {
+    retain_check(100 // fills)
+    return fills
+}
+
+test a_ratio_check_runs_alongside_raw_fills {
+    assert eval checked_fills([2, 4]) == [2, 4]
+    assert raises("numeric.division_by_zero") {
+        eval checked_fills([2, 0])
+    }
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:238 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:258 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -683,10 +760,15 @@ passed   executable  examples.generic_stats::quotes_compare_by_their_own_equalit
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
+passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
 passed   executable  examples.generic_stats::reverse_active_fills
+passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
+passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
+passed   executable  examples.generic_stats::publishes_the_named_field
+passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 rejection cases: 1 passed, 0 failed
-executable cases: 16 passed, 0 failed, 0 not run
+executable cases: 20 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

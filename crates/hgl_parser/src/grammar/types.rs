@@ -101,9 +101,10 @@ impl Parser<'_> {
         // LEX-27: a call is written without a space.
         self.attached(Bracket::Call);
         self.bump();
+        let in_angle = self.context.no_gt;
         self.nested(Context::PLAIN, |parser| {
             parser.type_();
-            parser.close(RParen);
+            parser.close_type_delimiter(RParen, in_angle);
         });
         self.finish();
     }
@@ -114,11 +115,22 @@ impl Parser<'_> {
         self.bump();
         self.attached(Bracket::Index);
         self.bump();
+        let in_angle = self.context.no_gt;
         self.nested(Context::PLAIN, |parser| {
             parser.expect_name("a pack key's name");
-            parser.close(RBracket);
+            parser.close_type_delimiter(RBracket, in_angle);
         });
         self.finish();
+    }
+
+    /// GEN-3, GEN-17: a missing inner delimiter leaves the outer angle
+    /// closer at the cursor for the surrounding type to consume.
+    fn close_type_delimiter(&mut self, close: SyntaxKind, in_angle: bool) {
+        if in_angle && matches!(self.current(), Gt | GtEq) {
+            self.expected(&crate::parser::describe(close));
+        } else {
+            self.close(close);
+        }
     }
 
     /// True for `Ps[arg]` with no type suffix. In a type-or-value position
@@ -199,14 +211,14 @@ impl Parser<'_> {
                 // element list may be empty.
                 if !parser.at(Gt) && !parser.at(GtEq) {
                     parser.tuple_member();
-                    while parser.eat(Comma) {
+                    while parser.eat_type_comma() {
                         parser.tuple_member();
                     }
                 }
             }
             ListType => {
                 parser.type_();
-                if parser.eat(Comma) {
+                if parser.eat_type_comma() {
                     if parser.at_word("unbounded") && matches!(parser.nth(1), Gt | GtEq) {
                         parser.leaf(UnboundedSize);
                     } else {
@@ -232,5 +244,14 @@ impl Parser<'_> {
         });
         self.close_angle();
         self.finish();
+    }
+
+    /// LEX-8: a comma before a named parameter belongs to the parameter
+    /// list when the angle list is missing its closing delimiter.
+    fn eat_type_comma(&mut self) -> bool {
+        if self.at(Comma) && self.nth(1) == Ident && self.nth(2) == Colon {
+            return false;
+        }
+        self.eat(Comma)
     }
 }

@@ -42,6 +42,7 @@
 //! where `Call::hold` says that an order shows each is a statement of its
 //! own, in that order, in a lambda called where the call is written.
 
+use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Argument, Body, Callee, Expr, ExprKind};
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, NamedKind, OperatorRef,

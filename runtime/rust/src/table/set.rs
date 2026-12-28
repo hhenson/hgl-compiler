@@ -13,6 +13,16 @@ pub struct Set<K> {
     table: Table<K>,
 }
 
+crate::stored::registered! {
+    @checked [K: Stored] Set<K> { Self { table } }
+}
+
+impl<K: Stored + Eq + Hash + Default + Clone> crate::mesh::Moving for Set<K> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> = Some(|source, _| Self {
+        table: source.table.snapshot(),
+    });
+}
+
 impl<K: Stored + Eq + Hash + Default> Default for Set<K> {
     fn default() -> Self {
         Self {

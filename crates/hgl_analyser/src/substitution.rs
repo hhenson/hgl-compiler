@@ -7,6 +7,9 @@
 //! instance's arguments (TYPE-18): `Program::instance_query_type`, a door of
 //! the layers, answers it.
 
+use crate::constant::ConstantSubstitution;
+use crate::values::InstanceQueries;
+use easy_ext::ext;
 use hgl_diagnostics::Location;
 
 use crate::program::Program;
@@ -63,6 +66,29 @@ pub(crate) fn substitute(
             ),
         }
     };
+    let sequence_of = |elements: &[Type]| -> Vec<Type> {
+        elements
+            .iter()
+            .flat_map(|element| {
+                if let Type::Parameter { at, .. } = element
+                    && single != Some(*at)
+                    && let Some(types) = pack(*at)
+                {
+                    return spread(types);
+                }
+                // GEN-30: a pattern is written once for each type.
+                if let Type::Expansion { pack: at, pattern } = element
+                    && let Some(types) = pack(*at)
+                {
+                    return types
+                        .iter()
+                        .map(|ty| expanded_each(pattern, *at, ty, map, member, pack, resolve))
+                        .collect();
+                }
+                vec![substitute(element, map, member, pack, single, resolve)]
+            })
+            .collect()
+    };
     match ty {
         Type::Parameter { at, .. } => map
             .iter()
@@ -87,13 +113,18 @@ pub(crate) fn substitute(
             name,
             key,
             by_position,
+            sequence,
         } => {
             let key = constant(key);
+            if let Some(sequence) = sequence {
+                return project_pack_member(*pack, name, &key, &sequence_of(sequence));
+            }
             member(*pack, name, &key, *by_position).unwrap_or_else(|| Type::PackMember {
                 pack: *pack,
                 name: name.clone(),
                 key,
                 by_position: *by_position,
+                sequence: None,
             })
         }
         Type::Named {
@@ -142,29 +173,7 @@ pub(crate) fn substitute(
                 })
                 .collect(),
         },
-        Type::Tuple(elements) => Type::Tuple(
-            elements
-                .iter()
-                .flat_map(|element| {
-                    if let Type::Parameter { at, .. } = element
-                        && single != Some(*at)
-                        && let Some(types) = pack(*at)
-                    {
-                        return spread(types);
-                    }
-                    // GEN-30: a pattern is written once for each type.
-                    if let Type::Expansion { pack: at, pattern } = element
-                        && let Some(types) = pack(*at)
-                    {
-                        return types
-                            .iter()
-                            .map(|ty| expanded_each(pattern, *at, ty, map, member, pack, resolve))
-                            .collect();
-                    }
-                    vec![substitute(element, map, member, pack, single, resolve)]
-                })
-                .collect(),
-        ),
+        Type::Tuple(elements) => Type::Tuple(sequence_of(elements)),
         Type::List { element, size } => Type::list(
             substitute(element, map, member, pack, single, resolve),
             size.as_ref().map(constant),
@@ -247,12 +256,9 @@ pub(crate) fn substitute(
                 style: *style,
             }
         }
-        // TYPE-14: "either a T or null". A `T?` whose T is given a
-        // nullable type is that type.
-        Type::Nullable(inner) => match substitute(inner, map, member, pack, single, resolve) {
-            inner @ Type::Nullable(_) => inner,
-            inner => Type::Nullable(Box::new(inner)),
-        },
+        Type::Nullable(inner) => {
+            Type::nullable(substitute(inner, map, member, pack, single, resolve))
+        }
         Type::TypeValue
         | Type::Scalar(_)
         | Type::Signal
@@ -260,6 +266,53 @@ pub(crate) fn substitute(
         | Type::ErrorContext
         | Type::Unknown => ty.clone(),
     }
+}
+
+/// GEN-17: select from the fixed prefix or suffix, keeping an indexed
+/// projection when an expansion or a key still needs specialization.
+pub(crate) fn project_pack_member(
+    pack: Location,
+    name: &str,
+    key: &Constant,
+    sequence: &[Type],
+) -> Type {
+    if let Some(position) = fixed_pack_position(&key.value, sequence) {
+        return sequence[position].clone();
+    }
+    Type::PackMember {
+        pack,
+        name: name.to_string(),
+        key: key.clone(),
+        by_position: false,
+        sequence: Some(sequence.to_vec()),
+    }
+}
+
+/// GEN-17: a key can settle from the fixed end it counts from.
+pub(crate) fn fixed_pack_position(key: &ConstantValue, sequence: &[Type]) -> Option<usize> {
+    let ConstantValue::Int(index) = *key else {
+        return None;
+    };
+    let position = crate::hir::resolve_index(index, sequence.len())?;
+    let crossed = if index < 0 {
+        &sequence[position..]
+    } else {
+        &sequence[..=position]
+    };
+    (!crossed
+        .iter()
+        .any(|ty| matches!(ty, Type::Expansion { .. })))
+    .then_some(position)
+}
+
+/// GEN-17a: an integer key is missing once the sequence has a fixed
+/// length and the key lies outside it.
+pub(crate) fn missing_pack_position(key: &ConstantValue, sequence: &[Type]) -> bool {
+    matches!(key, ConstantValue::Int(index)
+        if crate::hir::resolve_index(*index, sequence.len()).is_none())
+        && !sequence
+            .iter()
+            .any(|ty| matches!(ty, Type::Expansion { .. }))
 }
 
 /// GEN-30: an expansion's `pattern` with its pack's parameter, declared
@@ -380,7 +433,11 @@ pub(crate) fn weight(ty: &Type) -> usize {
     let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(1, usize::saturating_add);
     match ty {
         Type::Named { arguments, .. } => sum(&mut arguments.iter().map(argument_weight)),
-        Type::Tuple(elements) => sum(&mut elements.iter().map(weight)),
+        Type::Tuple(elements)
+        | Type::PackMember {
+            sequence: Some(elements),
+            ..
+        } => sum(&mut elements.iter().map(weight)),
         Type::List { element, .. } => sum(&mut std::iter::once(weight(element))),
         Type::Set(inner)
         | Type::Endpoint(inner)
@@ -527,6 +584,8 @@ fn specialize_query_bindings(
         .unwrap_or(ConstantValue::InstanceTypeQuery { at, bindings })
 }
 
+/// A type or constant with arguments in the place of parameters.
+#[ext(Specialization)]
 impl Program {
     /// Specialize a declared type, including cold queries whose overload is
     /// chosen by a concrete generic application (TYPE-18).
@@ -555,7 +614,7 @@ impl Program {
         value: &ConstantValue,
         map: &[(Location, &Argument)],
     ) -> ConstantValue {
-        value.substituted_with_types(
+        let placed = value.substituted_with_types(
             &|at| {
                 map.iter().find_map(|(own, given)| match given {
                     Argument::Constant(given) if *own == at => Some(given.value.clone()),
@@ -563,7 +622,8 @@ impl Program {
                 })
             },
             &|descriptor| self.specialize_query(descriptor, map),
-        )
+        );
+        crate::constant::fold_instance_operation(placed, self)
     }
 
     /// Specialize a type-valued generic argument in its lexical environment.
@@ -781,7 +841,11 @@ fn substituted_weight(
                 other => argument_weight(other),
             }))
         }
-        Type::Tuple(elements) => sum(&mut elements.iter().map(spread)),
+        Type::Tuple(elements)
+        | Type::PackMember {
+            sequence: Some(elements),
+            ..
+        } => sum(&mut elements.iter().map(spread)),
         Type::List { element, .. } => sum(&mut std::iter::once(own(element))),
         Type::Set(inner)
         | Type::Endpoint(inner)

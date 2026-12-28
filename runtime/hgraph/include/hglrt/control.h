@@ -17,6 +17,7 @@
 #include <hglrt/failure.h>
 #include <hglrt/key_forwards.h>
 #include <hglrt/key_ticks.h>
+#include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
@@ -27,10 +28,12 @@
 #include <exception>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -80,6 +83,102 @@ struct Never {
 template <class S>
 hgraph::Port<S> never(hgraph::Wiring& wiring) {
     return hgraph::wire<Never<S>>(wiring);
+}
+
+// ---- Loss of a temporal condition or selector (CTRL-2, CTRL-13) ------------
+
+namespace detail {
+
+struct IfKey {
+    static constexpr auto name = "hgl.if_key";
+
+    static void eval(hgraph::In<"condition", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> condition,
+                     hgraph::Out<hgraph::TS<hgraph::Int>> out) {
+        // hgraph keeps its child on an invalid key. Give loss its own key
+        // so it stops the child even if the next condition has the old value.
+        out.set(condition.valid() ? static_cast<hgraph::Int>(condition.value()) : hgraph::Int{-1});
+    }
+};
+
+/// CTRL-2, CTRL-6: no scalar value is reserved. Even two different
+/// unmatched selectors must restart the default branch.
+template <class K>
+struct SwitchKey {
+    static constexpr auto name = "hgl.switch_key";
+
+    static void eval(hgraph::In<"selector", hgraph::TS<K>, hgraph::InputValidity::Unchecked> selector,
+                     hgraph::Out<hgraph::TS<hgraph::Optional<K>>> out) {
+        if (selector.valid()) {
+            out.set(selector.value());
+        } else {
+            out.set(hgraph::Null);
+        }
+    }
+};
+
+template <class S>
+hgraph::SwitchBranchGraph absent_branch(hgraph::Wiring& wiring, std::span<const hgraph::WiringPortRef> inputs) {
+    auto child = wiring.child_wiring();
+    std::vector<const hgraph::TSValueTypeMetaData*> schemas;
+    schemas.reserve(inputs.size());
+    for (const auto& input : inputs) {
+        schemas.push_back(input.schema);
+    }
+    std::optional<hgraph::WiringPortRef> result;
+    if constexpr (!std::is_void_v<S>) {
+        result = never<S>(child).erased();
+    }
+    return {{}, std::move(child).finish_subgraph(std::move(result), std::move(schemas))};
+}
+
+inline hgraph::WiringPortRef if_key(hgraph::Wiring& wiring, hgraph::WiringPortRef condition,
+                                    std::vector<hgraph::SwitchBranchGraph>& branches) {
+    for (auto& branch : branches) {
+        branch.key = hgraph::Value{static_cast<hgraph::Int>(branch.key.view().checked_as<hgraph::Bool>())};
+    }
+    auto port = hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, std::move(condition)};
+    return hgraph::wire<IfKey>(wiring, port).erased();
+}
+
+} // namespace detail
+
+/// CTRL-2, CTRL-13: A missing condition retires the active branch and
+/// withdraws its result. Both Boolean cases are supplied by the compiler.
+template <class S>
+hgraph::WiringPortRef if_(hgraph::Wiring& wiring, hgraph::WiringPortRef condition,
+                          std::span<const hgraph::WiringPortRef> inputs, std::vector<hgraph::SwitchBranchGraph> branches) {
+    auto key = detail::if_key(wiring, std::move(condition), branches);
+    return hgraph::compiled::switch_(wiring, std::move(key), inputs, std::move(branches),
+                                     detail::absent_branch<S>(wiring, inputs));
+}
+
+/// CTRL-2, CTRL-3: A missing condition also stops a branch of an outputless if.
+inline void if_sink_(hgraph::Wiring& wiring, hgraph::WiringPortRef condition,
+                     std::span<const hgraph::WiringPortRef> inputs, std::vector<hgraph::SwitchBranchGraph> branches) {
+    auto key = detail::if_key(wiring, std::move(condition), branches);
+    hgraph::compiled::switch_sink_(wiring, std::move(key), inputs, std::move(branches),
+                                   detail::absent_branch<void>(wiring, inputs));
+}
+
+/// CTRL-2: publish loss as a distinct key that selects a silent child.
+/// It must precede default handling, including the CTRL-6 failure branch.
+template <class S, class K>
+auto switch_(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector,
+             std::span<const hgraph::WiringPortRef> inputs, std::vector<hgraph::SwitchBranchGraph> branches,
+             std::optional<hgraph::SwitchBranchGraph> fallback = {}) {
+    using Key = keyed_form<hgraph::TS<hgraph::Optional<K>>>;
+    for (auto& branch : branches) {
+        branch.key = Key::whole(branch.key.view().checked_as<K>());
+    }
+    auto absent = detail::absent_branch<S>(wiring, inputs);
+    absent.key = Key::whole(std::nullopt);
+    branches.push_back(std::move(absent));
+    auto key = hgraph::wire<detail::SwitchKey<K>>(wiring, selector).erased();
+    if constexpr (std::is_void_v<S>) {
+        hgraph::compiled::switch_sink_(wiring, std::move(key), inputs, std::move(branches), std::move(fallback));
+    } else {
+        return hgraph::compiled::switch_(wiring, std::move(key), inputs, std::move(branches), std::move(fallback));
+    }
 }
 
 // ---- A deferred child's owned result (FN-9) ------------------------------
@@ -310,9 +409,9 @@ template <class K, class S>
 struct Unmatched {
     static constexpr auto name = "hgl.unmatched";
 
-    static void eval(hgraph::In<"key", hgraph::TS<K>> key, hgraph::Scalar<"hgl.caller", Caller> caller,
+    static void eval(hgraph::In<"key", hgraph::TS<hgraph::Optional<K>>> key, hgraph::Scalar<"hgl.caller", Caller> caller,
                      [[maybe_unused]] hgraph::Out<S> out) {
-        detail::unmatched(key.value(), caller.value().where);
+        detail::unmatched(key.value().value().template checked_as<K>(), caller.value().where);
     }
 };
 
@@ -321,8 +420,8 @@ template <class K>
 struct UnmatchedSink {
     static constexpr auto name = "hgl.unmatched";
 
-    static void eval(hgraph::In<"key", hgraph::TS<K>> key, hgraph::Scalar<"hgl.caller", Caller> caller) {
-        detail::unmatched(key.value(), caller.value().where);
+    static void eval(hgraph::In<"key", hgraph::TS<hgraph::Optional<K>>> key, hgraph::Scalar<"hgl.caller", Caller> caller) {
+        detail::unmatched(key.value().value().template checked_as<K>(), caller.value().where);
     }
 };
 
@@ -331,14 +430,14 @@ struct UnmatchedSink {
 /// give a connection of `S`: it fails once it is selected, given the
 /// selector `key`, and its connection never ticks.
 template <class K, class S>
-hgraph::Port<S> unmatched(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<K>> key,
+hgraph::Port<S> unmatched(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<hgraph::Optional<K>>> key,
                            std::source_location where = std::source_location::current()) {
     return hgraph::wire<Unmatched<K, S>>(wiring, key, Caller{where});
 }
 
 /// [`unmatched`] in a `switch` whose branches give nothing.
 template <class K>
-void unmatched_sink(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<K>> key,
+void unmatched_sink(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<hgraph::Optional<K>>> key,
                     std::source_location where = std::source_location::current()) {
     hgraph::wire<UnmatchedSink<K>>(wiring, key, Caller{where});
 }

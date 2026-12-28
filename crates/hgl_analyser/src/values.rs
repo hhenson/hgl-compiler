@@ -32,6 +32,8 @@
 //! again where it is used (ERR-9).
 
 use crate::instance_set::walk_body_calls;
+use crate::values::reports::EqualityRecords;
+use crate::values::tables::InstanceSiteReads;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -138,6 +140,7 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+pub use held::held_type;
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
 // How many positions a node's lists have since then (TYPE-16e).
@@ -146,9 +149,11 @@ mod list_extent;
 mod inference;
 // One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).
 mod shared_packs;
-// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
+// Per-program implementation choices and coverage (GEN-39c, GEN-39d).
+pub(crate) mod dispatch;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
+// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
 pub(crate) use instantiations::{branches_left_out, materialize as materialize_instantiations};
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
@@ -208,6 +213,7 @@ mod position_selection;
 mod provisional_types;
 mod quantifiers;
 mod read_flow;
+pub(crate) use read_flow::non_null_read;
 mod read_results;
 mod read_state;
 // Temporal inputs and `ref` endpoints a hook names (FN-16, TIME-5).
@@ -216,7 +222,22 @@ mod references;
 mod receiving;
 mod reports;
 pub(crate) use read_results::Reports;
-pub(crate) use reports::TestEqualities;
+// Methods that the units outside `values` call too.
+pub(crate) use call_terms::SelectingTerms;
+pub(crate) use constants::FieldDefaults;
+pub(crate) use control::CaseLabels;
+pub use defaults::FieldDefaultInstances;
+pub use endpoints::EndpointShapes;
+pub(crate) use forwarded_packs::CallPackInputs;
+pub(crate) use inference::ContextualPacks;
+pub(crate) use instance_requests::InstanceRequests;
+pub(crate) use operands::DeclarationOperands;
+pub use operator_defaults::ConfigurationDefaults;
+pub(crate) use operator_defaults::OperatorDefaultReads;
+pub use part_equalities::PartEqualities;
+pub use services::InterfaceReads;
+pub(crate) use tables::BranchTables;
+pub(crate) use type_queries::InstanceQueries;
 // Readings kept by node, expected type and context, to be used again (#1039; EXPR-5, FN-17).
 mod readings;
 mod requirement_solver;
@@ -274,40 +295,131 @@ use {
 /// supply a label. A body with its own switch needs the ordinary flow
 /// pass and cannot be evaluated as a single return by the label reader.
 fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, HashSet<usize>> {
-    let symbols = control::label_symbols(&program.body_tree);
-    let mut candidates = std::collections::BTreeMap::new();
-    if symbols.is_empty() {
+    let tree = &program.body_tree;
+    let mut pending: Vec<_> = tree
+        .owners
+        .iter()
+        .flat_map(|owner| control::configured_symbols(owner, control::switch_labels(owner)))
+        .collect();
+    let mut candidates = std::collections::BTreeMap::<usize, HashSet<usize>>::new();
+    if pending.is_empty() {
         return candidates;
     }
+
+    let mut implementations: HashMap<&str, Vec<_>> = HashMap::new();
     for (index, module) in program.modules.iter().enumerate() {
         for (position, declaration) in module.declarations.iter().enumerate() {
             if matches!(
                 declaration.kind,
                 DeclarationKind::Implementation(Role::Value, _)
-            ) && let Some(&operands) = symbols.get(declaration.name.as_str())
-                && let Some(Detail::Callable(signature)) = module.details.get(position)
+            ) && let Some(Detail::Callable(signature)) = module.details.get(position)
                 && signature.generics.is_empty()
-                && signature.parameters.len() > operands
-                && !program
-                    .body_tree
-                    .owner(declaration.typing_owner())
-                    .terms
-                    .iter()
-                    .any(|term| {
-                        matches!(
-                            term,
-                            crate::body::Term::Select {
-                                subject: Some(_),
-                                ..
-                            }
-                        )
-                    })
             {
-                candidates.entry(index).or_default().insert(position);
+                implementations
+                    .entry(declaration.name.as_str())
+                    .or_default()
+                    .push((
+                        index,
+                        position,
+                        declaration.typing_owner(),
+                        signature.parameters.len(),
+                    ));
+            }
+        }
+    }
+
+    // A label's single return can itself call another configured symbol.
+    // Visit each symbol once so recursive candidates also terminate here.
+    let mut seen = HashSet::new();
+    while let Some((symbol, operands)) = pending.pop() {
+        if !seen.insert((symbol, operands)) {
+            continue;
+        }
+        for &(index, position, owner, parameters) in
+            implementations.get(symbol).into_iter().flatten()
+        {
+            let owner = tree.owner(owner);
+            if parameters > operands
+                && !owner.terms.iter().any(|term| {
+                    matches!(
+                        term,
+                        crate::body::Term::Select {
+                            subject: Some(_),
+                            ..
+                        }
+                    )
+                })
+                && candidates.entry(index).or_default().insert(position)
+            {
+                pending.extend(control::configured_symbols(
+                    owner,
+                    owner.root(crate::body::Slot::Body),
+                ));
             }
         }
     }
     candidates
+}
+
+/// TYPE-3, GEN-2: infer a concrete struct from one of its ancestor
+/// patterns and the requested parent. A missing binding or an invalid
+/// application rules out this candidate without reporting a source error.
+pub fn infer_struct_from_parent(
+    program: &Program,
+    (unit, index): (usize, usize),
+    pattern: &Type,
+    parent: &Type,
+) -> Option<Type> {
+    use crate::{GenericKind, LayoutChecks};
+
+    let module = &program.modules[unit];
+    let declaration = &module.declarations[index];
+    let Detail::Struct(read) = module.details.get(index)? else {
+        return None;
+    };
+    let mut found = vec![None; read.generics.len()];
+    unification::infer(pattern, parent, &read.generics, &mut found);
+    let mut arguments = Vec::new();
+    for (parameter, argument) in read.generics.iter().zip(found) {
+        // GEN-10d.3: inference captures a pack as one tuple. Expand
+        // only those bindings, preserving ordinary tuple arguments.
+        match (&parameter.kind, argument?) {
+            (GenericKind::Pack { .. }, crate::Argument::Type(Type::Tuple(types))) => {
+                arguments.extend(types.into_iter().map(crate::Argument::Type));
+            }
+            (GenericKind::Pack { .. }, _) => return None,
+            (_, argument) => arguments.push(argument),
+        }
+    }
+    // Inference keeps the first complete binding. Every occurrence of
+    // a repeated parameter or pack must produce the requested parent.
+    if program.checked_struct_type(read, &arguments, pattern)? != *parent {
+        return None;
+    }
+    let ty = Type::Named {
+        module: unit,
+        declaration: index,
+        kind: crate::NamedKind::Struct,
+        name: declaration.name.clone(),
+        arguments,
+    };
+    // GEN-10c.4, TYPE-10, GEN-3: validate the inferred application
+    // before any later stage relies on its layout.
+    if !instance_types::valid_struct_counts(program, &ty)
+        || !sizes::valid_struct_sizes(program, &ty)
+    {
+        return None;
+    }
+    if declaration.written_condition(program).is_some() {
+        let mut silent = Diagnostics::new();
+        tables::BareReaders::new(program, module)
+            .reader(declaration, &mut silent)
+            .check_struct_applications(declaration.at, &ty);
+        if silent.has_errors() {
+            return None;
+        }
+    }
+    Some(ty)
 }
 
 /// Types the bodies of the program, filling in [`Module::bodies`].
@@ -474,6 +586,7 @@ pub(crate) fn check(
                 // the phase pass holds it to.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _),
                     Some(Detail::Callable(signature)),
                 ) if module.phases.get(position) == Some(&Some(Phase::Node)) => {
@@ -508,6 +621,7 @@ pub(crate) fn check(
                 // SVC-10: an adaptor's body is one too.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::Adaptor,
                     Some(Detail::Callable(signature)),
@@ -885,6 +999,8 @@ pub(crate) fn check(
 pub(crate) struct InstanceRead {
     /// The checked expressions and statements.
     pub(crate) body: hir::Body,
+    /// Function parameter calls resolved by the spread reader (FN-19).
+    pub(crate) parameter_sites: Vec<Location>,
     /// Expressions read as statements before grouping or selection (ERR-10).
     pub(crate) dropped: Vec<Location>,
     /// The arms selected by this instance (CTRL-16).
@@ -1268,15 +1384,18 @@ fn read_instance_body<'e>(
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();
     let mut dropped = Vec::new();
+    let mut parameter_sites = Vec::new();
     for read in facts.into_inner() {
         match read {
             InstanceFact::Arm(at) => branches.push(at),
+            InstanceFact::ForwardedCall(at) => parameter_sites.push(at),
             InstanceFact::Dropped(at) => dropped.push(at),
             InstanceFact::Type(at, ty) => branch_types.push((at, ty)),
         }
     }
     Some(InstanceRead {
         body: body?,
+        parameter_sites,
         dropped,
         branches,
         branch_types,

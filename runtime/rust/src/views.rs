@@ -14,6 +14,20 @@ pub type Time = i64;
 /// The time of what has not happened: core's `never`.
 pub const NEVER: Time = 0;
 
+/// TIME-7, END-5. Which evaluation a whole write belongs to. A node
+/// knows whether it wrote already. A dictionary can interleave edits of
+/// many entries, so each entry compares the table's evaluation number.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum Write {
+    /// First write to the output in this evaluation.
+    First,
+    /// Another write to this output in the same evaluation.
+    Again,
+    /// A write to a dictionary entry at this table revision.
+    Entry(u64),
+}
+
 /// CTRL-13. The low bit says the place was empty before the cycle of
 /// this change. Even FOREVER fits with a bit to spare.
 #[derive(Clone, Copy)]
@@ -308,6 +322,14 @@ impl<T: Stored> In<'_, T> {
     }
 }
 
+// MESH-5, CTRL-13. Only a selected endpoint needs to save the
+// displaced value. Erase its type at setup so write stays generic.
+struct Retain<'a, T> {
+    mesh: &'a dyn crate::mesh::Access,
+    save: fn(&dyn crate::mesh::Access, T),
+    edit: fn(&dyn crate::mesh::Access, &T, Time),
+}
+
 /// A node's view of its output in one evaluation. Only the engine makes it.
 ///
 /// A write stamps the place at once. The view keeps the stamp it found, so
@@ -317,6 +339,7 @@ pub struct Out<'c, T> {
     place: &'c mut Stamped<T>,
     now: Time,
     entry: Stamp,
+    retain: Option<Retain<'c, T>>,
     /// END-6. For a reference the resolver stamps its designation, while
     /// `entry` tracks the request that wakes the resolver.
     pub(crate) last: Time,
@@ -371,6 +394,7 @@ impl<'c, T> Out<'c, T> {
             place,
             now,
             entry,
+            retain: None,
             last: entry.time(),
             changed: false,
             finish: None,
@@ -378,22 +402,67 @@ impl<'c, T> Out<'c, T> {
         }
     }
 
+    pub(crate) fn mesh_result(
+        &mut self,
+        lower: &crate::memory::Lower<'c>,
+        link: crate::memory::Link<T>,
+    ) where
+        T: Stored,
+    {
+        if self.entry.time() > NEVER
+            && self.entry.time() < self.now
+            && let Some(mesh) = lower.up.and_then(|up| up.mesh)
+            && mesh.retains(link.offset())
+        {
+            self.retain = Some(Retain {
+                mesh,
+                save: |mesh, old| mesh.save(Box::new(old)),
+                edit: |mesh, old, stamp| mesh.before_edit(old, stamp),
+            });
+        }
+    }
+
     /// Publishes `value` (TIME-9). The last write of an evaluation counts,
     /// and is one change (TIME-7).
     ///
     /// The generated code, not this, refuses a write after `invalidate` (TIME-7).
-    pub fn write(&mut self, value: T) {
-        self.publish();
+    pub fn write(&mut self, mut value: T)
+    where
+        T: Stored,
+    {
+        let write = if self.changed() {
+            Write::Again
+        } else {
+            Write::First
+        };
+        if value.prepare_write(self.previous(), self.now, write) {
+            self.publish();
+        } else {
+            self.invalidate();
+        }
         // It would end the evaluation of the value that goes. A later edit begins
         // one of this value.
         self.finish = None;
-        self.place.value = value;
+        if let Some(keep) = self.retain.take() {
+            (keep.save)(keep.mesh, std::mem::replace(&mut self.place.value, value));
+        } else {
+            self.place.value = value;
+        }
     }
 
     /// Takes the value away (END-4). Where the place was not valid before
     /// the evaluation, nothing has happened and it keeps its earlier stamp
     /// (END-5).
-    pub fn invalidate(&mut self) {
+    pub fn invalidate(&mut self)
+    where
+        T: Stored,
+    {
+        T::invalidate_children(self);
+        self.lose_value();
+    }
+
+    /// MAP-10. Losing the last valid member leaves the keys alone.
+    pub(crate) fn lose_value(&mut self) {
         if self.was_valid() {
             self.place.stamp = self.entry.changed(-self.now);
             self.changed = true;
@@ -416,7 +485,18 @@ impl<'c, T> Out<'c, T> {
 
     /// What lies there, valid or not. Only the engine sees it.
     pub(crate) fn inside(&mut self) -> &mut T {
+        // The first mutable access starts an in-place edit. A silent
+        // evaluation never gets here, and a whole write moves instead.
+        if let Some(keep) = self.retain.take() {
+            (keep.edit)(keep.mesh, &self.place.value, self.entry.time());
+        }
         &mut self.place.value
+    }
+
+    /// CTRL-13. A loss on an earlier walk still carries this cycle's
+    /// history. An older loss has no children to carry forward.
+    pub(crate) fn previous(&self) -> Option<&T> {
+        (self.valid() || self.place.stamp() == -self.now).then_some(self.place.inside())
     }
 
     /// Whether it was valid before the evaluation.

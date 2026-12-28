@@ -96,7 +96,7 @@ mod wholes;
 mod windows;
 
 pub(crate) use apps::APPLICATION;
-pub(crate) use composites::Layout;
+pub(crate) use composites::{Layout, specialized_leaf};
 pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
 
 /// What writing a module gave.
@@ -155,6 +155,9 @@ pub(crate) struct Piece {
     /// includes no module's header but another's types header, as an
     /// instance may name a type of a module that imports its own (GEN-2).
     pub(crate) types: std::collections::BTreeSet<(usize, usize)>,
+    /// Concrete applications of generic parents needed by this piece,
+    /// even where the only publication is null (TYPE-3, TYPE-14).
+    pub(crate) applied_parents: std::collections::BTreeMap<String, hgl_analyser::Type>,
     /// The modules whose own native functions it calls (NATIVE-7): its unit
     /// includes the header of each one's provider and is linked with it.
     pub(crate) natives: std::collections::BTreeSet<usize>,
@@ -207,6 +210,7 @@ pub(crate) fn module(
         services,
         graphs,
         nodes: &lowered.nodes,
+        functions: &lowered.functions,
         operations: &lowered.operations,
         sites: None,
         called: Vec::new(),
@@ -290,6 +294,8 @@ struct Emitter<'a> {
     graphs: &'a Graphs,
     /// Concrete written nodes including their reader variants (ERR-15).
     nodes: &'a hgl_lower::nodes::Nodes,
+    /// Value functions with a body and their instances (FN-1, GEN-2).
+    functions: &'a hgl_lower::code::Functions,
     /// Which of core's operations each of its native functions is.
     operations: &'a hgl_lower::operations::Operations,
     /// What the body being written calls of services, or what the entry's
@@ -385,7 +391,9 @@ impl Emitter<'_> {
             DeclarationKind::NativeFunction(hgl_analyser::Role::Value) => {
                 self.native_function_declaration(index);
             }
-            DeclarationKind::Operator
+            // GEN-39e: calls need the dispatch plan (#3846, #3848).
+            DeclarationKind::Dispatch
+            | DeclarationKind::Operator
             | DeclarationKind::Interface(_)
             | DeclarationKind::NativeAdaptor
             | DeclarationKind::NativeAdaptorImplementation

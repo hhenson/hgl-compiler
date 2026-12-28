@@ -56,6 +56,9 @@
 //! nothing and unequal to nothing. What is no compile-time constant at
 //! all, a local or a call, is [`Fault::NotConstant`].
 
+use crate::constant::parts::ConstantParts;
+use crate::substitution::Specialization;
+use easy_ext::ext;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -68,7 +71,8 @@ use hgl_source::FileId;
 use hgl_value_rules as rules;
 
 use crate::body::terms::{
-    CoreName, Head, Input, Literal, NameKey, Operand, Predicate, Primitive, Role, TypeConstructor,
+    Arm, CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive, Role,
+    TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
@@ -198,6 +202,9 @@ pub(crate) enum Fault {
     /// It is `.member` where no enum is expected (TYPE-7: "With no enum
     /// type expected, `.member` rejects").
     NoEnum,
+    /// NUM-12: an integer division has a floating-only zero policy.
+    /// The location is the operator symbol (GEN-5).
+    IntegerZeroPolicy(Location),
     /// A member of a written string set is the same constant as one
     /// before it (EXPR-9).
     DuplicateSetMember { first: Location, again: Location },
@@ -226,6 +233,9 @@ pub(crate) struct Typed {
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).
     failed: bool,
+    /// Known bad operands, as distinct from an operator whose candidate
+    /// cannot yet be selected when numbering enums (TYPE-7).
+    pub(crate) invalid_operands: bool,
 }
 
 /// How a constant read with no type expected may still take its
@@ -275,6 +285,7 @@ impl Typed {
             open: Open::No,
             parts: Vec::new(),
             failed: false,
+            invalid_operands: false,
         }
     }
 
@@ -284,6 +295,13 @@ impl Typed {
 
     fn unevaluated(ty: Option<Type>) -> Typed {
         Typed::of(ConstantValue::Unevaluated, ty)
+    }
+
+    fn invalid_operation() -> Typed {
+        Typed {
+            invalid_operands: true,
+            ..Typed::unevaluated(None)
+        }
     }
 }
 
@@ -322,6 +340,13 @@ impl Fault {
                     "`.member` names a member of the enum its place expects, and {place} is `{expected}`"
                 ),
                 "TYPE-7",
+            ),
+            Fault::IntegerZeroPolicy(symbol) => crate::error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                *symbol,
+                "integer division admits only `.fail` or `.error` for `zero`".to_string(),
+                "OPS-1",
             ),
             Fault::DuplicateSetMember { .. } => return self.set_duplicate_report(),
             Fault::NotConstant | Fault::Reported | Fault::Failed => return None,
@@ -748,6 +773,13 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     if at.missing() {
         return Err(Fault::Reported);
     }
+    if let Term::Select {
+        subject: None,
+        arms,
+    } = at.term()
+    {
+        return boolean_conditional(at, arms, scope);
+    }
     match at.form() {
         WrittenForm::Integer
         | WrittenForm::Float
@@ -858,6 +890,74 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     }
 }
 
+/// Opposite Boolean literal branches preserve the guard or its negation.
+/// Keep that value symbolic so an equality can bind from a default
+/// before the caller's Boolean is given (GEN-2d.4, GEN-3c, GEN-7c).
+fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed, Fault> {
+    let [yes, no] = arms else {
+        return Err(Fault::NotConstant);
+    };
+    let (Match::Boolean(guard), Match::Default) = (&yes.test, &no.test) else {
+        return Err(Fault::NotConstant);
+    };
+    let literal = |branch: Use| {
+        let Term::Region {
+            steps,
+            tail: Some(tail),
+        } = at.to(branch).own().term()
+        else {
+            return None;
+        };
+        match at.to(*tail).term() {
+            Term::Atom(Literal::Bool(value)) if steps.is_empty() => Some(*value),
+            _ => None,
+        }
+    };
+    let invert = match (literal(yes.body), literal(no.body)) {
+        (Some(true), Some(false)) => false,
+        (Some(false), Some(true)) => true,
+        _ => return Err(Fault::NotConstant),
+    };
+    let boolean = Type::Scalar(Scalar::Bool);
+    // A default is read in its declaration's body even when the
+    // current scope's type lookup only knows the caller's parameters.
+    let parameter = |location: Location| {
+        (scope.parameter)(location).or_else(|| {
+            if location.file != scope.file {
+                return None;
+            }
+            let binder = at.body.declaration.generics.iter().find(|binder| {
+                binder
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.span == location.span)
+            })?;
+            let annotation = at.to(binder.annotation?).own();
+            let Term::Ref(NameKey::Builtin(name)) = annotation.term() else {
+                return None;
+            };
+            Scalar::from_word(name).map(Type::Scalar)
+        })
+    };
+    let scope = Scope {
+        parameter: &parameter,
+        ..*scope
+    };
+    let guard = value(at.to(*guard), Some(&boolean), &scope)?;
+    if guard.ty.as_ref() != Some(&boolean) {
+        return Err(Fault::NotConstant);
+    }
+    let value = if invert {
+        negated_or_not(UnaryOperator::Not, &guard.value)
+    } else {
+        guard.value
+    };
+    Ok(Typed {
+        failed: guard.failed,
+        ..Typed::scalar(value, Scalar::Bool)
+    })
+}
+
 /// The inputs of the application `at` that the parser's tree holds as
 /// child nodes: every one but a child it found missing, which it has
 /// reported.
@@ -881,9 +981,18 @@ fn operand<'b>(at: At<'b>, slot: Operand) -> Option<&'b Input> {
     }
 }
 
+/// The symbol of an operation, for configuration and diagnostics (EXPR-10).
+fn operator_token(at: At<'_>) -> Option<&TokenSite> {
+    at.origin()
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Operator)
+        .map(|(_, token)| token)
+}
+
 /// True when the unary or binary operation `at` is given configuration,
-/// `-{twice: true} x`: an option may change what it computes, so it is
-/// not worked out here. An empty `{}` is configuration too: its written
+/// `-{twice: true} x`: an option may change what it computes.
+/// An empty `{}` is configuration too: its written
 /// node stands among the operation's own, before its last operand.
 fn configured(at: At) -> bool {
     let Term::Apply { inputs, .. } = at.term() else {
@@ -897,12 +1006,7 @@ fn configured(at: At) -> bool {
     }
     // The configuration stands after the operator and before the
     // operand it comes before.
-    let Some((_, operator)) = at
-        .origin()
-        .tokens
-        .iter()
-        .find(|(role, _)| *role == TokenRole::Operator)
-    else {
+    let Some(operator) = operator_token(at) else {
         return false;
     };
     let Some(after) = inputs.last() else {
@@ -969,28 +1073,12 @@ fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
     Some((parts, scalar))
 }
 
-impl From<Value> for ConstantValue {
-    fn from(value: Value) -> ConstantValue {
-        match value {
-            Value::Type(ty) => ConstantValue::Type(ty),
-            Value::Int(value) => ConstantValue::Int(value),
-            Value::Float(value) => ConstantValue::Float(value),
-            Value::Bool(value) => ConstantValue::Bool(value),
-            Value::Str(value) => ConstantValue::Str(value),
-            Value::Null => ConstantValue::Null,
-            Value::Duration(value) => ConstantValue::Duration(value),
-            Value::Tenor(value) => ConstantValue::Tenor(value),
-            // LEX-12: it "is not known where the program is compiled".
-            Value::Temporal(value) if value.leaves_out_offset() => ConstantValue::Unevaluated,
-            Value::Temporal(value) => ConstantValue::Temporal(value),
-        }
-    }
-}
-
+/// A constant as the literal it is.
+#[ext(ConstantLiterals)]
 impl ConstantValue {
     /// The literal this constant is, where it is one: what the stages
     /// after the analyser write for a generic value parameter's value.
-    pub fn literal(&self) -> Option<Value> {
+    pub(crate) fn literal(&self) -> Option<Value> {
         Some(match self {
             ConstantValue::Type(ty) => Value::Type(ty.clone()),
             ConstantValue::Int(value) => Value::Int(*value),
@@ -2203,6 +2291,58 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
 
 // ---- Symbols ----
 
+/// NUM-1, NUM-12: the explicit zero policy of integer `//` or `%`.
+/// Enum numbering runs before the signatures of operators are read.
+fn integer_zero_policy<'b>(
+    at: At<'b>,
+    operator: BinaryOperator,
+    left: &Typed,
+    right: &Typed,
+    scope: &Scope,
+) -> Option<&'b str> {
+    use BinaryOperator as Op;
+    let division = matches!(operator, Op::FloorDivide | Op::Modulo);
+    let integer = Some(Type::Scalar(Scalar::I64));
+    if !division || left.ty != integer || right.ty != integer {
+        return None;
+    }
+    let Term::Apply { inputs, .. } = at.term() else {
+        return None;
+    };
+    // The configuration stands between the two operands (EXPR-10).
+    let [_, option, _] = inputs.as_slice() else {
+        return None;
+    };
+    if !matches!(&option.role, Role::Configuration(label) if label.text.as_ref() == "zero") {
+        return None;
+    }
+    // TYPE-7, EXPR-1: both spellings project the same member, even
+    // through parentheses. The base, if written, must bind to Core's
+    // enum (UNIT-11). Its member numbers are not yet available here.
+    let policy = at.to(option.value);
+    let Term::Apply {
+        head: Head::Identity(CoreName::GetAttr),
+        ..
+    } = policy.term()
+    else {
+        return None;
+    };
+    if let Some(base) = operand(policy, Operand::Base) {
+        let base = policy.to(walk::ungrouped(policy.body, base.value));
+        let (module, declaration) = names_enum(base, scope)?;
+        if Some(module) != scope.program.core()
+            || scope.program.modules[module].declarations[declaration].name != "ZeroPolicy"
+        {
+            return None;
+        }
+    }
+    let key = operand(policy, Operand::Key)?;
+    match policy.to(key.value).term() {
+        Term::Atom(Literal::Member(name)) => Some(name.as_ref()),
+        _ => None,
+    }
+}
+
 /// What a symbol given configuration is, as a constant: no constant
 /// where an entry of its configuration reads a local or a parameter,
 /// `0 +{offset: n} 0`, and otherwise one not worked out.
@@ -2269,7 +2409,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": `-` and `!` take no `T?`, a `const A: i64? = 1` among them.
     if nullable(&read) {
-        return Ok(Typed::unevaluated(None));
+        return Ok(Typed::invalid_operation());
     }
     if operator == UnaryOperator::Not && has_deferred_type_query(&read.value) {
         return Ok(Typed::of(
@@ -2278,6 +2418,11 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         ));
     }
     let value = negated_or_not(operator, &read.value);
+    // EXPR-6: `!` requires a bool. Its operand's integer type cannot
+    // make `!1` an integer expression.
+    let not_bool = |ty: &Type| !unknown(ty) && *ty != Type::Scalar(Scalar::Bool);
+    let invalid_operands = read.invalid_operands
+        || (operator == UnaryOperator::Not && read.ty.as_ref().is_some_and(not_bool));
     // NUM-2: the negation of the least `i64` is no `i64`; OPS-10 and
     // TEN-2 say the same of a duration and a tenor counts.
     let fails = operator == UnaryOperator::Negate
@@ -2295,6 +2440,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         },
         parts: Vec::new(),
         failed: read.failed || fails,
+        invalid_operands,
     })
 }
 
@@ -2416,7 +2562,30 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right.failed = false;
     }
     if configured(at) {
-        return configured_value(at, scope, None);
+        match integer_zero_policy(at, operator, &left, &right, scope) {
+            // NUM-12: the explicit default uses the same checked
+            // arithmetic below. The other policy gives a tagged result.
+            Some("fail") => {}
+            Some("error") => {
+                let result = Type::Result {
+                    value: Box::new(Type::Scalar(Scalar::I64)),
+                    error: Box::new(Type::Error),
+                };
+                // ERR-9: the policy handles only this division. Both
+                // operands must already have evaluated successfully.
+                return Ok(Typed {
+                    failed: left.failed || right.failed,
+                    invalid_operands: left.invalid_operands || right.invalid_operands,
+                    ..Typed::unevaluated(Some(result))
+                });
+            }
+            Some("nan" | "ieee") => {
+                let symbol = operator_token(at).ok_or(Fault::Reported)?;
+                let location = Location::new(scope.file, symbol.span);
+                return Err(Fault::IntegerZeroPolicy(location));
+            }
+            _ => return configured_value(at, scope, None),
+        }
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": core's operators take no `T?` operand, a `const A: i64? = 1`
@@ -2424,7 +2593,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // is a value where a `T?` is expected", and so is `null`.
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     if !equality && (nullable(&left) || nullable(&right)) {
-        return Ok(Typed::unevaluated(None));
+        return Ok(Typed::invalid_operation());
     }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
     let boolean = Type::Scalar(Scalar::Bool);
@@ -2436,7 +2605,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     if matches!(operator, BinaryOperator::And | BinaryOperator::Or)
         && (other(&left) || other(&right))
     {
-        return Ok(Typed::unevaluated(None));
+        return Ok(Typed::invalid_operation());
     }
     if equality {
         (left, right) = match equated(operator, (left_node, left), (right_node, right), scope) {
@@ -2458,6 +2627,12 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
             Some(boolean),
         ));
     }
+    Ok(fold_binary(operator, left, right))
+}
+
+/// Fold two checked operands, retaining the literal widening options
+/// (EXPR-5) and any required-constant failure (ERR-9).
+fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> Typed {
     // An integer literal beside an `f64` in arithmetic is taken as the
     // `f64` it is nearest: core's mixed candidates make it one (NUM-1,
     // "Unconfigured mixed i64/f64 and f64 arithmetic returns f64"). A
@@ -2480,6 +2655,12 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right = widened(right);
     }
     let ty = binary_type(operator, left.ty.as_ref(), right.ty.as_ref());
+    // NUM-1, OPS-1: distinguish incompatible scalar operands such as
+    // 1 + "x" from a deferred operation on a type we do not yet know.
+    let scalar = |read: &Typed| matches!(read.ty, Some(Type::Scalar(s)) if s != Scalar::Any);
+    let invalid_operands = left.invalid_operands
+        || right.invalid_operands
+        || (arithmetic && ty.is_none() && scalar(&left) && scalar(&right));
     let value = combined(operator, &left.value, &right.value);
     // Integer literals joined by core's arithmetic are an `f64` where
     // one is expected (EXPR-5), and that `f64` arithmetic is the integer
@@ -2510,13 +2691,14 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         || (evaluates_right && right.failed)
         || (matches!(value, ConstantValue::Unevaluated)
             && fails(operator, &left.value, &right.value));
-    Ok(Typed {
+    Typed {
         value,
         ty,
         open,
         parts: Vec::new(),
         failed,
-    })
+        invalid_operands,
+    }
 }
 
 /// The operands of `==` or `!=`, each written at its node, as the values
@@ -2649,9 +2831,9 @@ fn one_scalar_type(left: &Type, right: &Type) -> bool {
     }
 }
 
-/// True where `read` is of a nullable type, `T?`.
+/// True for `null` and for a value of a nullable type, `T?`.
 fn nullable(read: &Typed) -> bool {
-    matches!(read.ty, Some(Type::Nullable(_)))
+    matches!(read.value, ConstantValue::Null) || matches!(read.ty, Some(Type::Nullable(_)))
 }
 
 /// True where `value` is or holds an implied member, `.slow`, that is
@@ -3274,6 +3456,17 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
+/// Whether a constant is an unknown placeholder or holds one in a list or tuple.
+pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Unknown => true,
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+            values.iter().any(contains_unknown)
+        }
+        _ => false,
+    }
+}
+
 /// Why the constant written at `used` of `owner`, which is not
 /// [`worked_out`], is no compile-time constant, for a report.
 pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'static str {
@@ -3366,6 +3559,22 @@ fn constructed<'m>(
     Some(named.map(|(name, _)| name.as_str()))
 }
 
+/// GEN-8c: an operation on a named constant's field or entry can
+/// become concrete after substitution. Keep a direct read by name
+/// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
+pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -> ConstantValue {
+    if !matches!(value, ConstantValue::Unary(..) | ConstantValue::Binary(..))
+        || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
+    {
+        return value;
+    }
+    let read = parts::read_out(&value, program, &Constants::default());
+    if fails_when_given(&read, &|_| None) {
+        return value;
+    }
+    read.substituted(&|_| None)
+}
+
 /// Whether `value`, with what `given` gives each generic value parameter in
 /// it, has no value: `Some(true)` where evaluating it fails (ERR-9), and
 /// `Some(false)` where this compiler does not work it out. A part it reads of
@@ -3455,10 +3664,49 @@ pub(crate) fn fails_when_given(
 
 // ---- Giving parameters values ----
 
+/// The type of a constant, and whether it is known.
+#[ext(ConstantTypes)]
+impl ConstantValue {
+    /// The type inferred for a generic value argument written without an
+    /// expected type (GEN-13b), where the value determines one.
+    pub fn inferred_type(&self, program: &Program) -> Option<Type> {
+        given_type(program, self)
+    }
+
+    /// Gives the value after substituting known generic arguments (GEN-8),
+    /// including Boolean short-circuiting (EXPR-6). An expression or
+    /// aggregate that still needs a value at graph construction yields none.
+    pub fn known_after_substitution(
+        &self,
+        given: &dyn Fn(Location) -> Option<ConstantValue>,
+    ) -> Option<ConstantValue> {
+        fn known(value: &ConstantValue) -> bool {
+            match value {
+                ConstantValue::Int(_)
+                | ConstantValue::Float(_)
+                | ConstantValue::Bool(_)
+                | ConstantValue::Str(_)
+                | ConstantValue::Null
+                | ConstantValue::Duration(_)
+                | ConstantValue::Tenor(_)
+                | ConstantValue::Temporal(_)
+                | ConstantValue::Member(_) => true,
+                ConstantValue::List(items) | ConstantValue::Tuple(items) => items.iter().all(known),
+                _ => false,
+            }
+        }
+
+        let value = self.substituted(given);
+        known(&value).then_some(value)
+    }
+}
+
+/// A constant with arguments in the place of parameters.
+#[ext(ConstantSubstitution)]
 impl ConstantValue {
     /// The length of `lower..<upper`, as an i64 list size (EXPR-16,
     /// EXPR-17, TYPE-10), deferring arithmetic on generic bounds.
-    pub(crate) fn range_length(lower: Self, upper: Self) -> Self {
+    pub(crate) fn range_length(lower: Self, upper: Self) -> ConstantValue {
         if let (Self::Int(lower), Self::Int(upper)) = (&lower, &upper) {
             return if upper <= lower {
                 Self::Int(0)
@@ -3493,39 +3741,6 @@ impl ConstantValue {
         self.substituted_with_types(given, &Clone::clone)
     }
 
-    /// The type inferred for a generic value argument written without an
-    /// expected type (GEN-13b), where the value determines one.
-    pub fn inferred_type(&self, program: &Program) -> Option<Type> {
-        given_type(program, self)
-    }
-
-    /// Gives the value after substituting known generic arguments (GEN-8),
-    /// including Boolean short-circuiting (EXPR-6). An expression or
-    /// aggregate that still needs a value at graph construction yields none.
-    pub fn known_after_substitution(
-        &self,
-        given: &dyn Fn(Location) -> Option<ConstantValue>,
-    ) -> Option<ConstantValue> {
-        fn known(value: &ConstantValue) -> bool {
-            match value {
-                ConstantValue::Int(_)
-                | ConstantValue::Float(_)
-                | ConstantValue::Bool(_)
-                | ConstantValue::Str(_)
-                | ConstantValue::Null
-                | ConstantValue::Duration(_)
-                | ConstantValue::Tenor(_)
-                | ConstantValue::Temporal(_)
-                | ConstantValue::Member(_) => true,
-                ConstantValue::List(items) | ConstantValue::Tuple(items) => items.iter().all(known),
-                _ => false,
-            }
-        }
-
-        let value = self.substituted(given);
-        known(&value).then_some(value)
-    }
-
     /// Evaluate the constant after placing both ordinary generic values
     /// and Type-valued descriptors, including those inside aggregates.
     pub(crate) fn substituted_with_types(
@@ -3540,7 +3755,7 @@ impl ConstantValue {
     /// fails stays as it is written, with its operands in place: it is the
     /// right one of an `&&` or `||` whose left is not known yet, and fails
     /// only where that evaluates it (EXPR-6).
-    fn placed(
+    pub(crate) fn placed(
         &self,
         given: &dyn Fn(Location) -> Option<ConstantValue>,
         descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,

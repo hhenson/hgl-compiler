@@ -7,14 +7,16 @@ use crate::body::{
     Term,
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
 };
+use crate::const_inputs::ConstInputReads;
+use crate::instance::InstanceReads;
 pub(crate) use crate::instance_set::has_forwarded_calls;
 pub(super) use crate::instance_set::{
     statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
 };
-use crate::values::{
-    SourceUse,
-    operands::{arguments_of, ungrouped},
-};
+use crate::values::instance_requests::InstanceRequests;
+use crate::values::operands::SourceOperands;
+use crate::values::{SourceUse, operands::ungrouped};
+use easy_ext::ext;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
@@ -175,7 +177,10 @@ impl<'a> Typer<'a> {
             }
             return Some((kind, ty));
         }
-        let written = arguments_of(list).into_iter().map(|(_, value)| value);
+        let written = self
+            .call_arguments(list)
+            .into_iter()
+            .map(|(_, value)| value);
         self.name_tests(written, |typer, value| {
             typer.read_source(value, None);
         });
@@ -398,7 +403,11 @@ impl<'a> Typer<'a> {
                 }
             }
         } else if input && !entries.is_empty() {
-            self.input_read(pack, at, super::children::read_whole_all_valid(&element));
+            self.input_read(
+                pack,
+                at,
+                super::children::read_whole_all_valid(&parameter.ty),
+            );
             self.signal_read(pack, at, Some((&element, node.text())));
         }
         // CTRL-15: a graph composes a pass for each fitted entry. The
@@ -533,11 +542,15 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Recognize a known runtime name through grouping or operators.
-    /// Calls and per-key reads still need the selected pass to type them.
+    /// Follow value operands, including fields, indices and call arguments.
+    /// Type inputs and the symbolic key of a pack pass can stay unresolved.
     fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
         let expression = expression.ungrouped();
+        if expression.type_input() || self.is_pack_member_type_argument(&expression) {
+            return false;
+        }
         match expression.term() {
+            Term::Ref(_) => self.is_runtime_guard_name(&expression),
             Term::Apply {
                 head: Head::Identity(CoreName::Binary(_)),
                 ..
@@ -552,7 +565,20 @@ impl<'a> Typer<'a> {
             } => expression
                 .operand(Operand::Sole)
                 .is_some_and(|operand| self.reads_runtime_binding(&operand)),
-            Term::Ref(_) => self.is_runtime_guard_name(&expression),
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+                ..
+            } => expression
+                .parts()
+                .any(|part| self.reads_runtime_binding(&part)),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => expression
+                .view()
+                .arguments()
+                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain())),
+            // In particular, a cold type query reads no value (TYPE-18).
             _ => false,
         }
     }
@@ -787,17 +813,17 @@ impl<'a> Typer<'a> {
 /// One concrete specialization reached by a call with a forwarding path.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForwardingInstance {
-    declaration: (usize, usize),
-    generics: Vec<crate::Argument>,
-    requirements: Vec<crate::hir::Answer>,
-    functions: Vec<(usize, Callee)>,
-    type_packs: Vec<crate::hir::TypePackArgument>,
-    pack_inputs: Vec<crate::hir::PackInput>,
+    pub(super) declaration: (usize, usize),
+    pub(super) generics: Vec<crate::Argument>,
+    pub(super) requirements: Vec<crate::hir::Answer>,
+    pub(super) functions: Vec<(usize, Callee)>,
+    pub(super) type_packs: Vec<crate::hir::TypePackArgument>,
+    pub(super) pack_inputs: Vec<crate::hir::PackInput>,
     /// The ordinary const inputs a check in the body reads (FN-1, FMT-3),
     /// carried with the entries so the instance is read with both.
-    constants: crate::program_tables::ReadInputs,
+    pub(super) constants: crate::program_tables::ReadInputs,
     /// The module's test candidates remain visible through a pack call (TST-1).
-    test_candidates: Option<crate::TestCandidateScope>,
+    pub(super) test_candidates: Option<crate::TestCandidateScope>,
 }
 
 /// GEN-7, FN-17/19: inputs that can change a forwarding body's checks.
@@ -946,12 +972,14 @@ impl CallableCheck {
     }
 }
 
+/// What a call passes to a pack.
+#[ext(CallPackInputs)]
 impl crate::Program {
     /// The type and source key of each pack entry bound to a call (FN-8,
     /// FN-19). A concrete parameter type takes precedence over the type
     /// of the argument read at the call. For a trace that supplies an
     /// independently typed entry, use its replay payload (TST-5).
-    pub fn call_pack_inputs(
+    pub(crate) fn call_pack_inputs(
         &self,
         callee: &Callee,
         signature: &crate::Signature,
@@ -1027,23 +1055,37 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        Self::from_callee(program, callee, Some(arguments))
+        Self::from_callee(program, callee, arguments)
     }
 
     /// A static reference can reach a forwarding body even without its own
     /// pack arguments, through the ordinary calls the referenced body makes.
     /// Each gives the instance its const inputs too (FN-1, GEN-7): a call its
     /// arguments, and a reference its configuration's defaults (FN-18).
-    fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
-        let (module, declaration) = called_or_referenced(expression)?.declaration()?;
+    pub(super) fn resolved(program: &crate::Program, expression: &Expr) -> Option<Self> {
         let mut instance = match &expression.kind {
-            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, None),
+            ExprKind::StaticCallable(callee) => Self::from_callee(program, callee, &[]),
             ExprKind::Call {
                 callee, arguments, ..
-            } => Self::from_callee(program, callee, Some(arguments)),
+            } => Self::from_callee(program, callee, arguments),
             _ => None,
         }?;
         (_, instance.constants) = program.made_const_inputs(expression)?;
+        Some(instance)
+    }
+
+    fn for_check(program: &crate::Program, expression: &Expr) -> Option<Self> {
+        let instance = Self::resolved(program, expression)?;
+        let (module, declaration) = instance.declaration;
+        // FN-19 needs the call's entries. GEN-39d also follows the
+        // reference itself, before a callback has received its inputs.
+        if matches!(&expression.kind, ExprKind::StaticCallable(_))
+            && let crate::Detail::Callable(signature) =
+                &program.modules[module].details[declaration]
+            && signature.parameters.iter().any(|p| p.pack.is_some())
+        {
+            return None;
+        }
         if let crate::Detail::Callable(signature) = &program.modules[module].details[declaration]
             && signature.generics.is_empty()
             && signature
@@ -1077,7 +1119,7 @@ impl ForwardingInstance {
     fn from_callee(
         program: &crate::Program,
         callee: &Callee,
-        arguments: Option<&[crate::hir::Argument]>,
+        arguments: &[crate::hir::Argument],
     ) -> Option<Self> {
         use crate::types::Argument;
         let declaration = callee.declaration()?;
@@ -1086,16 +1128,6 @@ impl ForwardingInstance {
         else {
             return None;
         };
-        // The call of a pack-taking reference must supply its entries.
-        if arguments.is_none()
-            && signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.pack.is_some())
-        {
-            return None;
-        }
-        let arguments = arguments.unwrap_or_default();
         let type_packs = callee.type_packs();
         let known = |ty: &Type| super::fit::whole(ty) && !names_parameter(ty);
         if !callee
@@ -1165,7 +1197,7 @@ impl ForwardingInstance {
         )
     }
 
-    fn inputs(&self) -> crate::InstanceInputs<'_> {
+    pub(super) fn inputs(&self) -> crate::InstanceInputs<'_> {
         crate::InstanceInputs {
             functions: &self.functions,
             type_packs: &self.type_packs,
@@ -1231,21 +1263,9 @@ struct ForwardingParent {
     shape: PackShape,
 }
 
-/// Check pack spreads and reads under the concrete shapes that reach them
-/// (FN-19). A pack error belongs to the call that supplies its shape.
-/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
-pub(super) fn check_instances(
-    program: &crate::Program,
-    discovered: &mut Vec<super::requirements::Made>,
-    source: &IndependentSourceBodies,
-    store_keys: &mut crate::store_keys::KeyUses,
-    diagnostics: &mut hgl_diagnostics::Diagnostics,
-) {
-    use super::requirements::{
-        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
-        past_the_limit, rejected_instance,
-    };
-    use std::collections::{HashMap, HashSet, VecDeque};
+/// Find declarations that can reach pack or capture checks (FN-19, ERR-7).
+fn forwarding_sites(program: &crate::Program) -> HashSet<(usize, usize)> {
+    use std::collections::VecDeque;
 
     let mut forwarding = program.callback_phase_bodies.clone();
     forwarding.extend(&program.deferred_list_sizes);
@@ -1293,9 +1313,6 @@ pub(super) fn check_instances(
             }
         }
     }
-    if forwarding.is_empty() {
-        return;
-    }
     let mut waiting: VecDeque<_> = forwarding.iter().copied().collect();
     while let Some(called) = waiting.pop_front() {
         for &owner in callers.get(&called).into_iter().flatten() {
@@ -1303,6 +1320,29 @@ pub(super) fn check_instances(
                 waiting.push_back(owner);
             }
         }
+    }
+    forwarding
+}
+
+/// Check pack spreads and reads under the concrete shapes that reach them
+/// (FN-19). A pack error belongs to the call that supplies its shape.
+/// Record the concrete calls it reaches for the ordinary GEN-7 checks.
+pub(super) fn check_instances(
+    program: &crate::Program,
+    discovered: &mut Vec<super::requirements::Made>,
+    source: &IndependentSourceBodies,
+    store_keys: &mut crate::store_keys::KeyUses,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    use super::requirements::{
+        MakingCall, MakingPath, bounded_instance_key, emit_instance_report, past_pack_growth_limit,
+        past_the_limit, rejected_instance,
+    };
+    use std::collections::VecDeque;
+
+    let forwarding = forwarding_sites(program);
+    if forwarding.is_empty() {
+        return;
     }
     let mut roots = Vec::new();
     let mut independent = HashMap::<Location, Vec<ForwardingInstance>>::new();
@@ -1602,8 +1642,9 @@ mod tests {
     #[test]
     fn pack_entry_references_keep_their_input_mode() {
         use crate::body::{OwnerId, Slot};
+        use crate::values::operands::SourceOperands;
 
-        let tree = crate::body::tests::store(
+        let tree = crate::tests::store(
             "module m\nconst fn f<...Ts>(xs: ...Ts) -> i64 =>\n\
              pick(...{for k in arg_keys(Ts): { let a: Ts = Ts\n a }})\n",
         );

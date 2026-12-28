@@ -22,14 +22,18 @@ use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, St
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
 use crate::store::Store;
+use crate::stored::registered;
 
 mod branch;
+mod capture;
 mod lifted;
 mod map;
+mod mesh;
 mod reduce;
 mod refs;
 
 pub use branch::{BranchScalar, Cases};
+pub use capture::Captured;
 use map::Outer;
 pub use map::Splits;
 pub use reduce::{ReduceStep, Reduction};
@@ -147,7 +151,8 @@ pub(crate) struct Wired {
     /// Its type, as an index into [`Kinds`], and its index among those.
     kind: u32,
     of_kind: u32,
-    /// One more than the highest rank it reads, and 0 for a source (TIME-2).
+    /// One above its highest input, 0 for a source. A reference follower
+    /// shares its producer's rank (TIME-2, TIME-10).
     pub(crate) rank: u32,
     /// Where its inputs begin in [`Graph::edges`]. They end where those of the
     /// next node begin.
@@ -158,11 +163,23 @@ pub(crate) struct Wired {
 #[derive(Default)]
 pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
+    /// Captures which can stop hearing their inputs permanently.
+    terminal: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
 }
 
 impl Graph {
+    /// ERR-8, FN-3. Reserve a retirement bitmap only when a permanent
+    /// capture survives pruning.
+    pub(crate) fn retired_words(&self, used: &[bool], count: usize) -> u32 {
+        if self.terminal.iter().any(|&node| used[node as usize]) {
+            (count as u32).div_ceil(64)
+        } else {
+            0
+        }
+    }
+
     /// What a node reads, in the order of its inputs. All of it was wired
     /// before the node.
     pub(crate) fn inputs(&self, node: u32) -> &[Edge] {
@@ -404,6 +421,37 @@ impl<V: Stored, S: Stored> HostPlace<V, S> {
     }
 }
 
+/// Each host kind supplies its own record and the place in which
+/// the enclosing graph sees its result.
+trait PendingHost: 'static {
+    type Output: Stored;
+    type State: Stored;
+    type Record: Called;
+    fn place(&mut self) -> &mut HostPlace<Self::Output, Self::State>;
+    fn placed(&self) -> &HostPlace<Self::Output, Self::State>;
+    fn record(&self, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
+}
+
+struct Hosts<H>(Vec<H>);
+impl<H> Default for Hosts<H> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+impl<H: PendingHost> Kind for Hosts<H> {
+    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
+        self.0[node as usize]
+            .place()
+            .reserve::<H::Record>(readers, layout, room)
+    }
+    fn link(&self, node: u32, into: &mut dyn Any) {
+        self.0[node as usize].placed().link(into);
+    }
+    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
+        self.0[node as usize].record(from, readers, to);
+    }
+}
+
 /// The nodes of one type, for code that does not know the type.
 trait Kind: Any {
     /// A piece reads its resolver's stamp. A port has no body to read it.
@@ -484,6 +532,7 @@ pub(crate) type AnyLink = Box<dyn Any + Send + Sync>;
 /// place.
 pub(crate) struct RunResult {
     pub(crate) node: u32,
+    pub(crate) ty: TypeId,
     pub(crate) link: fn(&Kinds, &Wired) -> AnyLink,
 }
 
@@ -546,6 +595,8 @@ pub struct Wiring {
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
+    /// Only these nodes can supply a direct forwarding result (MESH-5).
+    pub(crate) mesh_aliases: Vec<u32>,
     pub(crate) storage: Storage,
     /// The nodes that are called as the graph ends. A `map` whose members use one of them
     /// is too.
@@ -559,6 +610,8 @@ pub struct Wiring {
     /// What the calls so far put in the store of the run. While the graph of a member is
     /// wired, that one has it.
     pub(crate) globals: Store,
+    /// A slot is reserved while its clients are wired.
+    pub(crate) services: Vec<Option<crate::services::Service>>,
 }
 
 impl Default for Wiring {
@@ -578,12 +631,14 @@ impl Wiring {
             written: HashMap::new(),
             sinks: Vec::new(),
             result: None,
+            mesh_aliases: Vec::new(),
             storage: Storage::default(),
             stops: Vec::new(),
             clocked: Vec::new(),
             begins: Vec::new(),
             outer: None,
             globals: Store::default(),
+            services: Vec::new(),
         }
     }
 
@@ -702,8 +757,24 @@ impl Wiring {
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
             node,
+            ty: TypeId::of::<T>(),
             link: |kinds, node| Box::new(kinds.links::<Link<T>>(node)),
         });
+    }
+
+    /// CEVAL-4, CEVAL-6. Observe the result through a dependent node, at
+    /// the recorder's place in the schedule. Panics if the result has another type.
+    pub fn record_result<T: Stored + Clone + Default>(&mut self) {
+        let Some(result) = self.result.take() else {
+            return;
+        };
+        assert!(
+            result.ty == TypeId::of::<T>(),
+            "the result has another type"
+        );
+        let input = self.wire(result.node);
+        let recorded = self.node::<RecordResult<T>>((), (input,));
+        self.result(recorded);
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing
@@ -727,5 +798,44 @@ impl Wiring {
         self.lifted = HashMap::new();
         self.written = HashMap::new();
         plan::assemble(self)
+    }
+}
+
+/// The result observed at recorder rank, even if a later node fails.
+struct RecordResult<T> {
+    of: PhantomData<fn(T) -> T>,
+}
+
+registered! {
+    [T: Stored] RecordResult<T> { Self { of } }
+}
+
+impl<T: Stored + Clone + Default> Piece for RecordResult<T> {
+    const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
+        name: "record",
+        at: crate::Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = ();
+    type In = (T,);
+    type Out = T;
+
+    fn init((): &()) -> Result<Self, crate::Fault> {
+        Ok(Self { of: PhantomData })
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (input,): (crate::In<'_, T>,),
+        output: &mut crate::Out<'_, T>,
+        _: &mut crate::Cx<'_>,
+    ) -> Result<(), crate::Fault> {
+        if let Some(value) = input.value() {
+            output.write(value.clone());
+        }
+        Ok(())
     }
 }

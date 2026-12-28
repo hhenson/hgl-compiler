@@ -10,9 +10,16 @@ repository.workspace = true
 [dependencies]
 hgl_value_rules.workspace = true
 
+# The D4 benchmark maps one segment shared with its reader processes.
+[dev-dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "mm"] }
+tempfile.workspace = true
+
 # The workspace's lints, written out: it forbids `unsafe`, and a crate cannot
 # loosen a `forbid` that it inherits. Here it is denied outside the frame code
-# and the code that establishes which types can lie in frames.
+# and the code that establishes which types can lie in frames. The separate
+# decisions bench also allows it for the mapped segment and clock.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
@@ -26,6 +33,10 @@ undocumented_unsafe_blocks = "deny"
 # Times, for a report. It prints them itself, with no harness.
 [[bench]]
 name = "graph"
+harness = false
+
+[[bench]]
+name = "decisions"
 harness = false
 
 [[bench]]

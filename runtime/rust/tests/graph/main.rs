@@ -10,6 +10,7 @@ mod activity;
 #[expect(dead_code, reason = "the counts and the bench have the rest")]
 mod common;
 mod branches;
+mod capture;
 mod drivers;
 mod ending;
 mod given;
@@ -25,6 +26,7 @@ mod programs;
 mod reduce;
 mod refs;
 mod rewalk;
+mod selections;
 mod sources;
 mod timed;
 mod timers;
@@ -32,6 +34,7 @@ mod traces;
 mod unused;
 mod waits;
 mod waking;
+mod windows;
 
 /// Print each case just before running it, in table order.
 fn run_cases(cases: &[(&str, fn())]) {

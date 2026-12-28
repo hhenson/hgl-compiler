@@ -4,6 +4,11 @@ enum Side { buy, sell }
 
 const fn price(big: bool) -> i64 => if big { 100 } else { 1 }
 const fn maybe(big: bool) -> i64? => if big { 100 }
+# CTRL-10, EXPR-5: the outer float widens the nested integer literals.
+const fn branch_rate(a: bool, b: bool) -> f64 {
+    let rate = if a { 1.5 } else if b { 2 } else { 3 }
+    return rate
+}
 const fn doubled(size: i64) -> i64 {
     let kept = if size < 0 { return 0 } else { size }
     return kept * 2
@@ -24,6 +29,9 @@ const fn flag_sign(b: bool) -> i64 {
 test in_value_code {
     assert price(true) == 100
     assert maybe(false) == null
+    assert branch_rate(true, false) == 1.5
+    assert branch_rate(false, true) == 2.0
+    assert branch_rate(false, false) == 3.0
     assert doubled(-1) == 0
     assert doubled(2) == 4
     assert sign(.sell) == -1
@@ -33,6 +41,13 @@ test in_value_code {
 
 fn either(c: bool, a: i64, b: i64) -> i64 => if c { a } else { b }
 fn gated(c: bool, a: i64) -> i64 => if c { a }
+fn after_block(cond: bool, x: i64, y: i64) -> i64 {
+    let z = {
+        if cond { return y }
+        x
+    }
+    return z + 1
+}
 fn gated_return(open: bool, x: i64) -> i64 {
     if open { return }
     return x
@@ -52,6 +67,9 @@ fn routed(side: Side, a: i64, b: i64) -> i64 {
         default: { return b }
     }
 }
+
+# CTRL-2: the switch loses its selector while the market is closed.
+fn market(open: bool, side: Side, a: i64, b: i64) -> i64 => routed(if open { side }, a, b)
 
 fn pick(x: i64, const key: i64) -> i64 {
     switch key {
@@ -73,10 +91,13 @@ fn has_value(value: i64) -> bool {
 fn gate_has_value(c: bool, a: i64) -> bool => has_value(gated(c, a))
 
 test in_a_graph {
+    # CTRL-5, CTRL-10: only the continuing path reads the block's value.
+    assert eval after_block([true, false], [10, 20], [99, 99]) == [99, 21]
     assert eval either(c: [true, _, false], a: [1, 2, _], b: [7, _, _]) == [1, 2, 7]
     assert eval gated(c: [true, false, _, true], a: [1, _, 3, _]) == [1, _, _, 3]
     assert eval gate_has_value(c: [true, false], a: [1, _]) == [true, false]
     assert eval routed(side: [Side.buy, Side.sell], a: [1, _], b: [7, _]) == [1, 7]
+    assert eval market([true, false, true], [Side.buy], [1, 2], [7]) == [1, _, 2]
     assert eval gated_return(open: [true, false], x: [1, 2]) == [_, 2]
     assert eval unmuted(muted: [true, false], x: [1, 2]) == [_, 2]
     assert eval live_flag(b: [true, false], a: [1, _], c: [7, _]) == [1, 7]
@@ -90,7 +111,46 @@ struct Quote {
 fn bid_or_none(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }
 fn ack(x: tuple<>?) -> bool => x != null
 
+# ERR-12, TYPE-14, CTRL-10: the comparison needs only presence.
+fn compound_null(gate: bool) -> bool {
+    when { return (if gate { null } else { null }) == null }
+}
+
 test of_a_nullable {
     assert eval bid_or_none(q: [Quote(bid: 3, ask: 4), null]) == [3, 0]
     assert eval ack(x: [(), null, ()]) == [true, false, true]
+    assert eval compound_null([true, false]) == [true, true]
+}
+
+# ERR-12, TYPE-9: on the non-null path the leg is still atomic.
+struct Leg { id: str }
+
+struct Held {
+    leg: Leg? = null
+    qty: f64
+}
+
+fn worth(leg: atomic<Leg>, spot: f64) -> f64 => spot
+
+fn tested(what: atomic<Held>, spot: f64) -> f64 {
+    let leg = what.leg
+    if leg != null { return worth(leg, spot) }
+    return 0.0
+}
+
+test an_atomic_leg {
+    assert eval tested(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)],
+                       spot: [2.0, 3.0]) == [2.0, 0.0]
+}
+
+# FILT-5: a null field publication is silent through not_null.
+fn leg_id(leg: atomic<Leg>) -> str { when { return leg.id } }
+fn present_leg(what: atomic<Held>) -> str => leg_id(not_null(what.leg))
+
+test filtering_an_atomic_leg {
+    assert eval present_leg(what: [
+        Held(leg: Leg(id: "A"), qty: 1.0),
+        Held(qty: 0.0),
+        Held(leg: Leg(id: "B"), qty: 2.0),
+    ]) == ["A", _, "B"]
 }

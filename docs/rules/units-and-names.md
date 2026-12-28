@@ -30,6 +30,7 @@ hgraph: done
 
 analyser: partial
 
+- A dispatch is private unless exported and imports as a graph function (GEN-39a).
 - Functions, types, constants and operators are private unless exported. A candidate is reached through its operator (GEN-4). Private imports and import cycles reject.
 - A source import can use a private type reached through an exported signature without importing that type by name.
 - Left: carrying the reachable types and defining metadata in a compiled module interface (#132).
@@ -110,7 +111,7 @@ analyser: done
 - Inherited defaults are not compared (owner ruling q-cedb9211, whose text hgl_spec#496 pins). The declarations must agree on the field's name and type, which TYPE-4 checks as `field.conflict`; differing defaults are accepted.
 - The default a construction that omits the field takes is the last one given, reading the struct's parents in the order of its list and then its own body. A parent gives the default it itself constructs with, with the arguments the struct gives it (GEN-2); the struct's own `x: T = v` or `x = v` gives one.
 - A parent with no default for the field, and a declaration that writes none, give none and remove none (TYPE-5). A field reached by two paths is one field, keeps the first path's slot for layout and checks (CTRL-12/15, TYPE-4), and takes the later parent's default.
-- Tested in `crates/hgl_analyser/tests/analyser/declared.rs`, both parent orders among them, including the applied value of a generic parent's default. The cases run on hgraph in `crates/hgl_hgraph/tests/fixtures/demo.inherited_defaults.hgl`.
+- Tested in `crates/hgl_analyser/tests/analyser/declared.rs`, both parent orders among them, including the applied value of a generic parent's default. The cases run on hgraph in `crates/hgl_cli/tests/hgraph/fixtures/full/generics/demo.inherited_defaults.hgl`.
 
 ## UNIT-10
 
@@ -134,6 +135,7 @@ analyser: done
 
 analyser: done
 
+- An `impl fn` naming a dispatch binds no name of its own (GEN-4a).
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
 - A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
@@ -174,7 +176,7 @@ analyser: partial
 - One whose evaluation fails, an `i64` out of range, a division of two `i64` by zero, or a read of a constant list outside it or of a constant dictionary at a key it lacks, is `constant.failure` where it is declared ("a failure in evaluating it is a required-constant failure (ERR-9)"), and says nothing more where it is read
 - One the reader does not work out, a datetime moved by a duration, is no value a generic value argument is given (`generic.argument_constant`), as the same expression written in place is not
 - An expression is read in a loop along a chain of operators, `1 + 1 + ... + 1`, of any length the parser builds a tree for
-- One whose value depends on itself is `constant.cycle`: through another constant, the definition a call selected, an operator's candidate a symbol or a name selected, or a parameter or field default selected for an omitted argument (UNIT-8, TYPE-5). A name in a branch that a test of a type does not select is no dependency (CTRL-16, #3057), but where the condition also names what a loop binds (#3166).
+- One whose value depends on itself is `constant.cycle`: through another constant, the definition a call selected, an operator's candidate a symbol or a name selected, or a parameter or field default selected for an omitted argument (UNIT-8, TYPE-5). A name in a branch that a test of a type does not select is no dependency (CTRL-16, #3057), including a condition that selects by a field name or pack key (#3166).
 - For a constructor given a pack, the constant dependency check follows the defaults of fields the concrete pack and any written arguments leave out (FN-19, TYPE-5).
 - Left: evaluating constants computed by a `const fn` (#240), including required-constant failures. Source formatting is pending and must preserve constant spellings.
 

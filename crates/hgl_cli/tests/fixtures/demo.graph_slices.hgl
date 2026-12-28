@@ -1,0 +1,238 @@
+# `x[a:b:c]` of a connection, or by one, on the SDK (GEN-21h; #3720).
+# eval-run: compiler, 12 tests: the wiring that this compiler makes of brackets
+module demo.graph_slices
+
+const LEAST: i64 = -9223372036854775807 - 1
+const MOST: i64 = 9223372036854775807
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Track { points: list<f64> }
+impl const fn slice{closed: ClosedEnds = .begin}(
+    sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1,
+) -> Track => Track(points: slice{closed: closed}(sequence.points, begin, end, step))
+
+# The children taken: no node.
+fn outer(xs: list<i64, 4>) -> list<i64, 2> => xs[1:][:-1]
+fn tail(row: tuple<i64, str, f64>?) -> tuple<str, f64> => row[1:]
+# TIME-9: forwarding a child of a nullable connection needs no value read.
+fn cell(row: tuple<i64, str>?) -> str => row[1]
+fn packed_cell(row: tuple<i64, str>?) -> tuple<str> => (row[1],)
+fn bid_of(quote: Quote?) -> f64 => quote.bid
+fn present(value: str, pulse: i64) -> bool {
+    when modified(pulse) && valid([]) { return valid(value) }
+}
+fn cell_present(pulse: i64, row: tuple<i64, str>?) -> bool => present(row[1], pulse)
+fn turned(quotes: list<Quote, 3>) -> list<Quote, 2> => quotes[::-2]
+fn second_bid(quotes: list<Quote, 3>) -> f64 => quotes[1:][0].bid
+fn whole(xs: list<i64, 3>) -> list<i64, 3> => xs[LEAST:MOST]
+fn last(xs: list<i64, 3>) -> list<i64, 1> => xs[::LEAST]
+fn both(xs: list<i64, 3>) -> list<i64, 2> => slice{closed: .both}(xs, 0, 1)
+fn of_any_size<N>(xs: list<i64, N>) -> i64 => xs[1:][0]
+fn of_three(xs: list<i64, 3>) -> i64 => of_any_size(xs)
+
+# Ends known as the graph is built.
+fn walked(xs: list<i64, 3>, const a: i64? = null, const b: i64? = null, const c: i64 = 1) -> list<i64> => xs[a:b:c]
+fn both_built(xs: list<i64, 3>, const n: i64) -> list<i64> => slice{closed: .both}(xs, 0, n)
+
+# What is sliced is evaluated once.
+fn doubled(xs: list<i64, 3>) -> list<i64, 3> => [for x in xs: x * 2]
+fn of_a_call(xs: list<i64, 3>) -> list<i64, 2> => doubled(xs)[1:]
+fn of_a_call_built(xs: list<i64, 3>, const n: i64) -> list<i64> => doubled(xs)[n:]
+fn joined(xs: list<i64, 3>) -> list<i64> => [for x in doubled(xs)[1:]: x] + xs[:1]
+
+# EXPR-2, EXPR-35: the row is what it was before an end assigns its name, and
+# the inputs of a call are evaluated as they are written.
+fn rebound(xs: list<i64, 3>, ys: list<i64, 3>) -> list<i64> {
+    var row = xs
+    return row[:{
+        row = ys
+        2
+    }]
+}
+fn rebound_first(xs: list<i64, 3>, ys: list<i64, 3>) -> list<i64> {
+    var row = xs
+    return slice(end: {
+        row = ys
+        2
+    }, sequence: row)
+}
+fn rebound_live(xs: list<i64, 3>, ys: list<i64, 3>, n: i64) -> list<i64> {
+    var row = xs
+    return row[:{
+        row = ys
+        n
+    }]
+}
+fn end_first(xs: list<i64, 3>) -> list<i64> {
+    var p = 0
+    return slice(xs, end: {
+        p = 2
+        p
+    }, begin: p)
+}
+fn closed_first(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
+    var p = 0
+    return slice{closed: {
+        p = 1
+        ends
+    }}(xs, p, 2)
+}
+fn closed_assigns(xs: list<i64, 3>, const ends: ClosedEnds) -> list<i64> {
+    var p: i64
+    return slice{closed: {
+        p = 1
+        ends
+    }}({
+        let k = p
+        [xs[k], xs[0], xs[2]]
+    }, 0, p)
+}
+
+# GEN-7: a generic size, its ends known as the graph is built.
+fn of_size<N>(xs: list<i64, N>, const n: i64) -> list<i64> => xs[:n]
+fn named_of_size<N>(xs: list<i64, N>, const n: i64) -> list<i64> => slice(xs, end: n)
+fn sized(xs: list<i64, 3>) -> list<i64> => of_size(xs, 1) + named_of_size(xs, 2)
+
+# An atomic is waited for whole; no child of a tuple is waited for where none is taken.
+fn none_of_atomic(row: atomic<tuple<i64, str>>) -> tuple<> => row[2:]
+fn named_none_of_atomic(row: atomic<tuple<i64, str>>) -> tuple<> => slice(row, 2)
+fn rest_of_atomic(row: atomic<tuple<i64, str>>) -> tuple<str> => row[1:]
+fn none_of_tuple(row: tuple<i64, str>) -> tuple<> => row[2:]
+
+# FN-16: the children that a block gives are designated.
+fn ticked(ref pair: list<i64, 2>) -> bool { when modified(pair) { return valid(pair) } }
+fn referred(xs: list<i64, 3>) -> bool => ticked(doubled(xs)[1:])
+fn ticked_any(ref row: list<i64>) -> bool { when modified(row) { return valid(row) } }
+fn referred_built(xs: list<i64, 3>, const n: i64) -> bool => ticked_any(doubled(xs)[n:])
+
+# The lifted call.
+fn walked_live(xs: list<i64>, a: i64, b: i64, c: i64) -> list<i64> => xs[a:b:c]
+fn of_fixed(xs: list<i64, 3>, n: i64) -> list<i64> => xs[:n]
+fn of_atomic(xs: atomic<list<i64>>, n: i64) -> list<i64> => xs[:n]
+fn of_window(xs: rolling_window<i64, 3>, n: i64) -> list<i64> => xs[:n]
+fn kept(x: i64) -> rolling_window<i64, 3> {
+    when { return x }
+}
+fn windowed(x: i64, n: i64) -> list<i64> => of_window(kept(x), n)
+fn of_octets(data: bytes, n: i64) -> bytes => data[n:]
+fn of_ordinary(const xs: list<i64>, n: i64) -> list<i64> => xs[n:]
+fn of_a_track(track: Track, n: i64) -> Track => track[n:]
+fn by_inner(xs: list<i64, 3>, n: i64) -> list<i64> => xs[:{
+    let end = n + 1
+    end
+}]
+fn in_general<T>(xs: T, n: i64) -> T requires slice(T, i64) -> T => xs[:n]
+fn of_text(text: str, n: i64) -> str => in_general(text, n)
+
+# Brackets wait for a step; the call by name has the parameter's default (FN-11).
+fn by_brackets(xs: list<i64>, by: i64) -> list<i64> => xs[::by]
+fn by_name(xs: list<i64>, by: i64) -> list<i64> => slice(xs, step: by)
+
+test children {
+    assert eval outer(xs: [[1, 2, 3, 4], delta<list<i64, 4>>(updated: [3: 9])]) == [[2, 3], _]
+    assert eval tail(row: [null, (1, "a", 2.0)]) == [_, ("a", 2.0)]
+    assert eval cell(row: [null, (1, "a")]) == [_, "a"]
+    assert eval packed_cell(row: [null, (1, "a")]) == [_, ("a",)]
+    assert eval bid_of(quote: [null, Quote(bid: 1.0, ask: 2.0)]) == [_, 1.0]
+    assert eval cell_present(pulse: [1, 2, 3, 4], row: [null, (1, "a"), null, (2, "b")])
+        == [false, true, false, true]
+    let quotes: list<Quote, 3> = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0), Quote(bid: 5.0, ask: 6.0)]
+    assert eval turned(quotes: [quotes]) == [[Quote(bid: 5.0, ask: 6.0), Quote(bid: 1.0, ask: 2.0)]]
+    assert eval second_bid(quotes: [quotes]) == [3.0]
+    assert eval whole(xs: [[1, 2, 3]]) == [[1, 2, 3]]
+    assert eval last(xs: [[1, 2, 3]]) == [[3]]
+    assert eval both(xs: [[1, 2, 3]]) == [[1, 2]]
+    assert eval of_three(xs: [[1, 2, 3]]) == [2]
+}
+
+test ends_of_the_build {
+    assert eval walked(xs: [[1, 2, 3]], a: LEAST, b: MOST, c: MOST) == [[1]]
+    assert eval walked(xs: [[1, 2, 3]], a: MOST, b: LEAST, c: LEAST) == [[3]]
+    assert eval walked(xs: [[1, 2, 3]], c: -1) == [[3, 2, 1]]
+    assert eval walked(xs: [_, [1, 2, 3]], a: 3, b: 0, c: 1) == [[], _]
+    assert eval both_built(xs: [[1, 2, 3]], n: 1) == [[1, 2]]
+    # It ticks with the children taken alone.
+    assert eval both_built(
+        xs: [[1, 2, 3], delta<list<i64, 3>>(updated: [2: 9]), delta<list<i64, 3>>(updated: [0: 7])], n: 1,
+    ) == [[1, 2], _, delta<list<i64>>(updated: [0: 7])]
+}
+
+test evaluated_once {
+    assert eval of_a_call(xs: [[1, 2, 3]]) == [[4, 6]]
+    assert eval of_a_call_built(xs: [[1, 2, 3]], n: 1) == [[4, 6]]
+    assert eval joined(xs: [[1, 2, 3]]) == [[4, 6, 1]]
+}
+
+test in_written_order {
+    assert eval rebound(xs: [[1, 2, 3]], ys: [[4, 5, 6]]) == [[1, 2]]
+    assert eval rebound_first(xs: [[1, 2, 3]], ys: [[4, 5, 6]]) == [[4, 5]]
+    assert eval rebound_live(xs: [[1, 2, 3]], ys: [[4, 5, 6]], n: [2]) == [[1, 2]]
+    assert eval end_first(xs: [[1, 2, 3]]) == [[]]
+    assert eval closed_first(xs: [[1, 2, 3]], ends: .both) == [[2, 3]]
+    assert eval closed_assigns(xs: [[1, 2, 3]], ends: .both) == [[2, 1]]
+    assert eval closed_assigns(xs: [[1, 2, 3]], ends: .begin) == [[2]]
+}
+
+test a_generic_size {
+    assert eval sized(xs: [[1, 2, 3]]) == [[1, 1, 2]]
+}
+
+test an_atomic_is_whole {
+    assert eval none_of_atomic(row: [_, (1, "a")]) == [_, ()]
+    assert eval named_none_of_atomic(row: [_, (1, "a")]) == [_, ()]
+    assert eval rest_of_atomic(row: [_, (1, "a")]) == [_, ("a",)]
+    assert eval none_of_tuple(row: [_, (1, "a")]) == [(), _]
+}
+
+test designated {
+    assert eval referred(xs: [[1, 2, 3]]) == [true]
+    assert eval referred_built(xs: [[1, 2, 3]], n: 1) == [true]
+}
+
+test lifted {
+    assert eval walked_live(xs: [[1, 2, 3]], a: [LEAST], b: [MOST], c: [MOST]) == [[1]]
+    assert eval walked_live(xs: [[1, 2, 3]], a: [MOST], b: [LEAST], c: [LEAST]) == [[3]]
+    assert eval of_fixed(xs: [[1, 2, 3], _], n: [_, 2]) == [_, [1, 2]]
+    # The list is all valid before the call is made (FN-12).
+    assert eval of_fixed(
+        xs: [delta<list<i64, 3>>(updated: [0: 1, 1: 2]), delta<list<i64, 3>>(updated: [2: 3])], n: [2],
+    ) == [_, [1, 2]]
+    assert eval of_atomic(xs: [[1, 2, 3], _], n: [_, 1]) == [_, [1]]
+    assert eval of_octets(data: [convert<bytes>("abc")], n: [1]) == [convert<bytes>("bc")]
+    assert eval of_ordinary(xs: [1, 2, 3], n: [1, 2]) == [[2, 3], [3]]
+    assert eval of_a_track(track: [Track(points: [1.0, 2.0]), _], n: [_, 1]) == [_, Track(points: [2.0])]
+    assert eval by_inner(xs: [[1, 2, 3], _], n: [_, 1]) == [_, [1, 2]]
+    assert eval of_text(text: ["abc", _], n: [_, 2]) == [_, "ab"]
+    assert eval windowed(x: [1, 2, 3], n: [2]) == [_, _, [1, 2]]
+}
+
+test two_calls {
+    assert eval by_brackets(xs: [[1, 2, 3], _], by: [_, 2]) == [_, [1, 3]]
+    assert eval by_name(xs: [[1, 2, 3], _], by: [_, 2]) == [[1, 2, 3], [1, 3]]
+}
+
+# FN-11: the row that brackets lift has its candidate's default.
+struct Mark { at: i64 }
+impl const fn slice{closed: ClosedEnds = .begin}(
+    sequence: Mark = Mark(at: 7), begin: i64? = null, end: i64? = null, step: i64 = 1,
+) -> i64 => sequence.at
+fn of_a_mark(mark: Mark, by: i64) -> i64 => mark[::by]
+
+test a_row_left_out_is_its_default {
+    assert eval of_a_mark(mark: [_, Mark(at: 8)], by: [1, _]) == [7, 8]
+}
+
+test a_step_of_0_fails_the_build {
+    assert raises("numeric.out_of_range") {
+        let got = eval walked(xs: [[1, 2, 3]], c: 0)
+    }
+}
+
+test a_step_of_0_fails_the_node {
+    assert raises("numeric.out_of_range") {
+        let got = eval by_brackets(xs: [[1, 2, 3]], by: [0])
+    }
+}

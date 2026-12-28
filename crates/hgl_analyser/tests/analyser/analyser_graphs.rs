@@ -6,6 +6,7 @@ mod admission_and_scheduling;
 mod application_candidates;
 mod applications;
 mod atomic_constants;
+mod atomic_null_tests;
 mod capabilities;
 mod children;
 mod deltas;

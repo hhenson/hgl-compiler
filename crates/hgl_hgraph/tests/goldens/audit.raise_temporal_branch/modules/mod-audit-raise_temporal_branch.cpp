@@ -51,20 +51,20 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = input_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 7:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 7:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, input_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 0> inputs_{};
-            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int input_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int input_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::observed"};
-        return body_(wiring_, select_hgl, input_hgl);
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::observed", call_site_};
+        return body_(wiring_, select_hgl, input_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int input_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int input_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return switch_00_::wire_(wiring_, select_hgl, input_hgl);
     }
 };
@@ -72,9 +72,9 @@ struct impl_
 namespace w_
 {
 // observed(select: bool, const input: i64) -> i64 (graph), module audit.raise_temporal_branch, line 6
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> observed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int input_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> observed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int input_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::observed_hgl::impl_::compose(wiring_, select_hgl, input_hgl);
+    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::observed_hgl::impl_::compose(wiring_, select_hgl, input_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -121,20 +121,20 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 21:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 21:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{input_hgl.erased()};
-            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::choose"};
-        return body_(wiring_, input_hgl, select_hgl, limit_hgl);
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::choose", call_site_};
+        return body_(wiring_, input_hgl, select_hgl, limit_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return switch_00_::wire_(wiring_, select_hgl, input_hgl, limit_hgl);
     }
 };
@@ -142,9 +142,9 @@ struct impl_
 namespace w_
 {
 // choose(input: i64, select: bool, const limit: i64) -> i64 (graph), module audit.raise_temporal_branch, line 20
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> choose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int limit_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> choose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int limit_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::choose_hgl::impl_::compose(wiring_, input_hgl, select_hgl, limit_hgl);
+    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::choose_hgl::impl_::compose(wiring_, input_hgl, select_hgl, limit_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -184,20 +184,20 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 31:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 31:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{quote_hgl.erased()};
-            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::choose_field"};
-        return body_(wiring_, quote_hgl, select_hgl, limit_hgl);
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::choose_field", call_site_};
+        return body_(wiring_, quote_hgl, select_hgl, limit_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return switch_00_::wire_(wiring_, select_hgl, quote_hgl, limit_hgl);
     }
 };
@@ -205,9 +205,9 @@ struct impl_
 namespace w_
 {
 // choose_field(quote: Quote, select: bool, const limit: i64) -> i64 (graph), module audit.raise_temporal_branch, line 30
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> choose_field_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int limit_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> choose_field_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int limit_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::choose_field_hgl::impl_::compose(wiring_, quote_hgl, select_hgl, limit_hgl);
+    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::choose_field_hgl::impl_::compose(wiring_, quote_hgl, select_hgl, limit_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -247,20 +247,20 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 40:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 40:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{values_hgl.erased()};
-            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::element"};
-        return body_(wiring_, values_hgl, select_hgl, limit_hgl);
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::element", call_site_};
+        return body_(wiring_, values_hgl, select_hgl, limit_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return switch_00_::wire_(wiring_, select_hgl, values_hgl, limit_hgl);
     }
 };
@@ -268,9 +268,9 @@ struct impl_
 namespace w_
 {
 // element(values: list<i64>, select: bool, const limit: i64) -> i64 (graph), module audit.raise_temporal_branch, line 39
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> element_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int limit_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> element_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Int limit_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::element_hgl::impl_::compose(wiring_, values_hgl, select_hgl, limit_hgl);
+    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::element_hgl::impl_::compose(wiring_, values_hgl, select_hgl, limit_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -309,7 +309,7 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{input_hgl.erased()};
-            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
@@ -346,20 +346,20 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 48:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 48:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 2> inputs_{input_hgl.erased(), inner_hgl.erased()};
-            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::nested"};
-        return body_(wiring_, input_hgl, select_hgl, inner_hgl, limit_hgl);
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::nested", call_site_};
+        return body_(wiring_, input_hgl, select_hgl, inner_hgl, limit_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return switch_00_::wire_(wiring_, select_hgl, input_hgl, inner_hgl, limit_hgl);
     }
 };
@@ -367,9 +367,9 @@ struct impl_
 namespace w_
 {
 // nested(input: i64, select: bool, inner: bool, const limit: i64) -> i64 (graph), module audit.raise_temporal_branch, line 47
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, ::hgraph::Int limit_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, ::hgraph::Int limit_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::nested_hgl::impl_::compose(wiring_, input_hgl, select_hgl, inner_hgl, limit_hgl);
+    return ::hgl::audit_hgl::raise_temporal_branch_hgl::m_::n_::nested_hgl::impl_::compose(wiring_, input_hgl, select_hgl, inner_hgl, limit_hgl, call_site_);
 }
 }  // namespace w_
 

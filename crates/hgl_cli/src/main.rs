@@ -66,7 +66,7 @@ use hgl_driver::checked::{self, CheckedProgram};
 use hgl_driver::replace::{self, Replacement};
 use hgl_driver::report::{count, print_empty_test_selection, print_report, report};
 use hgl_driver::source::{
-    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_program_as_written,
+    CORE_MODULE, Parsed, ProgramSources, discover_sources, parse_program, parse_program_as_written,
     parse_program_examples_apart, parse_sources, read_source,
 };
 use hgl_driver::target::{
@@ -224,8 +224,8 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "modules")]
     json: bool,
 
-    /// Write the operator calls another program could redirect, as JSON:
-    /// for a library whose calls are to be closed, as core's are.
+    /// Write redirectable and undecided operator calls as JSON.
+    /// Exit with status 1 if the list is nonempty.
     #[arg(long, conflicts_with_all = ["modules", "json"])]
     open_calls: bool,
 
@@ -797,6 +797,32 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
+/// Reads check inputs with diagnostic names that preserve non-UTF-8 path bytes.
+fn check_sources(roots: &[SourcePath]) -> Result<ProgramSources, ExitCode> {
+    hgl_driver::progress::begin(hgl_driver::progress::Phase::Reading);
+    let paths = discover_sources(roots, |_, _, _| {})?;
+    let mut inputs = ProgramSources::read_paths(&paths)?;
+    if paths.iter().all(|source| source.path.to_str().is_some()) {
+        return Ok(inputs);
+    }
+    let mut names: std::collections::HashSet<_> = paths
+        .iter()
+        .filter_map(|source| source.path.to_str())
+        .map(str::to_owned)
+        .collect();
+    for (source, (name, _)) in paths.iter().zip(&mut inputs.files) {
+        if source.path.to_str().is_none() {
+            // OS string debug formatting escapes the original bytes and quotes the path.
+            let mut escaped = format!("<non-UTF-8 path {:?}>", source.path.as_os_str());
+            while !names.insert(escaped.clone()) {
+                escaped.push('>');
+            }
+            *name = escaped;
+        }
+    }
+    Ok(inputs)
+}
+
 /// `hgl check`: lexes and parses every source file of a program, analyses
 /// the program, and reports what is wrong with it.
 ///
@@ -821,6 +847,10 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
 /// nodes, sources, graphs and tests. The output says what is checked,
 /// and that no test is run.
 fn check(arguments: &CheckArgs) -> ExitCode {
+    let inputs = match check_sources(&arguments.project.roots) {
+        Ok(inputs) => inputs,
+        Err(status) => return status,
+    };
     let Parsed {
         sources,
         files: parsed,
@@ -828,7 +858,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         example_diagnostics,
         supplied,
         ..
-    } = match parse_program(&arguments.project.roots, arguments.limits.limits(), true) {
+    } = match parse_sources(&inputs, arguments.limits.limits(), None, true) {
         Ok(program) => program,
         Err(status) => return status,
     };
@@ -848,10 +878,15 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         &example_diagnostics,
         Analysis::Tests,
     );
-    // RUN-2, SVC-11: what serves the services of each run is known here.
+    // RUN-2, SVC-11, ERR-10: check run admission and dropped graph calls.
     if !diagnostics.has_errors() {
-        let limits = Target::default().driver().callable_limits();
-        hgl_lower::admit(&program, limits, &mut diagnostics);
+        let target = Target::default().driver();
+        hgl_lower::check_program(
+            &program,
+            target.callable_limits(),
+            target.returning_passes(),
+            &mut diagnostics,
+        );
     }
     // Checking is over: its line comes before the result.
     hgl_driver::progress::end();
@@ -871,18 +906,22 @@ fn check(arguments: &CheckArgs) -> ExitCode {
             ExitCode::SUCCESS
         };
     }
-    // CORE-11: a list for a library's own checks. It takes the place of
-    // the summary; what is reported, and the exit code, stay the same. The
-    // calls of a rejected program are not listed.
+    // CORE-11: a library's check succeeds when the list is empty.
     if arguments.open_calls {
-        if !diagnostics.has_errors() {
-            let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
-            if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
-                eprintln!("hgl: cannot write the open calls: {error}");
-                return ExitCode::from(EXIT_FAILED);
-            }
+        if diagnostics.has_errors() {
+            return report(&sources, diagnostics);
         }
-        return report(&sources, diagnostics);
+        let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
+        if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
+            eprintln!("hgl: cannot write the open calls: {error}");
+            return ExitCode::from(EXIT_FAILED);
+        }
+        let status = report(&sources, diagnostics);
+        return if status == ExitCode::SUCCESS && !calls.is_empty() {
+            ExitCode::from(EXIT_REJECTED)
+        } else {
+            status
+        };
     }
     // The module the compiler supplied is not counted or listed: the
     // counts and the listing are of what the source roots hold. It is
@@ -977,7 +1016,7 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
 /// under the default target's limits (FN-17), and prints
-/// the lowered facts, graphs and nodes to
+/// the lowered facts, graphs, nodes and value functions to
 /// standard output, the diagnostics to standard error, and exits as
 /// `check` does. A program with errors is not lowered, and one lowering
 /// rejects (GEN-7) prints nothing.
@@ -1008,6 +1047,7 @@ fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
             print!("{}", hgl_lower::print::lowered(&lowered));
             print!("{}", hgl_lower::print::graphs(&lowered, None));
             print!("{}", hgl_lower::print::nodes(&lowered, None));
+            print!("{}", hgl_lower::print::functions(&lowered, None));
         }
     }
     report(&sources, diagnostics)

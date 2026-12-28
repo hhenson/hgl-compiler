@@ -2,19 +2,22 @@
 //! (hgl-compiler#2694).
 //!
 //! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
-//! these early, including ignored tests, and the release gate runs the
-//! same tests from packed programs. Only the analyser's layer table needs
-//! the base revision for comparison (#1957).
+//! these early, including ignored tests. The tester runs the same tests from
+//! packed programs in a step that each long step needs (#3954). Automatic
+//! checks compare the analyser's layer table and release notes with the merge
+//! base (#1957, #3963). `check-source-lists` runs only static checks without Git (#4015).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{Result, analyser_layers};
+use crate::{Result, analyser_layers, packed::children};
 
 mod checkout;
+#[cfg(test)]
+mod source_tests;
 
 /// The analyser's layer table, from the workspace's root.
 const LAYER_TABLE: &str = "crates/hgl_analyser/layers.toml";
@@ -42,7 +45,8 @@ struct Check {
 /// The checks that read only the sources and the pins, run on every change.
 /// Those of Core's conformance packs take seconds and hold the findings that
 /// the sources give on them, so a change that adds or removes a warning
-/// there fails here (#2764).
+/// there fails here (#2764). They come last, so that a wrong list is reported
+/// before them (#3954).
 const STATIC: &[Check] = &[
     Check {
         krate: "hgl_engine",
@@ -75,9 +79,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_analyser",
         program: Program::Test("analyser_declarations"),
         tests: &[
-            "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
-            "corpus::each_conformance_pack_module_assembles_from_its_parts",
-            "corpus::the_conformance_rejections_are_rejected_as_annotated",
             "core::the_core_supplied_is_every_file_of_the_pinned_core",
             "resolution::the_capability_names_are_the_chapters_list",
         ],
@@ -86,15 +87,22 @@ const STATIC: &[Check] = &[
         krate: "hgl_analyser",
         program: Program::Lib,
         tests: &[
-            "body::boundary::tests::all_lexical_value_readers_are_checked",
-            "body::boundary::tests::only_the_builder_reads_the_syntax_tree",
-            "body::boundary::tests::source_reads_match_their_rows",
-            "body::boundary::tests::no_file_reads_by_exact_span",
-            "body::boundary::tests::written_form_counts_match_their_rows",
-            "body::boundary::tests::token_reads_match_their_rows",
-            "body::boundary::tests::no_file_hides_a_written_form",
-            "body::boundary::tests::converted_readers_must_use_lexical_lookups",
-            "body::boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+            "boundary::tests::all_lexical_value_readers_are_checked",
+            "boundary::tests::documentation_reads_no_syntax",
+            "boundary::tests::only_the_builder_reads_the_syntax_tree",
+            "boundary::tests::source_reads_match_their_rows",
+            "boundary::tests::no_file_reads_by_exact_span",
+            "boundary::tests::written_form_counts_match_their_rows",
+            "boundary::tests::token_reads_match_their_rows",
+            "boundary::tests::no_file_hides_a_written_form",
+            "boundary::tests::converted_readers_must_use_lexical_lookups",
+            "boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+        ],
+    },
+    Check {
+        krate: "hgl_program",
+        program: Program::Lib,
+        tests: &[
             "body::tests::every_node_kind_has_one_tag",
             "body::tests::every_tag_has_a_golden",
         ],
@@ -103,14 +111,24 @@ const STATIC: &[Check] = &[
         krate: "hgl_build_tool",
         program: Program::Bin,
         tests: &[
+            "analyser_layers::tests::the_checked_in_table_reads",
+            "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
+            "list_checks::long_steps_need_the_list_checks",
+            "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
+            "records::tests::rust_pending_cases_are_in_the_baseline_record",
+            "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
         ],
     },
     Check {
         krate: "hgl_build_tool",
         program: Program::Test("baseline"),
-        tests: &["the_configurations_are_those_of_the_program"],
+        tests: &[
+            "the_configurations_are_those_of_the_program",
+            "the_engine_publishes_what_hgraph_does",
+        ],
     },
     Check {
         krate: "hgl_cli",
@@ -142,11 +160,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_cli",
         program: Program::Test("hgraph"),
         tests: &["documents::every_checked_document_has_an_ignored_test"],
-    },
-    Check {
-        krate: "hgl_cli",
-        program: Program::Test("check"),
-        tests: &["the_cases_of_a_source_are_counted_by_what_owns_them"],
     },
     Check {
         krate: "hgl_cli",
@@ -207,6 +220,11 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
+        krate: "hgl_lexer",
+        program: Program::Test("corpus"),
+        tests: &["the_specification_corpus_lexes_cleanly"],
+    },
+    Check {
         krate: "hgl_parser",
         program: Program::Test("grammar"),
         tests: &[
@@ -250,6 +268,15 @@ const STATIC: &[Check] = &[
         krate: "hgl_targets",
         program: Program::Lib,
         tests: &["tests::every_target_has_the_same_limits"],
+    },
+    Check {
+        krate: "hgl_analyser",
+        program: Program::Test("analyser_declarations"),
+        tests: &[
+            "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
+            "corpus::each_conformance_pack_module_assembles_from_its_parts",
+            "corpus::the_conformance_rejections_are_rejected_as_annotated",
+        ],
     },
 ];
 
@@ -295,6 +322,15 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     // A packed tree of sources is no Git checkout: it has no pin to hold the
     // sources to.
     if root.join(".git").exists() {
+        if cfg!(unix)
+            && !Command::new("sh")
+                .arg("scripts/check-python.sh")
+                .current_dir(&root)
+                .status()?
+                .success()
+        {
+            return Ok(false);
+        }
         let unpinned = checkout::unpinned(&root)
             .ok_or("`git submodule status` failed: whether spec/ is at its pins is unknown")?;
         for path in &unpinned {
@@ -308,7 +344,12 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         }
     }
     let run_group = |checks| match source {
-        Source::Cargo(options) => run_cargo(&root, checks, options),
+        Source::Cargo(options) => {
+            // The formal checks use the features of the whole workspace.
+            let mut command = cargo_test();
+            command.current_dir(&root).arg("--workspace");
+            run_cargo(command, checks, options)
+        }
         Source::Built(directory) => run_built(&root, checks, directory),
     };
     match selection {
@@ -316,6 +357,9 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         Selection::Pins => run_group(PINS),
         Selection::Auto => {
             let (commit, table) = checkout::base_file(&root, base, LAYER_TABLE)?;
+            if !hgl_release_notes::check(&root, base)? {
+                return Ok(false);
+            }
             let pins = checkout::pins_differ(&root, &commit)?;
             let mut passed = run_group(STATIC)?;
             if pins {
@@ -330,9 +374,63 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
     }
 }
 
-/// Runs `checks` in one `cargo test`, which builds what they are in with the
-/// features that `cargo test --workspace` gives it.
-fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool> {
+/// List or run source checks in the caller's tree, even if its Git store is absent.
+pub(crate) fn check_sources(list: bool, names: &[String]) -> Result<bool> {
+    if list {
+        for name in STATIC.iter().flat_map(|check| check.tests) {
+            println!("{name}");
+        }
+        return Ok(true);
+    }
+    let selected = source_checks(names)?;
+    println!(
+        "check-source-lists: skipping pin verification, pin tests, tracked Python file check and base comparison (no Git)"
+    );
+    // Cargo applies --lib and every --test to all packages in a command.
+    // Keep each package with its own targets, even when two have the same name.
+    let mut passed = true;
+    for (package, checks) in selected {
+        let mut command = cargo_test();
+        command.args(["-p", package]);
+        passed &= run_cargo(command, &checks, &[])?;
+    }
+    Ok(passed)
+}
+
+/// Select exact names before starting Cargo so an unknown name cannot pass
+/// by running zero tests. A shared name selects each of its programs.
+fn source_checks(names: &[String]) -> Result<BTreeMap<&'static str, Vec<Check>>> {
+    let mut wanted: BTreeSet<_> = names.iter().map(String::as_str).collect();
+    let mut selected = BTreeMap::new();
+    for check in STATIC {
+        for name in check.tests {
+            if names.is_empty() || names.iter().any(|n| n == name) {
+                wanted.remove(name);
+                let package = selected.entry(check.krate).or_insert_with(Vec::new);
+                // Borrow one name as a slice and keep its original crate and program.
+                package.push(Check {
+                    tests: std::slice::from_ref(name),
+                    ..*check
+                });
+            }
+        }
+    }
+    if let Some(name) = wanted.first() {
+        return Err(format!("unknown source check `{name}`: see check-source-lists --list").into());
+    }
+    Ok(selected)
+}
+
+fn cargo_test() -> Command {
+    // Cargo sets `CARGO` for a program that `cargo run` starts.
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command.args(["test", "--locked", "--no-fail-fast"]);
+    command
+}
+
+/// Run the selected programs in one Cargo invocation.
+fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Result<bool> {
     let mut targets = BTreeSet::new();
     let (mut lib, mut bins) = (false, BTreeSet::new());
     for check in checks {
@@ -346,11 +444,6 @@ fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool
             }
         }
     }
-    // Cargo sets `CARGO` for a program that `cargo run` starts.
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
-    command.current_dir(root);
-    command.args(["test", "--locked", "--workspace", "--no-fail-fast"]);
     if lib {
         command.arg("--lib");
     }
@@ -361,7 +454,14 @@ fn run_cargo(root: &Path, checks: &[Check], options: &[OsString]) -> Result<bool
         command.args(["--test", name]);
     }
     command.args(options).arg("--");
-    run(command, checks)
+    run(
+        command,
+        checks
+            .iter()
+            .flat_map(|check| check.tests)
+            .copied()
+            .collect(),
+    )
 }
 
 /// Finds a check's crate in the workspace, including the Rust runtime.
@@ -373,40 +473,83 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     }
 }
 
-/// Runs each program of `checks`, built already, from its crate.
+/// The name under which a pack holds a check's program.
+fn packed_name(check: &Check) -> String {
+    let (kind, target) = match check.program {
+        Program::Lib => ("lib", check.krate),
+        Program::Bin => ("bin", check.krate),
+        Program::Test(name) => ("test", name),
+    };
+    let crate_dir = crate_dir(Path::new(""), check.krate);
+    let directory = crate_dir.file_name().unwrap().to_string_lossy();
+    format!("{directory}-{kind}-{target}")
+}
+
+/// The tests of the packed `program` that `check-lists --no-pins` runs.
+#[cfg(unix)]
+pub(crate) fn static_tests(program: &str) -> Vec<&'static str> {
+    STATIC
+        .iter()
+        .filter(|check| packed_name(check) == program)
+        .flat_map(|check| check.tests)
+        .copied()
+        .collect()
+}
+
+/// One program can hold two groups of checks, and two crates can each have a
+/// program of one name.
+#[cfg(unix)]
+#[test]
+fn static_tests_are_those_of_the_one_program() {
+    let analyser = static_tests("hgl_analyser-test-analyser_declarations");
+    assert!(analyser.contains(&"resolution::the_capability_names_are_the_chapters_list"));
+    assert!(analyser.contains(&"corpus::the_conformance_rejections_are_rejected_as_annotated"));
+    let parser = static_tests("hgl_parser-test-corpus");
+    assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
+    assert!(static_tests("rust-lib-hgl_engine").len() > 1);
+    assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
+}
+
+#[test]
+fn harness_output_names_only_the_passing_tests() {
+    let log = "test shared ... ok
+test slow ... ignored, nightly
+     Running nested (target/debug/tests/two-test-b)
+test broken ... FAILED
+test shared_more ... ok
+";
+    let passes: Vec<_> = log.lines().filter_map(passed_name).collect();
+    assert_eq!(passes, ["shared", "shared_more"]);
+}
+
+fn passed_name(line: &str) -> Option<&str> {
+    line.trim_end()
+        .strip_prefix("test ")?
+        .strip_suffix(" ... ok")
+}
+
+/// Run every check in its own packed harness, also after one has failed.
 fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
     let mut passed = true;
     for check in checks {
-        let (kind, target) = match check.program {
-            Program::Lib => ("lib", check.krate),
-            Program::Bin => ("bin", check.krate),
-            Program::Test(name) => ("test", name),
-        };
-        let crate_dir = crate_dir(root, check.krate);
-        let packed_name = crate_dir.file_name().unwrap().to_string_lossy();
-        let mut command = Command::new(directory.join(format!("{packed_name}-{kind}-{target}")));
-        command.current_dir(crate_dir);
-        passed &= run(command, std::slice::from_ref(check))?;
+        let program = packed_name(check);
+        println!("     Running check-lists ({program})");
+        let mut command = Command::new(directory.join(&program));
+        command.current_dir(crate_dir(root, check.krate));
+        passed &= run(command, check.tests.to_vec())?;
     }
     Ok(passed)
 }
 
-/// Runs `command`, which takes libtest's arguments from here on, with the
-/// tests of `checks`. It passes when the command does and each of them is
-/// reported as passing: libtest passes a name that matches no test, so a
-/// renamed check would else drop out unseen.
-fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
-    let mut missing: Vec<_> = checks
-        .iter()
-        .flat_map(|check| check.tests)
-        .copied()
-        .collect();
+/// Require each exact pass because libtest accepts a filter that
+/// matches nothing. A renamed check must still fail the gate.
+fn run(mut command: Command, mut missing: Vec<&str>) -> Result<bool> {
     command
         .args(["--exact", "--include-ignored"])
         .args(&missing)
         .stdout(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = children::spawn(&mut command).map_err(|error| {
         format!(
             "could not start {}: {error}",
             command.get_program().to_string_lossy()
@@ -417,18 +560,106 @@ fn run(mut command: Command, checks: &[Check]) -> Result<bool> {
         let line = String::from_utf8_lossy(&line?).into_owned();
         println!("{line}");
         // Consume one occurrence, even if two programs share a test name.
-        if let Some(name) = line
-            .trim_end()
-            .strip_prefix("test ")
-            .and_then(|s| s.strip_suffix(" ... ok"))
+        if let Some(name) = passed_name(&line)
             && let Some(i) = missing.iter().position(|&wanted| wanted == name)
         {
             missing.swap_remove(i);
         }
     }
-    let status = child.wait()?;
+    let status = children::wait(child)?;
     for name in &missing {
         eprintln!("check-lists: `{name}` did not pass");
     }
     Ok(status.success() && missing.is_empty())
+}
+
+/// #3954: a wrong list fails the run before a long program starts. A step
+/// whose need did not run does not run either, so `check-lists` itself may be
+/// left out of no run.
+#[test]
+fn long_steps_need_the_list_checks() {
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let steps = tests["step"].as_array().unwrap();
+    let lists = steps
+        .iter()
+        .find(|s| s["name"].as_str() == Some("check-lists"));
+    let lists = lists.expect("the step check-lists");
+    // All that a step does before its last command: what it unpacks.
+    let unpacked = |step: &toml::Value| {
+        let (unpack, _) = step["run"].as_str().unwrap().rsplit_once(" && ").unwrap();
+        unpack.to_owned()
+    };
+    let mut long = 0;
+    for step in steps {
+        let name = step["name"].as_str().unwrap();
+        let minutes = step["time"].as_str().unwrap().strip_suffix('m');
+        let minutes: u32 = minutes.expect("a limit in minutes").parse().unwrap();
+        if name == "check-lists" {
+            assert!(minutes <= 20, "{name} is a long step itself");
+            continue;
+        }
+        let lists_passed = step["run"].as_str().unwrap().contains("--lists-passed");
+        if minutes > 20 || lists_passed {
+            let needs = step["needs"].as_array().unwrap();
+            assert!(
+                needs.iter().any(|n| n.as_str() == Some("step:check-lists")),
+                "{name} does not need step:check-lists"
+            );
+        }
+        // Only the same programs, built with the same features, have passed.
+        assert!(
+            !lists_passed || unpacked(step) == unpacked(lists),
+            "{name} leaves out list checks that `check-lists` did not run"
+        );
+        long += u32::from(minutes > 20);
+    }
+    assert!(long > 0, "no long step");
+    for filter in ["on", "paths", "platforms"] {
+        assert!(lists.get(filter).is_none(), "check-lists has `{filter}`");
+    }
+}
+
+/// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
+#[test]
+fn runtime_builds_and_tests_follow_the_same_inputs() {
+    let build: toml::Value = toml::from_str(include_str!("../../../recipe.toml")).unwrap();
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    // Presence of inert makes the planner run everything on an unknown path.
+    assert!(build["inert"].is_array());
+    let mut inputs = None;
+    for host in ["linux", "macos"] {
+        let prefix = if host == "linux" { "" } else { "macos-" };
+        for mode in ["plain", "sanitize"] {
+            for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
+                let name = format!("{prefix}runtime-{mode}{suffix}");
+                let step = plan["step"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["name"].as_str() == Some(&name))
+                    .unwrap();
+                assert_eq!(
+                    step["platforms"].as_array().unwrap(),
+                    &[toml::Value::from(host)]
+                );
+                assert!(step.get("on").is_none(), "{name}");
+                let paths = step["paths"].as_array().unwrap();
+                assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
+                for required in [
+                    "runtime/hgraph/**",
+                    "HGRAPH_TAG",
+                    "HGRAPH_COMMIT",
+                    "HGRAPH_SOURCE_TREE",
+                    "crates/hgl_build_tool/check-sdk-stamp",
+                    "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+                    "crates/hgl_build_tool/src/sdk_stamp.rs",
+                ] {
+                    assert!(
+                        paths.iter().any(|p| p.as_str() == Some(required)),
+                        "{name}: {required}"
+                    );
+                }
+            }
+        }
+    }
 }

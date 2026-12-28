@@ -1,5 +1,6 @@
 //! Writes constructors, field and delta properties, and access to their places.
 
+use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{Argument, Expr, ExprKind, Value};
 use hgl_analyser::{Detail, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;

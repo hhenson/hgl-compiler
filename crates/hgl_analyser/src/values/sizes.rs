@@ -23,6 +23,8 @@ use crate::body::{
     terms::{Aggregate, CoreName, Head, Literal, Operand, Primitive, ReadMode, TypeConstructor},
     walk,
 };
+use crate::values::tables::BranchTables;
+use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use std::collections::HashMap;
 
@@ -832,6 +834,12 @@ pub(super) fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Unknown => Vec::new(),
         Type::Function(function) => function.types().collect(),
     }
+}
+
+/// TYPE-10, TYPE-11: use the same check for an inferred application as
+/// for one written in a type annotation.
+pub(super) fn valid_struct_sizes(program: &Program, application: &Type) -> bool {
+    struct_fault(program, application, &[], 0, &mut Vec::new()).is_none()
 }
 
 /// The first fault in the fields of the struct `application` names,

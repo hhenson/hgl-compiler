@@ -1,10 +1,10 @@
 //! What a call asks of an operator before a candidate is selected: its public
 //! generic arguments and its reflected keys (GEN-5, GEN-8, FN-17).
 
-use super::call_terms::Place;
+use super::call_terms::{Place, Wanted};
 use super::candidates::{Given, Key, bound};
 use super::dependent_packs::{
-    MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, reflects,
+    Fault, MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, reflects,
     specialize_named_pack,
 };
 use super::fit::{fitted_input_pattern, negated, open, placed, whole};
@@ -14,17 +14,22 @@ use super::inference::{
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
+use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
 use super::requirements::result_sets;
+use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{bare_parameter, infer, type_pack};
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
-use crate::declared::{agree, substitute_with_packs, substitute_within};
+use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::ReflectedCall;
 use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
+use crate::values::operands::DeclarationOperands;
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
@@ -146,33 +151,6 @@ pub(super) enum OutputInputs<'a> {
     Inferred,
     Value(Vec<Option<Argument>>, &'a [hir::TypePackArgument]),
     DeclarationWitness,
-}
-
-/// An operator's `result` with the arguments of `map` in place, and each
-/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
-fn with_written_packs(
-    result: &Type,
-    map: &[(Location, &Argument)],
-    packs: &[(Location, Vec<Type>)],
-) -> Type {
-    if packs.is_empty() {
-        return substitute_within(result, map);
-    }
-    let weight = packs
-        .iter()
-        .flat_map(|(_, types)| types)
-        .map(crate::declared::weight)
-        .fold(1, usize::saturating_add);
-    substitute_with_packs(
-        result,
-        map,
-        &|_, _, _| None,
-        &|at| {
-            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
-            Some(types.clone())
-        },
-        weight,
-    )
 }
 
 /// The type packs that `requested` gives, each with its types. A pack the
@@ -663,6 +641,10 @@ impl<'a> Typer<'a> {
         let mut resolved = match reflected {
             Ok(resolved) => resolved,
             Err(fault) => {
+                if matches!(fault.fault, Fault::Deferred) && spread_operands(list).next().is_some()
+                {
+                    self.check_deferred_spread_candidates(operator, public, name, given);
+                }
                 self.operator_pack_fault((name, list), given, &fault);
                 return Err(self.fitting_callbacks(
                     (operator.module, public),
@@ -870,6 +852,50 @@ impl<'a> Typer<'a> {
         Ok(request)
     }
 
+    /// GEN-5, EXPR-2, FN-18: even if a callback's reflected arguments
+    /// are not known, the settled spread has already filled every fixed
+    /// input it can reach. Check which candidates can bind those arguments
+    /// and omit the remaining fixed inputs before deferring selection.
+    fn check_deferred_spread_candidates(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        name: &TokenSite,
+        given: &[Given],
+    ) {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let candidates = self.value_candidates(operator);
+        if candidates.iter().any(|&(module, _, signature)| {
+            let unit = &self.env.program.modules[module];
+            let dependent = dependent_slot(unit, signature);
+            bound(signature, public, given, dependent).is_some_and(|places| {
+                self.fixed_candidate_inputs_supplied(
+                    (signature, signature),
+                    (declaration, public),
+                    &places,
+                    None,
+                )
+            })
+        }) {
+            return;
+        }
+        let wanted = Wanted {
+            place: None,
+            among: None,
+            explicit_result: false,
+            said: None,
+            callback: None,
+        };
+        let report = self.no_one_candidate(
+            (name.text.as_ref(), Location::new(self.env.file, name.span)),
+            public,
+            (given, &wanted),
+            (!candidates.is_empty(), &[]),
+        );
+        self.report_branch_admission(report);
+    }
+
     /// Read the public request and reflected keys using this trial's callback.
     pub(super) fn trial_reflected_call(
         &mut self,
@@ -1059,6 +1085,7 @@ impl<'a> Typer<'a> {
         };
         if !self.lifted_window(ty, true, &value, Takes::Parameters)
             && !self.lifted_atomic(ty, true, &value, Takes::Parameters)
+            && !self.lifted_fixed_list(ty, &value)
         {
             let ty = fitted_input_pattern(&value, ty).unwrap_or_else(|| ty.clone());
             self.fit_input(value, &ty, &format!("the parameter `{name}`"));

@@ -10,7 +10,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 # The script reads its environment as it loads.
-export GITHUB_REPOSITORY=hhenson/hgl-compiler VERSION=2026.12.16 TAP_REPO=hhenson/homebrew-hgraph \
+export GITHUB_REPOSITORY=hhenson/hgl-compiler VERSION=2026.12.18 TAP_REPO=hhenson/homebrew-hgraph \
   RUNNER_TEMP=$scratch GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=1 GITHUB_OUTPUT=$scratch/output \
   RELEASE_COMMIT=$(printf c | sha256sum | cut -c1-40) TAP_APP_TOKEN=tap-token
 # shellcheck source=release-tap.sh
@@ -206,15 +206,10 @@ check 'open: an open pull request holding the rendered formulas is accepted' \
   grep -Fxq 'state=open' "$GITHUB_OUTPUT"
 check 'open: and none is opened again' bash -c '! grep -q "POST.*pulls" "$1"' _ "$calls"
 
-cat > "$scratch/mk-zip.py" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as z:
-    z.write(sys.argv[2], "bottle.rb")
-    z.write(sys.argv[3], "manifest.json")
-PY
 jq -nc --arg v "$VERSION" --arg h "$head_sha" --arg s "$bottle_sha" \
   '{release_tag: $v, tap_sha: $h, filename: "hgl-\($v).arm64_tahoe.bottle.tar.gz", sha256: $s}' > "$scratch/manifest.json"
-python3 -I "$scratch/mk-zip.py" "$scratch/bottle.zip" "$scratch/stanza" "$scratch/manifest.json"
+cp "$scratch/stanza" "$scratch/bottle.rb"
+(cd "$scratch" && zip -q bottle.zip bottle.rb manifest.json)
 export PR_STATE=open PR_NUMBER=7 PR_HEAD=$head_sha
 in_flow add_bottle > /dev/null
 check 'bottle: the stanza is added to the pull request branch' \

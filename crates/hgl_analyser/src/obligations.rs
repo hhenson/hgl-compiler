@@ -33,6 +33,7 @@
 //!   a pass (I6), a constant a check reads (I8), and what it does with a
 //!   type parameter bound to `signal` (I9, I11).
 
+use easy_ext::ext;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
@@ -57,6 +58,8 @@ pub(crate) struct Given<'a> {
     pub(crate) signature: &'a Signature,
 }
 
+/// Whether an obligation needs another reading.
+#[ext(ObligationReading)]
 impl Obligation {
     /// Whether an instance with `given` must read its body again to
     /// discharge this obligation.
@@ -85,6 +88,8 @@ impl Obligation {
     }
 }
 
+/// What an instance must still show.
+#[ext(Obligations)]
 impl Program {
     /// The uses the declaration written at `declaration` deferred to its
     /// instances, in the order recorded.
@@ -95,15 +100,6 @@ impl Program {
             .flat_map(|module| &module.declarations)
             .find(|item| item.at == declaration)
             .map(|item| self.deferred_in(item.typing_owner()))
-            .unwrap_or_default()
-    }
-
-    /// GEN-7: uses left to the concrete reading of this declaration.
-    pub(crate) fn deferred_in(&self, declaration: OwnerId) -> Vec<Obligation> {
-        self.deferred_uses
-            .borrow()
-            .of(declaration)
-            .cloned()
             .unwrap_or_default()
     }
 
@@ -120,9 +116,25 @@ impl Program {
         self.keep_obligations(owner, Arc::clone(&read));
         read
     }
+}
+
+/// Obligations by owner.
+#[ext(ObligationReads)]
+impl Program {
+    /// GEN-7: uses left to the concrete reading of this declaration.
+    pub(crate) fn deferred_in(&self, declaration: OwnerId) -> Vec<Obligation> {
+        self.deferred_uses
+            .borrow()
+            .of(declaration)
+            .cloned()
+            .unwrap_or_default()
+    }
 
     /// [`Program::obligations`], read from the typed declaration.
-    fn read_obligations(&self, (module, declaration): (usize, usize)) -> Vec<Obligation> {
+    pub(crate) fn read_obligations(
+        &self,
+        (module, declaration): (usize, usize),
+    ) -> Vec<Obligation> {
         let declared = &self.modules[module];
         let at = declared.declarations[declaration].at;
         let key = (module, declaration);

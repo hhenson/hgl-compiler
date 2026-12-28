@@ -42,6 +42,7 @@
 //! broken rule; `cargo test --workspace` runs the check over every
 //! fixture and golden. A release build checks nothing.
 
+use hgl_analyser::EndpointShapes;
 use std::fmt;
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, walk_block_nodes_if};
@@ -593,6 +594,9 @@ impl Checker {
                 Parts::Replaced { place, part } => {
                     if let Ok(replacement) = place {
                         for position in replacement.positions() {
+                            if let Position::Indexed { key, .. } = position {
+                                self.result(space, key);
+                            }
                             if let Position::At(index) = position {
                                 self.value(space, index);
                             }
@@ -616,7 +620,9 @@ impl Checker {
                 self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
-            Wired::Alias { of } | Wired::View { of, .. } => self.result(space, of),
+            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
+                self.result(space, of)
+            }
             Wired::Call { call } => self.call(space, call),
             Wired::Constant { value, .. } => self.operand(space, value),
             Wired::Silent { .. } => {}
@@ -929,6 +935,8 @@ struct Code<'a> {
     locals: &'a [crate::nodes::Local],
     /// The output that it can publish to.
     output: Option<&'a crate::nodes::Output>,
+    /// A `return` gives a value function's result (FN-7).
+    gives: bool,
 }
 
 impl<'a> Code<'a> {
@@ -936,6 +944,7 @@ impl<'a> Code<'a> {
         Code {
             locals: &node.locals,
             output: node.output.as_ref(),
+            gives: false,
         }
     }
 }
@@ -1005,7 +1014,17 @@ fn block(
                     return Err("return missing leave");
                 }
             }
+            StatementKind::Leave if code.gives => return Err("a function leaves a hook"),
             StatementKind::Leave => exits = true,
+            StatementKind::Give(value) => {
+                if !code.gives {
+                    return Err("a hook gives a value");
+                }
+                if let Some(value) = value {
+                    expression(code, value, evaluating)?;
+                }
+                exits = true;
+            }
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
                     std::slice::from_ref(stmt.as_ref()),
@@ -1273,13 +1292,7 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            let null = matches!(of.kind, K::Literal(Constant::Written(Literal::Null)));
-            if value.ty != boolean
-                || *test
-                    != code::tested_as(of.local(), &of.ty, null, |id| {
-                        matches!(code.locals[id].ty, Type::Nullable(_))
-                    })
-            {
+            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
                 return Err("invalid null test");
             }
         }
@@ -1339,10 +1352,14 @@ fn expression(
                 let scope = Code {
                     locals: &locals,
                     output: None,
+                    // A block of a default may end its own evaluation.
+                    gives: code.gives,
                 };
                 // A return kept in it leaves the default and not the caller.
                 expression(scope, &argument.value, false)?;
             }
+            // FN-17: a call that was not bound keeps only this of its arguments.
+            exits |= call.exits;
             arguments(call)?;
         }
         K::Typed(expr) => {
@@ -1353,6 +1370,51 @@ fn expression(
         }
     }
     Ok(exits)
+}
+
+/// Check the identities, locals, checks and statements of value functions
+/// (FN-1, FN-20, GEN-2). The index identifies the offending function.
+pub fn functions(functions: &[crate::code::Function]) -> Result<(), (usize, &'static str)> {
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, function) in functions.iter().enumerate() {
+        let wrong = |reason| (index, reason);
+        if !seen.insert(&function.of) {
+            return Err(wrong("duplicate function id"));
+        }
+        if function.parameters > function.locals.len() {
+            return Err(wrong("missing parameter"));
+        }
+        if function.raises != crate::code::Raises::of(function.result.as_ref()) {
+            return Err(wrong("wrong failure of a check"));
+        }
+        for check in &function.checks {
+            if !is_condition(&check.holds) {
+                return Err(wrong("non-boolean check"));
+            }
+            let scope = Code {
+                locals: &function.checked,
+                output: None,
+                gives: true,
+            };
+            expression(scope, &check.holds, false).map_err(wrong)?;
+        }
+        let scope = Code {
+            locals: &function.locals,
+            output: None,
+            gives: true,
+        };
+        block(scope, &function.body, false).map_err(wrong)?;
+    }
+    Ok(())
+}
+
+/// Lowering verifies each program's functions only in debug builds.
+pub(crate) fn debug_functions(values: &[crate::code::Function]) {
+    if cfg!(debug_assertions)
+        && let Err((index, rule)) = functions(values)
+    {
+        panic!("function {:?}: {rule}", values[index].of);
+    }
 }
 
 /// Lowering verifies each program's node table only in debug builds.

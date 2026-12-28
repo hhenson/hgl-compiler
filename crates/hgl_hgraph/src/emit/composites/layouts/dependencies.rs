@@ -1,5 +1,6 @@
 //! Independent requirements of a struct's delta and its ordinary fields.
 
+use hgl_analyser::LayoutChecks;
 use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};

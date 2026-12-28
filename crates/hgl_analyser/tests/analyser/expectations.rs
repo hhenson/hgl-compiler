@@ -6,6 +6,7 @@
 //! #1333), and is not checked here.
 
 use crate::common;
+use hgl_analyser::Obligations;
 
 use common::check;
 
@@ -1455,4 +1456,25 @@ fn a_line_with_no_condition_keeps_no_text() {
     )]);
     assert!(checked.front_end_errors > 0, "{}", checked.report);
     assert_eq!(written_of(&checked.program, "g"), [""]);
+}
+
+/// FN-20 and TIME-9: a node's condition cannot ask whether its wake is due.
+#[test]
+fn a_nodes_condition_cannot_read_its_schedule() {
+    for service in ["scheduler", "alarm"] {
+        let checked = check(&[(
+            "m.hgl",
+            &module(&format!(
+                "fn sample(x: i64) -> i64\n\
+                 expect !scheduled() raises \"order.floor\"\n\
+                 {{\n\
+                     inject {service}\n\
+                     when modified(x) {{ return x }}\n\
+                 }}\n"
+            )),
+        )]);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "phase/endpoint.argument");
+        assert_eq!(checked.findings[0].primary, "scheduled()");
+    }
 }

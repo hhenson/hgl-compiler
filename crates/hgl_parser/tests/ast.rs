@@ -143,6 +143,31 @@ fn a_file_lists_its_items_in_order() {
     assert_eq!(codes, ["\"a.one\"", "\"a.two\""]);
 }
 
+/// LEX-10, GEN-39a: only the word before the name marks a dispatch.
+#[test]
+fn dispatch_can_also_be_the_name() {
+    let source =
+        file("module m\nexport dispatch dispatch(x: atomic<S>)\nfn ordinary() => dispatch(1)\n");
+    let functions: Vec<_> = source
+        .items()
+        .filter_map(|item| {
+            let Item::Function(f) = item else { return None };
+            Some((
+                text(f.name()).unwrap(),
+                f.is_dispatch(),
+                f.export().is_some(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            ("dispatch".to_string(), true, true),
+            ("ordinary".to_string(), false, false)
+        ]
+    );
+}
+
 /// FN-1, FN-5, GEN-4: a function's modifiers and its name.
 #[test]
 fn a_function_gives_its_name_and_modifiers() {
@@ -382,4 +407,91 @@ fn services_are_items_with_their_names() {
         panic!("the last item is the test");
     };
     assert_eq!(kinds(test.declarations()), ["adaptor"]);
+}
+
+#[test]
+fn an_application_header_takes_precedence_over_a_recovered_module() {
+    // UNIT-1, UNIT-14: a misplaced module does not replace the header.
+    let outcome = run(Entry::SourceFile, "application app\nmodule core\n");
+    assert!(!outcome.findings.is_empty());
+    let root = SourceFile::cast(outcome.tree).unwrap();
+    assert_eq!(
+        root.application_decl()
+            .unwrap()
+            .path()
+            .unwrap()
+            .syntax()
+            .text()
+            .to_string(),
+        "app"
+    );
+    assert!(root.module_decl().is_none());
+    // UNIT-1 recovery also identifies a module whose header came too late.
+    assert!(file("fn f() {}\nmodule core\n").module_decl().is_some());
+}
+
+#[test]
+fn a_recovered_const_name_is_not_a_modifier() {
+    // FN-5: only const before fn is a modifier.
+    for (source, constant) in [
+        ("impl const() {}", false),
+        ("impl fn const() {}", false),
+        ("impl const fn f() {}", true),
+    ] {
+        let root = file(&format!("module m\n{source}"));
+        let Some(Item::Function(function)) = root.items().next() else {
+            panic!("expected a function for {source}");
+        };
+        assert_eq!(function.is_const(), constant, "{source}");
+    }
+}
+
+#[test]
+fn flattened_tokens_preserve_declaration_heads() {
+    // NATIVE-6, LEX-9, TST-17: child tokens can become direct tokens
+    // when the CST depth limit is reached.
+    let limits = hgl_parser::Limits {
+        tree_depth: 2,
+        ..hgl_parser::Limits::DEFAULT
+    };
+    let integration = "module m\n@timeout(5s)\nintegration_test live {}";
+    let normal = run(Entry::SourceFile, integration);
+    assert!(normal.findings.is_empty());
+    let normal = SourceFile::cast(normal.tree).unwrap();
+    let Some(Item::Test(test)) = normal.items().next() else {
+        panic!("expected an integration test");
+    };
+    assert!(test.is_integration());
+    assert_eq!(text(test.name()).as_deref(), Some("live"));
+
+    for source in [
+        "native type { p: i64 }",
+        "native type T { export: i64 }",
+        "struct S { export: i64 }",
+        "@timeout(5s)\nintegration_test live {}",
+    ] {
+        let outcome = common::run_within(limits, Entry::SourceFile, &format!("module m\n{source}"));
+        assert!(
+            outcome
+                .findings
+                .iter()
+                .any(|finding| finding.code == "syntax.nesting_limit")
+        );
+        let root = SourceFile::cast(outcome.tree).unwrap();
+        match root.items().next().unwrap() {
+            Item::NativeType(decl) => {
+                assert_eq!(
+                    text(decl.name()).as_deref(),
+                    source.contains(" T ").then_some("T")
+                );
+                assert!(decl.export().is_none());
+            }
+            Item::Struct(decl) => assert!(decl.export().is_none()),
+            Item::Test(decl) => {
+                assert!(decl.is_integration());
+                assert_eq!(text(decl.name()).as_deref(), Some("live"));
+            }
+            _ => panic!("unexpected declaration for {source}"),
+        }
+    }
 }

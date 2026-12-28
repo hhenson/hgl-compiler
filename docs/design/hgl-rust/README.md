@@ -42,6 +42,11 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
     option to leave the tick out (hgl_spec#648).
 24. A designation is weak: when its endpoint goes away it designates nothing, and a key that comes back is a new endpoint.
 
+## Value lifetime (27 December 2026)
+
+An output is fixed for one engine cycle (#2929, #3758 comment 199246). Read it by reference during that cycle.
+A holder that keeps it longer needs its own copy so the writer can reuse the storage. A committed log frame stays fixed.
+
 ## The design
 
 - [DESIGN.md](DESIGN.md): the whole in one voice, for those who build it
@@ -67,4 +72,5 @@ Where a study and DESIGN.md differ, DESIGN.md holds.
 - [operations.md](operations.md): building, running and watching such a program
 - [reviews](reviews): blind reviews of the first versions, and the answers. They read version 1 of the node IR and the engine.
 
-The benches and prototypes behind the figures are kept outside the repository.
+The original study prototypes live outside this repository. The [decision register](DECISIONS.md) links to the
+measurements kept here.

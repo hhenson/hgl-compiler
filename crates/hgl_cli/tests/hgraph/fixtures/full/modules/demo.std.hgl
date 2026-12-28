@@ -1,0 +1,37 @@
+module demo.std
+# UNIT-12, GEN-1: source names also used by generated C++ declarations
+struct Point {
+    x: f64
+    note: str? = null
+}
+struct Limited<const value: i64> {
+    n: i64
+}
+struct Group<const members: i64> {
+    n: i64
+}
+abstract struct Compared<const lhs: i64> {
+    n: i64
+}
+struct One : Compared<1> {}
+abstract struct Capped<const value: i64> {
+    n: i64
+}
+struct Ten : Capped<10> {}
+struct Counted<const count: i64> {
+    count: i64
+}
+struct Carton<item> {
+    item: item
+}
+const fn read(capped: Capped<10>) -> i64 => capped.n
+const fn same(a: Compared<1>, b: Compared<1>) -> bool => a == b
+test each_is_built {
+    assert Point(x: 1.0).note == null
+    assert Limited<10>(n: 1).n == 1
+    assert Group<3>(n: 1).n == 1
+    assert same(One(n: 1), One(n: 1))
+    assert read(Ten(n: 1)) == 1
+    assert Counted<3>(count: 2).count == 2
+    assert Carton<i64>(item: 2).item == 2
+}

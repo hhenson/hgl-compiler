@@ -14,8 +14,10 @@ use crate::type_facts::mentions_any;
 use crate::types::{Argument, ConstantValue, Scalar, Type};
 use crate::values::fit::{is_or_inherits, whole};
 use crate::values::modes::Modes;
+use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer, tables};
 use crate::{codes, error};
+use easy_ext::ext;
 use hgl_diagnostics::{Category, Code, Location};
 
 impl Typer<'_> {
@@ -191,6 +193,8 @@ impl Typer<'_> {
     }
 }
 
+/// The log of rejected instances, taken back.
+#[ext(RejectedInstances)]
 impl crate::Program {
     /// Forget the instances rejected since there were `kept` of them: a read
     /// whose reports do not stand made them.
@@ -199,6 +203,8 @@ impl crate::Program {
     }
 }
 
+/// Which naming a type is.
+#[ext(NamingReads)]
 impl Naming {
     fn of(ty: &Type) -> Self {
         match ty {
@@ -271,7 +277,8 @@ impl Typer<'_> {
         });
         for part in parts {
             let tests_value = |inner: SourceUse| {
-                inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
+                matches!(inner.predicate(), Some(Predicate::Is | Predicate::Cast))
+                    && !self.tests_type(&inner)
             };
             let key_branch = part
                 .parent()

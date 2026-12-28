@@ -1,4 +1,4 @@
-//! CTRL-2. The host runs one child only and reuses each visited slab.
+//! CTRL-2. The host runs one child only and shares one frame across arms.
 //! Count the retained bytes separately from the allocation-free cycles.
 
 use super::counted;
@@ -271,7 +271,7 @@ fn member_alarms_on_return() {
 }
 
 /// CTRL-2, TIME-11. Five starts ask for 32, then five runs ask for 31.
-/// The stale hints must fit too, and must cause no cycle at 32.
+/// The replacement hints must fit and cause no cycle at 32.
 #[test]
 fn earlier_alarms_on_return() {
     check_member_alarms::<EarlierAlarm>();
@@ -406,38 +406,48 @@ impl Piece for AlarmSink {
     }
 }
 
-fn alarm_sinks(w: &mut Wiring, x: Wire<i64>, initial: [Time; 8], earlier: [Time; 8]) {
+fn alarm_sinks<const N: usize>(
+    w: &mut Wiring,
+    x: Wire<i64>,
+    initial: [Time; N],
+    earlier: [Time; N],
+) {
     for (initial, earlier) in initial.into_iter().zip(earlier) {
         w.node::<AlarmSink>(Delays { initial, earlier }, (x,));
     }
 }
 
-/// CTRL-2, TIME-11. At START + 1 these deadlines hash to consecutive
-/// buckets across the end of the table. Removing all sixteen can leave
-/// deleted buckets even though the index is empty.
+/// CTRL-2, TIME-11. Warm the arm with no input, then publish while away.
+/// At START + 3 the low five bits of NumberHasher give buckets 0 through
+/// 27 in a 32-bucket index. The first replacement needs bucket 28 while
+/// the old bucket still counts against capacity.
 #[test]
 fn clustered_alarms_on_return() {
-    let initial = [23, 27, 31, 33, 38, 64, 79, 103];
-    let earlier = [6, 7, 9, 10, 11, 12, 15, 21];
+    let initial = [
+        49, 77, 36, 39, 169, 123, 40, 28, 32, 66, 30, 41, 33, 55, 58, 51, 26, 63, 130, 45, 64, 42,
+        101, 27, 31, 78, 37, 62,
+    ];
+    let earlier = 25;
     let mut w = Wiring::new();
     let side = w.replay(vec![(0, false), (1, true), (2, false), (3, true)]);
-    let held = w.replay(vec![(0, 5)]);
+    let held = w.replay(vec![(2, 5)]);
     let other = w.replay(vec![(0, 99)]);
     let result = w.if_else(
         IF,
         side,
         |a| {
             let x = a.outer(held);
-            alarm_sinks(a, x, initial, earlier);
+            alarm_sinks(a, x, initial, [earlier; 28]);
             x
         },
         |b| b.outer(other),
     );
-    check_cluster(w, result, 5, earlier);
+    let checks = [(2, Some(99)), (3, Some(5)), (3 + earlier, Some(5))];
+    assert_eq!(count_flips(w, result, (0, 99), &checks), (3 + earlier, 5));
 }
 
-/// CTRL-2, TIME-11. The same cluster in a larger index, with three
-/// members starting in turn. The first start fills the index in part.
+/// CTRL-2, TIME-11. Three members start in turn and share deadlines.
+/// The first start fills the index in part.
 #[test]
 fn clustered_member_alarms_on_return() {
     let initial = [65, 70, 72, 78, 92, 114, 125, 132];
@@ -449,13 +459,9 @@ fn clustered_member_alarms_on_return() {
         alarm_sinks(m, x, initial, earlier);
         m.node::<Counted>((), (x,))
     });
-    check_cluster(w, result, 3, earlier);
-}
-
-fn check_cluster(w: Wiring, result: Wire<i64>, value: i64, earlier: [Time; 8]) {
-    let mut checks = vec![(2, Some(99)), (3, Some(value))];
-    checks.extend(earlier.map(|delay| (3 + delay, Some(value))));
-    let (last, cycles) = count_flips(w, result, (1, value), &checks);
+    let mut checks = vec![(2, Some(99)), (3, Some(3))];
+    checks.extend(earlier.map(|delay| (3 + delay, Some(3))));
+    let (last, cycles) = count_flips(w, result, (1, 3), &checks);
     assert_eq!(last, 3 + earlier[7]);
     assert_eq!(cycles, 2 + checks.len(), "stale deadline woke the graph");
 }
@@ -585,4 +591,61 @@ fn count_flips(
         "{measured:?}"
     );
     (last, cycles)
+}
+
+/// CTRL-2, CTRL-13. One map member visits every equal-sized arm once.
+/// Each counter starts fresh in the same space (dynamic-children §3).
+#[test]
+fn bounded_member_switch_storage() {
+    let visit = |arms| {
+        let mut w = Wiring::new();
+        let inputs = (0..arms).map(|i| (i, vec![Set(1, i)])).collect();
+        let d = dict(&mut w, inputs);
+        let results = w.map(MAP, Join::Inner, (d,), |m, (x,)| {
+            m.switch(SWITCH, x, |cases| {
+                for i in 0..arms {
+                    cases.case(i, |b| {
+                        let x = b.outer(x);
+                        b.node::<Counted>((), (x,))
+                    });
+                }
+            })
+        });
+        let total = w.node::<Total>((), (results,));
+        w.result(total);
+        let mut before = super::counts();
+        let mut warm = before;
+        let mut last = before;
+        let mut visits = 0;
+        drive(
+            w,
+            |t| {
+                if t == 0 {
+                    before = super::counts();
+                }
+            },
+            |t, result: In<'_, i64>| {
+                assert_eq!(t, visits);
+                visits += 1;
+                assert!(result.modified());
+                assert_eq!(result.value(), Some(&1));
+                last = super::counts();
+                if t == 0 {
+                    warm = last;
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(visits, arms);
+        println!(
+            "{arms} arms, first {:?}, further {:?}",
+            warm - before,
+            last - warm
+        );
+        (warm - before, last - warm)
+    };
+    let (one, _) = visit(1);
+    let (first, further) = visit(100);
+    assert_eq!(further, super::NOTHING);
+    assert_eq!(first, one);
 }

@@ -110,13 +110,13 @@ pub(super) struct Typer<'a> {
     /// The values of the module constants this function's constants
     /// have named (UNIT-13): a constant named twice is read once.
     pub(super) constants: crate::constant::Constants,
-    /// Log of `type(...)` cache insertions in `constants`, with their previous
-    /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     /// EXPR-34: the types that a test of a type compares, by where each is
     /// written, as the last reading of the test resolved them: a
     /// `type(...)` query answered (TYPE-18), and a pack's member that of the
     /// present pass (GEN-17b).
     pub(super) tested_types: HashMap<crate::body::TermKey, Type>,
+    /// Log of `type(...)` cache insertions in `constants`, with their previous
+    /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
     pub(super) type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
     /// OPS-2, FN-17: a journal of the checked bodies of direct anonymous
     /// calls, by where each is called, one for each typed reading made
@@ -306,6 +306,13 @@ impl<'a> Typer<'a> {
 
     /// Report a failed lookup after resolving a pack member's key (GEN-17).
     pub(super) fn pack_member_fault(&mut self, at: Location, fault: &MemberFault) {
+        self.results
+            .diagnostics
+            .emit(Self::pack_member_report(at, fault));
+    }
+
+    /// Build the GEN-17 diagnostic for a lookup kept by candidate admission.
+    pub(super) fn pack_member_report(at: Location, fault: &MemberFault) -> Diagnostic {
         let (code, message) = match fault {
             MemberFault::Missing { pack, key } => (
                 crate::codes::PACK_NAME,
@@ -316,13 +323,7 @@ impl<'a> Typer<'a> {
                 format!("`{key}` must be a compile-time `str` or `i64` pack key"),
             ),
         };
-        self.results.diagnostics.emit(crate::error(
-            hgl_diagnostics::Category::Type,
-            code,
-            at,
-            message,
-            "GEN-17",
-        ));
+        crate::error(hgl_diagnostics::Category::Type, code, at, message, "GEN-17")
     }
 
     /// The current function's result, which is the anonymous function's
