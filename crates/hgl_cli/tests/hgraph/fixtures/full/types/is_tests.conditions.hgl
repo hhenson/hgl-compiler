@@ -170,13 +170,13 @@ const fn sized_inside<const N: i64>() -> i64 {
 # GEN-7e, CTRL-16: each instance selects the candidate with the pass name.
 struct FieldQuote { bid: i64 }
 
-operator field_tag<B>(b: B, const key: str) -> i64
-impl const fn field_tag(b: i64, const key: str) -> i64 requires key == "bid" => 1
-impl const fn field_tag(b: f64, const key: str) -> i64 requires key == "bid" => 3
+operator field_tag<B>(b: B) -> i64
+impl const fn field_tag<const key: str>(b: i64) -> i64 requires key == "bid" => 1
+impl const fn field_tag<const key: str>(b: f64) -> i64 requires key == "bid" => 3
 
 const fn walk_fields<T>(q: FieldQuote, t: T) -> i64 requires T in {i64, f64} {
     var n: i64 = 0
-    for name, value in q { n = n * 10 + field_tag(t, key: name) }
+    for name, value in q { n = n * 10 + field_tag{key: name}(t) }
     return n
 }
 

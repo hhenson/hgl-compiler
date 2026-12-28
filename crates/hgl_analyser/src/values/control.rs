@@ -522,23 +522,14 @@ impl<'a> Typer<'a> {
             };
             Some(selected)
         } else if self.instance_field_condition(&guard)
-            || self.defer_concrete_field_condition(&guard, &condition, &mut checked_condition)
+            || self.defer_concrete_field_condition(&guard, &condition)
             || self.open_pass_condition(&guard)
         {
             // CTRL-16: "such an `if` ... has its branch selected and
             // checked in each instance where its loop ... names one".
             // GEN-7j: start a declaration read where this field guard
             // encloses a pack guard, or continue one already in progress.
-            let admit = admit
-                && (self.modes.admitting_branch()
-                    || [Some(&then), otherwise.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .flat_map(SourceUse::operations)
-                        .any(|part| {
-                            part.guard()
-                                .is_some_and(|guard| Self::holds_pack_membership(&guard))
-                        }));
+            let admit = admit && self.admits_deferred_field_branches(branches);
             return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -1224,14 +1215,26 @@ impl<'a> Typer<'a> {
         pass_block(statements, at)
     }
 
+    /// GEN-7j: preserve declaration admission in a deferred field branch
+    /// that encloses a pack guard or is already being checked for admission.
+    fn admits_deferred_field_branches(
+        &self,
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
+    ) -> bool {
+        self.modes.admitting_branch()
+            || [Some(then), otherwise]
+                .into_iter()
+                .flatten()
+                .flat_map(SourceUse::operations)
+                .any(|part| {
+                    part.guard()
+                        .is_some_and(|guard| Self::holds_pack_membership(&guard))
+                })
+    }
+
     /// CTRL-16, GEN-7j: a known field name can be compared with a generic
     /// constant that only the instance supplies.
-    fn defer_concrete_field_condition(
-        &mut self,
-        guard: &SourceUse,
-        condition: &SourceUse,
-        checked: &mut Option<Expr>,
-    ) -> bool {
+    fn defer_concrete_field_condition(&mut self, guard: &SourceUse, condition: &SourceUse) -> bool {
         if self.flow.field_passes().is_empty()
             || !super::tables::loop_name_guard(self.env.program, guard.owner, guard.used)
             || !self
@@ -1240,7 +1243,7 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        checked.get_or_insert_with(|| self.condition(condition));
+        self.condition(condition);
         self.results.defer_field_loop();
         true
     }
