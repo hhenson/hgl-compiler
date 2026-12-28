@@ -11,7 +11,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
     Parameter, Scalar, Signature, Type,
 };
-use crate::values::operands::DeclarationOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -2344,6 +2344,20 @@ fn template_agrees(
             (Some(_), None) => expected.result_admits_none,
             (None, Some(_)) => possible && actual.result_admits_none,
         }
+}
+
+/// MESH-1.5: the reference itself can supply required options.
+pub(super) fn missing_reference_configuration<'a>(
+    signature: &'a Signature,
+    node: &super::SourceUse,
+) -> Option<&'a Parameter> {
+    signature.parameters.iter().find(|parameter| {
+        parameter.configuration
+            && !parameter.has_default
+            && !node
+                .configuration()
+                .any(|(name, _)| name.text.as_ref() == parameter.name.as_str())
+    })
 }
 
 /// A candidate can take its operator's configuration default (GEN-6).
