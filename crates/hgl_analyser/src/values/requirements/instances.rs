@@ -14,7 +14,7 @@ use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
 use super::*;
-use crate::body::{Site, Term, TermKey, terms::IterationKind};
+use crate::body::{Term, TermKey, terms::IterationKind};
 use crate::instance_set::called_or_referenced;
 use crate::values::law_calls::{LexicalLaws, callback_law, function_laws};
 use crate::values::{self, lifting};
@@ -2982,12 +2982,11 @@ fn unselected_types(
     owner: crate::body::OwnerId,
 ) -> impl Iterator<Item = (Location, &Type)> {
     let branches = values::tables::unjudged_branches(program, owner);
-    let site = Site {
-        owner,
-        origin: program.body_tree.owner(owner).at,
-    };
-    let passes = (program.module_of(owner).into_iter()).flat_map(|module| &module.pass_types);
-    let passes = passes.filter(move |(key, _)| program.body_tree.contains_term(site, *key));
-    (program.owner_types(owner, branches))
-        .chain(passes.map(|(_, written)| (written.at, &written.ty)))
+    let passes = (program.module_of(owner)).and_then(|module| module.pass_types.get(&owner));
+    (program.owner_types(owner, branches)).chain(
+        passes
+            .into_iter()
+            .flatten()
+            .map(|written| (written.at, &written.ty)),
+    )
 }

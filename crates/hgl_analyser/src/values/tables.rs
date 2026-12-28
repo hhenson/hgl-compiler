@@ -128,9 +128,11 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
         // CTRL-16: the table can store only one type at a source location, and
         // each pass has its own.
         let at = module.annotation(slot).at;
-        let types = in_passes.remove(&key).unwrap_or_default();
-        let types = types.into_iter().map(|ty| (key, WrittenType { at, ty }));
-        module.pass_types.extend(types);
+        if let Some(types) = in_passes.remove(&key) {
+            let types = types.into_iter().map(|ty| WrittenType { at, ty });
+            let of_owner = module.pass_types.entry(key.owner()).or_default();
+            of_owner.extend(types);
+        }
     }
 }
 
