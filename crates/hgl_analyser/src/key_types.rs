@@ -628,6 +628,7 @@ pub(crate) fn check_instantiations(
                 (check.at, &callee.name),
                 signature,
                 (&fixed_own, fixed_args, &type_packs),
+                &[],
                 &mut report,
             );
             if let Some(first) = report.as_slice().first() {
@@ -725,6 +726,7 @@ pub(crate) fn call_keys(
     (at, callee): (Location, &str),
     signature: &Signature,
     (own, given, type_packs): (&[Location], &[Argument], &[crate::hir::TypePackArgument]),
+    inputs: &[crate::hir::Argument],
     diagnostics: &mut Diagnostics,
 ) {
     if signature.generics.is_empty() {
@@ -733,8 +735,20 @@ pub(crate) fn call_keys(
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(given).collect();
     let packs = PackTypes::new(&signature.generics, type_packs);
     let what = format!("this call of `{callee}`");
-    for parameter in &signature.parameters {
+    for (slot, parameter) in signature.parameters.iter().enumerate() {
         if let Some(fault) = signature_key_fault(program, &parameter.ty, own, (&map, &packs)) {
+            // ERR-9: a local collection already had its key checked where
+            // it was declared or inferred. Passing it unchanged does not
+            // form another key. Literals and new specializations still do.
+            if matches!(parameter.ty, Type::Set(_) | Type::Dict { .. })
+                && inputs.iter().any(|input| {
+                    input.parameter == Some(slot)
+                        && input.value.named_local().is_some()
+                        && input.value.ty == project_type(&parameter.ty, &map, &packs)
+                })
+            {
+                continue;
+            }
             let place = format!("its parameter `{}`", parameter.name);
             diagnostics.emit(fault.report(at, &what, Some(&place)));
             return;

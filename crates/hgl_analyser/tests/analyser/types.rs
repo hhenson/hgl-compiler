@@ -1946,3 +1946,50 @@ fn generic_members_lose_parts_only_outside_a_key() {
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-2b.8, TYPE-25.7: an expected list leaves key parts open, but
+/// spelling the type argument without parts fixes a whole-struct key.
+#[test]
+fn expected_values_and_explicit_type_arguments_decide_different_key_facts() {
+    let checked = module(concat!(
+        "struct Share { id: str }\n",
+        "const fn items<T>(held: set<T>) -> list<T> => []\n",
+        "const fn inferred(held: set<Share with key {.id}>) -> list<Share> => items(held)\n",
+        "const fn written(held: set<Share with key {.id}>) -> list<Share> => items<Share>(held)\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:5:"),
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9, TYPE-25.3: reading a rejected local does not report its key
+/// again. A new specialization that creates an invalid key still rejects.
+#[test]
+fn rejected_collection_keys_are_reported_at_their_origin() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn read<T>(held: set<T>) -> i64 => 0\n",
+        "const fn make<T>(bond: T) -> set<T> => {bond,}\n",
+        "const fn sample(bond: Bond) -> i64 {\n",
+        "    let held: set<Bond with key {.rate}> = {bond,}\n",
+        "    let count = read(held)\n",
+        "    let other = make(bond)\n",
+        "    return count\n",
+        "}\n",
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for (finding, line) in checked.findings.iter().zip([7, 9]) {
+        assert_eq!(finding.code, "type/key.unstable");
+        assert!(
+            finding.at.starts_with(&format!("m.hgl:{line}:")),
+            "{}",
+            checked.report
+        );
+    }
+}

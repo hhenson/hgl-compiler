@@ -1996,7 +1996,8 @@ impl<'a> Typer<'a> {
             || self.waits_for_schema(node, widenable)
             || !(mentions(pattern, &unfound)
                 || mentions(pattern, &open_packs)
-                || widenable.is_some())
+                || widenable.is_some()
+                || places.has_open_key(pattern, &learned.found) && !typed_by_place(node))
         {
             return;
         }
@@ -2287,6 +2288,27 @@ impl<'a> Typer<'a> {
             .pending
             .extend(self.pending_packs((node, value), pattern, generics));
         let before: Vec<bool> = learned.found.iter().map(Option::is_some).collect();
+        // GEN-2b.8: a result such as list<Bond> fixes the value
+        // type, but set<T> can still supply the parts of Bond's key.
+        // Infer separately so a key never changes the underlying type
+        // or overrides a type argument written at the call.
+        if actual.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+            && places.has_open_key(pattern, &learned.found)
+        {
+            let mut keys = vec![None; generics.len()];
+            infer(pattern, actual, generics, &mut keys);
+            for (index, key) in keys.into_iter().enumerate() {
+                if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) =
+                    (&learned.found[index], key)
+                    && !places.fixed_keys.contains(&generics[index].at)
+                    && key_mentions(pattern, generics[index].at)
+                    && key != *previous
+                    && key.without_key_parts() == *previous
+                {
+                    learned.found[index] = Some(Argument::Type(key));
+                }
+            }
+        }
         infer(pattern, actual, generics, &mut learned.found);
         for (index, was) in before.into_iter().enumerate() {
             if was {
@@ -4548,6 +4570,8 @@ pub(super) struct Places<'s> {
     pub(super) generics: &'s [GenericParameter],
     /// The declaration they are of, whose `requires` may bind them.
     pub(super) declaration: &'s Declaration,
+    /// GEN-2b.8: arguments fixed explicitly or by a result key.
+    pub(super) fixed_keys: Vec<Location>,
     /// True when nothing later says more of these places: the call's
     /// own place is known, or it has none. False while the call is read
     /// before its place is, which may yet say what a parameter is.
@@ -4575,6 +4599,35 @@ pub(super) struct Places<'s> {
     /// The core activity query checks a projected pack child's shape in
     /// its instance before rejecting it as an indirect input (TIME-9).
     pub(super) defer_endpoint_child: bool,
+}
+
+/// GEN-2b.8: a position in a collection key decides even the absence
+/// of parts. A suffix on T supplies its own parts and leaves T plain.
+pub(super) fn key_mentions(pattern: &Type, at: Location) -> bool {
+    pattern.any_part(
+        &|part| match part {
+            Type::Set(key) | Type::Dict { key, .. } => key.any_part_within(
+                &|ty| matches!(ty, Type::Parameter { at: parameter, .. } if *parameter == at),
+                &|_| false,
+                &|ty| !matches!(ty, Type::Keyed(..) | Type::Named { .. }),
+            ),
+            _ => false,
+        },
+        &|_| false,
+    )
+}
+
+impl Places<'_> {
+    /// TYPE-25.7: a collection can add parts to an already known
+    /// struct, including one inside a tuple or list.
+    fn has_open_key(&self, pattern: &Type, found: &[Option<Argument>]) -> bool {
+        self.generics.iter().zip(found).any(|(generic, given)| {
+            matches!(given, Some(Argument::Type(ty))
+                if !self.fixed_keys.contains(&generic.at)
+                    && key_mentions(pattern, generic.at)
+                    && ty.any_part(&|ty| matches!(ty, Type::Named { kind: NamedKind::Struct, .. }), &|_| false))
+        })
+    }
 }
 
 /// What [`Typer::infer_arguments`] read.

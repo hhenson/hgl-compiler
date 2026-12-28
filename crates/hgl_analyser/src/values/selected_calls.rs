@@ -762,12 +762,16 @@ impl<'a> Typer<'a> {
         {
             let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
             let callee_name = &program.modules[module].declarations[declaration].name;
-            if let ExprKind::Call { callee, .. } = kind {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = kind
+            {
                 crate::key_types::call_keys(
                     program,
                     (at, callee_name),
                     declared_signature,
                     (&own, callee.generics(), callee.type_packs()),
+                    arguments,
                     self.results.diagnostics,
                 );
             }

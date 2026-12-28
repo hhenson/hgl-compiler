@@ -445,6 +445,18 @@ impl<'a> Typer<'a> {
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
+        let fixed_keys = generics
+            .iter()
+            .zip(&found)
+            .filter(|(generic, argument)| {
+                argument.is_some()
+                    || expected.is_some_and(|ty| !open(ty))
+                        && signature.result.as_ref().is_some_and(|result| {
+                            super::inference::key_mentions(result, generic.at)
+                        })
+            })
+            .map(|(generic, _)| generic.at)
+            .collect();
         let result_fallback = signature
             .result
             .as_ref()
@@ -465,6 +477,7 @@ impl<'a> Typer<'a> {
             patterns: patterns.iter().collect(),
             generics,
             declaration: callee,
+            fixed_keys,
             settled: !computed && !late,
             awaited: signature.result.as_ref().filter(|_| !computed && late),
             aside: &value_names,
@@ -1255,6 +1268,7 @@ impl<'a> Typer<'a> {
             (at, name.text.as_ref()),
             (module, declaration),
             (&own, &resolved, &type_packs),
+            &arguments,
         );
         self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
@@ -1873,7 +1887,12 @@ impl<'a> Typer<'a> {
         }
         self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
         let callee = (*module, *declaration);
-        self.instance_parts((call.at, &declared.name), callee, (&own, &resolved, &packs));
+        self.instance_parts(
+            (call.at, &declared.name),
+            callee,
+            (&own, &resolved, &packs),
+            arguments,
+        );
         self.call_timeout((call.at, callee), arguments, &resolved);
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
@@ -3927,6 +3946,7 @@ impl<'a> Typer<'a> {
                     patterns: read.members.iter().map(|member| &member.ty).collect(),
                     generics: &read.generics,
                     declaration: declared,
+                    fixed_keys: Vec::new(),
                     settled,
                     awaited: None,
                     aside: &[],
