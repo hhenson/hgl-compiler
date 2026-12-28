@@ -86,6 +86,19 @@ test checked_nulls {
     record(scratch().path(), &[("nulls.hgl", source)]);
 }
 
+/// ERR-12, TYPE-14, CTRL-10. Run the same compound null tests as hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn written_nodes_test_compound_nulls() {
+    let source = include_str!(
+        "../../../../hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl"
+    );
+    record(
+        scratch().path(),
+        &[("demo.compound_null_tests.hgl", source)],
+    );
+}
+
 /// CTRL-5, CTRL-10, FN-7. An unreachable tail contributes no type, and
 /// returning from the arm publishes immediately and leaves the handler.
 #[test]

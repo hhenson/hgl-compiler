@@ -8,6 +8,13 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
 
+/// GEN-5h: a literal can be an argument or part of one read by place.
+pub(super) fn has_literals(given: &[Given]) -> bool {
+    given
+        .iter()
+        .any(|argument| argument.by_place || is_integer_literal(&argument.value))
+}
+
 impl Admissions<'_> {
     /// What R1 and R3 leave of `self`, admitted with every integer literal
     /// an `i64`, and `widened`, admitted with one taken as an `f64`, and
@@ -126,7 +133,7 @@ impl Typer<'_> {
     /// with its types come to. A quantifier, and a condition on an option, a
     /// value parameter that no parameter's type writes, do not count with
     /// them.
-    fn types_told(
+    pub(super) fn types_told(
         &mut self,
         callee: (usize, usize),
         signature: &Signature,

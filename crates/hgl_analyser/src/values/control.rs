@@ -182,6 +182,32 @@ impl<'a> Typer<'a> {
         (value, outcome)
     }
 
+    /// ERR-12, TYPE-14. An intrinsic null test can accept a compound
+    /// operand that yields null or returns without inferring a payload.
+    /// No outcome is left to check when that reading suffices.
+    pub(super) fn flow_for_expression(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        value_use: ValueUse,
+        fit: ExpressionFit,
+    ) -> (Expr, Option<Outcome>, Use) {
+        let fit = if fit == ExpressionFit::NullTest {
+            let mark = self.mark();
+            let (value, outcome, source) =
+                self.flow_with_fit(node, Some(&Type::Unknown), value_use, fit);
+            if matches!(outcome, Outcome::Null | Outcome::Returns) {
+                return (value, None, source);
+            }
+            self.take_back(mark, false);
+            ExpressionFit::Value
+        } else {
+            fit
+        };
+        let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
+        (value, Some(outcome), source)
+    }
+
     /// CTRL-16: carry the selected occurrence through nested conditionals.
     pub(super) fn flow_with_fit(
         &mut self,
@@ -217,7 +243,12 @@ impl<'a> Typer<'a> {
                     typer.with_position(Modes::HOLDING_CAPTURE, holding, |typer| {
                         typer.expression_with_fit(node, expected, value_use, fit)
                     });
-                let outcome = if value_use == ValueUse::Inferred
+                let outcome = if fit == ExpressionFit::NullTest
+                    && matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+                    && value.ty == Type::Unknown
+                {
+                    Outcome::Null
+                } else if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
                     && typer.call_has_no_result(callee)

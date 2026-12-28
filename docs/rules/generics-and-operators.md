@@ -37,6 +37,7 @@ analyser: partial
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - A value parameter's value that the arguments or the place give is held to the parameter's type, as a written one is: a window's `3s`, or its `d * 2` of a `const d: duration`, is no `const n: i64` (`type.mismatch`), and an operator's candidate that declares one is not admitted (GEN-5, #2339). Tests: `sizes_given`.
 - A parameter an argument decided takes no list of another size, in either order: `type.mismatch` in a function's call, no candidate in an operator's (GEN-2b, #1622). Core's own `eq_` and `ne_` compare the two until core has a list's `compare_` (OPS-14). Tests: `operator_symbols`.
+- A `delta<T>` parameter infers `T` from a distinct delta type. An ordinary payload such as `f64` leaves `T` for an explicit type or another argument to decide (GEN-2b, hgl_core#907).
 - A later argument widens a parameter to an abstract struct the type decided inherits from whatever is written around it, in either order: a `T`, a `T?`, an `atomic<T>` or a `delta<atomic<T>>`, and a bare `T` given two atomic connections. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - Left: packs; temporal bodies
 
@@ -153,7 +154,7 @@ analyser: partial
 - For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).
 - In a call that reads a `result`, the fewest result reads are found over both readings of an integer literal, and the literal is settled among the candidates that have them; one its condition alone excludes counts there where it reads no more (GEN-5f, GEN-5h, GEN-5i, #1300).
 - Operand forms are tried at integer precision before widening literals. A literal taken as `f64` is compared as `f64` for exact matching (EXPR-5). A nullable candidate result can meet a place for its payload under ERR-12. [Specification decision #182](https://github.com/hhenson/hgl_spec/pull/182)
-- Under OPS-12, a mixed candidate whose `compare_` or `eq_` requirement fails does not fix integer-literal precision; widening still reaches same-type container and concrete comparison candidates. A failed generic-value option guard continues to fix precision before conditions select. The mixed `ne_` candidate keeps unlike parent/child argument types where that avoids widening (GEN-2, EXPR-5).
+- Under OPS-12, a mixed candidate whose `compare_` or `eq_` requirement fails does not fix integer-literal precision; widening still reaches same-type container and concrete comparison candidates. A failed option guard fixes precision only where the type conditions still permit the integer reading. A size written in a parameter type counts with the types (GEN-5h, GEN-5i, GEN-5j, #3745). The mixed `ne_` candidate keeps unlike parent/child argument types where that avoids widening (GEN-2, EXPR-5).
 - In a graph a call selects among temporal and value candidates. With the same parameter types, a temporal candidate is preferred for a call with a connection and a value candidate is preferred for an all-scalar call (FN-4, FN-6).
 - In value code, a test's outside an `eval` or a `run` and an application's statements, a call selects among both too, a value candidate outranking a temporal one of the same parameter types; a temporal candidate it selects is `call.role`, the code proposed (TST-3, UNIT-14)
 - A packed candidate matches each captured argument and checks the pack's bounds. Equally specific candidates stay tied when their admitted cardinalities overlap.
@@ -215,6 +216,7 @@ analyser: partial
 - A call whose argument's type an instance's selection settles is held to its callee's `requires` in that instance (I3, GEN-3, #2765).
 - When an ordinary input settles late, the graph instance checks written pack members before requirements and keeps the answers. The instance uses the types it recovered to check callbacks and contextual arguments before reporting parameters that remain unresolved (GEN-3, GEN-8, GEN-16, GEN-17b, #3115).
 - A `switch` label that repeats another only in an instance reports at the call that makes the instance, the label as a note (GEN-7p, CTRL-6, #1355).
+- Declaration-time requirement checks account for nullable types that may collapse after an atomic payload normalizes. An inequality or negated membership must hold even when that collapse makes the types equal (GEN-7c, TYPE-9, TYPE-14, #3150).
 - A structurally admitted fallback can prove a call in a generic body. A condition on an exact candidate can select that candidate when the instance provides the needed type.
 - In a body, a generic value parameter that the `requires` equates with a constant or with another parameter, or leaves one choice in a membership (`n in {3}`), alone or under `&&`, is that one in every type compared: under `requires n == 3` a `list<i64, n>` is a `list<i64, 3>` (D1, `Typer::admits`). An equality with a floating zero equates nothing (GEN-3): `M == 0.0` admits `-0.0` too, so the body's calls are judged for both, as under `M in {0.0}` (GEN-7c, NUM-5).
 - I5 checks fixed-list brackets when a generic value parameter determines the size or index. An out-of-range constant reports `list.index` at the call and names the instance (GEN-7i, EXPR-7).
@@ -705,9 +707,9 @@ hgraph: planned
 
 ## GEN-40
 
-analyser: unscheduled
+analyser: planned
 
-- Proposed: choice and coverage for a `mesh` by key. The design is recorded in #3022 and #3754. Implementation issues await the rules for mesh members.
+- Choice and coverage for a `mesh` by key (#3900). The `mesh.key_struct` warning also needs key parts (#3884).
 
 ## GEN-41
 
@@ -720,4 +722,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the proposed codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh is unscheduled (GEN-40).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. Coverage (#3845), recursion checks (#3847) and lowering (#3846) remain. Mesh candidates and diagnostics are tracked under GEN-40 (#3900).

@@ -295,7 +295,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Nested child writes and emission remain open.
+- The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
   Window publication and pass-through emission remain open.
 - Generated scalar nodes publish whole values on return or assignment to
@@ -330,6 +330,7 @@ hgraph: partial
 
 analyser: partial
 
+- The leaf rule for plain abstract structs passed through graphs, and tests and casts on those connections, remain pending (TIME-9a, EXPR-34, #3868).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -380,7 +381,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The engine dictionary distinguishes empty publication from having only unset entries. Generated child endpoint operations remain open.
+- The engine dictionary distinguishes empty publication from having only unset entries. A hand-wired record with fields loses its value when the last valid field goes. Its key stays present. A zero-field record is valid on publication (#3860). Generated child endpoint operations remain open.
 - Hand-wired windows distinguish `valid` at the first arrival from
   `all_valid` at the minimum count or span. A duration window emptied by
   exits stays valid and loses readiness (#3798).
@@ -478,6 +479,13 @@ hgraph: partial
   a later evaluation still needs a tick (#2098).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
   Widening `ref T` to `ref T?` fails in hgraph.
+
+hgl-rust: partial
+
+- A hand-wired key selection starts with a designation even for an absent
+  key. Ordinary readers wake once on loss and sample the entry on recovery.
+  See `graph::refs` and `graph::selections` (#3860).
+- General composite references and generated code remain open.
 
 ## TIME-11
 

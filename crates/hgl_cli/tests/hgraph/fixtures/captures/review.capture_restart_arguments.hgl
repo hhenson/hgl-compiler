@@ -1,0 +1,82 @@
+module review.capture_restart_arguments
+
+fn rate(lots: i64) -> i64 {
+    when { return 12 // lots }
+}
+
+fn report(total: i64, fault: error) -> i64 {
+    when modified(fault) && valid(fault) { return -1 }
+    when modified(total) && valid(total) { return total }
+}
+
+fn pick(other: bool, ref a: i64, ref b: i64) -> ref i64 {
+    when modified(other) {
+        if other { return b }
+        return a
+    }
+}
+
+fn both(r: i64, x: i64) -> i64 {
+    when valid(r) { return r }
+}
+
+fn plain(lots: i64, x: i64) -> i64 => both(rate(lots), x)
+
+fn watch_plain(lots: i64, x: i64) -> i64 {
+    let bill = capture(plain, lots, x)
+    return report(bill.value, bill.error)
+}
+
+fn two(lots: i64, x: i64, y: i64) -> i64 => both(rate(lots), x + y)
+
+fn watch_two(lots: i64, x: i64, y: i64) -> i64 {
+    let bill = capture(two, lots, x, y)
+    return report(bill.value, bill.error)
+}
+
+fn unused(lots: i64, x: i64) -> i64 => rate(lots)
+
+fn watch_unused(lots: i64, x: i64) -> i64 {
+    let bill = capture(unused, lots, x)
+    return report(bill.value, bill.error)
+}
+
+fn chosen(lots: i64, other: bool, a: i64, b: i64) -> i64 =>
+    both(rate(lots), pick(other, a, b))
+
+fn watch_chosen(lots: i64, other: bool, a: i64, b: i64) -> i64 {
+    let bill = capture(chosen, lots, other, a, b)
+    return report(bill.value, bill.error)
+}
+
+# ERR-8.3, CTRL-2: each argument tick starts a fresh attempt after failure,
+# even if the part ignores the argument or only forwards it by reference.
+test same_input {
+    assert eval watch_plain([2, 0, _, _], [1, _, 2, 3]) == [6, -1, -1, -1]
+}
+
+test two_inputs {
+    assert eval watch_two([2, 0, _, _], [1, _, 2, _], [1, _, _, 3]) == [6, -1, -1, -1]
+}
+
+test unused_input {
+    assert eval watch_unused([2, 0, _, _], [1, _, 2, 3]) == [6, -1, -1, -1]
+}
+
+test by_ref_selected {
+    assert eval watch_chosen([2, 0, _, _], [false, _, true, _], [7, _, _, _], [_, _, _, 9]) == [6, -1, -1, -1]
+}
+
+test by_ref_later {
+    assert eval watch_chosen([2, 0, _, _, _], [false, _, true, _, _], [7, _, _, _, _], [_, _, _, _, 9]) == [6, -1, -1, _, -1]
+}
+
+test by_ref_other_only {
+    assert eval watch_chosen([2, 0, _, _], [false, _, true, false], [7, _, _, _], [8, _, _, _]) == [6, -1, -1, -1]
+}
+
+test by_ref_b_only {
+    assert eval watch_chosen([2, 0, _, _], [false, _, _, _], [7, _, _, _], [_, _, 8, 9]) == [6, -1, -1, -1]
+}
+
+# eval-run: compiler, 7 tests: which arguments of an Hgraph capture restart it, by designation or by value

@@ -64,6 +64,8 @@ hgraph: done
 
 - Lowers numeric arithmetic to the selected core candidate, retaining result type, floor
   division, modulo and floating-point special cases.
+- Finite floating-point `//` uses the remainder method, rounding the quotient
+  estimate to the nearest whole number with ties down and preserving signed zero (hgl_core#920).
 
 hgl-rust: partial
 
@@ -349,13 +351,15 @@ hgl-rust: partial
 
 ## OPS-5
 
-analyser: done
+analyser: partial
 
 - Boolean forms take bools. Composition selects `and_`, `or_` or `not_`, and an unparenthesized chain of three or more operands selects `all_` or `any_` over the whole chain.
+- Configured links still need eager operand checking in value code (EXPR-6, EXPR-20, #3886).
 
-hgraph: done
+hgraph: partial
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
+- Eager value-code emission for configured links remains pending (#3886).
 
 hgl-rust: partial
 
@@ -622,6 +626,12 @@ hgraph: partial
   deselection (TIME-10, #3225).
 - Left: invalid index handling for growing lists and the remaining candidate
   and projection cases.
+
+hgl-rust: partial
+
+- Hand-wired selections follow integer keys through loss and recovery.
+  A node can read a missing child as an invalid input (#3860).
+- Other key types in references and generated selection remain open.
 
 ## IDX-7
 
@@ -1031,7 +1041,7 @@ hgraph: partial
 hgl-rust: partial
 
 - An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
-- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. Tests: `graph::refs`, `table::endpoint`.
+- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. A saved position expires when a list shrinks past it. See `graph::refs`, `graph::selections` and `table::endpoint`.
 - Left: references to entries by keys of another type (#3724), and generated code.
 
 ## END-11
@@ -1689,7 +1699,8 @@ hgraph: partial
 
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
-- Left: native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections (#370).
+- The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
+- Native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections remain pending (#370). A lifted value candidate reads a growing list whole while the temporal candidate is pending (#3672).
 
 hgl-rust: partial
 
@@ -1699,6 +1710,10 @@ hgl-rust: partial
   whole-input checks remain open.
 
 ## RED-3
+
+analyser: planned
+
+- With the pinned Core, `reduce` in a local binding rejects an untyped callback beside an integer zero when the input list holds `f64` (GEN-5h, #3745).
 
 hgraph: partial
 
@@ -1778,6 +1793,7 @@ hgl-rust: partial
 hgraph: planned
 
 - `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+- The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
 
 ## RED-9
 

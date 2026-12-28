@@ -178,6 +178,44 @@ fn module(text: &str) -> String {
         .text
 }
 
+/// CTRL-1 and SVC-11 item 7: the emitted adaptor only needs the channel
+/// wired by the selected ordinary branch.
+#[test]
+fn an_unselected_channel_needs_no_binding_or_wiring() {
+    let text = r#"module m
+const LIVE: bool = false
+feed heard() -> i64
+channel first(send: i64) -> i64
+channel second(send: i64) -> i64
+adaptor listener serves heard {
+    heard = if LIVE { first(1) } else { second(2) }
+}
+adaptor echo serves second { second = second.send }
+fn listened() -> i64 => heard()
+test t {
+    bind listener
+    bind echo
+    let seen = eval listened()
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("t"), None);
+    let cpp = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the module is written")
+        .text;
+    assert!(
+        cpp.lines().any(|line| {
+            line.contains("::hglrt::channels::Call<") && line.contains("second_wake")
+        })
+    );
+    assert!(!cpp.contains("first_wake"));
+}
+
 /// [`emit_with`], where `named` gives the target the files' names, so that
 /// it sets the HGL file and line of each statement with `#line`.
 fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
