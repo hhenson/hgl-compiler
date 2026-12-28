@@ -5,9 +5,7 @@ use super::inputs::reader_read;
 use super::{Builder, Held, Operand, Unwritten, Wired};
 use crate::selection::{Output, Step, bind_expression};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
-use hgl_analyser::{
-    DeclarationKind, Detail, NamedKind, Phase, Scalar, TestCandidateScope, Type,
-};
+use hgl_analyser::{DeclarationKind, Detail, NamedKind, Phase, Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
 
 /// The operation on a payload, without the connection it comes from.

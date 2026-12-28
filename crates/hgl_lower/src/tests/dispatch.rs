@@ -73,11 +73,16 @@ fn candidate<'a>(lowered: &'a Lowered, taken: &str) -> &'a Graph {
 fn calls(lowered: &Lowered, graph: &Graph) -> Vec<Call> {
     let mut found = Vec::new();
     let mut graph = graph.clone();
-    each_call(lowered.program, &lowered.instances, &mut graph, &mut |call| {
-        if call.dispatch.is_some() {
-            found.push(call.clone());
-        }
-    });
+    each_call(
+        lowered.program,
+        &lowered.instances,
+        &mut graph,
+        &mut |call| {
+            if call.dispatch.is_some() {
+                found.push(call.clone());
+            }
+        },
+    );
     found
 }
 
@@ -269,7 +274,10 @@ test both {
             assert_eq!(found.len(), count);
             let dispatched = found[0].dispatch.as_deref().expect("a dispatch call");
             let plan = dispatched.plan(program).expect("a plan");
-            let share = plan.structs.iter().find(|(ty, _)| ty.to_string() == "Share");
+            let share = plan
+                .structs
+                .iter()
+                .find(|(ty, _)| ty.to_string() == "Share");
             let arm = &plan.arms[share.expect("a share").1];
             let instance = arm.instance.and_then(|index| lowered.instances.at(index));
             let instance = instance.expect("the candidate's instance");
@@ -334,10 +342,15 @@ fn a_number_without_an_arm_is_found() {
             inputs: 0,
         };
         assert!(check::graph(&broken, scope).is_ok());
-        each_call(lowered.program, &lowered.instances, &mut broken, &mut |call| {
-            let dispatched = call.dispatch.as_mut().expect("a dispatch call");
-            dispatched.plans[0].structs[0].1 = 2;
-        });
+        each_call(
+            lowered.program,
+            &lowered.instances,
+            &mut broken,
+            &mut |call| {
+                let dispatched = call.dispatch.as_mut().expect("a dispatch call");
+                dispatched.plans[0].structs[0].1 = 2;
+            },
+        );
         let found = check::graph(&broken, scope).expect_err("a broken plan");
         assert!(found.iter().any(|broken| broken.rule == Rule::Dispatched));
     });

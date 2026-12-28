@@ -12,12 +12,10 @@ use crate::instances::Instances;
 use crate::selection::Built;
 use hgl_analyser::LayoutChecks;
 use hgl_analyser::hir::{
-    Argument, Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
-    ValueCategory, walk_block_nodes_if, walk_statement_nodes,
+    Argument, Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node,
+    Stmt, ValueCategory, walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{
-    Detail, Injectable, LocalKind, Phase, Program, Scalar, Type, dispatch_choices,
-};
+use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Scalar, Type, dispatch_choices};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every

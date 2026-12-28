@@ -200,7 +200,8 @@ impl Builder<'_, '_> {
         let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
         let id = callee.declaration().ok_or_else(unknown)?;
         let mut public = Public::of(program, callee, arguments).ok_or_else(unknown)?;
-        let (declared, known) = dispatch_selector(program, callee, arguments).ok_or_else(unknown)?;
+        let (declared, known) =
+            dispatch_selector(program, callee, arguments).ok_or_else(unknown)?;
         let count = public.signature.parameters.len();
         let selector = (0..count)
             .find(|&index| public.slot(index) == Slot::fixed(declared))

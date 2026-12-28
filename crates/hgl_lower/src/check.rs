@@ -56,8 +56,8 @@ use crate::runs::RunPlan;
 use crate::selection::{Form, Graph, Key, Output, Selection, Site, Step};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
-    Binding, Call, Dispatched, Input, KeyedMap, MapSource, Operand, Parent, Parts, Position, Reduction, Run,
-    Selector, Unwritten, Wire, Wired,
+    Binding, Call, Dispatched, Input, KeyedMap, MapSource, Operand, Parent, Parts, Position,
+    Reduction, Run, Selector, Unwritten, Wire, Wired,
 };
 
 /// What a temp space may name, beyond the temps of its own steps.
