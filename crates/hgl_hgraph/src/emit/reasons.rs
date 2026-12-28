@@ -34,6 +34,7 @@ catalogue! {
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
+    MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
     LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;

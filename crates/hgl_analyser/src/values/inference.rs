@@ -46,13 +46,13 @@ use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
+use crate::hir::{self, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
 use crate::services::{callable_value_pattern, callable_value_patterns, inferred_value_place};
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
-    GenericKind, GenericParameter, Pack, Parameter, Scalar, Signature, Type,
+    GenericKind, GenericParameter, Pack, Parameter, Signature, Type,
 };
 use crate::{Program, codes, error};
 
@@ -726,55 +726,6 @@ impl<'a> Typer<'a> {
                     value,
                 }));
             }
-        }
-    }
-
-    /// The type of `value`, a constant an argument's type gives: of one
-    /// that forwards a value parameter of the declaration being read, or
-    /// names a module's constant, the type declared for it (TYPE-11), and
-    /// of an expression over one, `d * 2`, what its symbol gives (OPS-1).
-    pub(super) fn inferred_value_type(
-        &self,
-        value: &ConstantValue,
-        parameter: &dyn Fn(Location) -> Option<Type>,
-    ) -> Option<Type> {
-        let infer = |value: &ConstantValue| self.inferred_value_type(value, parameter);
-        match value {
-            ConstantValue::Parameter { at, .. } => parameter(*at),
-            ConstantValue::Unary(UnaryOperator::Negate, operand) => infer(operand),
-            ConstantValue::Unary(UnaryOperator::Not, _) => Some(Type::Scalar(Scalar::Bool)),
-            ConstantValue::Binary(operator, left, right) => {
-                crate::constant::binary_type(*operator, infer(left).as_ref(), infer(right).as_ref())
-            }
-            ConstantValue::RangeLength(..) => Some(Type::Scalar(Scalar::I64)),
-            ConstantValue::Constructed { of, .. } => {
-                Some(crate::constant::enum_type(self.env.program, of.declared))
-            }
-            ConstantValue::List(values) => {
-                let mut element = Type::Unknown;
-                let mut null = false;
-                for value in values {
-                    match infer(value) {
-                        _ if matches!(value, ConstantValue::Null) => null = true,
-                        Some(ty) => element = ty,
-                        None => {}
-                    }
-                }
-                if null {
-                    element = Type::Nullable(Box::new(element));
-                }
-                Some(Type::List {
-                    element: Box::new(element),
-                    size: None,
-                })
-            }
-            ConstantValue::Tuple(values) => Some(Type::Tuple(
-                values
-                    .iter()
-                    .map(|value| infer(value).unwrap_or(Type::Unknown))
-                    .collect(),
-            )),
-            value => crate::constant::given_type(self.env.program, value),
         }
     }
 
@@ -3767,7 +3718,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }

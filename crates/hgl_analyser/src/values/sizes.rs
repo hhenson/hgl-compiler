@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
-use crate::hir::ValueCategory;
+use crate::hir::{UnaryOperator, ValueCategory};
 use crate::program::Program;
 use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
@@ -78,6 +78,55 @@ impl<'a> Written<'a> {
 }
 
 impl<'a> Typer<'a> {
+    /// The type of `value`, a constant an argument's type gives: of one
+    /// that forwards a value parameter of the declaration being read, or
+    /// names a module's constant, the type declared for it (TYPE-11), and
+    /// of an expression over one, `d * 2`, what its symbol gives (OPS-1).
+    pub(super) fn inferred_value_type(
+        &self,
+        value: &ConstantValue,
+        parameter: &dyn Fn(Location) -> Option<Type>,
+    ) -> Option<Type> {
+        let infer = |value: &ConstantValue| self.inferred_value_type(value, parameter);
+        match value {
+            ConstantValue::Parameter { at, .. } => parameter(*at),
+            ConstantValue::Unary(UnaryOperator::Negate, operand) => infer(operand),
+            ConstantValue::Unary(UnaryOperator::Not, _) => Some(Type::Scalar(Scalar::Bool)),
+            ConstantValue::Binary(operator, left, right) => {
+                crate::constant::binary_type(*operator, infer(left).as_ref(), infer(right).as_ref())
+            }
+            ConstantValue::RangeLength(..) => Some(Type::Scalar(Scalar::I64)),
+            ConstantValue::Constructed { of, .. } => {
+                Some(crate::constant::enum_type(self.env.program, of.declared))
+            }
+            ConstantValue::List(values) => {
+                let mut element = Type::Unknown;
+                let mut null = false;
+                for value in values {
+                    match infer(value) {
+                        _ if matches!(value, ConstantValue::Null) => null = true,
+                        Some(ty) => element = ty,
+                        None => {}
+                    }
+                }
+                if null {
+                    element = Type::Nullable(Box::new(element));
+                }
+                Some(Type::List {
+                    element: Box::new(element),
+                    size: None,
+                })
+            }
+            ConstantValue::Tuple(values) => Some(Type::Tuple(
+                values
+                    .iter()
+                    .map(|value| infer(value).unwrap_or(Type::Unknown))
+                    .collect(),
+            )),
+            value => crate::constant::given_type(self.env.program, value),
+        }
+    }
+
     /// Checks constant size expressions in declaration-level `rolling_window`
     /// and `list` types where `read` could not establish a type, such as an
     /// unsupported operator pairing (`duration // i64`, TYPE-11 / OPS-1), and
