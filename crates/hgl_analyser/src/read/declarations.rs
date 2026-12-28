@@ -358,6 +358,10 @@ impl Reader<'_> {
         self.value_function = declaration.kind.role() == Some(BindingRole::Value);
         self.generic_parameters();
         let mut detail = match body.declaration.role {
+            // MESH-9: fixed options and an unwritten path, as on an interface.
+            OwnerRole::Function if declaration.kind == DeclarationKind::Mesh => {
+                Detail::Callable(self.signature_with_path(declaration))
+            }
             OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
                 // GEN-39a/b: diagnose an invalid selector mode at its name.
                 let dispatch = declaration.kind == DeclarationKind::Dispatch
@@ -365,7 +369,7 @@ impl Reader<'_> {
                         if self.program.modules[target.module].declarations[target.declaration].kind == DeclarationKind::Dispatch);
                 Detail::Callable(self.signature(dispatch))
             }
-            OwnerRole::Interface => Detail::Callable(self.interface(declaration)),
+            OwnerRole::Interface => Detail::Callable(self.signature_with_path(declaration)),
             OwnerRole::Adaptor | OwnerRole::NativeAdaptor => {
                 self.serves();
                 Detail::Callable(self.fixed_signature())
@@ -574,11 +578,11 @@ impl Reader<'_> {
         signature
     }
 
-    /// An interface's signature, with the option `path` that every
-    /// interface has and none declares (SVC-3 item 1). It is the last
+    /// A mesh or interface has an implicit `path` option (MESH-9,
+    /// SVC-3 item 1). It is the last
     /// parameter, so that the others keep the places they are written in,
     /// and stands at the end of the interface's name: no source writes it.
-    fn interface(&mut self, declaration: &Declaration) -> Signature {
+    fn signature_with_path(&mut self, declaration: &Declaration) -> Signature {
         let mut signature = self.fixed_signature();
         if !signature
             .parameters

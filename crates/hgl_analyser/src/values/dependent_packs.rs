@@ -1261,7 +1261,9 @@ pub(super) fn bind<'a>(
                         name,
                         required,
                         configuration,
-                        filled: false,
+                        // FN-18, MESH-1.5: the reference or a default
+                        // supplies configuration before FN-8 binds inputs.
+                        filled: configuration,
                     });
                 }
             }
@@ -1305,10 +1307,7 @@ pub(super) fn bind<'a>(
             if named_seen {
                 return Err(Fault::Order(index));
             }
-            if let Some(slot) = ordinary
-                .iter_mut()
-                .find(|slot| !slot.filled && !slot.configuration)
-            {
+            if let Some(slot) = ordinary.iter_mut().find(|slot| !slot.filled) {
                 slot.filled = true;
                 PackKey::Name(slot.name.to_string())
             } else if positional.is_some() {

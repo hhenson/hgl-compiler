@@ -76,6 +76,8 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/meshes.rs"]
+mod meshes;
 #[path = "emit/negative_indices.rs"]
 mod negative_indices;
 #[path = "emit/no_result_maps.rs"]
