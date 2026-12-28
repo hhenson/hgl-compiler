@@ -6,6 +6,7 @@
 
 analyser: partial
 
+- An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
