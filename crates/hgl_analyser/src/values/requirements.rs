@@ -1306,6 +1306,7 @@ impl<'a> Typer<'a> {
                 defaulted: self.defaulted_of(callee),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
+                laws: Vec::new(),
                 test_candidates: self.env.test_candidates,
                 required: None,
                 at,
@@ -2089,20 +2090,8 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         arguments: &[hir::Argument],
     ) -> Vec<LawAnswer> {
-        let module = &self.env.program.modules[callee.0];
-        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
-            return Vec::new();
-        };
-        let Detail::Callable(signature) = &module.details[callee.1] else {
-            return Vec::new();
-        };
-        super::law_calls::verdicts(&condition, &|node| {
-            self.law_call(callee, signature, node, &|parameter| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .map(|argument| &argument.value)
-            })
+        super::law_calls::function_laws(self.env.program, callee, arguments, |law, callback| {
+            self.law_value(law, callback)
         })
     }
 
