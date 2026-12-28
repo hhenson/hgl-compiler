@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::{Checked, as_annotated, body, module};
+use common::{Checked, as_annotated, body, check, module};
 use hgl_analyser::hir::{ExprKind, Stmt, Value, walk_statements};
 
 /// CTRL-16, EXPR-7, EXPR-17, GEN-7i, GEN-7j, GEN-8 (#1277): a tuple's index, a
@@ -116,13 +116,27 @@ fn a_fault_of_every_pass_is_reported_once() {
     );
 }
 
-/// GEN-4a, EXPR-16, EXPR-7: an operator that a program adds decides what a
-/// bound or an index comes to. The compiler does not run it: the range stays
-/// as it is written, and no index is judged with core's `+` in its place.
+/// GEN-4a, EXPR-16, EXPR-7: an operator that is HGL code decides what a bound
+/// or an index comes to. The compiler does not run it: the range stays as it
+/// is written, and no index is judged with the native `+` in its place. A `+`
+/// of a program's own beside core's of two `i64` is a tie (GEN-5), so this
+/// core has another in its place.
 #[test]
-fn an_operator_of_the_programs_own_keeps_the_range_and_its_index() {
-    let checked = module(concat!(
+fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
+    const NATIVE: &str = "native impl const fn add_(lhs: i64, rhs: i64) -> i64\n";
+    let mut files: Vec<(&str, String)> = (hgl_analyser::CORE_FILES.iter())
+        .map(|&(name, text)| (name, text.replace("\r\n", "\n")))
+        .collect();
+    let operators = (files.iter_mut())
+        .find(|(name, _)| *name == "<core>/native/scalar_operators.hgl")
+        .expect("core's scalar operators");
+    assert!(operators.1.contains(NATIVE));
+    operators.1 = (operators.1).replace(
+        NATIVE,
         "impl const fn add_(lhs: i64, rhs: i64) -> i64 => 1\n",
+    );
+    let program = concat!(
+        "module m\n",
         "fn counted(x: f64) -> f64 {\n",
         "    var sum = x\n",
         "    for i in 0..<(1 + 1) { if i == 0 { sum = sum - x } }\n",
@@ -133,7 +147,12 @@ fn an_operator_of_the_programs_own_keeps_the_range_and_its_index() {
         "    for i in 0..<2 { last = xs[i + 2] }\n",
         "    return last\n",
         "}\n",
-    ));
+    );
+    files.push(("m.hgl", program.to_string()));
+    let files: Vec<_> = (files.iter())
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    let checked = check(&files);
     assert!(checked.findings.is_empty(), "{}", checked.report);
     assert!(
         matches!(

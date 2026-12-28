@@ -114,6 +114,7 @@ const STATIC: &[Check] = &[
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
+            "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
         ],
     },

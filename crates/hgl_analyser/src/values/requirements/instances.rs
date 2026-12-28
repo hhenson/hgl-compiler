@@ -9,7 +9,7 @@ use crate::values::inference::ContextualPacks;
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::operands::DeclarationOperands;
 use crate::values::tables::BranchTables;
-use crate::values::written::OperandUses;
+use crate::values::type_queries::InstanceQueries;
 use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
@@ -1256,19 +1256,17 @@ fn names_unread_pass(program: &Program, argument: &Argument) -> bool {
         let ConstantValue::DeferredTypeQuery(at) = constant.value else {
             return false;
         };
-        (program.retained_operand(at))
-            .and_then(|site| program.at_site(site))
-            .is_some_and(|written| {
-                walk::references(written.body(), written.used).any(|used| {
-                    matches!(
-                        program.binding_of(written.owner, used),
-                        Some(Binding::Local {
-                            kind: LocalKind::Iteration,
-                            ..
-                        })
-                    )
-                })
+        program.declared_query(at).is_some_and(|(_, _, written)| {
+            walk::references(written.body(), written.used).any(|used| {
+                matches!(
+                    program.binding_of(written.owner, used),
+                    Some(Binding::Local {
+                        kind: LocalKind::Iteration,
+                        ..
+                    })
+                )
             })
+        })
     };
     match argument {
         Argument::Constant(constant) => unread(constant),
