@@ -140,6 +140,7 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+pub(crate) use held::held_type;
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
 // How many positions a node's lists have since then (TYPE-16e).
@@ -148,9 +149,11 @@ mod list_extent;
 mod inference;
 // One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).
 mod shared_packs;
-// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
+// Per-program implementation choices and coverage (GEN-39c, GEN-39d).
+pub(crate) mod dispatch;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
+// Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
 pub(crate) use instantiations::{branches_left_out, materialize as materialize_instantiations};
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).

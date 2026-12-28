@@ -64,7 +64,9 @@ use petgraph::visit::NodeFiltered;
 
 use crate::constant::is_unevaluated_type_query_use;
 use crate::constant_terms::bare_struct_generic_defaults;
-use crate::hir::{Answer, Callee, Expr, ExprKind, Value, constructions_at, walk_statements};
+use crate::hir::{
+    Answer, Argument, Callee, Expr, ExprKind, Value, constructions_at, walk_statements,
+};
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::types::{Detail, NamedKind, Type};
 use crate::values::{
@@ -409,45 +411,62 @@ fn reads_of(
             arguments,
             defaulted,
             ..
-        } => {
-            reads.push(Part::Struct((*module, *declaration)));
-            let Some(Detail::Struct(structure)) =
-                program.modules[*module].details.get(*declaration)
-            else {
-                return;
-            };
-            // GEN-10: a pack before a value parameter changes the
-            // argument index kept by the constructor.
-            if !defaulted.is_empty() {
-                let count = match &visited.ty {
-                    Type::Named { arguments, .. } => arguments.len(),
-                    _ => structure.generics.len(),
-                };
-                for slot in 0..structure.generics.len() {
-                    if structure
-                        .taken(slot, count)
-                        .any(|index| defaulted.contains(&index))
-                    {
-                        reads.push(Part::GenericDefault((*module, *declaration), slot));
-                    }
-                }
-            }
-            // TYPE-5: a constructor reads the selected default for each
-            // omitted field, including a default it takes from a parent.
-            for (position, member) in structure.members.iter().enumerate() {
-                if let Some(default) = member.default
-                    && !arguments
-                        .iter()
-                        .any(|argument| argument.parameter == Some(position))
-                {
-                    reads.push(Part::FieldDefault(
-                        (default.module, default.declaration),
-                        default.field,
-                    ));
-                }
+        } => read_constructor_defaults(
+            program,
+            (*module, *declaration),
+            &visited.ty,
+            arguments,
+            defaulted,
+            reads,
+        ),
+        _ => {}
+    }
+}
+
+/// GEN-2d, TYPE-5: a constructor reads the struct layout and the
+/// generic and field defaults selected by this application.
+fn read_constructor_defaults(
+    program: &Program,
+    declared: Declared,
+    ty: &Type,
+    arguments: &[Argument],
+    defaulted: &[usize],
+    reads: &mut Vec<Part>,
+) {
+    reads.push(Part::Struct(declared));
+    let Some(Detail::Struct(structure)) = program.modules[declared.0].details.get(declared.1)
+    else {
+        return;
+    };
+    // GEN-10: a pack before a value parameter changes the
+    // argument index kept by the constructor.
+    if !defaulted.is_empty() {
+        let count = match ty {
+            Type::Named { arguments, .. } => arguments.len(),
+            _ => structure.generics.len(),
+        };
+        for slot in 0..structure.generics.len() {
+            if structure
+                .taken(slot, count)
+                .any(|index| defaulted.contains(&index))
+            {
+                reads.push(Part::GenericDefault(declared, slot));
             }
         }
-        _ => {}
+    }
+    // TYPE-5: a constructor reads the selected default for each
+    // omitted field, including a default it takes from a parent.
+    for (position, member) in structure.members.iter().enumerate() {
+        if let Some(default) = member.default
+            && !arguments
+                .iter()
+                .any(|argument| argument.parameter == Some(position))
+        {
+            reads.push(Part::FieldDefault(
+                (default.module, default.declaration),
+                default.field,
+            ));
+        }
     }
 }
 
