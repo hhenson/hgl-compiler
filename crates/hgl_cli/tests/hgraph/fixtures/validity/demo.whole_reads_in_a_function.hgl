@@ -1,6 +1,6 @@
 module demo.whole_reads_in_a_function
 
-# eval-run: compiler, 32 tests: routing whole-value reads through captures
+# eval-run: compiler, 37 tests: routing whole-value reads through captures
 # ERR-14, TIME-1, TIME-9
 # FN-14: an anonymous function reads a list, a dictionary or a window whole
 # beside `null` as its hook does, complete or not, with its other reads of
@@ -57,6 +57,49 @@ test t_dictionary_partial { assert eval dictionary(d: [delta<dict<str, Pair>>(up
 test t_dictionary_given { assert eval dictionary_given(d: [["a": Pair(left: 1, right: 2)]]) == [false] }
 test t_window { assert eval window_after(x: [1, 2]) == [true, false] }
 test t_window_given { assert eval window_given_after(x: [1, 2]) == [true, false] }
+
+# ERR-14, FN-14: the call must not read the list before the body decides
+# whether it needs the payload and how to handle a gap.
+fn guarded_len(h: Lists) -> i64 {
+    when valid(h.parts) {
+        return (fn() -> i64 {
+            if h.parts == null { return -1 }
+            return len(h.parts)
+        })()
+    }
+}
+fn aliased_gap(h: Lists) -> bool {
+    when valid(h.parts) {
+        let p = h.parts
+        return (fn() -> bool { return p == null })()
+    }
+}
+fn named_gap(h: Lists) -> bool {
+    when valid(h.parts) {
+        return (fn() -> bool { return getattr_(h, "parts") == null })()
+    }
+}
+fn optional_parts(h: Lists) -> list<i64>? {
+    when valid(h.parts) { return (fn() -> list<i64>? => h.parts)() }
+}
+fn plain_len(h: Lists) -> i64 {
+    when valid(h.parts) { return (fn() -> i64 => len(h.parts))() }
+}
+test t_plain_len {
+    assert eval plain_len(h: [delta<Lists>(parts: delta<list<i64>>(updated: {0: 1, 1: 2}))]) == [2]
+}
+test t_guarded_len {
+    assert eval guarded_len(h: [delta<Lists>(parts: delta<list<i64>>(updated: {1: 9})), Lists(parts: [4, 9], name: "a")]) == [-1, 2]
+}
+test t_aliased_gap {
+    assert eval aliased_gap(h: [delta<Lists>(parts: delta<list<i64>>(updated: {1: 9}))]) == [true]
+}
+test t_named_gap {
+    assert eval named_gap(h: [delta<Lists>(parts: delta<list<i64>>(updated: {1: 9}))]) == [true]
+}
+test t_optional_parts {
+    assert eval optional_parts(h: [delta<Lists>(parts: delta<list<i64>>(updated: {1: 9}))]) == [null]
+}
 
 const fn total(xs: list<i64>) -> i64 {
     var sum = 0

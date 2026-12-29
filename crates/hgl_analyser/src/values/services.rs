@@ -8,7 +8,7 @@
 use crate::constant::ConstantSubstitution;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::operands::SourceUse;
 use super::operands::written_default_at;
@@ -292,6 +292,27 @@ fn output_type(program: &Program, kind: InterfaceKind, sent: &Type, result: Type
             by_request(program, outcome)
         }
     }
+}
+
+/// SVC-3a, MESH-9: a configured function fixes its options at wiring time,
+/// including when only a generic instance reveals a connection (GEN-7).
+pub(super) fn reference_connection(name: &str, mesh: bool, word: &str, at: Location) -> Diagnostic {
+    error(
+        Category::Phase,
+        codes::CONNECTION_AS_CONSTANT,
+        at,
+        format!(
+            "the option `{word}` of `{name}` is fixed when the graph is built, and this \
+             is a connection"
+        ),
+        if mesh {
+            "MESH-9"
+        } else if word == INTERFACE_PATH {
+            "SVC-3"
+        } else {
+            "SVC-7"
+        },
+    )
 }
 
 impl<'a> Typer<'a> {
@@ -822,23 +843,8 @@ impl<'a> Typer<'a> {
             let read = self.read_source(&value, Some(&parameter.ty));
             let read = self.fit(read, &parameter.ty, &format!("the option `{word}`"));
             if self.category(&read) == ValueCategory::Connection {
-                self.results.diagnostics.emit(error(
-                    Category::Phase,
-                    codes::CONNECTION_AS_CONSTANT,
-                    value.at(),
-                    format!(
-                        "the option `{word}` of `{}` is fixed when the graph is built, and this \
-                         is a connection",
-                        name.text
-                    ),
-                    if mesh {
-                        "MESH-9"
-                    } else if word == INTERFACE_PATH {
-                        "SVC-3"
-                    } else {
-                        "SVC-7"
-                    },
-                ));
+                let report = reference_connection(&name.text, mesh, word, value.at());
+                self.results.diagnostics.emit(report);
                 continue;
             }
             if mesh && word != INTERFACE_PATH {

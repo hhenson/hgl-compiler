@@ -442,6 +442,35 @@ fn check_const_arguments(
     kind: &ExprKind,
     diagnostics: &mut Diagnostics,
 ) {
+    // GEN-7, SVC-3a, MESH-9: check each option at its source. The copies
+    // passed as hidden arguments have no slot in the declared signature.
+    if let ExprKind::StaticCallable(callee) = kind
+        && let Callee::Function {
+            module,
+            declaration,
+            options: Some(options),
+            ..
+        } = &**callee
+    {
+        let target = &program.modules[*module].declarations[*declaration];
+        let mesh = target.kind == DeclarationKind::Mesh;
+        let mut check = |name: &str, option: &Expr| {
+            if category(program, locals, option) == ValueCategory::Connection {
+                diagnostics.emit(super::services::reference_connection(
+                    &target.name,
+                    mesh,
+                    name,
+                    option.at,
+                ));
+            }
+        };
+        if let Some(timeout) = &options.timeout {
+            check(crate::program::REQUEST_TIMEOUT, timeout);
+        }
+        for (name, option) in &options.mesh {
+            check(name, option);
+        }
+    }
     // ERR-8: repeat the check when a generic instance settles the category.
     if let ExprKind::Capture {
         restart: Some(option),

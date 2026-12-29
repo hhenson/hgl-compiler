@@ -604,6 +604,24 @@ test evaluated {
 
 // ---- A service as a function (SVC-3a) ----
 
+/// GEN-7, SVC-3a, SVC-7: a request callback fixes its timeout when wired.
+#[test]
+fn request_callback_rejects_a_temporal_timeout_in_an_instance() {
+    clients(
+        r#"operator delay_of<T>(seed: T) -> duration
+impl fn delay_of(seed: i64) -> duration {
+    when { return 2s }
+}
+fn send_once(f: fn(i64) -> response<i64, i64>, v: i64) -> i64 => f(v).outcome
+fn timed<T>(const seed: T, v: i64) -> i64 requires delay_of(T) -> duration {
+    let wait = delay_of(seed)
+    return send_once(doubled{timeout: wait}, v)
+}
+export fn live(v: i64) -> i64 => timed(1, v) #! phase/connection.as_constant SVC-7
+"#,
+    );
+}
+
 /// SVC-3a items 1 to 3: a service "fits a function type (FN-17) and is
 /// given where a function is taken", by its name or with its options in
 /// braces after it.

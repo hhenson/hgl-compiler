@@ -350,6 +350,7 @@ impl Typer<'_> {
                             stopping: typer.modes.hook() == Some(Hook::Stop),
                         },
                         &|pack, key| typer.packed_input_type(pack, Some(key)).cloned(),
+                        &|read| direct_call.is_some() && typer.takes_nullable_form(read),
                     )
                 })
                 // FN-7: a direct call whose closed body is not typed is
@@ -585,6 +586,7 @@ fn close(
         stopping,
     }: Around,
     packed_type: &dyn Fn(LocalId, &PackKey) -> Option<Type>,
+    checked_projection: &dyn Fn(&Expr) -> bool,
 ) -> AnonymousDefinition {
     let mut captures = Vec::new();
     let mut packed: Vec<(LocalId, PackKey, Type)> = Vec::new();
@@ -657,6 +659,19 @@ fn close(
                         }
                         _ => {}
                     }
+                }
+            }
+            // ERR-14, FN-14: a plain whole read left in a direct call
+            // has no CheckedWhole or CheckedWindow wrapper. Capturing its
+            // parent as a value would read even the fields it never uses.
+            ExprKind::Field { .. } | ExprKind::Index { .. } if value => {
+                let root = expression.place_root();
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = root.kind
+                    && local < first
+                    && Some(local) != out
+                    && checked_projection(expression)
+                {
+                    endpoints.insert(local);
                 }
             }
             // ERR-14: a child bound in the helper, or a read checked where
