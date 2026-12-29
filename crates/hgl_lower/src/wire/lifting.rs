@@ -402,6 +402,7 @@ impl Builder<'_, '_> {
             path: None,
             received: None,
             graph: None,
+            dispatch: None,
         };
         let lifted = Box::new(Lifted {
             at: binary_symbol(program, value).unwrap_or(at),

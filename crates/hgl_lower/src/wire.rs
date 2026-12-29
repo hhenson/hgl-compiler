@@ -8,6 +8,7 @@ mod capture;
 mod children;
 mod comprehension;
 pub mod condition;
+mod dispatch;
 mod inputs;
 mod lifting;
 mod mapping;
@@ -18,6 +19,8 @@ mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
+pub(crate) use dispatch::programs;
+pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub use lifting::{Admits, Lifted};
 pub(crate) use lifting::{binary_symbol, lifted};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
@@ -128,6 +131,13 @@ pub enum StructOp {
     LiftedCast,
     /// Inspect the whole value at each tick and publish a boolean.
     LiftedTest,
+    /// Ask the connection while the graph is built, for an ordinary `bool`:
+    /// the step that ends an [`Inside`](crate::statement::Inside) of value
+    /// code, and gives no connection (EXPR-34.8).
+    Test,
+    /// As [`Self::Test`], whether a cast gave a connection: true for
+    /// `!= null` and false for `== null` (EXPR-34.9).
+    Presence(bool),
 }
 
 /// The operation of a wire, independent of a target.
@@ -264,6 +274,9 @@ pub struct Call {
     /// FN-17: the graph of an anonymous function, which is this call's own.
     /// `None` for any other callee.
     pub graph: Option<Rc<Lowering>>,
+    /// GEN-39e: what the call chooses, where its callee is a dispatch. That
+    /// has no code of its own: a target runs one of the arms.
+    pub dispatch: Option<Box<Dispatched>>,
 }
 
 impl Call {
@@ -404,6 +417,43 @@ pub(crate) fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unw
     });
     crate::check::debug_run(&run, site, inputs);
     run
+}
+
+/// EXPR-34.8, EXPR-34.9: what `value`, a test of a plain connection's struct
+/// or of a cast of one, asks while the graph is built: the producers of the
+/// connection asked, and the question. `None` for any other value.
+pub(crate) fn question(site: &Site, value: &Expr) -> Option<Vec<Step>> {
+    let (asked, ty, operation) = match &value.kind {
+        ExprKind::StructTest { value, of, .. } => (value, of, StructOp::Test),
+        ExprKind::CastPresence { value, present } => {
+            // The struct cast to, of the `S?` that the cast gives.
+            let ty = match &value.ty {
+                Type::Nullable(of) => of,
+                other => other,
+            };
+            (value, ty, StructOp::Presence(*present))
+        }
+        _ => return None,
+    };
+    let mut builder = Builder::new(site);
+    if value.is_connection() || !builder.is_connection_expr(asked) {
+        return None;
+    }
+    let of = builder.port(asked);
+    builder.steps.push(Step::Wire(Wire {
+        at: value.at,
+        what: Wired::Struct {
+            of,
+            ty: ty.clone(),
+            operation,
+        },
+        gives: None,
+        sequenced: false,
+        declares: None,
+        assignment: None,
+        discarded: false,
+    }));
+    Some(builder.steps)
 }
 
 /// CTRL-14, EXPR-15, FN-7: lower a binding, assignment, composition return

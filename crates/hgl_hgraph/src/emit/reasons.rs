@@ -61,6 +61,8 @@ catalogue! {
     ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
     ERROR_PART = "this part of an error", None, None;
+    PLAIN_ABSTRACT = "this use of a connection that has a plain abstract struct in it", Some("TIME-9a"), None;
+    CAST_CONNECTION = "a cast of a plain connection anywhere but in a `let` or a null test", Some("EXPR-34"), None;
     STRUCT_TEST = "a test of the struct that a value holds", Some("EXPR-34"), None;
     TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
     TRACE_VALUE = "a trace", None, None;
@@ -182,6 +184,7 @@ mod tests {
         let value_and_type_writers = [
             include_str!("values.rs"),
             include_str!("expectations.rs"),
+            include_str!("given.rs"),
             include_str!("graphs.rs"),
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),
