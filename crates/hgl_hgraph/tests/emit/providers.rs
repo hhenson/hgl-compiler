@@ -1738,7 +1738,14 @@ use wires::{Wire}
 test {
     struct Round : Shape { stream: Wire }
 }
-test check_shape { assert true }
+"#,
+        ),
+        (
+            "consumer.hgl",
+            r#"module consumer
+use base::{Shape}
+struct Probe { item: Shape? = null }
+test check_shape { assert Probe().item == null }
 "#,
         ),
         (
@@ -1774,12 +1781,22 @@ eval present(values: [1])
         .find(|unit| unit.module == "wires")
         .unwrap();
     assert!(wires.test_only);
-    let header = output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-base.h")
-        .unwrap();
-    assert!(!header.text.contains("type-cases.h"), "{}", header.text);
+    assert!(!output.units.iter().any(|unit| unit.module == "cases"));
+    let text = |path: &str| {
+        &output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("missing {path}"))
+            .text
+    };
+    let consumer = text("modules/test-mod-consumer.cpp");
+    assert!(consumer.contains("mod-cases.h"), "{consumer}");
+    assert!(text("modules/mod-cases.h").contains("type-cases.h"));
+    assert!(text("modules/type-cases.h").contains("Round_hgl>::value_meta()"));
+    for path in ["modules/mod-base.h", "modules/mod-consumer.h"] {
+        assert!(!text(path).contains("cases.h"), "{}", text(path));
+    }
 }
 
 /// NATIVE-6, TYPE-9: a native type is a scalar of a struct's bundle, alone and

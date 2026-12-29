@@ -197,11 +197,12 @@ pub(crate) fn output(
             testing.extend(children.uses.iter().cloned());
         }
     }
-    follow_uses(testing, &mut reached, |used| {
+    let test_dependencies = |used: &Used| {
         let mut found = dependencies_of(used);
         found.extend(test_registrations.get(used));
         found
-    });
+    };
+    follow_uses(testing, &mut reached, test_dependencies);
     let test_only = |used: &Used| {
         ((!include_tests || split_tests) && program.modules[used.0].declarations[used.1].test_only)
             || production_reached
@@ -333,18 +334,7 @@ pub(crate) fn output(
                     .into_iter()
                     .chain(registrations.get(used))
             });
-            for children in layouts.iter().filter_map(|used| registrations.get(used)) {
-                for &(module, child, _) in &children.uses {
-                    if module != index
-                        && written[module].declarations[child]
-                            .layout
-                            .as_ref()
-                            .is_some_and(|layout| !layout.registration.is_empty())
-                    {
-                        named.insert(module);
-                    }
-                }
-            }
+            named.extend(registration_modules(written, index, &layouts, &registrations));
         }
         let mut leaves = BTreeSet::new();
         for piece in consumers() {
@@ -450,7 +440,7 @@ pub(crate) fn output(
                 .filter_map(|module| provider_of.get(module))
                 .map(|&provider| &providers[provider])
                 .collect();
-            let calls: BTreeSet<_> = content
+            let mut calls: BTreeSet<_> = content
                 .pieces()
                 .chain(headers.iter().copied())
                 .flat_map(|piece| {
@@ -469,6 +459,24 @@ pub(crate) fn output(
                 })
                 .filter(|used| *used != owner)
                 .collect();
+            // TST-2, TYPE-14: a test leaf may have no object of its own.
+            // Include its module (and hence its type registration) only
+            // in test units, even when a production call hides the parent.
+            if tests_only && !test_registrations.is_empty() {
+                let roots = content
+                    .pieces()
+                    .chain(headers.iter().copied())
+                    .flat_map(|piece| piece.reach.uses.iter().cloned())
+                    .collect();
+                let mut used = BTreeSet::new();
+                follow_uses(roots, &mut used, test_dependencies);
+                for module in registration_modules(written, index, &used, &test_registrations) {
+                    calls.insert(UnitOwner {
+                        module,
+                        tests_only: true,
+                    });
+                }
+            }
             let included = calls
                 .iter()
                 .map(|used| used.module)
@@ -840,6 +848,29 @@ fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
             reached.insert(used);
         }
     }
+}
+
+/// Foreign type headers with concrete leaf registrations for these parents.
+fn registration_modules(
+    written: &[Written],
+    index: usize,
+    parents: &BTreeSet<Used>,
+    registrations: &BTreeMap<Used, Reach>,
+) -> BTreeSet<usize> {
+    let mut modules = BTreeSet::new();
+    for children in parents.iter().filter_map(|used| registrations.get(used)) {
+        for &(module, child, _) in &children.uses {
+            if module != index
+                && written[module].declarations[child]
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| !layout.registration.is_empty())
+            {
+                modules.insert(module);
+            }
+        }
+    }
+    modules
 }
 
 /// Follow the whole objects an executable links.
