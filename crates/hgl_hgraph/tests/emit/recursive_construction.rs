@@ -115,10 +115,9 @@ fn one_field_recursive_struct_wraps_payload_explicitly() {
 
 /// TYPE-3, TYPE-6 (#3013): a concrete or sub-abstract struct (direct, via
 /// `let`, or via a default) given for a nullable field of its self-holding
-/// abstract parent widens explicitly through the parent type into
-/// `::hglrt::recursive<Parent>`. Optional subtypes (`Ended?`, `Mid?`) convert
-/// through the parent while evaluating their expression once; `Chain?`
-/// forwards directly.
+/// abstract parent widens through the runtime's `::hglrt::recursive<Parent>`
+/// constructors. Optional subtypes (`Ended?`, `Mid?`) evaluate their
+/// expression once, and `Chain?` forwards directly.
 #[test]
 fn concrete_subtype_for_abstract_recursive_field_widens_explicitly() {
     let cpp = sources(concat!(
@@ -155,36 +154,25 @@ fn concrete_subtype_for_abstract_recursive_field_widens_explicitly() {
     let ended = "::hgl::m_hgl::m_::Ended_hgl";
     let holder = "::hgl::m_hgl::m_::Holder_hgl";
     let direct = format!(
-        "{ended}{{::hglrt::recursive<{chain}>{{{chain}({ended}{{::std::nullopt, ::std::nullopt}})}}, ::std::nullopt}}"
+        "{ended}{{::hglrt::recursive<{chain}>{{{ended}{{::std::nullopt, ::std::nullopt}}}}, ::std::nullopt}}"
     );
     assert!(cpp.contains(&direct), "missing {direct} in:\n{cpp}");
-    let via_let =
-        format!("{ended}{{::hglrt::recursive<{chain}>{{{chain}(inner_hgl)}}, ::std::nullopt}}");
+    let via_let = format!("{ended}{{::hglrt::recursive<{chain}>{{inner_hgl}}, ::std::nullopt}}");
     assert!(cpp.contains(&via_let), "missing {via_let} in:\n{cpp}");
-    let from_mid =
-        format!("{ended}{{::hglrt::recursive<{chain}>{{{chain}(m_hgl)}}, ::std::nullopt}}");
+    let from_mid = format!("{ended}{{::hglrt::recursive<{chain}>{{m_hgl}}, ::std::nullopt}}");
     assert!(cpp.contains(&from_mid), "missing {from_mid} in:\n{cpp}");
     let forward_chain = format!("{ended}{{c_hgl, ::std::nullopt}}");
     assert!(
         cpp.contains(&forward_chain),
         "missing {forward_chain} in:\n{cpp}"
     );
-    let converter = format!("[](auto&& value_) -> ::hglrt::recursive<{chain}>");
-    assert!(cpp.contains(&converter), "{cpp}");
     for expression in ["e_hgl", "m_hgl"] {
-        assert!(cpp.contains(&format!("}}({expression})")), "{cpp}");
+        let converted =
+            format!("{ended}{{::hglrt::recursive<{chain}>{{{expression}}}, ::std::nullopt}}");
+        assert!(cpp.contains(&converted), "missing {converted} in:\n{cpp}");
     }
-    assert!(
-        cpp.contains("if constexpr (::std::is_lvalue_reference_v<decltype(value_)>)"),
-        "{cpp}"
-    );
-    assert!(cpp.contains(&format!("{chain}(*value_)")), "{cpp}");
-    assert!(
-        cpp.contains(&format!("{chain}(::std::move(*value_))")),
-        "{cpp}"
-    );
     let default_holder = format!(
-        "{holder}{{::hglrt::recursive<{chain}>{{{chain}({ended}{{::std::nullopt, ::std::nullopt}})}}, ::std::nullopt}}"
+        "{holder}{{::hglrt::recursive<{chain}>{{{ended}{{::std::nullopt, ::std::nullopt}}}}, ::std::nullopt}}"
     );
     assert!(
         cpp.contains(&default_holder),

@@ -307,38 +307,17 @@ impl Emitter<'_> {
         if *arg_value_ty == Type::Unknown {
             return Some((text, None));
         }
-        let field_cpp = self.written_type(target_ty, at)?;
-        match arg_value_ty {
-            // Already `::hglrt::recursive<P>`: needs neither widening nor
-            // disambiguation from the struct's copy constructor.
-            Type::Nullable(arg_payload) if **arg_payload == *payload_ty => Some((text, None)),
-            // Nullable subtype `S?` (`recursive<S>` or `std::optional<S>`):
-            // convert through `P` when present, keeping null as `::std::nullopt`
-            // and evaluating `text` once (EXPR-2). The forwarding reference
-            // preserves borrowing for lvalues and allows moving from temporaries.
-            Type::Nullable(_) => {
-                let payload_cpp = self.written_type(payload_ty, at)?;
-                let wrapped = format!(
-                    "[](auto&& value_) -> {field_cpp} {{ if (!value_.has_value()) return ::std::nullopt; if constexpr (::std::is_lvalue_reference_v<decltype(value_)>) return {field_cpp}{{{payload_cpp}(*value_)}}; else return {field_cpp}{{{payload_cpp}(::std::move(*value_))}}; }}({text})"
-                );
-                Some((wrapped, Some(field_cpp)))
-            }
-            // Exact payload `P`: construct `::hglrt::recursive<P>{text}`
-            // explicitly so a one-field struct cannot call its copy constructor.
-            other if *other == *payload_ty => {
-                Some((format!("{field_cpp}{{{text}}}"), Some(field_cpp)))
-            }
-            // Subtype `S` of abstract `P`: widen explicitly to `P` then wrap
-            // in `::hglrt::recursive<P>{P(text)}` so C++ needs no chained
-            // user-defined conversions.
-            _ => {
-                let payload_cpp = self.written_type(payload_ty, at)?;
-                Some((
-                    format!("{field_cpp}{{{payload_cpp}({text})}}"),
-                    Some(field_cpp),
-                ))
-            }
+        // An exact nullable already has the wrapper. Keep the explicit
+        // wrapper for an exact payload to disambiguate one-field aggregates.
+        if matches!(arg_value_ty, Type::Nullable(arg_payload) if **arg_payload == *payload_ty) {
+            return Some((text, None));
         }
+        // For subtypes, the runtime constructors preserve null and choose
+        // the copy or move path from the argument's value category. Widening
+        // a sub-abstract payload still copies its dynamic leaf through the
+        // generated const parent conversion.
+        let target_cpp = self.written_type(target_ty, at)?;
+        Some((format!("{target_cpp}{{{text}}}"), Some(target_cpp)))
     }
 
     /// A value of the C++ type `ty`, made by `made` (the type itself for
