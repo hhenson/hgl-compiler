@@ -1373,6 +1373,308 @@ fn a_list_past_the_limit_is_refused_as_undecided() {
     assert_eq!(faults(&list(12)), ["type/generic.argument_kind Y1"]);
 }
 
+/// GEN-10, GEN-14, ERR-9: a count that the kinds were judged by is not
+/// searched for again. One search here spends 4,083 of the 10,000 failed
+/// tries, so a third would add the limit's report to the first.
+#[test]
+fn a_count_that_is_known_is_not_searched_for_again() {
+    let coefficients: Vec<usize> = (1..=11).collect();
+    assert_eq!(
+        sums(&coefficients, 10_065, ""),
+        ["type/generic.argument_kind P1"]
+    );
+}
+
+/// GEN-10, GEN-14, ERR-9: `R` given each of the packs `P1` on, of at most one
+/// type, as often as `coefficients` says, then three packs of any length a
+/// hundred times and more, and `last` at the end. Its own pack takes `held`.
+fn sums(coefficients: &[usize], held: usize, last: &str) -> Vec<String> {
+    let bounded: String = (1..=coefficients.len())
+        .map(|at| format!("...P{at}{{0:1}}, "))
+        .collect();
+    let mut spread: Vec<String> = Vec::new();
+    for (at, &times) in coefficients.iter().enumerate() {
+        spread.extend(vec![format!("...P{}", at + 1); times]);
+    }
+    for (pack, times) in [("...X", 100), ("...Y", 200), ("...Z", 300)] {
+        spread.extend(vec![pack.to_string(); times]);
+    }
+    let spread = spread.join(", ");
+    faults(&format!(
+        "struct R<...Ts{{{held}}}, const n: i64> {{ x: i64 }}\n\
+         const fn probe<{bounded}...X, ...Y, ...Z>(t: R<{spread}{last}>) -> i64 => 1\n"
+    ))
+}
+
+/// GEN-10, GEN-14, ERR-9: a list whose count is not told within the limit has
+/// that one report, though an argument has the wrong kind for every length.
+#[test]
+fn the_limit_is_the_one_report_beside_a_known_wrong_kind() {
+    let coefficients: Vec<usize> = (1..=13).collect();
+    assert_eq!(
+        sums(&coefficients, 10_091, ", i64"),
+        ["local:type/generic.length_limit R"]
+    );
+}
+
+/// GEN-10d, condition 4: a count that the first search shows to be none, after
+/// 8,190 failed tries here, is not searched for again.
+#[test]
+fn a_count_that_is_known_to_be_none_is_reported_at_once() {
+    let coefficients: Vec<usize> = (1..=11).chain([13]).collect();
+    assert_eq!(
+        sums(&coefficients, 10_079, ""),
+        ["type/generic.argument_count R"]
+    );
+}
+
+/// GEN-2b (item 4), GEN-5, TYPE-14, EXPR-9: a tuple with a part that has no
+/// type decides no pack of a candidate, which then does not admit the call. A
+/// later tuple that is whole decides it, and gives the part its type.
+#[test]
+fn a_partly_known_tuple_decides_no_pack_of_a_candidate() {
+    let candidate = "impl const fn f<...Ps>(a: tuple<...Ps>) -> i64 => 1\n";
+    for operator in [
+        "operator f<...Ps>(a: tuple<...Ps>) -> i64\n",
+        "operator f<T>(a: T) -> i64\n",
+    ] {
+        for given in ["(1, null)", "(1, [])", "(1, .bad)"] {
+            rejects_with(
+                &format!("{operator}{candidate}const fn probe() -> i64 => f({given})\n"),
+                "operator/operator.no_candidate",
+            );
+        }
+        accepts(&format!(
+            "{operator}{candidate}const fn probe() -> i64 => f((1, \"a\"))\n"
+        ));
+    }
+    accepts(
+        "operator g<A, B>(a: A, b: B) -> i64\n\
+         impl const fn g<...Ps>(a: tuple<...Ps>, b: tuple<...Ps>) -> i64 => 1\n\
+         const fn probe() -> i64 => g((1, []), (2, [\"a\"]))\n",
+    );
+}
+
+/// The code and the line of each finding of `source`.
+fn codes_by_line(source: &str) -> Vec<String> {
+    let line = |place: &str| place.split(':').nth(1).unwrap_or_default().to_string();
+    let checked = common::module(source);
+    checked
+        .findings
+        .iter()
+        .map(|finding| format!("{} {}", line(&finding.at), finding.code))
+        .collect()
+}
+
+/// GEN-3, GEN-10, TYPE-5: a struct's `requires` is judged with the types its
+/// pack takes, inferred from a field or written, with a parameter after the
+/// pack too.
+#[test]
+fn a_structs_requires_reads_the_types_of_its_pack() {
+    let declared = concat!(
+        "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n",
+        "struct N<...Ps, const n: i64> requires n == 1 && each T in types(Ps) { T == str } { v: i64 }\n",
+    );
+    let fails: &[&str] = &["4 constraint/requires.unmet"];
+    let holds: &[&str] = &[];
+    for (body, expected) in [
+        ("S(a: (1, 1))", fails),
+        ("S<i64, i64>(a: (1, 1))", fails),
+        ("S(a: (\"a\", 1))", fails),
+        ("N<i64, 1>(v: 1)", fails),
+        ("N<str, 2>(v: 1)", fails),
+        ("S(a: (\"a\", \"b\"))", holds),
+        ("S<str, str>(a: (\"a\", \"b\"))", holds),
+        ("N<str, str, 1>(v: 1)", holds),
+        ("N<1>(v: 1)", holds),
+    ] {
+        let source =
+            format!("{declared}const fn e() -> bool {{ let s = {body}\n    return true\n}}\n");
+        assert_eq!(codes_by_line(&source), expected, "{body}");
+    }
+}
+
+/// GEN-3, GEN-7, GEN-10d: a struct applied to a pack of the body is judged in
+/// each instance, with every type the instance gives the pack.
+#[test]
+fn a_structs_requires_over_a_pack_passed_on_is_judged_in_each_instance() {
+    let declared = concat!(
+        "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n",
+        "const fn wrap<...Us>(x: tuple<...Us>) -> i64 {\n",
+        "    let s = S<...Us>(a: x)\n",
+        "    return 1\n",
+        "}\n",
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn good() -> i64 => wrap((\"a\", \"b\"))\n"
+        )),
+        NONE
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn bad() -> i64 => wrap((\"a\", 1))\n"
+        )),
+        ["7 constraint/requires.unmet"]
+    );
+}
+
+/// GEN-7c, condition 5: a body proves what a struct asks of its pack where
+/// the application gives it the body's own parameter as one type.
+#[test]
+fn a_body_proves_the_requires_over_a_pack_of_known_width() {
+    let declared =
+        "struct S<...Ps> requires each T in types(Ps) { T == str } { a: tuple<...Ps> }\n";
+    assert_eq!(
+        codes_by_line(&format!("{declared}const fn f<T>(x: S<T>) -> i64 => 1\n")),
+        ["3 constraint/requires.unmet"]
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn f<T>(x: S<T>) -> i64 requires T == str => 1\n"
+        )),
+        NONE
+    );
+}
+
+/// GEN-7c, condition 5, GEN-10d: a pack spread beside a parameter of the body
+/// leaves to the instances only what reads the struct's own pack.
+#[test]
+fn a_body_proves_what_a_spread_cannot_affect() {
+    for pack in ["", " && each P in types(Ps) { P == i64 }"] {
+        let declared = format!("struct S<A, ...Ps> requires A == str{pack} {{ a: A }}\n");
+        let body = |requires: &str| {
+            format!("{declared}const fn f<T, ...Us>(x: S<T, ...Us>) -> i64{requires} => 1\n")
+        };
+        assert_eq!(
+            codes_by_line(&body("")),
+            ["3 constraint/requires.unmet"],
+            "{pack}"
+        );
+        assert_eq!(codes_by_line(&body(" requires T == str")), NONE, "{pack}");
+    }
+}
+
+/// GEN-7c, condition 5, GEN-10d: a spread of an exact width leaves the
+/// parameters behind it where they are.
+#[test]
+fn a_body_proves_what_stands_behind_a_spread_of_exact_width() {
+    let declared = "struct S<A, B, ...Ps> requires B == str { v: tuple<A, B> }\n";
+    let body = |requires: &str| {
+        format!("{declared}const fn f<T, ...Us{{1}}>(x: S<...Us, T>) -> i64{requires} => 1\n")
+    };
+    assert_eq!(codes_by_line(&body("")), ["3 constraint/requires.unmet"]);
+    assert_eq!(codes_by_line(&body(" requires T == str")), NONE);
+}
+
+/// GEN-7c, condition 5, GEN-10d: a spread of an exact width that ends where the
+/// struct's own pack begins, or begins where it ends, leaves the pack known.
+#[test]
+fn a_body_proves_the_pack_beside_a_spread_of_exact_width() {
+    for (parameters, given) in [
+        ("A, B, ...Ps", "...Us, T"),
+        ("...Ps, A, B", "T, ...Us"),
+        ("A, ...Ps, B", "...Vs, T, ...Vs"),
+    ] {
+        let declared = format!(
+            "struct S<{parameters}> requires each P in types(Ps) {{ P == str }} {{ v: tuple<A, B> }}\n"
+        );
+        let body = |requires: &str| {
+            let packs = "...Us{2}, ...Vs{1}";
+            format!("{declared}const fn f<T, {packs}>(x: S<{given}>) -> i64{requires} => 1\n")
+        };
+        assert_eq!(
+            codes_by_line(&body("")),
+            ["3 constraint/requires.unmet"],
+            "{given}"
+        );
+        assert_eq!(codes_by_line(&body(" requires T == str")), NONE, "{given}");
+    }
+}
+
+/// GEN-3, GEN-10d: a pack spread over a fixed parameter and the struct's own
+/// pack says what each takes only once its length is known.
+#[test]
+fn a_spread_that_fills_a_fixed_parameter_is_judged_in_the_instance() {
+    let declared = concat!(
+        "struct First<A, ...Ps> requires A != bool && any T in types(Ps) { T == str } { v: i64 }\n",
+        "const fn g<...Us{2}>(xs: tuple<...Us>) -> i64 => First<...Us>(v: 1).v\n",
+    );
+    assert_eq!(
+        codes_by_line(&format!(
+            "{declared}const fn good() -> i64 => g((1, \"a\"))\n"
+        )),
+        NONE
+    );
+    for given in ["\"a\", 1", "true, \"a\""] {
+        let source = format!("{declared}const fn bad() -> i64 => g(({given}))\n");
+        assert_eq!(
+            codes_by_line(&source),
+            ["4 constraint/requires.unmet"],
+            "{given}"
+        );
+    }
+}
+
+/// GEN-13: a wide pack that a field passes on unchanged does not grow, however
+/// many instances pass it on, and one that a field spreads many times over is
+/// stopped before it is made, by the size of its types and not their number.
+#[test]
+fn only_a_pack_that_grows_is_bounded() {
+    let types = vec!["i64"; 70].join(", ");
+    let spread = vec!["...Ts"; 300].join(", ");
+    let source = |field: &str, given: &str| {
+        format!(
+            "struct Wide<...Ts> requires each T in types(Ts) {{ T != str }} {{\n    \
+             next: Wide<{field}>?\n}}\n\
+             const fn read(value: Wide<{given}>) -> i64 => 1\n"
+        )
+    };
+    assert_eq!(codes_by_line(&source("...Ts", &types)), NONE);
+    let large = format!("tuple<{}>", vec!["i64"; 200].join(", "));
+    for given in ["i64", large.as_str()] {
+        assert_eq!(
+            codes_by_line(&source(&spread, given)),
+            ["5 type/generic.instance_limit"]
+        );
+    }
+    // Seventy instances of one width, each making the next: the one `bool`
+    // among the fixed parameters is in another place in each. A recursive
+    // field may turn its parameters, and may build nothing from them (TYPE-6).
+    let turned = |by: usize| -> String {
+        let names: Vec<String> = (0..70).map(|at| format!("A{}", (at + by) % 70)).collect();
+        names.join(", ")
+    };
+    let (fixed, next) = (turned(0), turned(1));
+    let given = vec!["i64"; 69].join(", ");
+    let chain = format!(
+        "struct Turn<{fixed}, ...Ts> requires each T in types(Ts) {{ T != str }} {{\n    \
+         all: tuple<{fixed}>\n    \
+         next: Turn<{next}, ...Ts>?\n}}\n\
+         const fn read(value: Turn<bool, {given}, {types}>) -> i64 => 1\n"
+    );
+    assert_eq!(codes_by_line(&chain), NONE);
+}
+
+/// GEN-3, GEN-13: a struct whose fields add to its pack without end is
+/// followed no further than its `requires` needs, and not at all where no
+/// `requires` reads the pack.
+#[test]
+fn a_struct_that_adds_to_its_pack_without_end_is_bounded() {
+    let grows = |requires: &str| {
+        format!(
+            "struct Grow<...Ts>{requires} {{\n    all: tuple<...Ts>\n    \
+             next: Grow<...Ts, i64>?\n}}\n\
+             const fn read(value: Grow<i64>) -> i64 => 1\n"
+        )
+    };
+    assert_eq!(codes_by_line(&grows("")), NONE);
+    assert_eq!(
+        codes_by_line(&grows(" requires each T in types(Ts) { T == i64 }")),
+        ["6 type/generic.instance_limit"]
+    );
+}
+
 /// GEN-13, GEN-14: a parameter whose kind its own declaration does not
 /// tell may be a type or a value among the arguments.
 #[test]
