@@ -448,6 +448,8 @@ impl Typer<'_> {
         // Judged with what is bound in place.
         let structs = self.structs_stated();
         self.flow.state_structs(structs);
+        let trials = self.trials_stated();
+        self.flow.state_trials(trials);
     }
 
     /// The constants that the `requires` says are the same: a generic value

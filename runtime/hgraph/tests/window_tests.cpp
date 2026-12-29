@@ -257,6 +257,13 @@ TEST_CASE("a window of a duration with a minimum of zero (END-9)") {
                          });
 }
 
+TEST_CASE("cancelling the first staged window arrival wakes no reader (TIME-7, END-4)") {
+    watched<hgraph::TSW<i64, 3, 1>, Restart>(Dense<i64>{0, 7});
+    CHECK(window_seen == std::vector<Seen>{
+                             {start + 1us, true, true, true, 7, std::nullopt, list<i64>{7}, start + 1us},
+                         });
+}
+
 TEST_CASE("an arrival after a withdrawal starts a fresh window (TIME-7, END-3, END-4, END-9)") {
     const Dense<i64> readings{1, 2, 0, 3, 4};
     SUBCASE("a full count window") {

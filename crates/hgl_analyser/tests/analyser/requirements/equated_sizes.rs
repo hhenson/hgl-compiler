@@ -143,6 +143,37 @@ fn texts_the_requires_doubles_stay_bounded() {
     }
 }
 
+/// `terms` joined by `&&` in pairs of pairs, since the parser limits how deep
+/// a condition nests.
+fn joined(mut terms: Vec<String>) -> String {
+    while terms.len() > 1 {
+        let pairs = terms.chunks(2).map(|pair| pair.join(" && "));
+        terms = pairs.map(|pair| format!("({pair})")).collect();
+    }
+    terms.concat()
+}
+
+/// GEN-3, GEN-7, TYPE-7: a `requires` may construct a member of a large enum
+/// from a parameter many times. Each comparison of it is that one value.
+#[test]
+fn a_large_enum_the_requires_repeats_is_one_value() {
+    let members: Vec<_> = (0..1_000).map(|i| format!("m{i:0511}")).collect();
+    let members = members.join(", ");
+    let mut terms = Vec::new();
+    for _ in 0..64 {
+        terms.push("k == (Mode(i) == Mode.fast)".to_string());
+        terms.push("(Mode(i) == Mode.fast) == j".to_string());
+    }
+    let condition = joined(terms);
+    let checked = module(&format!(
+        "enum Mode {{ fast, {members} }}\n\
+         struct Flag<const k: bool> {{ v: i64 }}\n\
+         const fn f<const k: bool, const j: bool, const i: i64>(v: Flag<k>) -> Flag<j> requires {condition} => v\n"
+    ));
+    // A failure is not to print the long names.
+    assert!(checked.summary().is_empty());
+}
+
 /// GEN-3, GEN-7: a `requires` may name a long module constant many times,
 /// alone and in a computed side. Each name of it is that one value.
 #[test]
@@ -154,12 +185,7 @@ fn a_long_constant_the_requires_repeats_is_one_value() {
         terms.push("big == t".to_string());
         terms.push(computed.to_string());
     }
-    // Joined in pairs, since the parser limits how deep a condition nests.
-    while terms.len() > 1 {
-        let pairs = terms.chunks(2).map(|pair| pair.join(" && "));
-        terms = pairs.map(|pair| format!("({pair})")).collect();
-    }
-    let condition = &terms[0];
+    let condition = joined(terms);
     let big = "x".repeat(500_000);
     let own = "const s: str, const t: str, const u: str";
     let checked = module(&format!(

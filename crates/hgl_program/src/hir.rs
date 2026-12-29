@@ -1300,6 +1300,10 @@ pub enum ExprKind {
         name: String,
         /// GEN-8c: the field name awaits generic fitting.
         instance_name: Option<crate::types::Constant>,
+        /// GEN-5: the output requested of a program candidate.
+        expected: Option<Box<Type>>,
+        /// GEN-20e: the outer projection of a plain assignment.
+        writing: bool,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base
@@ -2181,6 +2185,17 @@ impl TypePackArgument {
             keys_from_arguments: false,
             keys_forwarded: false,
         }
+    }
+
+    /// Records each enclosing pack that stands among `types`, once and in
+    /// their order. `source` gives the pack a type is a marker of (GEN-10).
+    pub fn mark_sources(&mut self, source: impl Fn(&Type) -> Option<Location>) {
+        for at in self.types.iter().filter_map(source) {
+            if !self.tuple_sources.contains(&at) {
+                self.tuple_sources.push(at);
+            }
+        }
+        self.forwarded_from = self.tuple_sources.first().copied();
     }
 
     /// A forwarded pack whose source pack still stands among `types`, as

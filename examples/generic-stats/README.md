@@ -24,6 +24,9 @@ function compares two values of any struct field by field.
   candidate. A `Temperature` takes the candidate for its parent
   `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of
   the reading it contains ([GEN-39][generics]). Executing a dispatch is still pending.
+- `heading` is a mesh whose result depends on the type of its key. A `str`
+  has its own implementation, and the block takes every other type
+  ([MESH-1][meshes], [GEN-40][generics]). Executing a mesh is still pending.
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
@@ -95,6 +98,18 @@ function compares two values of any struct field by field.
 
 Everything lives in `generic_stats.hgl`, the module
 `examples.generic_stats`.
+
+A report asks `heading` for the heading of each row ([MESH-1][meshes]).
+The key's type is the generic argument `T`, and each `T` that the program
+asks with has one implementation. `book_heading` asks with a `str`, which
+the `impl fn` takes. `batch_heading` asks with an `i64`, which no candidate
+takes, so it has the block ([GEN-40][generics]). The compiler checks these
+choices. No test here runs them, since executing a mesh is still pending:
+
+```hgl
+mesh heading<T>(row: T) -> result<str, error> => ok("batch")
+impl fn heading(row: str) -> result<str, error> => ok(row)
+```
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
 
@@ -343,6 +358,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -782,13 +799,31 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A fill side can expose `is_buy` through a program-defined member
+candidate. Dot syntax and the constant-name call select the same
+candidate ([GEN-19][generics]).
+
+```hgl
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:267 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:279 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -811,8 +846,9 @@ passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_pu
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
+passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 22 passed, 0 failed, 0 not run
+executable cases: 23 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
@@ -849,6 +885,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

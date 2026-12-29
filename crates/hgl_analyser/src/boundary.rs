@@ -130,6 +130,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/part_equalities.rs",
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
+    "values/requirements/applied.rs",
     "values/requirements/deferred.rs",
     "values/requirements/branch_types.rs",
     "values/requirements/categories.rs",
@@ -351,6 +352,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/part_equalities.rs", 0),
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 0),
+    ("values/requirements/applied.rs", 0),
     ("values/requirements/deferred.rs", 0),
     ("values/requirements/branch_types.rs", 0),
     ("values/requirements/categories.rs", 0),
@@ -585,6 +587,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/format_calls.rs", [0, 1, 0, 0]),
     ("values/graph_instance.rs", [1, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
+    ("values/members.rs", [1, 0, 0, 0]),
     ("values/operators.rs", [2, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),

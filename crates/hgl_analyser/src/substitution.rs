@@ -440,18 +440,64 @@ pub(crate) fn weight(ty: &Type) -> usize {
     weight_with(ty, false)
 }
 
-/// The bytes of a `str` that take as much space as one constant.
+/// The bytes of a text that take as much space as one constant.
 const TEXT_UNIT: usize = 64;
 
+/// What the bytes of `text` weigh, beside the one of what holds it.
+fn text_weight(text: &str) -> usize {
+    text.len() / TEXT_UNIT
+}
+
+/// What the names that `ty` itself owns weigh, without those of its parts.
+fn type_text(ty: &Type) -> usize {
+    match ty {
+        Type::Named { name, .. } | Type::Parameter { name, .. } | Type::PackMember { name, .. } => {
+            text_weight(name)
+        }
+        Type::Function(function) => {
+            let inputs = function.parameters.iter().filter_map(|input| input.name());
+            let pack = function.named_pack.iter().map(|pack| pack.name.as_str());
+            inputs.chain(pack).map(text_weight).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// What the texts that `value` itself owns weigh, without those of its parts.
+/// A set and an enum's members are texts with no part of their own, so each
+/// of them also weighs one.
+fn constant_text(value: &ConstantValue) -> usize {
+    match value {
+        ConstantValue::Str(text)
+        | ConstantValue::Parameter { name: text, .. }
+        | ConstantValue::Field(_, text) => text_weight(text),
+        ConstantValue::Temporal(temporal) => temporal.zone.as_deref().map_or(0, text_weight),
+        ConstantValue::Member(member) => {
+            let of = member.of.as_ref().map_or(0, |of| text_weight(&of.written));
+            of + text_weight(&member.name)
+        }
+        ConstantValue::StringSet(texts) => texts.iter().map(|text| 1 + text_weight(text)).sum(),
+        // TYPE-7: it owns the names of all the members it may come to.
+        ConstantValue::Constructed { of, members, .. } => {
+            let names = members.iter().map(|(name, _)| 1 + text_weight(name));
+            text_weight(&of.written) + names.sum::<usize>()
+        }
+        // The octets of a `bytes` are shared by its copies, and the rest
+        // owns no text.
+        _ => 0,
+    }
+}
+
 /// [`weight`], and where `sizes` also what it leaves out: a list's size, a
-/// window's bounds, a pack member's key and the length of each text. That is
-/// how much of a type has to be stored.
+/// window's bounds, a pack member's key and the length of each text and name.
+/// That is how much of a type has to be stored.
 fn weight_with(ty: &Type, sizes: bool) -> usize {
-    let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(1, usize::saturating_add);
+    let own = if sizes { 1 + type_text(ty) } else { 1 };
+    let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(own, usize::saturating_add);
     let weight = |ty: &Type| weight_with(ty, sizes);
     let size = |constant: &Constant| {
         if sizes {
-            constant_weight_with(&constant.value, sizes)
+            constant_weight_with(&constant.value, sizes) + text_weight(&constant.text)
         } else {
             0
         }
@@ -504,7 +550,7 @@ fn weight_with(ty: &Type, sizes: bool) -> usize {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => 1,
+        | Type::Unknown => own,
     }
 }
 
@@ -518,7 +564,10 @@ pub(crate) fn argument_weight(argument: &Argument) -> usize {
 fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
     match argument {
         Argument::Type(ty) => weight_with(ty, sizes),
-        Argument::Constant(constant) => constant_weight_with(&constant.value, sizes),
+        Argument::Constant(constant) => {
+            let text = if sizes { text_weight(&constant.text) } else { 0 };
+            constant_weight_with(&constant.value, sizes) + text
+        }
         Argument::NoResult => 1,
     }
 }
@@ -531,8 +580,9 @@ fn constant_weight(value: &ConstantValue) -> usize {
 
 /// [`constant_weight`], with `sizes` as [`weight_with`] has it.
 fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
+    let own = if sizes { 1 + constant_text(value) } else { 1 };
     let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
-    let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(1, usize::saturating_add);
+    let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
         ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
@@ -550,8 +600,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         | ConstantValue::RangeLength(first, second) => {
             sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
         }
-        ConstantValue::Str(text) if sizes => 1 + text.len() / TEXT_UNIT,
-        _ => 1,
+        _ => own,
     }
 }
 
@@ -1690,7 +1739,7 @@ mod tests {
     use hgl_source::{SourceMap, Span};
 
     use super::*;
-    use crate::types::{NamedKind, Scalar};
+    use crate::types::{EnumOf, MemberOf, NamedKind, Scalar};
 
     /// A parameter declared at the byte `start` of one short file.
     fn parameter(name: &str, start: u32) -> ConstantValue {
@@ -1770,6 +1819,40 @@ mod tests {
             }
             assert_eq!(read.pairs.len(), held);
         }
+    }
+
+    /// TYPE-7, GEN-10: `Side(i)` owns the name of each member of `Side`, so
+    /// equalities that name it many times hold it once, and distinct ones
+    /// share the limit.
+    #[test]
+    fn the_members_of_a_constructed_enum_count() {
+        let of = EnumOf {
+            declared: (0, 0),
+            written: "Side".to_string(),
+        };
+        // `Side(i + by) == Side.buy`
+        let compared = |by| {
+            let from = sum(parameter("i", 0), ConstantValue::Int(by));
+            let chosen = ConstantValue::Constructed {
+                of: of.clone(),
+                members: vec![("m".repeat(512), None); 1_000],
+                from: Box::new(from),
+            };
+            let buy = ConstantValue::Member(MemberOf {
+                of: Some(of.clone()),
+                name: "buy".to_string(),
+            });
+            ConstantValue::Binary(BinaryOperator::Equal, Box::new(chosen), Box::new(buy))
+        };
+        let mut read = Equalities::new();
+        for _ in 0..20 {
+            read.add(parameter("k", 1), compared(0), 30);
+        }
+        assert_eq!((read.pairs.len(), read.long.len()), (1, 1));
+        for by in 1..20 {
+            read.add(parameter("k", 1), compared(by), 30);
+        }
+        assert_eq!((read.pairs.len(), read.long.len()), (1, 1));
     }
 
     /// `Tag<value>`, of a struct that takes one constant.
