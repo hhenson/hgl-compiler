@@ -6,12 +6,15 @@ use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
+use hgl_analyser::denied::Denied;
 use hgl_driver::cases::{Action, TestCase};
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
 
-use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
+use super::build::{
+    CORE_WRAPPER, Workspace, application_target, test_target_stem, write_if_changed,
+};
 use super::plan::Program;
 use super::providers::{Files, Root};
 use crate::LimitArgs;
@@ -55,12 +58,15 @@ pub(super) struct Stamp {
     version: u32,
     key: String,
     artifacts: Vec<Artifact>,
-    /// Earlier or optional compiler-written files still verified in this
-    /// workspace (prior debug source copies, exported compilation databases,
-    /// and test or application result files). Unlike `artifacts`, deleting or
-    /// editing one never invalidates build reuse.
+    /// Earlier or optional compiler-written files, including debug copies,
+    /// exported compilation databases and results. The fixed Core wrapper
+    /// keeps its original digest even after edits. These records alone
+    /// never authorize reuse.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retained_artifacts: Vec<Artifact>,
+    /// The manifest and generated files verified before a warm export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    export_inputs: Vec<Artifact>,
     /// Older stamps can still supply artifact digests. The compiler
     /// executable is part of the key, so they cannot give a cache hit.
     #[serde(default)]
@@ -76,6 +82,8 @@ struct StampRef<'a> {
     artifacts: &'a [Artifact],
     #[serde(skip_serializing_if = "<[Artifact]>::is_empty")]
     retained_artifacts: &'a [Artifact],
+    #[serde(skip_serializing_if = "<[Artifact]>::is_empty")]
+    export_inputs: &'a [Artifact],
     coverage: &'a Coverage,
     program: &'a Program,
 }
@@ -107,19 +115,24 @@ impl PreviousBuild {
     /// handle (used by `providers` when walking a workspace reached through a
     /// symlink).
     pub(super) fn read_dir(directory: &Path) -> Option<Self> {
-        let earlier = Stamp::read_dir(directory, PREVIOUS);
-        if let Some(stamp) = Stamp::read_dir(directory, FILE) {
-            return Some(Self {
+        Self::read_checked(directory).ok().flatten()
+    }
+
+    /// Report I/O failures before a build or clean can discard ownership.
+    pub(super) fn read_checked(directory: &Path) -> io::Result<Option<Self>> {
+        let earlier = Stamp::read_checked(directory, PREVIOUS)?;
+        if let Some(stamp) = Stamp::read_checked(directory, FILE)? {
+            return Ok(Some(Self {
                 stamp,
                 earlier,
                 active: true,
-            });
+            }));
         }
-        earlier.map(|stamp| Self {
+        Ok(earlier.map(|stamp| Self {
             stamp,
             earlier: None,
             active: false,
-        })
+        }))
     }
 
     /// All regular-file stamps present in the workspace, newest first.
@@ -130,9 +143,35 @@ impl PreviousBuild {
     /// Checks an independently discovered workspace file against the newest
     /// stamp entry recorded for `relative` across the workspace's stamps.
     pub(super) fn matches_artifact(&self, directory: &Path, relative: &str) -> bool {
-        self.stamps()
+        self.check_artifact(directory, relative).unwrap_or(false)
+    }
+
+    /// Check recorded ownership, reporting read failures to clean.
+    pub(super) fn check_artifact(&self, directory: &Path, relative: &str) -> io::Result<bool> {
+        match self
+            .stamps()
             .find_map(|stamp| stamp.recorded_artifact(relative))
-            .is_some_and(|artifact| artifact.matches(directory))
+        {
+            Some(artifact) => artifact.check(directory),
+            None => Ok(false),
+        }
+    }
+
+    /// A recorded build wrote the fixed Core wrapper. An edit invalidates
+    /// export reuse but does not turn this output into a provider input.
+    pub(super) fn wrote_core_wrapper(&self) -> bool {
+        self.stamps().any(|stamp| stamp.core_wrapper().is_some())
+    }
+
+    /// A warm export needs the stamped manifest and its generated inputs.
+    pub(super) fn can_export(&self, workspace: &Workspace) -> bool {
+        self.active
+            && !self.stamp.export_inputs.is_empty()
+            && self
+                .stamp
+                .export_inputs
+                .iter()
+                .all(|input| input.matches(&workspace.directory))
     }
 
     /// Only a current stamp vouches for an executable that can run now.
@@ -246,7 +285,17 @@ impl PreviousBuild {
                 .chain(&build.stamp.artifacts)
                 .map(|artifact| artifact.path.as_str())
                 .collect();
+            // Keep the original digest through withdrawal, even if an edit
+            // is what prompted the rebuild. Provider discovery runs again
+            // before generation, when only the previous stamp remains.
             let mut carried = false;
+            if build.stamp.core_wrapper().is_none()
+                && let Some(wrapper) = earlier.retained_core_wrapper(workspace)
+            {
+                merged_retained.push(wrapper);
+                carried = true;
+            }
+            seen.insert(CORE_WRAPPER);
             for artifact in earlier.retained_artifacts.iter().chain(&earlier.artifacts) {
                 if seen.insert(artifact.path.as_str()) && artifact.matches(&workspace.directory) {
                     merged_retained.push(artifact.clone());
@@ -259,6 +308,7 @@ impl PreviousBuild {
                     key: &build.stamp.key,
                     artifacts: &build.stamp.artifacts,
                     retained_artifacts: &merged_retained,
+                    export_inputs: &build.stamp.export_inputs,
                     coverage: &build.stamp.coverage,
                     program: &build.stamp.program,
                 })
@@ -286,40 +336,119 @@ struct Artifact {
 }
 
 impl Artifact {
+    fn snapshot(directory: &Path, path: &str) -> Option<Self> {
+        Some(Self {
+            path: path.to_string(),
+            digest: Self::digest(directory, path)?.to_string(),
+        })
+    }
+
     fn digest(directory: &Path, name: &str) -> Option<blake3::Hash> {
+        Self::read_digest(directory, name).ok().flatten()
+    }
+
+    fn read_digest(directory: &Path, name: &str) -> io::Result<Option<blake3::Hash>> {
         let path = Path::new(name);
         if !path
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
         {
-            return None;
+            return Ok(None);
         }
-        let path = directory.join(path);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
-        }
-        file_digest(&path).ok()
+        read_regular(&directory.join(path), file_digest)
+    }
+
+    fn check(&self, directory: &Path) -> io::Result<bool> {
+        Ok(Self::read_digest(directory, &self.path)?
+            .is_some_and(|hash| hash.to_hex().as_str() == self.digest))
     }
 
     fn matches(&self, directory: &Path) -> bool {
-        Self::digest(directory, &self.path)
-            .is_some_and(|hash| hash.to_hex().as_str() == self.digest)
+        self.check(directory).unwrap_or(false)
+    }
+
+    fn matches_build(&self, directory: &Path) -> bool {
+        self.matches(directory) && runnable(directory, &self.path)
     }
 }
 
+fn read_regular<T>(
+    path: &Path,
+    read: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let result = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => read(path).map(Some),
+        Ok(_) => return Ok(None),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        )),
+        Ok(value) => Ok(value),
+    }
+}
+
+#[cfg(unix)]
+fn runnable(directory: &Path, name: &str) -> bool {
+    if !name.starts_with("bin/") && !name.starts_with("run/") {
+        return true;
+    }
+    let path = directory.join(name);
+    fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) && executable(&path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn executable(path: &Path) -> bool {
+    use nix::unistd::{AccessFlags, access};
+
+    access(path, AccessFlags::X_OK).is_ok()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn runnable(_: &Path, _: &str) -> bool {
+    true
+}
+
 impl Stamp {
-    fn read(workspace: &Workspace, name: &str) -> Option<Self> {
-        Self::read_dir(&workspace.directory, name)
+    /// Only the fixed generated text at the wrapper path proves ownership.
+    fn core_wrapper(&self) -> Option<&Artifact> {
+        let digest = blake3::hash(super::build::core_wrapper_text().as_bytes()).to_hex();
+        self.export_inputs
+            .iter()
+            .chain(&self.retained_artifacts)
+            .find(|input| input.path == CORE_WRAPPER && input.digest == digest.as_str())
     }
 
-    fn read_dir(directory: &Path, name: &str) -> Option<Self> {
-        let path = directory.join(name);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
-        }
-        let bytes = fs::read(&path).ok()?;
-        let stamp: Stamp = serde_json::from_slice(&bytes).ok()?;
-        (stamp.version == VERSION).then_some(stamp)
+    /// Carry ownership separately from the files needed for a warm export.
+    fn retained_core_wrapper(&self, workspace: &Workspace) -> Option<Artifact> {
+        let wrapper = self.core_wrapper()?;
+        fs::symlink_metadata(workspace.directory.join(CORE_WRAPPER))
+            .is_ok_and(|entry| entry.is_file())
+            .then(|| wrapper.clone())
+    }
+
+    fn read(workspace: &Workspace, name: &str) -> Option<Self> {
+        Self::read_checked(&workspace.directory, name)
+            .ok()
+            .flatten()
+    }
+
+    fn read_checked(directory: &Path, name: &str) -> io::Result<Option<Self>> {
+        let bytes = read_regular(&directory.join(name), |path| fs::read(path))?;
+        Ok(bytes
+            .and_then(|bytes| serde_json::from_slice::<Stamp>(&bytes).ok())
+            .filter(|stamp| stamp.version == VERSION))
     }
 
     fn recorded_artifact(&self, relative: &str) -> Option<&Artifact> {
@@ -415,7 +544,7 @@ impl Stamp {
             .iter()
             .map(|artifact| {
                 artifact
-                    .matches(&workspace.directory)
+                    .matches_build(&workspace.directory)
                     .then_some(artifact.path.as_str())
             })
             .collect()
@@ -436,7 +565,7 @@ impl Stamp {
         for path in paths {
             if !known
                 .get(path.as_str())
-                .is_some_and(|a| a.matches(&workspace.directory))
+                .is_some_and(|a| a.matches_build(&workspace.directory))
             {
                 remove(&workspace.directory.join(path))?;
             }
@@ -445,6 +574,7 @@ impl Stamp {
     }
 
     /// Reads the artifacts Ninja built or checked before publishing them.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn describe(
         workspace: &Workspace,
         key: &str,
@@ -453,6 +583,8 @@ impl Stamp {
         coverage: &Coverage,
         previous: Option<&Self>,
         history: Option<&PreviousBuild>,
+        output: &hgl_hgraph::Output,
+        core_wrapper: Option<&str>,
     ) -> Result<String, String> {
         // A partial build keeps earlier, still verified artifacts of the
         // same source snapshot. A different key gets a fresh inventory.
@@ -462,7 +594,8 @@ impl Stamp {
             .into_iter()
             .flat_map(|previous| &previous.artifacts)
             .filter(|artifact| {
-                !new.contains(artifact.path.as_str()) && artifact.matches(&workspace.directory)
+                !new.contains(artifact.path.as_str())
+                    && artifact.matches_build(&workspace.directory)
             })
             .cloned()
             .collect();
@@ -473,6 +606,9 @@ impl Stamp {
                     .ok_or_else(|| format!("the build did not produce {path}"))?
                     .to_hex()
                     .to_string();
+                if !runnable(&workspace.directory, &path) {
+                    return Err(format!("the build did not produce a runnable {path}"));
+                }
                 Ok(Artifact { path, digest })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -485,6 +621,9 @@ impl Stamp {
         // `artifacts` and takes precedence for the same path.
         let mut seen: HashSet<&str> = retained.iter().map(|a| a.path.as_str()).collect();
         let mut retained_artifacts = Vec::new();
+        // The wrapper's original digest survives edits. Handle it separately
+        // from artifacts whose current bytes must still match.
+        seen.insert(CORE_WRAPPER);
         for stamp in history.into_iter().flat_map(PreviousBuild::stamps) {
             for artifact in stamp.retained_artifacts.iter().chain(&stamp.artifacts) {
                 if seen.insert(artifact.path.as_str()) && artifact.matches(&workspace.directory) {
@@ -493,11 +632,32 @@ impl Stamp {
             }
         }
 
+        let mut export_inputs = Vec::new();
+        if matches!(coverage, Coverage::Full) {
+            export_inputs = std::iter::once(super::build::MANIFEST)
+                .chain(core_wrapper)
+                .chain(output.files.iter().map(|file| file.path.as_str()))
+                .map(|path| Artifact::snapshot(&workspace.directory, path))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
+        }
+        if let Some(path) = core_wrapper {
+            if export_inputs.is_empty() {
+                retained_artifacts.extend(Artifact::snapshot(&workspace.directory, path));
+            }
+        } else if let Some(history) = history
+            && let Some(wrapper) = history
+                .stamps()
+                .find_map(|stamp| stamp.retained_core_wrapper(workspace))
+        {
+            retained_artifacts.push(wrapper);
+        }
         serde_json::to_string(&StampRef {
             version: VERSION,
             key,
             artifacts: &retained,
             retained_artifacts: &retained_artifacts,
+            export_inputs: &export_inputs,
             coverage,
             program,
         })
@@ -535,6 +695,7 @@ impl Stamp {
             key: String::new(),
             artifacts: Vec::new(),
             retained_artifacts: Vec::new(),
+            export_inputs: Vec::new(),
             coverage: Coverage::Full,
             program: Program {
                 units: Vec::new(),
@@ -601,6 +762,7 @@ pub(super) fn key(
     roots: impl Iterator<Item = Root>,
     providers: &Files,
     limits: LimitArgs,
+    denied: &[Denied],
     toolchain: &str,
     cache: &Path,
     debug: bool,
@@ -619,6 +781,13 @@ pub(super) fn key(
     add(&[u8::from(debug)]);
     add(&(limits.nesting_limit as u64).to_le_bytes());
     add(&(limits.tree_depth_limit as u64).to_le_bytes());
+    // A build made without a check says nothing of what the check denies, so
+    // a command that asks for it reads the program again.
+    let denied = Denied::ALL.iter().filter(|check| denied.contains(check));
+    add(&(denied.clone().count() as u64).to_le_bytes());
+    for check in denied {
+        add(check.option_name().as_bytes());
+    }
     add(&(sources.len() as u64).to_le_bytes());
     for (name, bytes) in sources {
         add(name.as_bytes());
@@ -663,7 +832,10 @@ pub(super) fn key(
 
 /// The source name written into the generated debug line mappings.
 pub(super) fn debug_source_path(name: &str) -> String {
-    if name.starts_with('<') {
+    if hgl_analyser::CORE_FILES
+        .iter()
+        .any(|(file, _)| *file == name)
+    {
         return name.to_string();
     }
     std::path::absolute(name).map_or_else(|_| name.to_string(), |path| path.display().to_string())
@@ -691,6 +863,59 @@ pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NATIVE-7, #4210: a partial build owns its wrapper without granting
+    /// a warm export. A later build can leave that wrapper in place.
+    #[test]
+    fn partial_builds_retain_the_core_wrapper_across_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let output = hgl_hgraph::Output {
+            files: vec![],
+            units: vec![],
+            executables: vec![],
+            tests: vec![],
+            applications: vec![],
+            providers: vec![],
+        };
+        let program = Program {
+            units: vec![],
+            applications: vec![],
+            tests: None,
+        };
+        let save = |wrapper: Option<&str>| {
+            let history = PreviousBuild::read(&workspace);
+            let json = Stamp::describe(
+                &workspace,
+                "key",
+                vec![],
+                &program,
+                &Coverage::Applications,
+                None,
+                history.as_ref(),
+                &output,
+                wrapper,
+            )
+            .unwrap();
+            Stamp::save(&workspace, &json).unwrap();
+            let build = PreviousBuild::read(&workspace).unwrap();
+            assert!(!build.can_export(&workspace));
+            build
+        };
+        fs::create_dir(root.join("modules")).unwrap();
+        let path = root.join(CORE_WRAPPER);
+        fs::write(&path, super::super::build::core_wrapper_text()).unwrap();
+        let first = save(Some(CORE_WRAPPER));
+        assert!(first.wrote_core_wrapper());
+        fs::write(&path, "// edited\n").unwrap();
+        PreviousBuild::invalidate(&workspace, Some(&first)).unwrap();
+        let second = save(None);
+        assert!(second.stamp.core_wrapper().is_some());
+        fs::remove_file(path).unwrap();
+        PreviousBuild::invalidate(&workspace, Some(&second)).unwrap();
+        assert!(save(None).stamp.core_wrapper().is_none());
+    }
 
     /// #3476: a replacement input may now name either valid stamp. Only
     /// withdraw the active name when that name is safe to change.
@@ -743,7 +968,7 @@ mod tests {
     #[test]
     fn a_source_is_keyed_with_its_providers_root() {
         let sources = [("m.hgl".to_string(), b"module m\n".to_vec())];
-        let key = |root: &Root| {
+        let denied_key = |root: &Root, denied: &[Denied]| {
             let limits = LimitArgs {
                 nesting_limit: 1,
                 tree_depth_limit: 1,
@@ -758,6 +983,7 @@ mod tests {
                 std::iter::once(root.clone()),
                 &Files::default(),
                 limits,
+                denied,
                 "",
                 Path::new("cache"),
                 false,
@@ -765,6 +991,7 @@ mod tests {
             )
             .unwrap()
         };
+        let key = |root: &Root| denied_key(root, &[]);
         let roots = [
             Ok("a".to_string()),
             Ok("b".to_string()),
@@ -774,5 +1001,10 @@ mod tests {
         let keys: BTreeSet<_> = roots.iter().map(key).collect();
         assert_eq!(keys.len(), roots.len());
         assert_eq!(key(&roots[0]), key(&roots[0]));
+
+        // A build made without `--deny` is not reused for one with it.
+        let denied = denied_key(&roots[0], &[Denied::DebugPrint]);
+        assert_ne!(denied, key(&roots[0]));
+        assert_eq!(denied, denied_key(&roots[0], &[Denied::DebugPrint; 2]));
     }
 }

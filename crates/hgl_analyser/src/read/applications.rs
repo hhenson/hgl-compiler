@@ -3,9 +3,9 @@
 use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
-use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
+use crate::body::terms::{CollectionMode, Head, IterationKind, Predicate, Primitive, Term};
 use crate::body::walk;
-use crate::body::{TokenSite, Use, WrittenForm};
+use crate::body::{Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
@@ -17,6 +17,52 @@ use super::lengths::{Range as Beside, Stretch, Tries, Undecided, some_lengths_fi
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
 
+/// TYPE-3, GEN-7a: full signatures decide struct inheritance. A caller's
+/// requirements can settle a set element at any depth, but a known
+/// difference must still reject before substitution.
+fn needs_signature(read: &Typed, expected: Option<&Type>) -> bool {
+    let (Some(actual), Some(expected)) = (read.ty(), expected) else {
+        return false;
+    };
+    match &read.value {
+        ConstantValue::Named { .. } => {
+            // TYPE-14: reject a nullable alias in a required slot while
+            // we still have the alias's declared type.
+            (!matches!(actual, Type::Nullable(_)) || matches!(expected, Type::Nullable(_)))
+                && crate::constant::struct_place(actual)
+                && crate::constant::struct_place(expected)
+        }
+        ConstantValue::Parameter { .. } => unresolved_set(actual, expected),
+        _ => false,
+    }
+}
+
+/// GEN-7a: `unforwarded` has already ruled out incompatible shapes.
+/// Follow the wrappers admitted by `fit` to the invariant comparison.
+fn unresolved_set(actual: &Type, expected: &Type) -> bool {
+    match (actual, expected) {
+        (Type::Nullable(a), Type::Nullable(b))
+        | (Type::List { element: a, .. }, Type::List { element: b, .. }) => unresolved_set(a, b),
+        (_, Type::Nullable(inner)) => unresolved_set(actual, inner),
+        (Type::Tuple(a), Type::Tuple(b)) => a.iter().zip(b).any(|(a, b)| unresolved_set(a, b)),
+        (Type::Set(_), Type::Set(_)) => crate::declared::same_type(actual, expected).is_none(),
+        _ => false,
+    }
+}
+
+/// A bare struct's value at `at`, once a requirement or default binds it.
+fn bare_value(
+    own: &[Location],
+    arguments: &[Option<Argument>],
+    at: Location,
+) -> Option<ConstantValue> {
+    let index = own.iter().position(|&place| place == at)?;
+    let Argument::Constant(value) = arguments[index].as_ref()? else {
+        return None;
+    };
+    Some(value.value.clone())
+}
+
 /// `1 argument`, `2 arguments`.
 fn arguments(count: u64) -> String {
     match count {
@@ -27,6 +73,7 @@ fn arguments(count: u64) -> String {
 
 /// The parameters that written arguments are given to, and how the
 /// arguments divide among them (GEN-10).
+#[derive(Clone)]
 struct Slots {
     /// The name and kind of each.
     parameters: Vec<(String, Kind)>,
@@ -44,6 +91,23 @@ struct Slots {
 /// A written argument: its own kind, unknown where nothing tells it, the
 /// pack it spreads, and how many arguments it stands for.
 type Written = (Kind, Option<Location>, Beside);
+
+/// GEN-10d, GEN-14: an application whose arguments are judged together
+/// ([`Reader::judge_list`]). Where one names a parameter of the declaration
+/// whose kind settles only once the whole signature is read (GEN-13), the
+/// application is judged again then ([`Reader::judge_open_lists`]).
+pub(super) struct OpenList {
+    /// The parameters of the struct applied.
+    given: Slots,
+    /// The struct, and its name.
+    target: Option<Id>,
+    target_name: String,
+    /// The arguments, and the parameter that each one with no kind yet names.
+    listed: Vec<Written>,
+    plain: Vec<(usize, Location)>,
+    /// The first expansion whose length is a range.
+    argument: Use,
+}
 
 /// A written argument before it is read.
 struct Entry {
@@ -564,24 +628,36 @@ impl Reader<'_> {
                     return Type::Unknown;
                 };
                 let declaration = &declared[index];
-                // GEN-2: "Where an application supplies none, a generic
-                // value parameter that nothing says anything of takes
-                // its default". A type position infers nothing, so a
-                // type named bare is the type with every default, where
-                // every parameter has one.
+                // GEN-2a, GEN-2d: a bare type needs a default for every
+                // slot, even those its requirements will bind.
                 let defaults = (list.is_none() && !position.bare)
-                    .then(|| self.defaults_of((*module, index), node))
+                    .then(|| self.defaults_of((*module, index), name))
                     .flatten();
                 let arguments = match defaults {
                     Some(defaults) => defaults,
                     None => {
                         let of = (*module, index);
-                        if !tries.past() {
+                        // A count the kinds were judged by has its answer.
+                        if !tries.past() && tries.counted != Some(true) {
+                            let before = self.diagnostics.len();
                             self.argument_count(name, of, list.as_ref(), position, &mut tries);
+                            // GEN-2a, ERR-9: a bare type missing arguments
+                            // cannot decide equality in a requirement. A
+                            // call would otherwise compare against a
+                            // fictitious application with no arguments.
+                            if list.is_none()
+                                && self.diagnostics.len() != before
+                                && self.body().parents.root(node.term)
+                                    == Some(crate::body::Slot::Requires)
+                            {
+                                return Type::Unknown;
+                            }
                         }
-                        // Past the limit neither check has an answer.
+                        // Past the limit neither check has an answer, and
+                        // the limit is the one report (GEN-10, ERR-9).
                         if tries.past() {
-                            self.length_limit(name, declaration);
+                            self.take_back_reports(&tries.misplaced);
+                            self.length_limit(self.at(name.span), declaration);
                         }
                         arguments
                     }
@@ -817,11 +893,14 @@ impl Reader<'_> {
                 // and a count between the fewest and the most may be none.
                 let spread = Spread::of(sources.iter().copied());
                 let whole = spread.stretch(0..sources.len(), (fewest, most));
-                if !too_many
-                    && !too_few
-                    && some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole), tries)
-                        == Ok(false)
-                {
+                let fits = if too_many || too_few {
+                    None
+                } else {
+                    tries.counted.or_else(|| {
+                        some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole), tries).ok()
+                    })
+                };
+                if fits == Some(false) {
                     let given = self.each_given(&whole, &sources);
                     let problem =
                         format!("`{}` takes {takes}, and {given} given", declaration.name);
@@ -863,15 +942,29 @@ impl Reader<'_> {
         );
     }
 
+    /// Takes back the reports at the positions `reports`, in their order.
+    fn take_back_reports(&mut self, reports: &[usize]) {
+        let Some(&first) = reports.first() else {
+            return;
+        };
+        let later = self.diagnostics.as_slice()[first..].to_vec();
+        self.diagnostics.truncate(first);
+        for (at, report) in later.into_iter().enumerate() {
+            if !reports.contains(&(first + at)) {
+                self.diagnostics.emit(report);
+            }
+        }
+    }
+
     /// Reports an application whose arguments the compiler stopped trying
     /// to fit to the parameters. It is a limit of this compiler, and says
     /// nothing of whether they fit (GEN-10).
-    fn length_limit(&mut self, name: &TokenSite, declaration: &Declaration) {
+    fn length_limit(&mut self, at: Location, declaration: &Declaration) {
         self.diagnostics.emit(
             local_error(
                 Category::Type,
                 codes::local::LENGTH_LIMIT,
-                self.at(name.span),
+                at,
                 format!(
                     "the compiler stopped before it could tell whether these arguments fit \
                      `{}`: the type packs among them have too many possible lengths",
@@ -1111,6 +1204,8 @@ impl Reader<'_> {
         } = &parameters;
         let reported = self.diagnostics.len();
         let mut written: Vec<Written> = Vec::new();
+        // The arguments that name a parameter whose kind is not settled.
+        let mut plain: Vec<(usize, Location)> = Vec::new();
         // The first expansion whose length is a range.
         let mut ranged = None;
         let mut arguments = Vec::new();
@@ -1230,6 +1325,7 @@ impl Reader<'_> {
                     "`{target_name}` takes a value for `{name}`, and `{}` passes on types",
                     self.text(argument)
                 );
+                tries.misplaced.push(self.diagnostics.len());
                 self.argument_kind(argument, Some(message));
             }
             let start = before;
@@ -1281,6 +1377,7 @@ impl Reader<'_> {
             } else if !type_position(self.body(), argument) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
+                    tries.misplaced.push(self.diagnostics.len());
                     self.value_in_type_slot(argument, target_name, name);
                 }
                 if type_slot.is_none()
@@ -1328,6 +1425,7 @@ impl Reader<'_> {
                     // it needs a value. Keep the failed argument open for
                     // error recovery.
                     (ValueNameKind::Constant(_), Some((name, _))) => {
+                        tries.misplaced.push(self.diagnostics.len());
                         self.value_in_type_slot(argument, target_name, name);
                         arguments.push(Argument::Type(Type::Unknown));
                     }
@@ -1409,6 +1507,7 @@ impl Reader<'_> {
                 // value; where the packs before leave several, every
                 // one of them is a value slot (GEN-14).
                 if is_type && let Some((name, _)) = value_slots {
+                    tries.misplaced.push(self.diagnostics.len());
                     self.argument_kind(
                         argument,
                         Some(format!(
@@ -1426,8 +1525,17 @@ impl Reader<'_> {
                     Kind::Type
                 }
                 Some(Argument::Type(Type::Named { .. })) => Kind::Type,
+                // GEN-14: so is a parameter that is settled as one.
+                Some(Argument::Type(ty)) if self.is_type_parameter(ty) => Kind::Type,
                 _ => Kind::Unknown,
             };
+            if own_kind == Kind::Unknown
+                && self.in_signature
+                && let Some(Argument::Type(Type::Parameter { at, .. })) =
+                    arguments.get(argument_index)
+            {
+                plain.push((written.len(), *at));
+            }
             written.push((own_kind, source, (at_least, at_most)));
             if at_most != Some(at_least) {
                 ranged.get_or_insert(argument);
@@ -1460,20 +1568,78 @@ impl Reader<'_> {
         if given.after > 0
             && self.diagnostics.len() == reported
             && let Some(argument) = ranged
-            && given.placed(&written, false, tries) == Ok(true)
-            && given.placed(&written, true, tries) == Ok(false)
         {
-            let message = format!(
-                "no number of types that `{}` may hold gives each parameter of `{target_name}` \
-                 an argument of its kind",
-                self.text(argument)
-            );
-            self.argument_kind(argument, Some(message));
+            let open = OpenList {
+                given: given.clone(),
+                target,
+                target_name: target_name.clone(),
+                listed: written,
+                plain,
+                argument,
+            };
+            self.judge_list(open, tries);
         }
         // GEN-8, GEN-13: resolve deferred dependent value arguments once
         // every parameter in the same `<...>` list has been read.
         self.evaluate_deferred(deferred, places, held.as_ref(), &mut bound, &mut arguments);
         arguments
+    }
+
+    /// Reports an application for which no length of its packs gives each
+    /// parameter of `target` an argument of its kind, at the expansion
+    /// `argument` (GEN-10d, GEN-14).
+    fn no_length_fits(&mut self, argument: Use, target: &str) {
+        let message = format!(
+            "no number of types that `{}` may hold gives each parameter of `{target}` \
+             an argument of its kind",
+            self.text(argument)
+        );
+        self.argument_kind(argument, Some(message));
+    }
+
+    /// Reports an application that fits by the number of its arguments and,
+    /// by their kinds, for no length of its packs. One that fits so far is
+    /// kept where the kind of an argument is still to settle. The count found
+    /// stays in `tries`, for the check of the number of the arguments.
+    fn judge_list(&mut self, open: OpenList, tries: &mut Tries) {
+        tries.counted = open.given.placed(&open.listed, false, tries).ok();
+        if tries.counted != Some(true) {
+            return;
+        }
+        match open.given.placed(&open.listed, true, tries) {
+            Ok(false) => self.no_length_fits(open.argument, &open.target_name),
+            Ok(true)
+                if !open.plain.is_empty()
+                    && (self.open_lists.iter()).all(|other| other.argument != open.argument) =>
+            {
+                self.open_lists.push(open);
+            }
+            _ => {}
+        }
+    }
+
+    /// GEN-13, GEN-14: judges the applications of the signature that named a
+    /// parameter before its kind was settled.
+    pub(super) fn judge_open_lists(&mut self) {
+        for open in std::mem::take(&mut self.open_lists) {
+            let mut listed = open.listed;
+            for (at, declared) in open.plain {
+                if let Some(generic) = self.generics.iter().find(|generic| generic.at == declared) {
+                    listed[at].0 = Kind::of(&generic.kind);
+                }
+            }
+            match open.given.placed(&listed, true, &mut Tries::default()) {
+                Ok(true) => {}
+                Ok(false) => self.no_length_fits(open.argument, &open.target_name),
+                Err(Undecided) => {
+                    if let Some((module, declaration)) = open.target {
+                        let at = self.location(open.argument);
+                        let declared = &self.program.modules[module].declarations[declaration];
+                        self.length_limit(at, declared);
+                    }
+                }
+            }
+        }
     }
 
     /// Evaluates the value arguments that waited for other arguments of the
@@ -1844,7 +2010,12 @@ impl Reader<'_> {
             .and_then(|expected| self.misforwarded(read.as_ref().ok()?, expected));
         let value = match forwarded {
             Some(found) => Err(Fault::Mismatch(Some(Box::new(found)))),
-            None => read.and_then(|read| crate::constant::fit(read, expected, self.program)),
+            None => read.and_then(|read| {
+                if place.is_some() && needs_signature(&read, expected) {
+                    return Ok(read.value);
+                }
+                crate::constant::fit(read, expected, self.program)
+            }),
         };
         let value = match value {
             // TYPE-18, GEN-8: a constant depending on `type(e)` cannot be
@@ -1920,14 +2091,68 @@ impl Reader<'_> {
         unforwarded(read.ty(), stated, expected, &own).cloned()
     }
 
+    /// GEN-3c: a bare type has only value parameters. Collect the two
+    /// possible directions of each positive equality, leaving negations
+    /// and disjunctions for the ordinary requirement check.
+    fn bare_equalities(
+        &self,
+        target: Id,
+        own: &[Location],
+        types: &[Option<Type>],
+    ) -> Vec<(usize, Constant)> {
+        let Some((owner, body)) = self.body_of(target) else {
+            return Vec::new();
+        };
+        let mut pending: Vec<_> = body.root(Slot::Requires).into_iter().collect();
+        let mut offers = Vec::new();
+        let index = |at| own.iter().position(|&place| place == at);
+        let scope = Scope {
+            program: self.program,
+            file: own[0].file,
+            parameter: &|at| types[index(at)?].clone(),
+            arguments: &[],
+            type_packs: &[],
+            constants: &self.constants,
+        };
+        while let Some(node) = pending.pop() {
+            let Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(predicate)),
+                inputs,
+            } = body.term(walk::ungrouped(body, node).term)
+            else {
+                continue;
+            };
+            let [left, right] = inputs.as_slice() else {
+                continue;
+            };
+            let (left, right) = (left.value, right.value);
+            if *predicate == Predicate::And {
+                pending.extend([right, left]);
+            } else if *predicate == Predicate::Equal {
+                for (slot, other) in [(left, right), (right, left)] {
+                    let slot = walk::ungrouped(body, slot);
+                    if let Some(Binding::Local { at, .. }) = self.program.binding_of(owner, slot)
+                        && let Some(i) = index(*at)
+                        && let Ok(value) =
+                            crate::constant::read((owner, other), types[i].as_ref(), &scope)
+                    {
+                        let text = walk::text(body, other);
+                        offers.push((i, Constant { text, value }));
+                    }
+                }
+            }
+        }
+        offers
+    }
+
     /// The default of every generic parameter of `declaration` of
     /// `module`, as the arguments of an application that supplies none:
     /// `Some` only where it has generic parameters and each is a value
     /// with a default (GEN-2). Each is read as a value of its
     /// parameter's type, in the file the declaration is written in. One
-    /// that fails for what an earlier one takes is reported at the
-    /// application, `node` (GEN-2d, GEN-8c).
-    fn defaults_of(&mut self, (module, index): Id, node: Use) -> Option<Vec<Argument>> {
+    /// that fails for what another one takes is reported at the
+    /// application, `name` (GEN-2d, GEN-8c).
+    fn defaults_of(&mut self, (module, index): Id, name: &TokenSite) -> Option<Vec<Argument>> {
         let declaration = &self.program.modules[module].declarations[index];
         let (owner, body) = self.body_of((module, index))?;
         let forms = generic_forms(body);
@@ -1942,7 +2167,7 @@ impl Reader<'_> {
             .iter()
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect();
-        let mut arguments = Vec::new();
+        let mut defaults = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
                 Form::Value => default_of(body, parameter)?,
@@ -1976,30 +2201,64 @@ impl Reader<'_> {
                 Err(Fault::NotConstant) => ConstantValue::Unevaluated,
                 Err(_) => ConstantValue::Unknown,
             };
-            // A default that names a parameter before its own is of the
-            // value that one takes: `W2` of `struct W2<const A: i64 = 1,
-            // const B: i64 = A>` is `W2<1, 1>`. One that names its own,
-            // or one after it, gives it no value (GEN-8: "A call rejects
-            // when it leaves a generic parameter unresolved"), and the
-            // struct is written with too few arguments.
-            let given = |at| {
-                let before = own.iter().position(|own| *own == at)?;
-                match arguments.get(before)? {
-                    Argument::Constant(given) => Some(given.value.clone()),
-                    Argument::Type(_) | Argument::NoResult => None,
-                }
-            };
-            let value = if crate::constant::fails_when_given(&value, &given) {
+            let dependencies: Vec<_> = own
+                .iter()
+                .enumerate()
+                .filter_map(|(index, at)| value.names_one_of(&[*at]).then_some(index))
+                .collect();
+            defaults.push((default, value, dependencies));
+        }
+        // GEN-2d, GEN-8: as at a call, a default may name a later
+        // parameter. A cycle leaves the dependent slots unresolved.
+        let mut arguments = vec![None; forms.len()];
+        // GEN-2d.2–4: close equalities before any defaults, then again
+        // after all reachable defaults have been taken together.
+        let offers = self.bare_equalities((module, index), &own, &types);
+        let bind = |found: &mut [Option<Argument>]| {
+            if offers.is_empty() {
+                return;
+            }
+            crate::constant_terms::take_defaults(
+                found,
+                |index, found| {
+                    let given = |at| bare_value(&own, found, at);
+                    offers.iter().find_map(|(slot, offer)| {
+                        if *slot != index {
+                            return None;
+                        }
+                        let value = offer.value.substituted(&given);
+                        (crate::constant::worked_out(&value)
+                            && !crate::constant::contains_unknown(&value)
+                            && !value.names_one_of(&own))
+                        .then(|| {
+                            Argument::Constant(Constant {
+                                text: offer.text.clone(),
+                                value,
+                            })
+                        })
+                    })
+                },
+                |_| {},
+            );
+        };
+        bind(&mut arguments);
+        let resolve = |position: usize, arguments: &[Option<Argument>]| {
+            let (default, value, dependencies) = &defaults[position];
+            if dependencies.iter().any(|&index| arguments[index].is_none()) {
+                return None;
+            }
+            let given = |at| bare_value(&own, arguments, at);
+            let value = if crate::constant::fails_when_given(value, &given) {
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.location(node),
+                    self.at(name.span),
                     format!(
                         "this leaves `{}` to its default, `{}`, which fails when it is evaluated \
                          for this type: an operation in it is out of its type's range, divides \
                          by zero or names no member of its enum",
                         forms[position].1.text,
-                        walk::text(body, default)
+                        walk::text(body, *default)
                     ),
                     "GEN-8",
                 ));
@@ -2007,15 +2266,24 @@ impl Reader<'_> {
             } else {
                 value.substituted(&given)
             };
-            if value.names_one_of(&own) {
-                return None;
-            }
-            arguments.push(Argument::Constant(Constant {
-                text: walk::text(body, default),
+            Some(Argument::Constant(Constant {
+                text: walk::text(body, *default),
                 value,
-            }));
+            }))
+        };
+        crate::constant_terms::take_defaults(&mut arguments, resolve, bind);
+        if arguments.iter().any(Option::is_none) {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                self.at(name.span),
+                format!("the defaults of `{}` form a cycle", name.text),
+                "GEN-8",
+            ));
+            // ERR-9: the arity is correct. Recover as for missing arguments.
+            return Some(Vec::new());
         }
-        Some(arguments)
+        arguments.into_iter().collect()
     }
 
     /// The type each generic parameter of `target` is declared with, as

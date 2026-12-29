@@ -13,6 +13,7 @@ analyser: partial
 - `all_valid` of a dictionary or an unsized list admits a child at a constant key or position and does not show that it is held: that read is `CheckedChild` too (ERR-14, #2258)
 - An anonymous function that is a value function captures the endpoint of an input, or of an entry of an enclosing pack, whose child it reads as `CheckedChild`, or which it reads whole into a `T?` or a `result` place (FN-14, ERR-14, #2403, #2436)
 - `CheckedChild` records whether `all_valid` of the child's parent admits it (TIME-9, #2608). The parent is named when the program is compiled: no guard proves `rows[i]`, so a child of it is not admitted so
+- A checked child or cycle read given to `result<T, error>?` keeps the result whole (ERR-14, ERR-15). A null comparison in an immediately called function keeps the checked read in the body (FN-14).
 - An inferred `let` holds a child endpoint. A hook's `var` reads its value at initialization (ERR-14).
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)
 - Left: a function value kept in a `state` or a `cache`, which carries a read into a later evaluation, and which the rules give no type
@@ -83,7 +84,7 @@ analyser: partial
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name: `valid(a, b)` each input it names, `valid([])` none
 - `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order; with `valid([])` beside it none is (#2392, #2496)
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
-- What a header admits is its record's (`hir::Header`), which lowering reads, and by which the header's and the body's reads are judged: core's `valid` named through an alias, `c::valid(a)`, is the selector; under a configured `&&{...}`, the call of a candidate its configuration selects, nothing is a top-level conjunct and the default stands, which TIME-3 does not say in words
+- The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. Neither operand of a configured `&&` is a top-level conjunct, so selectors there leave the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
 - `modified(a, b)` names the inputs it subscribes to, each by its name, and `modified([])` none: where the node injects neither `scheduler` nor `alarm`, or uses the one it injects neither in `start` nor in a handler that subscribes to an input and has no `scheduled()` alone or as a top-level conjunct of its header, the selector is warned of (`node.no_activation`) and the source accepted; any use in either place counts, what it does is not followed, and `@suppress_warning("node.no_activation")` before the function acknowledges it
 - `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
@@ -209,8 +210,10 @@ hgraph: partial
 
 analyser: partial
 
+- For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
+- A nonempty fixed list with no valid position is itself unset, so removing it from its parent list preserves the sizes it holds (TIME-9, TYPE-16h).
 - A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run. After `invalidate(out.b)` the same holds of `b` alone, in a write of it, of a part of it or of what holds it. A whole list that grows, `out = [7]` after `invalidate(out[0])`, is left to the run, as its type does not always have the position
-- `inject out` needs a result, and is of the result's type
+- `inject out` needs a result, including in a native contract, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
 - A window that is a child of `out` is read as the `list<V>` it holds, and assigned a V, which arrives, or a nullable V's delta (TYPE-11)
@@ -342,7 +345,8 @@ analyser: partial
 - A plain struct test in a graph composes a branch. A node rejects tests, casts, ordinary local bindings and atomic publications that need the whole value of a plain abstract input, including a pack entry or the result of a block or conditional (TIME-9a, EXPR-34, #3868).
 - Lowering keeps the source of a graph call, joins temporal alternatives per part, and checks the parts supplied to lifted calls. A live index or a negative offset into a growing list can select or replace any position (TIME-9a.1, GEN-21a, #3868).
 - In `examples.shape_held`, `moved_end` can select either struct, so the cast requires `struct.unknown` at graph construction. In `fixed_end`, the same offset selects the square alone, so the cast to a round gives null and the expected trace is `[0.0]`. The declared list type decides this even when the supplied list has a fixed size.
-- Left: target support for carrying the concrete fields and reporting unknown structs during graph construction (#3967, #3968).
+- On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). What a graph knows of a connection goes with it into a parent's type, a part and a branch. Tests: `fixtures/struct_connections`.
+- Left on hgraph: `moved` and `moved_end`, whose writes the target does not have for any type (#4054), and the forms of #4055, each reported. On hgl-rust, the rest of it (below).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -361,7 +365,7 @@ analyser: partial
 - `valid`, `modified` and `all_valid` name direct temporal pack entries by constant key (FN-19). `is_active`, `activate` and `passivate` on an entry obey the direct input's lifecycle checks (TIME-5).
 - `delta_value` and `last_modified` take a pack entry by constant key, including through a pack alias. The delta requires that entry's admission and uses its endpoint type. Both operations also observe a child of a fitted heterogeneous pack entry. `is_active` reports the fitted child as an indirect input at the instantiating call (GEN-7).
 - The core function `is_active` resolves by its declaration and returns a `bool` in a handler or in stop
-- Core's `removed_value` resolves by its declaration, which takes a window's endpoint; where its place takes `result<V, error>` the place says what V is, and the read is of that result (ERR-14); given no window it binds nothing of the window's sizes (`generic.unresolved`)
+- Core's `removed_value` resolves by its declaration, which takes a window's endpoint; where its place takes `result<V, error>` or `result<V, error>?` the place says what V is, and the read is of that result (ERR-14); given no window it binds nothing of the window's sizes (`generic.unresolved`)
 - In a guard it sets neither subscription nor validity
 - An `endpoint<T>` result or state member rejects with `endpoint.position` (TYPE-12).
 - Left: An operator call through an ordinary public parameter does not match
@@ -404,6 +408,8 @@ hgl-rust: partial
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
 - Left: switched activity, composite views, timers and other endpoint operations.
+- A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct never ticks. An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
+- Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, struct inputs and results of nodes, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
 
 ## TIME-10
 
@@ -440,7 +446,8 @@ hgraph: partial
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
-- A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
+- A node that subscribes to a nonempty fixed list or reads its modification or delta also observes the
+  list it designates, a second `REF` input
   on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is
   declared passive, so hgraph schedules nothing for it at start. The generated start hook subscribes it
   where a handler subscribes to the list, and `activate` and `passivate` change both subscriptions (END-5).
@@ -462,7 +469,7 @@ hgraph: partial
   received (TIME-10, TYPE-11); a reader that held none (a first bind), and one the list stays with, receive
   each. A position read on its own (`delta_value(q[0])`, or through `let row = q[0]`) takes the list's
   designation. A runtime node counts the designations (`DesignationCount`), which the reader takes passively, so
-  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it, quiet as it may be (`modified(q[0])`, `modified(row)`, a window too), with or without a delta read; modification is separate from delta availability, which a window lacks there. A quiet position of a kept list stays silent. A row bound with `let row = q[0]` and given to a value helper or an anonymous function carries the reader's decision for its list, so the helper's `modified(row)` and `delta_value(row)` agree with the node's (FN-14). A list captured by a helper carries the same standing, and a row the helper binds from it reads with it; a nested helper is given it too. A row of a list the node does not observe reads plain. Left: a reader that only tests `modified(q)`, reading no position or delta, is not observed and misses such a switch; a struct, tuple or dictionary position of a fixed list taken whole reports
+  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it, quiet as it may be (`modified(q[0])`, `modified(row)`, a window too), with or without a delta read; modification is separate from delta availability, which a window lacks there. A quiet position of a kept list stays silent. A row bound with `let row = q[0]` and given to a value helper or an anonymous function carries the reader's decision for its list, so the helper's `modified(row)` and `delta_value(row)` agree with the node's (FN-14). A list captured by a helper carries the same standing, and a row the helper binds from it reads with it; a nested helper is given it too. A row of a list the node does not observe reads plain. A reader that only checks `modified(q)` or returns a valid position also sees the switch. Repeating the designation stays quiet (#2350). Left: a struct, tuple or dictionary position of a fixed list taken whole reports
   its plain delta; a growing list is decided by hgraph's own report at the list; and a read through a reader
   variant (`result` or `T?` inputs) keeps the plain delta.
 - A keyed map samples each switched split independently. A `ref` reader observes the

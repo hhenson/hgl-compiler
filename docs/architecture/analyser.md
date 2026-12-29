@@ -37,7 +37,7 @@ The entry points and the order of the passes are in `crates/hgl_analyser/src/pip
 written types and the bodies of value functions, nodes, sources, graphs
 and tests; it runs no test.
 
-`hgl check --json ROOT...` writes one JSON object to stdout. Version 1 has
+`hgl check --json ROOT...`, or `--format json`, writes one JSON object to stdout. Version 1 has
 `version: 1` and a source-ordered `diagnostics` array. Each entry carries
 `severity` (error or warning), `category`, `code`, `catalogued`, `message`,
 `primary`, nullable `rule`, `notes` and `related`. A location has `file`
@@ -54,7 +54,7 @@ does not read them yet: their names are stable. File names follow the input path
 the working directory when supplied that way. Bundled core uses its compiler
 display names. A clean report has an empty array. Warnings and expected errors exit 0,
 source errors exit 1, and invocation or I/O failures exit 2 with a message on stderr.
-`--modules` is a text listing and conflicts with `--json`.
+`--modules` is a text listing and conflicts with `--json` and `--format`.
 
 ## Body tree
 
@@ -110,7 +110,21 @@ after the first build. With the same file ID, header index and starting
 owner ID, the builder copies the header and shares the immutable owners.
 A different position or changed input takes the ordinary build path.
 GEN-14 selection and TST-13 restoration copy affected owners into the
-current program. All semantic passes still run for each program.
+current program.
+
+The first complete, unchanged bundle resolves in isolation through FN-2
+classification. A report, an import or a second module disables reuse.
+The process keeps the selected GEN-14 owners and the frozen declaration
+scope, name bindings, decisions and phases. Assembly still runs on every
+input. A changed attachment, restored core item or colliding core module
+takes the ordinary path. A user-only TST-13 restoration can reuse the same
+scope. Each program copies the tables, adjusting core's module index in
+both forms of name bindings and GEN-4 operator references.
+
+The import graph, ERR-16 registries, type reading, phase checks, members,
+candidate contracts, typed bodies, warnings and instances remain local to
+each program. This keeps user candidates and inherited structures visible
+to every type-dependent check.
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
@@ -144,7 +158,9 @@ each deferred query.
 
 The documentation stage and RUN-6 replacement read `written(&Program)`
 on a declaration, test, module file or store statement. It returns spans
-and classified names. For declarations and tests, `written_slice` reads the source
+and classified names. `written_unclassified` gives a declaration's or test's view
+without the names, for the JSON model, which shows no signature (#2004).
+For declarations and tests, `written_slice` reads the source
 with SDOC-9's mapped spelling, including synthetic example headers and
 helpers. SDOC-4 keeps the written scope of an anonymous function even
 when GEN-14 selects a shorter arrow for resolution. Qualified names

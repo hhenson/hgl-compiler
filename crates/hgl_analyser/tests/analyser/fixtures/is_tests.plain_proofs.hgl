@@ -1,0 +1,23 @@
+module is_tests.plain_proofs
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+
+# EXPR-6, ERR-12: a plain link guards its right operand, where `y` is a `str`,
+# so the arm is taken. `is_tests.configured_proofs` has the configured link.
+const fn guarded<T>(x: str?, args: ...Point) -> i64 {
+    let check = x != null && {
+        let y = x
+        for name in POINT {
+            if type(y) == type("") { if T is Shape { let s: set<T>? = null } }
+        }
+        true
+    }
+    return 0
+}
+
+instantiate guarded<i64>
+# expect-error(type, "key.unstable")
+instantiate guarded<Round>

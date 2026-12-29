@@ -260,12 +260,17 @@ hgl-rust: partial
 
 ## ERR-9
 
+runner: done
+
+- Front-end errors reach analysis of declaration-owned and file-owned rejection cases before candidate contracts are checked (#2338).
+
 analyser: partial
 
 - A type that is not known is reported once, and nothing is reported of its uses
 - An initializer error that leaves a local's type unknown does not add `name.hides_declaration` (UNIT-12). A known type from a direct call, query operand or generic instance still counts, including a binding in a rejected `expect` condition (FN-20). Both hiding and dropped-value checks use the original error site when an instance reports at the call (GEN-7). Each dropped expression is checked against errors in its own reading. A later error in the body or an `expect` condition leaves earlier drops intact. A rejected outer call can still contain a valid call, even when the result mismatch (EXPR-5) labels that inner call.
 - A fixed-arity type constructor keeps one edge for each grammar slot: an operand the parser found missing is an empty gap in its slot, so one written after it is not read as it (`dict<, V>`, `rolling_window<T, , minimum>`); a node that fills no slot stays outside the edges
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
+- A failed constant evaluation in a list size or either window bound reports `constant.failure` at the size or at the application that fixes its arguments (TYPE-10, TYPE-11, GEN-7l).
 - A written enum number that overflows or divides by zero gets `constant.failure` at the expression (TYPE-7), including integer `//` and `%` with explicit `zero: .fail` (NUM-12). An outer `zero: .error` leaves failures in either operand intact. Following unnumbered members have no known number and add no report.
 - Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
 - A tuple's index whose evaluation fails, `row[1 // 0]`, is `constant.failure`, in the instance where a generic argument decides it (GEN-7l); one with a position outside the tuple is `tuple.index` (EXPR-7)
@@ -290,12 +295,12 @@ parser: done
 
 analyser: partial
 
-- `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit. It shows a typed binding for each and can be acknowledged on the declaration.
+- `operator.sequence_reading` warns at the literal when a unique list winner and a set or dictionary reading both fit, with a typed binding for each. The chapter lists it no more (hgl_spec#699): it is the compiler's own warning until #4064, and `@suppress_warning` does not take it.
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
 - A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
 - A dropped expression with no call, assignment or `return` gets `statement.no_effect` at the outermost such expression. The check covers functions, adaptors, tests and application statements. A call inside `type(e)` does not count (TYPE-18). An expression with an error (ERR-9) and the last expression of an `assert raises` block (TST-10) are exempt. Independent dropped statements inside a rejected expression still warn.
-- In a graph, a standalone call with an unread result also gets `statement.no_effect` when the statement has no assignment or `return` and its calls reach no sink, service or adaptor send, wiring-time value computation or wiring-time `expect` (ERR-10, FN-3, FN-20). The warning suggests removing the call or passing its result to `null_sink` (`hgl_lower::sinks`, `hgl_lower::dropped_calls`). The mesh ask exclusion awaits mesh calls (#3899).
+- In a graph, a standalone call with an unread result also gets `statement.no_effect` when the statement has no assignment or `return` and its calls reach no sink, service or adaptor send, wiring-time value computation or wiring-time `expect` (ERR-10, FN-3, FN-20). The warning suggests removing the call or passing its result to `null_sink` (`hgl_lower::sinks`, `hgl_lower::dropped_calls`). An ask of a mesh holds its key, so an unread one has no warning (MESH-3.5).
 - Calls that need no instance entry keep the dropped statements of the declaration and its `expect` conditions (GEN-7, FN-20). An instance can reuse the body and check the conditions separately.
 - When one instance rejects a statement, another can support a warning if its caller's arguments fit (EXPR-5). This includes qualified calls (UNIT-10). The result of a block argument must fit, even when the analyser recovers the expected type after a mismatch (CTRL-10). One fitting caller suffices, including when a later branch reveals a rejected caller (GEN-7, CTRL-16).
 - For a folded conditional, the selected arm must give a value to support the warning. The warning covers the written conditional, including parentheses (CTRL-10, CTRL-16, EXPR-1).
@@ -313,8 +318,11 @@ hgraph: done
 
 analyser: done
 
-- In a value function, a hook and a graph a direct test against null refines an immutable nullable parameter, `let` or loop binding to its payload's type: in the branch the test holds for, across `!` and the Boolean connectives, and after a branch that returns
-- In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof (TYPE-9, TYPE-14, #3815).
+- In a value function, a hook and a graph, a direct test against null refines
+  an immutable nullable parameter, `let` or loop binding to its payload's type
+  in the branch where presence holds, across `!` and the Boolean connectives,
+  and after a branch that returns if all paths reaching the read prove presence.
+- In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof. Generic bounds determine whether that suffix marks omission for both the guard and the resulting read, including in a type query (TYPE-9, TYPE-14, TYPE-18, GEN-7d, #3815, #3830).
 - After a struct test in a hook, `atomic<S?>` and `atomic<S?>?` inputs still admit comparison with `null`. An omission-only `atomic<S>?` input rejects that comparison (EXPR-34, TYPE-14, #3079). Tests: `is_values.connections`.
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
 - A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
@@ -426,10 +434,12 @@ lowering: done
 - In hooks, `OrNull` and `Take` keep the result read at its use, including where a failure goes (#3556).
 - Gives the reads a producer makes before publication and those its consumer makes (`hgl_lower::wire::readers`).
 
-hgraph: done
+hgraph: partial
 
 - C++ follows the recorded whole, success or nullable form. A lifted call or node publishes the chosen form. A held failure taken as a value fails on its publication cycle, before the consumer runs a handler. Consumers that need child tracking use a projected endpoint. [Compiler issue #355](https://github.com/hhenson/hgl-compiler/issues/355)
 - A held or relayed result read as a `T?` has a node of its own, which clears the `T?` when the result loses its value (END-4, #2155).
+- `ok(x)` of a connection publishes a success while `x` is whole (`hglrt::whole_if_held`), and clears the result with no failure while it is not (#4072). The SDK cases are a struct, a nested struct, a tuple, a fixed list, a gap of an unsized list and a dictionary's entry (`hgl_cli`'s `hgraph/fixtures/validity/demo.whole_success.hgl`).
+- Left: a connection of T given where `result<T, error>` is expected, without `ok`, is not verified. Nor is a success of a T that has a window in it: no case runs one, and a struct that declares a window field is no ordinary value, so no success holds it (TYPE-12, TYPE-13).
 - The SDK cases check that generic `i64` and `f64` instances read checked division into a nullable return in value functions, node handlers and graphs. [Compiler issue #465](https://github.com/hhenson/hgl-compiler/issues/465)
 
 ## ERR-16
@@ -442,7 +452,7 @@ analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
 - GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
-- `struct.unknown` is reserved the same way. Lowering identifies the TIME-9a failure. Emitting it at graph construction remains open (#3967, #3968).
+- `struct.unknown` is reserved the same way. Lowering identifies the TIME-9a failure. Both targets fail with it as the graph is built (#3967, #3968).
 - `mesh.circle` is reserved the same way. Its member error is pending (MESH-6, #3903, #3905).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).

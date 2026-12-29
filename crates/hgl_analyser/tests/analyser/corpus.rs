@@ -91,6 +91,14 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         &[(6, "phase/run.position"), (12, "phase/run.position")],
     ),
     // CTRL-6: examples.return_labels lacks switch.return_value at line 17 (#3882).
+    // TYPE-1: "Each `set<Instrument>` here is warned of".
+    (
+        "examples.whole_keys",
+        &[
+            (17, "warning/key.unstable_struct"),
+            (23, "warning/key.unstable_struct"),
+        ],
+    ),
     // GEN-16i: warnings, which the text says beside each.
     (
         "examples.generic_operator_option",
@@ -123,34 +131,19 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_sequence_reading",
+        "EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
+    ),
+    (
         "hgl_spec/spec/language/expressions-and-bindings.md",
         "examples.atomic_fields",
         "EXPR-7: field types read from an atomic struct (#3865)",
     ),
     (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.configured_values",
-        "EXPR-6, EXPR-20: configured Boolean links give no guard facts (#3886)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.options",
         "TYPE-6: dispatch through cross-module recursive fields (#3865)",
-    ),
-    (
-        "hgl_spec/spec/language/meshes.md",
-        "examples.meshes",
-        "MESH-1: mesh declaration and asks (#3899)",
-    ),
-    (
-        "hgl_spec/spec/language/tests-and-eval.md",
-        "examples.eval_targets",
-        "TST-5: `a_mesh` needs mesh support (#3899). The dispatch tests need lowering and execution (#3846, #3848)",
-    ),
-    (
-        "hgl_spec/spec/language/source-documentation.md",
-        "examples.documented_choice",
-        "SDOC-1, SDOC-3: the documented `sum_to` mesh needs #3899. The dispatch example needs lowering and execution (#3846, #3848)",
     ),
     (
         "hgl_spec/spec/language/functions-and-phases.md",
@@ -166,11 +159,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/types-and-values.md",
         "examples.key_places",
         "TYPE-25: nested key types and dotted key parts (#3884)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.whole_keys",
-        "TYPE-1: unstable whole abstract-struct keys (#3878)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
@@ -245,12 +233,7 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_integer_literals",
-        "GEN-5h: literals the candidates agree on or that stand in a tuple (#2329), and in a constructor (#2277)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_written_value",
-        "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
+        "GEN-5h: a literal given to a constructor (#2277)",
     ),
     (
         "hgl_spec/spec/language/tests-and-eval.md",
@@ -318,6 +301,42 @@ fn struct_casts_and_graph_shapes_match_the_pinned_examples() {
     }
 }
 
+/// TYPE-1: the pinned example of whole abstract-struct keys has its one
+/// rejection, and a warning at each written `set<Instrument>`.
+#[test]
+fn whole_abstract_keys_match_the_pinned_example() {
+    let samples = example_modules();
+    let sample = samples
+        .iter()
+        .find(|sample| header(&sample.text).0 == "examples.whole_keys")
+        .expect("the example of whole keys");
+    let (_, warnings) = STATED_IN_PROSE
+        .iter()
+        .find(|(module, _)| *module == "examples.whole_keys")
+        .expect("the warnings of the example");
+    let mut expected: Vec<String> = expected_rejections(&sample.text)
+        .into_iter()
+        .chain(
+            warnings
+                .iter()
+                .map(|&(line, code)| (line, code.to_string())),
+        )
+        .map(|(line, code)| format!("m.hgl:{line} {code}"))
+        .collect();
+    let checked = check_broken(&[("m.hgl", &sample.text)]);
+    let mut found: Vec<String> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            let (line, _column) = finding.at.rsplit_once(':').unwrap();
+            format!("{line} {}", finding.code)
+        })
+        .collect();
+    expected.sort();
+    found.sort();
+    assert_eq!(found, expected, "{}", checked.report);
+}
+
 /// Removes the part from the first named line to just before the next.
 fn without_section(text: &str, start: &str, end: &str) -> String {
     let (before, rest) = text.split_once(start).unwrap();
@@ -325,33 +344,17 @@ fn without_section(text: &str, start: &str, end: &str) -> String {
     format!("{before}{end}{after}")
 }
 
-/// TST-5, SDOC-1, SDOC-3, FN-3: check the declarations and tests that
-/// can already be analysed in the examples with pending parts.
+/// FN-3: check the invoice example apart from the pending Core sink.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn supported_parts_of_pending_examples_are_accepted() {
     let samples = example_modules();
-    let example = |module| {
-        samples
-            .iter()
-            .find(|sample| header(&sample.text).0 == module)
-            .unwrap()
-    };
-    // #3899: the dispatch and service tests need no mesh.
-    let eval = example("examples.eval_targets");
-    let eval_without_mesh = without_section(&eval.text, "\nconst fn plus(", "\nsubscribe spot_of(");
-    let eval_without_mesh =
-        without_section(&eval_without_mesh, "\ntest a_mesh {", "\ntest a_service {");
-    let documented = example("examples.documented_choice");
-    let dispatch_docs = documented.text.split_once("\nconst fn plus(").unwrap().0;
-    // hgl_core#840: `invoice_kept` alone calls the Core sink.
-    let invoice = example("examples.invoice");
+    let invoice = samples
+        .iter()
+        .find(|sample| header(&sample.text).0 == "examples.invoice")
+        .unwrap();
     let invoice_without_sink = without_section(&invoice.text, "\nfn invoice_kept(", "\nfn direct(");
-    let checked = check_broken(&[
-        (&eval.origin, &eval_without_mesh),
-        (&documented.origin, dispatch_docs),
-        (&invoice.origin, &invoice_without_sink),
-    ]);
+    let checked = check_broken(&[(&invoice.origin, &invoice_without_sink)]);
     assert!(checked.report.is_empty(), "{}", checked.report);
 }
 
@@ -491,6 +494,11 @@ fn on_analyser_stack(work: impl FnOnce() + Send + 'static) {
         .unwrap();
 }
 
+/// The finding's `category/code`, without the mark of the compiler's own.
+fn warning_code(finding: &common::Finding) -> &str {
+    finding.code.trim_start_matches("local:")
+}
+
 /// Checks that the `findings` reported on `files` (each named by `origin`)
 /// match the expected warnings from `conformance_warnings.toml` for those
 /// files, and nothing else (errors or unlisted warnings fail).
@@ -503,7 +511,7 @@ fn check_expected_warnings(files: &[(&str, &str)], findings: &[&common::Finding]
             let (at_file, line_str) = at_file.rsplit_once(':').unwrap();
             let _ = rest;
             let line: usize = line_str.parse().unwrap();
-            (*finding, at_file, line, finding.code.as_str())
+            (*finding, at_file, line, warning_code(finding))
         })
         .collect();
     for entry in &warnings {
@@ -809,14 +817,14 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
         let warnings: Vec<&common::Finding> = checked
             .findings
             .iter()
-            .filter(|finding| finding.code.starts_with("warning/"))
+            .filter(|finding| warning_code(finding).starts_with("warning/"))
             .collect();
         check_expected_warnings(&files, &warnings, &checked.report);
         let mut found: Vec<String> = checked
             .front_end_findings
             .iter()
             .chain(&checked.findings)
-            .filter(|finding| !finding.code.starts_with("warning/"))
+            .filter(|finding| !warning_code(finding).starts_with("warning/"))
             .map(|finding| {
                 let mut at = finding.at.rsplitn(3, ':');
                 let column = at.next().unwrap().parse().unwrap();

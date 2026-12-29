@@ -54,6 +54,8 @@ analyser: partial
 - Calls inside Core bodies stay closed to outside declarations in four ways (single function, private operator, concrete Core candidate matching the operands, or an exported operator requested by `requires`), plus built-in bracket/dot accesses and hook child reads.
 - `hgl check --open-calls` lists each operator call of the bodies, defaults and header constants that is not shown to be closed: `open` where a program's candidate could be selected in its place, by the GEN-5 step that would prefer it, and `undecided` where the analyser cannot tell (#3721). The CLI exits with status 1 for a nonempty list. GEN-19f applies to both bracket and named slices, and closes calls whose receivers limit selection to core's candidates. A comparison that selects the branch of a pass is a constant (CTRL-16) and no call. Units: `open_calls`, `values/open_cases`. Tests: `open_calls`. Left: a call of a generic body whose operand's type or connection only an instance settles is `undecided`, but for the cases the body shows: the types of a membership, the kinds of a pack's keys, and the lengths of a spread whose entries are of one type and have no names. A pack spread twice has one length. A length that a `requires`, an operator's own bounds or a pass's `if` may exclude shows a call closed and never open.
 
+- GEN-5m includes a rival that keeps an anonymous result or takes a callback input at the type supplied by another argument, including a type inside a collection. Several inputs and the result can share that type. GEN-5l compares contextual enum members in written aggregate entries. A conditional that already gives a nullable value needs no nullable widening (CTRL-10). Tests in `open_calls` compare each finding with selection beside a rival.
+
 ## NUM-1
 
 analyser: done
@@ -356,12 +358,12 @@ hgl-rust: partial
 analyser: partial
 
 - Boolean forms take bools. Composition selects `and_`, `or_` or `not_`, and an unparenthesized chain of three or more operands selects `all_` or `any_` over the whole chain.
-- Configured links still need eager operand checking in value code (EXPR-6, EXPR-20, #3886).
+- A configured link is the call of its candidate in value code too, and guards nothing (EXPR-6, EXPR-20).
 
 hgraph: partial
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
-- Eager value-code emission for configured links remains pending (#3886).
+- A configured link in value code is written as a call, which evaluates both operands (EXPR-20).
 
 hgl-rust: partial
 
@@ -440,9 +442,10 @@ analyser: done
 - In a graph `invalid: .identity`, by symbol or by name, selects core's temporal candidate of `add_` or `sub_` for two operands of one type, where the value operations it requires exist for that type (GEN-16); without the option the value candidate is selected and lifted
 - Core's candidates are graphs over nodes: one for two operands of one type, and one with a single type parameter where a literal takes its type from the other operand. They are read as any graph and node are
 - Left to core: a struct and a tuple part by part (hgl_core#747)
-- The hgraph target writes the selected candidate as it writes any node, alternate admission
-  when one input is invalid included. No hgraph code or test cites OPS-9, so it has no
-  `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- Writes the selected candidate as it writes any node. Neither operand need be valid: the node asks for both, then the left, then the right, which a difference negates, and with neither valid it invalidates its output. A null operand of a `T?` gives way to the other side. With no value on either side and a null on one, the result is null. Tests, of `i64` and `i64?`: `lifted_observations::an_identity_sum_admits_one_operand`, `an_identity_difference_negates_a_right_operand_alone`, `an_identity_operation_of_nullables_gives_null_for_no_value`.
 
 ## OPS-10
 
@@ -462,8 +465,10 @@ hgl-rust: partial
 analyser: done
 
 - Selects `join` for one list of strings or for a positional pack of strings. Its `separator` configuration defaults to one space. A connection as the separator rejects (FN-18, EXPR-14).
-- The hgraph target writes core's HGL loops over the list or the fitted pack's entries in
-  order. No hgraph code or test cites OPS-11, so it has no `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- Writes core's HGL loops over the list or the fitted pack's entries in order. The separator is the first argument, one space where it is left out. Tests: `collection_operations::join_visits_its_pieces_in_order`.
 
 ## OPS-12
 
@@ -626,8 +631,9 @@ hgraph: partial
   recovery, including a key selected from another dictionary (TIME-10, #2170).
   A forwarding entry is watched by key through slot reuse and released on
   deselection (TIME-10, #3225).
-- Left: invalid index handling for growing lists and the remaining candidate
-  and projection cases.
+- A growing list read follows its index connection in the same way. An index
+  that is not valid or is outside the list selects no child (TIME-10, #2171).
+- Left: the remaining candidate and projection cases.
 
 hgl-rust: partial
 
@@ -669,7 +675,7 @@ analyser: done
 analyser: partial
 
 - A slice of a `str`, a `bytes`, a list or a window selects core's candidate of `slice`, and one of a tuple is written out (EXPR-35, GEN-19f). A call by name on connections waits as FN-11 says. Tests: `slices`, and core's `slices`.
-- Brackets on connections wait for the parts written (GEN-21h, #3720).
+- Brackets on connections wait for each begin, end or step written as a connection of a type with no `?`. A begin or an end of `i64?` that is not valid is a null, and does not hold the call back (GEN-21h, condition 4, #3720).
 - Left: a slice of a connection of an `atomic<list<T, N>>` finds no candidate, as any call of a function of a `list<T>` with one does not (#2455).
 
 hgraph: done
@@ -1408,8 +1414,9 @@ hgraph: done
 
 - Uses the runtime's microsecond cycle resolution and sentinel bounds. Dense traces use
   the same smallest step.
-- An out-of-range start or end fails with `run.bounds` before graph construction,
-  before an entry argument is evaluated, held or not (#2078).
+- A start before the earliest start or an end after the latest end fails with
+  `run.bounds` before graph construction and entry argument evaluation (#2078).
+- A negative length that would end before year 1 still runs zero cycles (#3227).
 
 runner: planned
 
@@ -1575,7 +1582,10 @@ analyser: done
 analyser: done
 
 - An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`). A map with no result has that of its first split dictionary (#3149).
-- No hgraph code or test cites MAP-4, so it has no `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- The child takes its key as a K, and a map whose children give an R is a `dict<K, R>`. One whose children give nothing but hold a client is keyed by the K of its first split dictionary. Tests: `no_result_maps::a_map_has_the_key_type_of_its_split_dictionary`.
 
 ## MAP-5
 
@@ -1717,10 +1727,6 @@ hgl-rust: partial
   whole-input checks remain open.
 
 ## RED-3
-
-analyser: planned
-
-- With the pinned Core, `reduce` in a local binding rejects an untyped callback beside an integer zero when the input list holds `f64` (GEN-5h, #3745).
 
 hgraph: partial
 
@@ -2386,9 +2392,11 @@ hgraph: partial
 - An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
+- A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
+- Left: a partial update to a nullable struct that has no value fails, but not where a later offer in the same batch removes the key, position or field that holds it. The removal alone is then published (#4117).
 
 ## CSVC-12
 

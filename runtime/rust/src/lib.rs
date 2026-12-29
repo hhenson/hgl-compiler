@@ -32,6 +32,8 @@
 //! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
 //!   graphs of a run and those of a `map` start, walk and end alike (`graph`),
 //!   and `outer` is what the inner ones see of those around.
+//! - [`Layouts`] holds what wiring makes for the calls on one round of a
+//!   dispatch, each layout once and by number (`layouts`).
 //! - [`Ref`] is a result that names an endpoint, and [`Wiring::follow`] what
 //!   leads its readers there (`refs`). A member of a `map` that follows a key of
 //!   a dictionary around it wakes for that key alone (`wants`).
@@ -39,6 +41,8 @@
 //!   adaptor. A subscription gathers one set of keys across the root and
 //!   its members, with [`Wiring::feedback_subscription`] for a delayed input.
 //! - [`Source`] drives a source body from one [`Yield`] to the next.
+//! - [`StructWire`] is a connection of a struct while a graph is built (`shape`):
+//!   it keeps the leaf under an abstract parent, and is no node.
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
 //!   of a list, each at its time (`replay`). A test gives its traces so.
 //!
@@ -76,6 +80,7 @@ mod graph;
 mod hints;
 mod host;
 mod instance;
+mod layouts;
 mod log;
 #[allow(
     unsafe_code,
@@ -93,10 +98,12 @@ mod refs;
 #[cfg(doctest)]
 mod refused;
 mod replay;
+mod reserve;
 mod run;
 mod sched;
 mod scheduler;
 mod services;
+mod shape;
 mod source;
 mod store;
 #[allow(unsafe_code, reason = "establishes which types may lie in a frame")]
@@ -121,6 +128,7 @@ pub use failure::{Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
 pub use host::{Join, mesh};
 pub use instance::Instance;
+pub use layouts::{LayoutNumber, Layouts};
 pub use log::{Level, LogRecord, Logger, Said};
 pub use memory::{Stored, Wakes};
 pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
@@ -130,6 +138,7 @@ pub use run::{ClockSource, Run};
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
 pub use services::{Feed, Subscription};
+pub use shape::{StructPart, StructType, StructWire, UnknownStruct};
 pub use source::{Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Key};

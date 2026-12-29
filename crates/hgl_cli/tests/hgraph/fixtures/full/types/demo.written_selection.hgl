@@ -74,13 +74,13 @@ test a_connection_takes_the_temporal_definition {
     assert eval beside(t: [1]) == [2101]
 }
 
-# FN-4, FN-17: only the value definition is called here, so the requirement in
-# the temporal one's body is not asked of a `str`.
+# FN-4, FN-17, GEN-7c: the temporal definition proves the helper's requirement.
+# The scalar call selects the value definition, which accepts a `str`.
 
 struct Only<T> requires T == i64 { x: i64 }
-const fn late<T>() -> i64 => Only<T>(x: 17).x
+const fn late<T>() -> i64 requires T == i64 => Only<T>(x: 17).x
 const fn pair<T>(x: T, g: const fn(i64) -> i64) -> i64 => g(2)
-fn pair<T>(x: T, g: fn(i64) -> i64) -> i64 => late<T>()
+fn pair<T>(x: T, g: fn(i64) -> i64) -> i64 requires T == i64 => late<T>()
 const fn text(n: i64) -> str => "value"
 fn receive(f: const fn(i64) -> str, t: i64) -> i64 => t + pair(f(1), fn(n) => n + 1)
 fn received(t: i64) -> i64 => receive(text, t)

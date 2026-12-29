@@ -90,6 +90,17 @@ pub fn inventory(
     cases
 }
 
+/// TST-15: the identity a run prints for each rejection case.
+pub fn rejection_identities(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Vec<String> {
+    let found = Discovery::of(sources, files, diagnostics);
+    let cases = found.owning.iter();
+    cases.map(|&case| found.identity(sources, case)).collect()
+}
+
 /// The rejection cases of a program, found before any is checked.
 pub(crate) struct Discovery {
     /// Invalid metadata and annotations nothing can own (TST-14).
@@ -105,7 +116,7 @@ pub(crate) struct Discovery {
     match_regions: HashMap<FileId, Vec<MatchRegion>>,
     /// The lexer's and parser's errors inside each owner, by position in
     /// `candidates`.
-    front_end_of: Vec<Vec<Diagnostic>>,
+    front_end_of: Vec<Diagnostics>,
     /// The lexer's and parser's diagnostics outside every owner: the
     /// surviving source's.
     pub surviving_front_end: Diagnostics,
@@ -180,7 +191,7 @@ impl Discovery {
         // The lexer's and parser's diagnostics, each given to the owner
         // it is inside, or to the surviving source. No warning of theirs
         // is a case's: a warning is not matched (TST-13).
-        let mut front_end_of: Vec<Vec<Diagnostic>> = vec![Vec::new(); candidates.len()];
+        let mut front_end_of = vec![Diagnostics::new(); candidates.len()];
         let mut surviving_front_end = Diagnostics::new();
         for diagnostic in front_end.as_slice() {
             let file = diagnostic.primary.file;
@@ -194,7 +205,7 @@ impl Discovery {
             match owner {
                 Some(owner) if owning.contains(&owner) => {
                     if diagnostic.severity == Severity::Error {
-                        front_end_of[owner].push(diagnostic.clone());
+                        front_end_of[owner].emit(diagnostic.clone());
                     }
                 }
                 _ => surviving_front_end.emit(diagnostic.clone()),
@@ -351,9 +362,11 @@ impl Discovery {
         let (whole_files, items): (Vec<usize>, Vec<usize>) = chosen
             .iter()
             .partition(|&&owner| self.candidates[owner].whole_file);
+        // ERR-9: both analysis paths need the owner's front-end errors
+        // before checking, so they can suppress follow-on diagnostics.
         let mut outcomes = Vec::new();
         for owner in whole_files {
-            let mut reported = Diagnostics::new();
+            let mut reported = self.front_end_of[owner].clone();
             analyse(&self.without(files, Some(owner)), &mut reported);
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
             outcomes.push((owner, outcome, expected));
@@ -369,7 +382,7 @@ impl Discovery {
                     return done;
                 };
                 let candidate = &self.candidates[owner];
-                let mut reported = Diagnostics::new();
+                let mut reported = self.front_end_of[owner].clone();
                 checks.check(Location::new(candidate.file, candidate.span), &mut reported);
                 let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
                 done.push((owner, outcome, expected));
@@ -386,8 +399,8 @@ impl Discovery {
     }
 
     /// The outcome of `owner`'s case, from what checking it `reported`:
-    /// its errors but those of `baseline`, and the lexer's and parser's
-    /// inside it, matched one to one with its annotations (TST-13). Gives
+    /// its front-end and analysis errors, excluding baseline errors,
+    /// matched one to one with its annotations (TST-13). Gives
     /// the errors annotations met too.
     fn judge(
         &self,
@@ -396,21 +409,19 @@ impl Discovery {
         reported: &Diagnostics,
         baseline: &Diagnostics,
     ) -> (Outcome, Vec<Diagnostic>) {
-        let mut unexpected: Vec<Diagnostic> = self.front_end_of[owner].clone();
         // Each error of the surviving source, reported again beside the
         // case, is the surviving source's (see `check_cases`).
         let mut surviving: Vec<&Diagnostic> = errors(baseline).collect();
-        unexpected.extend(
-            errors(reported)
-                .filter(|error| match surviving.iter().position(|of| of == error) {
-                    Some(at) => {
-                        surviving.swap_remove(at);
-                        false
-                    }
-                    None => true,
-                })
-                .cloned(),
-        );
+        let mut unexpected: Vec<Diagnostic> = errors(reported)
+            .filter(|error| match surviving.iter().position(|of| of == error) {
+                Some(at) => {
+                    surviving.swap_remove(at);
+                    false
+                }
+                None => true,
+            })
+            .cloned()
+            .collect();
         let mut missing: Vec<Expectation> = self
             .owned
             .iter()

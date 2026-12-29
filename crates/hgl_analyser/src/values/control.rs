@@ -17,14 +17,14 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::expressions::ExpressionFit;
-use super::fit::{not_null, nullable, open, widen_tail};
+use super::fit::{not_null, nullable, open, open_slot, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
     bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
     while_connection,
 };
-use super::modes::{CapturePlace, Modes};
+use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
@@ -400,7 +400,7 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(&BOOL, &value.ty) {
             return self.take(value, taken);
         }
-        if !open(&value.ty) && value.ty != BOOL {
+        if value.ty != Type::Unknown && value.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -480,6 +480,58 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Join branch proofs, assignments and return coverage before fitting
+    /// the branch values (CTRL-11, CTRL-14, ERR-12).
+    fn join_conditional(
+        &mut self,
+        at: Location,
+        then: &Branch,
+        other: Option<&Branch>,
+        before: &[bool],
+        before_returned: bool,
+        when_false: &[Fact],
+    ) {
+        // ERR-3, ERR-12, TIME-4, EXPR-34: each arm carries its condition
+        // and its body's proofs. An omitted else carries just the false side.
+        let (of_else, assigned, else_returned) = match other {
+            Some(arm) => (arm.proved.as_slice(), arm.assigned.as_slice(), arm.returned),
+            None => (when_false, before, before_returned),
+        };
+        match (then.returned, else_returned) {
+            (true, false) => self.flow.prove(of_else.iter().cloned()),
+            (false, true) => self.flow.prove(then.proved.iter().cloned()),
+            (false, false) => {
+                let met = self.facts_met(&[&then.proved, of_else]);
+                self.flow.prove(met);
+            }
+            (true, true) => {}
+        }
+
+        // What is assigned after: by every branch that does not return.
+        self.flow
+            .join((&then.assigned, then.returned), (assigned, else_returned));
+
+        // CTRL-14, FN-7: a final conditional can supply a continuation
+        // only through both arms. Reuse each arm's ordinary flow result;
+        // any arm still waiting for a switch must prove its coverage.
+        self.flow.record_returning_tail(at, None);
+        if !self.flow.returned()
+            && let Some(other) = other
+        {
+            let covered = |branch: &Branch| {
+                if branch.returned {
+                    Some(&[][..])
+                } else {
+                    self.returning_expression(&branch.value)
+                }
+            };
+            if let (Some(then), Some(other)) = (covered(then), covered(other)) {
+                let switches = then.iter().chain(other).copied().collect();
+                self.flow.record_returning_tail(at, Some(switches));
+            }
+        }
+    }
+
     /// `if condition { ... } else { ... }`.
     ///
     /// CTRL-10: "An `if` whose value is used has the one type its two
@@ -542,18 +594,27 @@ impl<'a> Typer<'a> {
                 kind => {
                     // CTRL-16, GEN-7j: a direct pack guard leaves its arms to
                     // the instance. Check declaration admission in field
-                    // passes and in an admission read already in progress.
-                    let admit = admit
+                    // passes, around a loop over the fields of a generic
+                    // struct, and in an admission read already in progress.
+                    let admit = if admit
                         && (self.modes.admitting_branch()
                             || !self.flow.field_names().is_empty()
-                            || !self.flow.field_passes().is_empty());
+                            || !self.flow.field_passes().is_empty())
+                    {
+                        ArmAdmission::Whole
+                    } else if !self.modes.naming_tests() || self.modes.field_loops().is_some() {
+                        ArmAdmission::FieldLoops
+                    } else {
+                        ArmAdmission::Nothing
+                    };
                     return self.instance_branches(kind, branches, place, node, admit);
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
-                return self.instance_branches(kind, branches, place, node, false);
+                let admit = ArmAdmission::Nothing;
+                return self.instance_branches(kind, branches, place, node, admit);
             };
             Some(selected)
         } else if self.instance_field_condition(&guard)
@@ -565,6 +626,7 @@ impl<'a> Typer<'a> {
             // GEN-7j: start a declaration read where this field guard
             // encloses a pack guard, or continue one already in progress.
             let admit = admit && self.admits_deferred_field_branches(branches);
+            let admit = ArmAdmission::when(admit);
             return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -604,7 +666,7 @@ impl<'a> Typer<'a> {
                     branches,
                     place,
                     node,
-                    admit,
+                    ArmAdmission::when(admit),
                 );
             }
             selected
@@ -743,52 +805,17 @@ impl<'a> Typer<'a> {
             }
         };
         self.flow.leave_runtime_branch(outer);
-        // ERR-3, ERR-12, TIME-4, EXPR-34: each arm carries its condition
-        // and its body's proofs. An omitted else carries just the false side.
-        let (of_else, else_returned) = other
-            .as_ref()
-            .map_or((when_false.as_slice(), before_returned), |other| {
-                (other.proved.as_slice(), other.returned)
-            });
-        match (then.returned, else_returned) {
-            (true, false) => self.flow.prove(of_else.iter().cloned()),
-            (false, true) => self.flow.prove(then.proved.iter().cloned()),
-            (false, false) => {
-                let met = self.facts_met(&[&then.proved, of_else]);
-                self.flow.prove(met);
-            }
-            (true, true) => {}
-        }
+        self.join_conditional(
+            at,
+            &then,
+            other.as_ref(),
+            &before,
+            before_returned,
+            &when_false,
+        );
 
-        // What is assigned after: by every branch that does not return.
-        let otherwise = other
-            .as_ref()
-            .map_or((before.as_slice(), before_returned), |other| {
-                (&other.assigned, other.returned)
-            });
-        self.flow.join((&then.assigned, then.returned), otherwise);
-
-        // CTRL-14, FN-7: a final conditional can supply a continuation
-        // only through both arms. Reuse each arm's ordinary flow result;
-        // any arm still waiting for a switch must prove its coverage.
-        self.flow.record_returning_tail(at, None);
-        if !self.flow.returned()
-            && let Some(other) = &other
-        {
-            let covered = |branch: &Branch| {
-                if branch.returned {
-                    Some(&[][..])
-                } else {
-                    self.returning_expression(&branch.value)
-                }
-            };
-            if let (Some(then), Some(other)) = (covered(&then), covered(other)) {
-                let switches = then.iter().chain(other).copied().collect();
-                self.flow.record_returning_tail(at, Some(switches));
-            }
-        }
-
-        let fixed_place = told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
+        let fixed_place = any && value_use.is_used()
+            || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -797,6 +824,21 @@ impl<'a> Typer<'a> {
             (Outcome::Returns, Some(outcome)) | (outcome, Some(Outcome::Returns)) => outcome,
             (Outcome::Value(_), Some(Outcome::Value(_))) => {
                 let ty = match (expected, &mut other) {
+                    // CTRL-10, TYPE-8: an any place supplies no literal
+                    // context but each selected arm still has to fit it.
+                    (Some(expected), Some(other)) if any && value_use.is_used() => {
+                        for arm in [&mut then, other] {
+                            let ty = &arm.value.ty;
+                            if matches!(ty, Type::Nullable(_)) || open_slot(ty) {
+                                arm.value = self.fit_input(
+                                    arm.value.clone(),
+                                    expected,
+                                    "the conditional's result",
+                                );
+                            }
+                        }
+                        expected.clone()
+                    }
                     (Some(expected), _) if fixed_place => expected.clone(),
                     // CTRL-10 gives the one type to "an `if` whose value
                     // is used". One whose value is dropped has branches
@@ -1053,7 +1095,14 @@ impl<'a> Typer<'a> {
             self.flow
                 .bind_field_name(names[0], sequence.ty.clone(), value);
         }
-        let body = self.loop_body(node.iteration_body().as_ref());
+        // GEN-7c.4, GEN-7j.2: in an arm that only an instance selects, the
+        // loop's body is checked here for every layout.
+        let body = node.iteration_body();
+        let admitted = self.modes.field_loops().filter(|_| generic_fields).cloned();
+        let choices = admitted.or_else(|| self.modes.branch_memberships().cloned());
+        let body = self.with_position(Modes::BRANCH_MEMBERSHIPS, choices, |typer| {
+            typer.loop_body(body.as_ref())
+        });
         self.flow.leave_loop(outer);
         Stmt::For {
             names,
@@ -1190,8 +1239,14 @@ impl<'a> Typer<'a> {
             }];
             if let (Some(value), Some(base)) = (names.get(1), &base) {
                 let value_at = Location::new(self.env.file, value.span);
-                let (kind, ty) =
-                    self.member_value(base.clone(), &field.name, value_at, false, None);
+                let (kind, ty) = self.member_value(
+                    base.clone(),
+                    &field.name,
+                    value_at,
+                    false,
+                    None,
+                    (None, false),
+                );
                 let local = self.declare(
                     &value.text,
                     value_at,
@@ -1303,7 +1358,7 @@ impl<'a> Typer<'a> {
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
         (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
-        admit: bool,
+        admit: ArmAdmission,
     ) -> (Expr, Outcome, Use) {
         let branches = [Some(then), otherwise].into_iter().flatten().cloned();
         self.read_deferred_arms(branches, admit, |typer, branch| {
@@ -1545,7 +1600,7 @@ impl<'a> Typer<'a> {
         self.flow.resume(&before, returned, true);
         // GEN-8c: prove a constant collection once, while its lexical
         // scope is available. Keep that proof through graph settlement.
-        let collection_size = if self.modes.graph()
+        let mut collection_size = if self.modes.graph()
             && !sequence_reported
             && over != ValueCategory::Connection
             && fixed_list_extent(&sequence.ty).is_none()
@@ -1559,10 +1614,8 @@ impl<'a> Typer<'a> {
             fixed.cloned()
         } else if let Some(size) = &collection_size {
             Some(size.clone())
-        } else if self.modes.graph() || fixed.is_some() {
-            self.comprehension_size(&sequence_node, &sequence, fixed, over)
         } else {
-            None
+            self.comprehension_size(&sequence_node, &sequence, fixed, over)
         };
         // EXPR-17: ordinary entries over an ordinary iterable make the
         // list they would make written out. A connection keeps the count.
@@ -1601,7 +1654,10 @@ impl<'a> Typer<'a> {
         } else {
             Type::List {
                 element: Box::new(element.cloned().unwrap_or_else(|| value.ty.clone())),
-                size: if category == Some(ValueCategory::Value) {
+                // EXPR-17, GEN-5d: retain the count for inference without
+                // giving an ordinary list a fixed type outside a sized place.
+                size: if fixed.is_none() && category.is_none_or(|c| c == ValueCategory::Value) {
+                    collection_size = size;
                     expected_size.cloned()
                 } else {
                     size
@@ -1928,6 +1984,14 @@ impl<'a> Typer<'a> {
         enum_members(self.env.program, ty)
     }
 
+    /// CTRL-12, CTRL-15: read an ordinary selector in the form the switch takes.
+    pub(super) fn switch_selector(&mut self, selector: Expr) -> Expr {
+        self.ordinary_payload(selector, |typer, ty| {
+            typer.enum_members(ty).is_some()
+                || matches!(ty, Type::Scalar(Scalar::Bool | Scalar::I64 | Scalar::Str))
+        })
+    }
+
     /// CTRL-12 and CTRL-15: the selector chooses the type of every label.
     pub(super) fn switch_type(&mut self, selector: &Expr) -> (Type, Option<usize>) {
         let members = self.enum_members(&selector.ty);
@@ -1940,14 +2004,9 @@ impl<'a> Typer<'a> {
         {
             return (selector.ty.clone(), members);
         }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
+        self.results.diagnostics.emit(selector_type_error(
+            &selector.ty,
             selector.at,
-            format!(
-                "this is `{}`, and a `switch` selects on a `bool`, `i64`, `str` or enum value",
-                selector.ty
-            ),
             self.loop_rule(),
         ));
         (Type::Unknown, None)
@@ -1976,6 +2035,7 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let selector = self.expression(&selector, None);
+        let selector = self.switch_selector(selector);
         // CTRL-15: "a `switch` over an ordinary value composes the one
         // case selected, and over a connection each case is a child
         // graph selected at runtime ... a case's assignments and returns
@@ -2090,9 +2150,18 @@ impl<'a> Typer<'a> {
                             ),
                             "CTRL-12",
                         ));
-                    } else if read.is_ok() {
-                        let at = label.at;
-                        self.report_failed_constant(written.view(), &of, at, "a `switch` label");
+                    } else if let Ok(value) = &read {
+                        // GEN-7l, ERR-9: placement compares resolved labels,
+                        // but a computed label can also fail to evaluate.
+                        if !matches!(value, ConstantValue::Parameter { .. }) {
+                            self.defer_value_check(value, written.view());
+                        }
+                        self.report_failed_constant(
+                            written.view(),
+                            &of,
+                            label.at,
+                            "a `switch` label",
+                        );
                     }
                     // CTRL-6, GEN-7 I8: a reread judges both duplicates
                     // and return paths here, before placing the body.
@@ -2778,4 +2847,15 @@ fn holds_type_query(node: &SourceUse) -> bool {
     let mut queries = Vec::new();
     super::type_queries::outermost_type_queries(node, &mut queries);
     !queries.is_empty()
+}
+
+/// CTRL-12, CTRL-15: the switch cannot select on this type.
+pub(super) fn selector_type_error(ty: &Type, at: Location, rule: &'static str) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!("this is `{ty}`, and a `switch` selects on a `bool`, `i64`, `str` or enum value"),
+        rule,
+    )
 }

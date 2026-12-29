@@ -15,6 +15,7 @@
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
 //! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
+//! | `ok(quote)` of a connection (ERR-15) | a read node, whose input is `InputValidity::Unchecked`: it publishes the value `::hglrt::whole_if_held(input_)` gives as a success, and where that gives none clears its output and fails nothing |
 //! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
 //! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which is hgraph's `CanonicalError`; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
@@ -29,6 +30,7 @@
 use super::Emitter;
 use super::equality::Written;
 use super::forms::Family;
+use super::given::{Given, HeldBack};
 use super::graphs::{Printer, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, OUT, Role};
@@ -43,6 +45,10 @@ use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::Output;
 use hgl_lower::wire::{self, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
+
+/// The whole value that a node making a success of its input has read, an
+/// optional (ERR-15).
+const WHOLE: &str = "whole_";
 
 impl Emitter<'_> {
     /// Fail on a new null or Err before checking admission or running
@@ -165,7 +171,12 @@ impl Emitter<'_> {
         let last = reads.last()?;
         let input_schema = self.temporal_schema(&first.input, first.input_at)?;
         let output_schema = self.temporal_schema(&last.ty, last.at)?;
-        let input = self.temporal_read(&first.input, "input_", first.input_at);
+        // Asked for a success too: it reports a type that no family reads.
+        let mut input = self.temporal_read(&first.input, "input_", first.input_at);
+        if first.kind == ReadKind::Tagged {
+            // ERR-15: `read_node` has read the whole value it asked for.
+            input = format!("*::std::move({WHOLE})");
+        }
         let value = self.apply_reader_chain(reads, &input);
         Some(self.read_node(last, port, input_schema, output_schema, &value))
     }
@@ -179,6 +190,11 @@ impl Emitter<'_> {
     /// The node that reads a result as a `T?`, its success's own type or
     /// not, also runs when its input is not valid, and then clears its own
     /// output (END-4).
+    ///
+    /// "Once the T is not valid or not whole, the result is cleared", and
+    /// "the conversion raises no failure": the node that makes a T a success
+    /// does the same while its input is not whole. It reads the T once, and
+    /// publishes what that read gave (`whole_if_held`).
     fn read_node(
         &mut self,
         form: &Read,
@@ -199,13 +215,24 @@ impl Emitter<'_> {
         let label = names::string(&format!("{graph}:read:{line}"));
         let nullable_form = matches!(form.kind, ReadKind::OrNull | ReadKind::Raised(_))
             && matches!(form.ty, Type::Nullable(_));
-        let (policy, withdraw) = if nullable_form {
-            let library = runtime::NAMESPACE;
-            let indent = INDENT.repeat(2);
+        let library = runtime::NAMESPACE;
+        let indent = INDENT.repeat(2);
+        // What the node reads before it asks, and what tells it to clear.
+        let clears = if nullable_form {
+            Some((String::new(), format!("!::{library}::fn_valid(input_)")))
+        } else if form.kind == ReadKind::Tagged {
+            Some((
+                format!("{indent}auto {WHOLE} = ::{library}::whole_if_held(input_);\n"),
+                format!("!{WHOLE}.has_value()"),
+            ))
+        } else {
+            None
+        };
+        let (policy, withdraw) = if let Some((read, missing)) = clears {
             (
                 ", ::hgraph::InputValidity::Unchecked",
                 format!(
-                    "{indent}if (!::{library}::fn_valid(input_))\n{indent}{{\n\
+                    "{read}{indent}if ({missing})\n{indent}{{\n\
                      {indent}{INDENT}if (::{library}::fn_valid({OUT})) ::{library}::fn_invalidate({OUT});\n\
                      {indent}{INDENT}return;\n{indent}}}\n"
                 ),
@@ -284,6 +311,14 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let program = self.program;
         let origin = lifted.call.callee.declaration();
+        let given = match self.given_arguments(lifted) {
+            Ok(given) => given,
+            Err(refused) => return Some(refused),
+        };
+        let (lifted, given) = match &given {
+            Some((lifted, given)) => (lifted, given.as_slice()),
+            None => (lifted, [].as_slice()),
+        };
         let body = &lifted.body;
         let result = lifted.result.as_ref();
         let mut roles = Vec::new();
@@ -304,6 +339,7 @@ impl Emitter<'_> {
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
         let mut unique = false;
+        let mut held_back = Vec::new();
         // UNIT-12: `eval` names and labels its parameters as the body it
         // holds reads them, two that share a name apart (FN-14, #3053).
         let mut lifted_scope = Scope::cold(program, body);
@@ -406,7 +442,17 @@ impl Emitter<'_> {
                         }
                     }
                     labels.push(None);
-                    printer.supply(self, scope, &input.from)
+                    let mut port = printer.supply(self, scope, &input.from);
+                    if given.get(id) == Some(&Given::Whole) && admit.fallback.is_some() {
+                        port = Printer::hold(self, scope, "whole", "auto", port);
+                        let held = HeldBack::of(self, id, &port, at, &indent);
+                        admission.push_str(&held.admission);
+                        held_back.push(held);
+                    }
+                    match given.get(id) {
+                        Some(given) => given.wired(self, port, at),
+                        None => port,
+                    }
                 }
                 None => {
                     let ty = &local.ty;
@@ -431,6 +477,11 @@ impl Emitter<'_> {
             } else {
                 argument
             });
+        }
+        for held in held_back {
+            parameters.push(held.parameter);
+            wired.push(held.port);
+            labels.push(None);
         }
         let schema = match result {
             Some(result) => {

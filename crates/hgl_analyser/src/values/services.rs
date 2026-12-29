@@ -94,17 +94,46 @@ impl ServedArguments {
     }
 }
 
-/// The signature of `interface` with the generic arguments of one of its
-/// instances in place (SVC-3b): what a call of that instance takes and
-/// gives. `None` where it is no interface that was read.
+/// The signature of `interface`, or of a mesh (MESH-9), with the generic
+/// arguments of one of its instances in place (SVC-3b): what a call of that
+/// instance takes and gives. `None` where it is neither, or was not read.
 pub fn interface_signature(
     program: &Program,
     interface: Id,
     generics: &[Argument],
     type_packs: &[TypePackArgument],
 ) -> Option<Signature> {
-    kind_of(program, interface)?;
-    let mut signature = signature_of(program, interface)?.clone();
+    let kind = program.modules[interface.0].declarations[interface.1].kind;
+    if kind.interface().is_none() && kind != DeclarationKind::Mesh {
+        return None;
+    }
+    applied_signature(program, interface, generics, type_packs)
+}
+
+/// GEN-39a.3: the signature of `dispatch` with a call's generic arguments
+/// in place. A dispatch with no default block has no instance to give it.
+/// `None` where `dispatch` is no dispatch that was read.
+pub fn dispatch_signature(
+    program: &Program,
+    dispatch: Id,
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<Signature> {
+    let declared = &program.modules[dispatch.0].declarations[dispatch.1];
+    if declared.kind != DeclarationKind::Dispatch {
+        return None;
+    }
+    applied_signature(program, dispatch, generics, type_packs)
+}
+
+/// The signature of a declaration that no instance is made of.
+fn applied_signature(
+    program: &Program,
+    declaration: Id,
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<Signature> {
+    let mut signature = signature_of(program, declaration)?.clone();
     if signature.generics.is_empty() {
         return Some(signature);
     }
@@ -322,6 +351,7 @@ impl<'a> Typer<'a> {
                 (at, &served.name),
                 interface,
                 (&own, &given.generics, &given.type_packs),
+                &[],
             );
             // ERR-9: one report for one `serves`.
             if self.results.diagnostics.len() != reported {
@@ -377,6 +407,7 @@ impl<'a> Typer<'a> {
         (at, name): (Location, &str),
         id: Id,
         (own, given, type_packs): (&[Location], &[Argument], &[TypePackArgument]),
+        arguments: &[crate::hir::Argument],
     ) {
         let program = self.env.program;
         let Some(signature) = signature_of(program, id) else {
@@ -394,6 +425,7 @@ impl<'a> Typer<'a> {
             (at, name),
             signature,
             (own, given, type_packs),
+            arguments,
             self.results.diagnostics,
         );
         services::instance_parameter(
@@ -607,7 +639,8 @@ impl<'a> Typer<'a> {
         let Some(signature) = selected.signature else {
             return;
         };
-        if kind_of(self.env.program, id).is_none() {
+        let mesh = self.env.program.modules[id.0].declarations[id.1].kind == DeclarationKind::Mesh;
+        if !mesh && kind_of(self.env.program, id).is_none() {
             return;
         }
         for (index, argument) in selected.arguments.iter().enumerate() {
@@ -618,7 +651,9 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if let Some(node) = self.checked_operand(sites, index) {
+            if (!mesh || parameter.name == INTERFACE_PATH)
+                && let Some(node) = self.checked_operand(sites, index)
+            {
                 self.service_option(parameter, &argument.value, &node);
             }
         }
@@ -784,6 +819,7 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         name: &TokenSite,
         signature: &Signature,
+        mesh: bool,
     ) -> Option<Option<Box<ServiceOptions>>> {
         let reported = self.results.diagnostics.len();
         let mut given: Vec<(String, Location)> = Vec::new();
@@ -831,12 +867,18 @@ impl<'a> Typer<'a> {
                          is a connection",
                         name.text
                     ),
-                    if word == INTERFACE_PATH {
+                    if mesh {
+                        "MESH-9"
+                    } else if word == INTERFACE_PATH {
                         "SVC-3"
                     } else {
                         "SVC-7"
                     },
                 ));
+                continue;
+            }
+            if mesh && word != INTERFACE_PATH {
+                options.mesh.push((word.to_string(), read));
                 continue;
             }
             self.service_option(parameter, &read, &value);
@@ -872,6 +914,9 @@ impl<'a> Typer<'a> {
         };
         let kind_at = |index: usize| program.modules[module].declarations[index].kind;
         let mut kinds = declarations.iter().map(|&index| kind_at(index));
+        if kinds.clone().any(|kind| kind == DeclarationKind::Mesh) {
+            return false;
+        }
         let (code, message, rule) = if kinds.clone().any(DeclarationKind::is_adaptor) {
             (
                 codes::local::ADAPTOR_USE,
@@ -909,7 +954,7 @@ impl<'a> Typer<'a> {
             codes::local::SERVICE_REFERENCE,
             node.at(),
             format!(
-                "`{}` is no service, and only one is given with options",
+                "`{}` is neither a service nor a mesh, so it takes no options here",
                 name.text
             ),
             "SVC-3a",

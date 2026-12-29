@@ -13,6 +13,7 @@ use crate::graph::{self, Walked};
 use crate::hints::Hints;
 use crate::memory::{Frame, FrameMut, Layout, Lower, Node, Off, Others, Slab};
 use crate::outer::Up;
+use crate::reserve::{Limit, reserve};
 use crate::table::Table;
 use crate::wakes::Found;
 use crate::{
@@ -30,15 +31,6 @@ impl InstanceKey {
     pub fn index(self) -> usize {
         self.0
     }
-}
-
-/// Wiring failed at the ask that exceeded the per-declaration bound.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Limit {
-    /// Catalogued diagnostic (MESH-9).
-    pub code: &'static str,
-    /// Call site supplied by the wiring.
-    pub at: &'static str,
 }
 
 /// MESH-9. One registry for the meshes joined in line. O is the
@@ -68,19 +60,11 @@ impl<O: Eq + Hash> Instances<O> {
     ) -> Result<(InstanceKey, bool), Limit> {
         let names = self.names.entry(mesh).or_default();
         let name = (path.to_owned(), options);
-        if let Some(&id) = names.get(&name) {
-            return Ok((id, false));
-        }
-        if names.len() >= self.bound {
-            return Err(Limit {
-                code: "graph.instance_limit",
-                at,
-            });
-        }
-        let id = InstanceKey(self.count);
-        self.count += 1;
-        names.insert(name, id);
-        Ok((id, true))
+        reserve(names, self.bound, name, at, || {
+            let id = InstanceKey(self.count);
+            self.count += 1;
+            id
+        })
     }
 }
 

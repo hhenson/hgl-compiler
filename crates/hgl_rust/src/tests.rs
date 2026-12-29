@@ -616,14 +616,14 @@ fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
 fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
 fn generic<T>(value: T) -> T => value
-struct Point { x: i64 }
+struct Point { x: list<i64> }
 fn counts(value: i64) -> i64 {
     let n = 1 + 1
     return value
 }
-fn chooses(value: i64, const on: bool) -> i64 {
+fn chooses(value: i64, const n: i64) -> i64 {
     var last = value
-    if on { last = constant(1) }
+    if n > 1 { last = constant(1) }
     return last
 }
 fn first(value: list<i64, 2>) -> i64 => value[0]
@@ -634,10 +634,9 @@ fn instance(value: i64) -> i64 => generic(value)
         said,
         [
             "3: an `expect` line",
-            "7: an ordinary value as a connection",
             "8: the lifted call of `gt_`",
             "9: an `if` over a connection",
-            "11: the struct `Point`",
+            "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: the type `list<i64, 2>`",
@@ -996,4 +995,45 @@ export fn fixture_unused(input: i64) -> i64 => input
     ]);
     assert!(said.is_empty(), "{said:?}");
     assert!(output.crates.iter().all(|krate| krate.name != "core_"));
+}
+
+/// MESH-1: decline the ask, even when the result type is unsupported too.
+#[test]
+fn a_mesh_ask_is_declined_at_the_call() {
+    let (_, said) = module(
+        "module m
+mesh price(id: i64) -> result<i64, error>
+fn quote(id: i64) -> result<i64, error> =>
+    price(id)
+",
+    );
+    assert_eq!(said, ["4: a mesh ask"]);
+}
+
+/// MESH-1.4–5: the ask takes precedence over its enclosing graph construct.
+#[test]
+fn nested_mesh_asks_name_the_callback_or_branch_call() {
+    let source = r#"module m
+mesh price{rate: f64 = 0.0}(id: str) -> result<f64, error>
+fn quotes(ids: list<str>) -> list<result<f64, error>> => map(price, ids)
+fn adjusted(ids: list<str>) -> list<result<f64, error>> => map(price{rate: 0.02}, ids)
+fn chosen(live: bool, id: str) -> result<f64, error> =>
+    if live { price(id) } else { ok(0.0) }
+"#;
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        let _ = transpile(lowered, &mut diagnostics);
+        for ask in ["price, ids", "price{rate: 0.02}", "price(id)"] {
+            let start = source.find(ask).unwrap();
+            assert!(
+                diagnostics.as_slice().iter().any(|report| {
+                    report.code.as_str() == "target.unsupported"
+                        && report.primary.span.start as usize == start
+                        && report.message.contains("mesh")
+                }),
+                "{ask}: {:?}",
+                diagnostics.as_slice()
+            );
+        }
+    });
 }

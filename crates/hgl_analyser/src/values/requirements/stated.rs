@@ -6,9 +6,10 @@
 //! condition: what the body states of a T holds for the callee, and lets it
 //! be given where an S is expected (GEN-7d).
 
+use super::options::written_options;
 use super::{
     Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
-    forwarded_parameter, guaranteed_member, identity, pack_view, required,
+    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
     strip_null_where_resolved,
 };
 use crate::body::Site;
@@ -29,7 +30,7 @@ use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, normalize_pack_members, pack_lengths};
-use crate::values::read_flow::StatedOf;
+use crate::values::read_flow::{StatedOf, Trial};
 use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -83,6 +84,46 @@ pub(in crate::values) fn matching_condition(
                     && same(&b, &c)
         }
     }
+}
+
+/// GEN-16, GEN-40: two requirements of one operator as they are written, with
+/// the same inputs, options and result. [`Typer::same_condition`] compares
+/// what a body and its callee are given instead.
+pub(in crate::values) fn matching_requirement(
+    program: &Program,
+    left: &SourceUse,
+    right: &SourceUse,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let inputs = |call: &SourceUse| call.requirement_operands().collect::<Vec<_>>();
+    let options = |call: &SourceUse| {
+        let mut options = written_options(call);
+        options.sort_by(|(a, _), (b, _)| a.text.cmp(&b.text));
+        options
+    };
+    let named = named_operator(program, left);
+    let (left_inputs, right_inputs) = (inputs(left), inputs(right));
+    let (left_options, right_options) = (options(left), options(right));
+    named.is_some()
+        && named == named_operator(program, right)
+        && left_inputs.len() == right_inputs.len()
+        && left_inputs
+            .iter()
+            .zip(&right_inputs)
+            .all(|(a, b)| matching_term(a, b, term))
+        && left_options.len() == right_options.len()
+        && left_options
+            .iter()
+            .zip(&right_options)
+            .all(|((name, a), (other, b))| name.text == other.text && matching_term(a, b, term))
+        && match (
+            left.operand(Operand::Result),
+            right.operand(Operand::Result),
+        ) {
+            (Some(a), Some(b)) => matching_term(&a, &b, term),
+            (None, None) => true,
+            _ => false,
+        }
 }
 
 /// Sets match member by member. Categories do not depend on bindings.
@@ -275,6 +316,8 @@ impl Typer<'_> {
     ) -> Vec<Site> {
         let program = self.env.program;
         let mut stated = Vec::new();
+        let slots = super::arguments_by_slot(program, callee, (generics, type_packs));
+        let (generics, type_packs) = (&*slots.0, &*slots.1);
         let (Some((parameters, _)), Some(own)) = (
             required(program, callee),
             self.env.declaration.written_condition(program),
@@ -560,6 +603,42 @@ impl Typer<'_> {
                     *at == parameter && matches!(given, Argument::Type(ty) if admits(ty))
                 })
             })
+    }
+
+    /// GEN-7d, GEN-3b.5: the types and values that the `requires` leaves for
+    /// the parameters of the declaration being read, in each combination
+    /// that it admits: one list for each group of parameters that its
+    /// conjuncts relate. Empty where it bounds none, or where a group has
+    /// more than can be tried: that proves nothing. `None` where a group has
+    /// no combination left.
+    pub(super) fn trials_stated(&self) -> Option<Vec<Vec<Trial>>> {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return Some(Vec::new());
+        };
+        let domains = self.conversion_domains();
+        if domains.contradictory() {
+            return None;
+        }
+        let generics = &self.env.signature.generics;
+        let mut memberships = domains.memberships();
+        let mut groups = Vec::new();
+        let mut too_many = false;
+        // GEN-3b.5: each independent group must admit a combination.
+        // Check them separately so their trial counts do not multiply.
+        while let Some(&(seed, _)) = memberships.last() {
+            let group = self.related_parameters(&condition, generics, [seed]);
+            // extract_if moves this group out, leaving the others for later.
+            let members: Vec<_> = memberships
+                .extract_if(.., |(of, _)| group.contains(of))
+                .collect();
+            let trials = self.admitted_trials(&domains, &members);
+            if trials.is_empty() {
+                return None;
+            }
+            too_many |= trials.len() > crate::INSTANCES;
+            groups.push(trials);
+        }
+        Some(if too_many { Vec::new() } else { groups })
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration

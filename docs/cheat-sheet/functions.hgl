@@ -4,6 +4,10 @@ operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => f(...args)
 
+# FN-8: a pack declared for a function occupies both pack slots.
+# expect-error(type, "pack.duplicate")
+const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, args: ...{As for f}) -> i64 => 1
+
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
 # FN-8b, FN-17e: check an anonymous function in the callback's argument pack.
@@ -38,6 +42,16 @@ fn measured(reading: f64) -> f64 => calibrated(reading)
 test inherited_factors {
     assert eval measured(reading: [2.5]) == [2.5]
     assert calibrated(2.5, [2.0]) == 5.0
+}
+
+# GEN-5n, GEN-12a: a size written in a type is more specific than any n.
+operator extent<T>(values: T) -> str
+impl const fn extent(values: list<i64, 2>) -> str => "pair"
+impl const fn extent<const n: i64>(values: list<i64, n>) -> str => "sized"
+
+test written_size {
+    assert extent([1, 2]) == "pair"
+    assert extent([1, 2, 3]) == "sized"
 }
 
 # GEN-10d, UNIT-8: the point supplies the types of the omitted coordinates.
@@ -84,4 +98,14 @@ impl const fn kind(value: Flat) -> str => "flat"
 test nearer_parent {
     assert kind(Round(name: "a")) == "shape"
     assert kind(Square(name: "b", sides: 4)) == "flat"
+}
+
+# FN-17, GEN-8b: the written types fill the pack in the operator's tuple input.
+operator filled<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn filled(cells: tuple<i64, str>) -> bool => cells[0] > 0
+const fn passes(check: const fn(tuple<i64, str>) -> bool, cells: tuple<i64, str>) -> bool => check(cells)
+
+test operator_with_its_pack_written {
+    assert passes(filled<i64, str>, (3, "east"))
+    assert !passes(filled<i64, str>, (0, "east"))
 }

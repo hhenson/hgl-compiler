@@ -32,6 +32,8 @@ mod defaults;
 pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod exact;
 use exact::callback_input_from_arguments;
+mod listed;
+use listed::enum_conversion_destination;
 mod literals;
 mod parent_order;
 use parent_order::parent_order;
@@ -98,12 +100,15 @@ use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
 use super::read_results::Event;
 use super::requests::{Requested, from_place};
-use super::requirement_solver::{AdmissionFrame, Unjudged};
-use super::requirements::{Condition, Unvalued, holds};
+use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
+use super::requirements::{Condition, GuardFacts, Unvalued, holds};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
+use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
-use super::unification::{bare_parameter, infer, tuple_pack_cardinality, type_pack};
+use super::unification::{
+    bare_parameter, infer, infer_whole_packs, tuple_pack_cardinality, type_pack,
+};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
@@ -240,7 +245,7 @@ impl<'a> AdmissionReading<'_, 'a> {
         typer: &Typer<'a>,
         taken: &Signature,
         given: &[Given],
-    ) -> Vec<Argument> {
+    ) -> (Vec<Argument>, Vec<usize>) {
         let asked = (self.wanted.place, self.wanted.said);
         typer.public_arguments(self.operator, self.public, taken, asked, given)
     }
@@ -657,20 +662,19 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
-        if !options.requirement_probe
-            && sequence_readings::may_compete(self.env.program, candidates, given, wanted)
-            && let Some(selection) =
-                self.sequence_candidates(operator, candidates, given, wanted, options)
-        {
-            return selection;
+        let sequence = (!options.requirement_probe
+            && sequence_readings::may_compete(self.env.program, candidates, given, wanted))
+        .then(|| self.sequence_candidates(operator, candidates, given, wanted, options))
+        .flatten();
+        let selection = sequence.unwrap_or_else(|| {
+            let group = CandidateGroup::all(candidates);
+            self.admit_reading(operator, group, given, wanted, options)
+        });
+        let (selected, untold) = &selection.0;
+        if selected.len() > 1 && !untold {
+            self.tied_repeat(operator, options.frame, selected);
         }
-        self.admit_reading(
-            operator,
-            CandidateGroup::all(candidates),
-            given,
-            wanted,
-            options,
-        )
+        selection
     }
 
     /// Ordinary admission and ranking within one reading (GEN-5).
@@ -737,6 +741,8 @@ impl<'a> Typer<'a> {
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
                             explicit_result: wanted.explicit_result,
+                            lifted: (wanted.lifted.clone())
+                                .map(|lifted| lifted.asking(request.place.as_ref())),
                             callback: None,
                         });
                         let mut next = self.admitted_as(
@@ -911,6 +917,7 @@ impl<'a> Typer<'a> {
             place: Some(payload),
             among: wanted.among.clone(),
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         let mark = self.mark();
@@ -1019,14 +1026,19 @@ impl<'a> Typer<'a> {
         // that guarantees its success. Infer each reading independently: the
         // same generic implementation may give a whole result in one instance
         // and a plain value in another. FN-17 still requires an exact template.
+        // Condition 6: a lifted value function is given the completed success.
         if wanted.callback.is_none()
             && let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
             && **error == Type::Error
+            && (wanted.lifted.as_ref()).is_none_or(|lifted| {
+                self.result_passes(&lifted.place, result, options.requirement_probe)
+            })
         {
             let payload = Wanted {
                 place: Some(value),
                 among: wanted.among.clone(),
                 explicit_result: false,
+                lifted: None,
                 said: wanted.said,
                 callback: None,
             };
@@ -1092,45 +1104,75 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            // The parameters whose read a tie refused: a reading that keeps
-            // one whole is tried too. GEN-5 A6, GEN-2: so is one that keeps
-            // whole a parameter the operator's `requires` reads. What that
-            // requirement makes of each form is told by the trial, with the
-            // operator's generics as the call binds them, from its place,
-            // each argument and any widening by a later one (#1834).
-            let mut kept_whole = publicly_decided;
-            let every_nullable = vec![true; tried.signature.generics.len()];
+            // GEN-5c, condition 5: each listed result in the order written,
+            // until one decides the candidate.
+            let bare = listed::bare_result(candidate.2).is_some();
+            let untold = admitted.untold;
             let mut trials = ReadingTrials::new(keeps_nullables);
-            while let Some(trial) = trials.next() {
-                trials.kept_trials += usize::from(trial.kept);
-                if trials.kept_trials > super::nullable_ties::MOST_KEPT_WHOLE_TRIALS {
-                    self.report_tie_search();
+            let outputs = self.requested_outputs(&reading, &tried, bare);
+            let mut answer = listed::Answer::before(&outputs);
+            for listed in outputs {
+                if answer.passes_over(listed) {
+                    continue;
+                }
+                let earlier_untold = std::mem::take(&mut admitted.untold);
+                // The parameters whose read a tie refused: a reading that keeps
+                // one whole is tried too. GEN-5 A6, GEN-2: so is one that keeps
+                // whole a parameter the operator's `requires` reads. What that
+                // requirement makes of each form is told by the trial, with the
+                // operator's generics as the call binds them, from its place,
+                // each argument and any widening by a later one (#1834).
+                let mut kept_whole = publicly_decided.clone();
+                let every_nullable = vec![true; tried.signature.generics.len()];
+                trials = ReadingTrials::new(keeps_nullables);
+                while let Some(trial) = trials.next() {
+                    trials.kept_trials += usize::from(trial.kept);
+                    if trials.kept_trials > super::nullable_ties::MOST_KEPT_WHOLE_TRIALS {
+                        self.report_tie_search();
+                        break;
+                    }
+                    let held = if trial.nullables_whole {
+                        &every_nullable
+                    } else {
+                        &kept_whole
+                    };
+                    // The candidate as this call takes it: its generic
+                    // parameters resolved (GEN-2).
+                    let Some(taken) = self.take_candidate(
+                        &reading,
+                        &tried,
+                        listed,
+                        held,
+                        &mut trials.chooser(trial),
+                    ) else {
+                        continue;
+                    };
+                    if !answer.takes(listed, bare, &taken) {
+                        continue;
+                    }
+                    let mut guard = None;
+                    let Some(admits) = self.judge_trial(
+                        &reading,
+                        &tried,
+                        &taken,
+                        (&mut trials, &mut kept_whole),
+                        &mut admitted,
+                        &mut guard,
+                    ) else {
+                        continue;
+                    };
+                    let possible = matches!(admits, Admits::Unknown(_));
+                    let (reads, mut chosen) = self.chosen_reading(&reading, &tried, taken, admits);
+                    chosen.guard = guard;
+                    trials.keep_reading(possible, reads, chosen);
+                }
+                if trials.best.is_some() || trials.possible.is_some() {
+                    // What an earlier listed result left untold is settled.
+                    admitted.untold |= untold;
                     break;
                 }
-                let held = if trial.nullables_whole {
-                    &every_nullable
-                } else {
-                    &kept_whole
-                };
-                // The candidate as this call takes it: its generic
-                // parameters resolved (GEN-2).
-                let Some(taken) =
-                    self.take_candidate(&reading, &tried, held, &mut trials.chooser(trial))
-                else {
-                    continue;
-                };
-                let Some(admits) = self.judge_trial(
-                    &reading,
-                    &tried,
-                    &taken,
-                    (&mut trials, &mut kept_whole),
-                    &mut admitted,
-                ) else {
-                    continue;
-                };
-                let possible = matches!(admits, Admits::Unknown(_));
-                let (reads, chosen) = self.chosen_reading(&reading, &tried, taken, admits);
-                trials.keep_reading(possible, reads, chosen);
+                admitted.untold |= earlier_untold;
+                self.settle_output(&reading, &tried, bare, &mut answer);
             }
             if let Some((fewest, possible)) = trials.possible
                 && trials
@@ -1277,12 +1319,14 @@ impl<'a> Typer<'a> {
     }
 
     /// Resolves the generic parameters and the packs of a candidate from the
-    /// arguments (GEN-2), each read in the form that `choose` gives. `None`
-    /// where they do not fit it.
+    /// arguments (GEN-2), each read in the form that `choose` gives, with
+    /// `listed` as the result that the operator's `requires` lists.
+    /// `None` where they do not fit it.
     fn take_candidate(
         &mut self,
         reading: &AdmissionReading<'_, 'a>,
         tried: &BoundCandidate<'_, 'a>,
+        listed: Option<&Type>,
         kept_whole: &[bool],
         choose: &mut dyn FnMut([Option<ResultBinding>; 3]) -> ResultBinding,
     ) -> Option<TakenCandidate<'a>> {
@@ -1299,7 +1343,7 @@ impl<'a> Typer<'a> {
             tried.signature,
             (tried.module, tried.candidate),
             (given, bound),
-            reading.wanted,
+            (reading.wanted, listed),
             (
                 &widens,
                 &defaults,
@@ -1320,7 +1364,7 @@ impl<'a> Typer<'a> {
                     tried.signature,
                     (tried.module, tried.candidate),
                     (given, bound),
-                    reading.wanted,
+                    (reading.wanted, listed),
                     (&widens, &defaults, None),
                     &mut |_| ResultBinding::Whole,
                 )
@@ -1392,7 +1436,7 @@ impl<'a> Typer<'a> {
             for parameter in &mut partly.parameters {
                 parameter.ty = placed(substitute_within(&parameter.ty, &map), &own);
             }
-            reading.asked_arguments(self, &partly, &tried.given)
+            reading.asked_arguments(self, &partly, &tried.given).0
         };
         let read =
             self.candidate_default_constant(tried.implementation(reading), generic, found, &asked)?;
@@ -1464,6 +1508,7 @@ impl<'a> Typer<'a> {
         taken: &TakenCandidate<'a>,
         (trials, kept_whole): (&mut ReadingTrials<'a>, &mut [bool]),
         admitted: &mut Admissions<'a>,
+        guard: &mut Option<Box<GuardFacts>>,
     ) -> Option<Admits> {
         let AdmissionReading {
             operator,
@@ -1531,11 +1576,7 @@ impl<'a> Typer<'a> {
         if !self.fits_request(reading, tried, taken) {
             return None;
         }
-        match self.unfit_default_taken(
-            tried.implementation(reading),
-            &taken.signature,
-            &taken.defaulted,
-        ) {
+        match self.unfit_default_taken(&reading.trial(tried, taken), reading.wanted.said) {
             Some(true) => {
                 // What the operator refuses is not left untold.
                 admitted.untold |= public_holds != Some(false);
@@ -1551,6 +1592,7 @@ impl<'a> Typer<'a> {
                 declared,
                 (given, bound, wanted),
                 (reading.widening, reading.converting(), options),
+                guard,
             )
         });
         if !matches!(admits, Admits::Misfit | Admits::No) {
@@ -1630,45 +1672,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-13: a generic value parameter has an ordinary
-    /// type, and the default it takes is of that type as
-    /// this call resolves it: the `2` of
-    /// `<T, const fallback: T = 2>` is no `str`. A default
-    /// that is not of the type as it is declared is reported
-    /// there, and a call that takes it is not judged
-    /// (ERR-9): `true` for one. `None` where each default taken fits.
-    pub(super) fn unfit_default_taken(
-        &self,
-        implementation: Implementation<'_>,
-        taken: &Signature,
-        defaulted: &[usize],
-    ) -> Option<bool> {
-        let ((_, signature), _) = implementation;
-        defaulted.iter().find_map(|&index| {
-            let generic = &signature.generics[index];
-            let default = self.candidate_default(implementation, generic)?;
-            let law = crate::laws::default_parameter(signature, default.body(), default.used);
-            if law.is_some() {
-                return None;
-            }
-            let GenericKind::Value(resolved) = &taken.generics[index].kind else {
-                return None;
-            };
-            let GenericKind::Value(declared) = &generic.kind else {
-                return None;
-            };
-            // Read as a value of each type, as it would be read
-            // there (EXPR-5): `9007199254740993 + 0` of an
-            // `f64` is that `f64`.
-            let fits = |ty: &Type| {
-                self.typed_value(default.view(), Some(ty))
-                    .and_then(|read| crate::constant::fit(read, Some(ty), self.env.program))
-                    .is_ok()
-            };
-            (whole(resolved) && !fits(resolved)).then(|| !fits(declared))
-        })
-    }
-
     /// The default a candidate takes, and how far what the call says reads
     /// it (GEN-2, GEN-6).
     fn taken_default(
@@ -1680,11 +1683,34 @@ impl<'a> Typer<'a> {
     ) -> defaults::TakenDefault {
         let signature = tried.signature;
         let wanted = reading.wanted;
+        // GEN-6g: keep public-only omissions from the same lazy reading
+        // that judges the operator's defaults. A candidate's own option
+        // takes precedence over the public option of the same name.
+        let public_slots = std::cell::Cell::new(Vec::new());
         let judged = self.judged_defaults(
             tried.implementation(reading),
             (&taken.generics, &taken.defaulted),
-            &|| reading.asked_arguments(self, &taken.signature, &tried.given),
+            &|| {
+                let (arguments, slots) =
+                    reading.asked_arguments(self, &taken.signature, &tried.given);
+                public_slots.set(slots);
+                arguments
+            },
         );
+        let mut operator_slots = public_slots.into_inner();
+        operator_slots.retain(|&slot| {
+            signature
+                .generics
+                .iter()
+                .all(|own| own.name != reading.public.generics[slot].name)
+        });
+        for &slot in &taken.defaulted {
+            if let Some((Some(index), _)) = self
+                .candidate_default_source(tried.implementation(reading), &signature.generics[slot])
+            {
+                operator_slots.push(index);
+            }
+        }
         let mut read = Vec::new();
         if judged.iter().any(defaults::JudgedDefault::in_doubt) {
             read = self.read_by_admission(&reading.trial(tried, taken), wanted.said);
@@ -1707,7 +1733,7 @@ impl<'a> Typer<'a> {
                     .unwrap_or(defaults::Read::No)
             },
         )
-        .of(&taken.defaulted)
+        .of(&taken.defaulted, operator_slots)
     }
 
     /// The arguments whose result a candidate as `taken` takes (ERR-15).
@@ -1769,6 +1795,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let chosen = Chosen {
+            guard: None,
             module: tried.module,
             declaration: tried.declaration,
             declared: tried.signature,
@@ -1796,6 +1823,9 @@ impl<'a> Typer<'a> {
             ambiguous_literal: taken.ambiguous_literal,
             default,
             nullable_result_fallback: taken.nullable_result_fallback,
+            test: self
+                .solver
+                .candidate_test(reading.options.frame, (tried.module, tried.declaration)),
             selecting: None,
             unjudged: match admits {
                 Admits::Unknown(unjudged) => unjudged,
@@ -1841,6 +1871,7 @@ impl<'a> Typer<'a> {
                 (laws, &[]),
                 &[],
                 Some(&member_fault),
+                None,
             )
             .map_or((None, None), |(_, holds, why)| (holds, why));
         let nested = self.solver.replace_unjudged(None);
@@ -1897,7 +1928,7 @@ impl<'a> Typer<'a> {
         asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let arguments = self.public_arguments(operator, public, taken, asked, given);
+        let (arguments, _) = self.public_arguments(operator, public, taken, asked, given);
         let (arguments, mut packs) = self.public_packs(public, arguments);
         // A call of an operator that reflects a pack is judged with its
         // packs, and what they bind, before its candidates are read
@@ -1941,7 +1972,7 @@ impl<'a> Typer<'a> {
         taken: &Signature,
         (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
-    ) -> Vec<Argument> {
+    ) -> (Vec<Argument>, Vec<usize>) {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
         // The public parameter each candidate parameter supplies, taken
@@ -1980,8 +2011,8 @@ impl<'a> Typer<'a> {
         }
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
-        public
+        let defaults = self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
+        let arguments = public
             .generics
             .iter()
             .zip(found)
@@ -1991,7 +2022,8 @@ impl<'a> Typer<'a> {
                     _ => Argument::Type(Type::Unknown),
                 })
             })
-            .collect()
+            .collect();
+        (arguments, defaults)
     }
 
     /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
@@ -2560,11 +2592,8 @@ impl<'a> Typer<'a> {
         {
             return false;
         }
-        let result_fits = self.candidate_result_admits(
-            wanted.place,
-            signature.result.as_ref(),
-            requirement_probe,
-        );
+        let result_fits =
+            self.candidate_result_admits(wanted, signature.result.as_ref(), requirement_probe);
         // The operator's own requirement of its result.
         let among = match (&wanted.among, &signature.result) {
             (Some(among), Some(result)) => among.contains(result),
@@ -2647,6 +2676,7 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
         (widening, converting, options): (bool, bool, AdmissionOptions<'_>),
+        guard: &mut Option<Box<GuardFacts>>,
     ) -> Admits {
         let requirement_probe = options.requirement_probe;
         let signature = taken.signature.as_ref();
@@ -2670,16 +2700,6 @@ impl<'a> Typer<'a> {
                 member_report: None,
             }));
         }
-        let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
-            .parameters
-            .iter()
-            .zip(public.candidate_parameters(signature))
-        {
-            if let Some(index) = index {
-                declared[index] = Some(parameter);
-            }
-        }
         // GEN-6: "A candidate states in `requires` the values of a
         // const option it is for ... A call admits the candidate only
         // where that holds for the option's value at the call, a
@@ -2691,15 +2711,17 @@ impl<'a> Typer<'a> {
         // GEN-16: a requirement the condition names may come back to
         // the call or the requirement this candidate is tested for: the
         // repeat names this candidate as the one left out there.
-        self.solver
-            .testing_candidate(options.frame, (module, declaration));
+        let id = (module, declaration);
+        if let Some(counted) = self.solver.repeated_candidate(options.frame, id) {
+            return if counted { Admits::Yes } else { Admits::No };
+        }
+        self.solver.testing_candidate(options.frame, id);
         let option_guard = signature.generics.iter().any(|generic| {
             matches!(generic.kind, GenericKind::Value(_))
                 && condition
                     .generic_reads(self.env.program)
                     .any(|at| at == generic.at)
         });
-        let laws = self.candidate_laws((module, declaration), signature, &condition, given, bound);
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
@@ -2731,50 +2753,13 @@ impl<'a> Typer<'a> {
             || condition
                 .operations()
                 .any(|node| super::requirements::over_fields(&node));
-        // GEN-7b: what the body states of its own parameters, `N != 0`,
-        // holds of a candidate that asks the same of them (#778).
-        let stated = self.stated_parts((module, declaration), (generics, type_packs), &condition);
-        let program = self.env.program;
-        // GEN-6: the value an option parameter has at this call: what the
-        // call gives it, or its default, the candidate's and then, for one
-        // of the operator's own parameters, the operator's. `None` when it
-        // is no constant this pass reads. Generic value parameters are
-        // supplied through `generics` in `requires_told_with_options`.
-        let option_names = condition_option_names(program, &condition, &signature.parameters);
-        let mut options: Vec<super::requirements::CandidateOption> = Vec::new();
-        for name in &option_names {
-            let Some(index) = signature
-                .parameters
-                .iter()
-                .position(|parameter| parameter.name == *name)
-            else {
-                continue;
-            };
-            let ty = &signature.parameters[index].ty;
-            let argument = bound
-                .iter()
-                .position(|&place| place == Place::Parameter(index));
-            let value = if let Some(position) = argument {
-                self.option_constant(&given[position], Some(ty))
-                    .and_then(Result::ok)
-            } else {
-                // A default and the file it is written in: the candidate's,
-                // or else the operator's.
-                let default =
-                    default_at(program, candidate, &signature.parameters[index]).or_else(|| {
-                        declared[index]
-                            .and_then(|parameter| default_at(program, operator, parameter))
-                    });
-                match default {
-                    Some(default) => self.read_value(default.view(), Some(ty)).ok(),
-                    // Written `T?` and left out: it is null.
-                    None => Some(ConstantValue::Null),
-                }
-            };
-            if let Some(value) = value {
-                options.push((name.clone(), ty.clone(), value));
-            }
-        }
+        let facts = self.guard_facts(
+            (candidate, signature, (module, declaration)),
+            (operator, public),
+            (generics, type_packs),
+            (given, bound),
+            &condition,
+        );
         // GEN-3: a condition not told is no admission either way. What the
         // call leaves open, an option given at run time or a type of the
         // caller's, is for the caller to settle. Where it leaves nothing
@@ -2784,17 +2769,14 @@ impl<'a> Typer<'a> {
         // condition names can be what is not judged.
         let earlier = self.solver.replace_unjudged(None);
         let misdeclared = self.solver.misdeclared();
-        // GEN-3, GEN-3e, GEN-7b, GEN-7c: judge every candidate `requires`
-        // through `requires_holds` (via `requires_told_with_options`), so
-        // substituted compound types mentioning the caller's own generic
-        // parameters keep their symbolic identity during recursive
-        // self-calls while unsupplied parameters stay unknown.
+        // GEN-3, GEN-7c: preserve symbolic arguments in a recursive call.
         let (held, unvalued) = self
             .requires_told_with_options(
                 (module, declaration),
                 (generics, type_packs),
-                (&laws, &stated),
-                &options,
+                (&facts.laws, &facts.stated),
+                &facts.options,
+                None,
                 None,
             )
             .map_or((None, None), |(_, held, unvalued)| (held, unvalued));
@@ -2803,7 +2785,12 @@ impl<'a> Typer<'a> {
         let reported = self.solver.misdeclared() > misdeclared;
         let below = self.solver.replace_unjudged(earlier);
         match held {
-            Some(true) => Admits::Yes,
+            Some(true) => {
+                if self.solver.held_by(id) {
+                    *guard = Some(Box::new(facts));
+                }
+                Admits::Yes
+            }
             Some(false) if option_guard || quantified => {
                 // GEN-5i, GEN-5j: a failed guard can settle R3 only if
                 // the types alone do not rule out the integer reading.
@@ -2827,6 +2814,8 @@ impl<'a> Typer<'a> {
                 {
                     return Admits::Unknown(below);
                 }
+                let option_names =
+                    condition_option_names(self.env.program, &condition, &signature.parameters);
                 let constant = unvalued.filter(|why| *why != Unvalued::Option);
                 let known = || {
                     // A pack's own argument says nothing of it: the
@@ -2842,7 +2831,7 @@ impl<'a> Typer<'a> {
                                 .all(|ty| whole(ty) && !names_parameter(ty))
                         })
                         && option_names.iter().all(|name| {
-                            options.iter().any(|(option, _, value)| {
+                            facts.options.iter().any(|(option, _, value)| {
                                 option == name
                                     && super::requirements::resolved_default_constant(value)
                             })
@@ -2921,32 +2910,6 @@ impl<'a> Typer<'a> {
             }
         }
         (laws, options)
-    }
-
-    /// GEN-5: compare the known parts of the requested output. A place
-    /// may take the output's payload (ERR-12, ERR-15). A requirement
-    /// probe takes the requested result as written: a candidate that
-    /// gives a `result<R, error>` or an `R?` does not answer an arrow
-    /// of the payload, because a required call cannot materialize the
-    /// implicit read in an instance (GEN-16).
-    fn candidate_result_admits(
-        &self,
-        expected: Option<&Type>,
-        result: Option<&Type>,
-        requirement_probe: bool,
-    ) -> bool {
-        match (expected, result) {
-            (Some(expected), Some(result)) => {
-                self.admits(expected, result)
-                    || !requirement_probe
-                        && (matches!(result, Type::Nullable(_))
-                            && self.taken(expected, result).is_some()
-                            || matches!(result, Type::Result { error, .. } if **error == Type::Error)
-                                && self.taken(expected, result).is_some())
-            }
-            (Some(_), None) => false,
-            (None, _) => true,
-        }
     }
 
     /// Whether an argument fits its candidate slot at this precision and with
@@ -3162,7 +3125,7 @@ impl<'a> Typer<'a> {
             signature,
             (module, candidate),
             (given, bound),
-            wanted,
+            (wanted, None),
             (&|earlier, later| self.widens(earlier, later), None),
             &mut |_| unreachable!("whole argument inference does not choose result reads"),
         )?;
@@ -3342,7 +3305,7 @@ impl<'a> Typer<'a> {
             if !self.take_back(mark, false) {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
-                if !self.candidate_result_admits(wanted.place, partial.result.as_ref(), false)
+                if !self.candidate_result_admits(wanted, partial.result.as_ref(), false)
                     || !checking.iter().zip(bound).all(|(other, &slot)| {
                         other.by_function
                             || parameter_type(&partial, &type_packs, slot).is_none_or(|ty| {
@@ -3564,6 +3527,7 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .map(|among| among.iter().map(in_place).collect()),
             explicit_result: selecting.explicit_result,
+            lifted: (selecting.lifted.as_ref()).map(|lifted| lifted.project(in_place)),
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();
@@ -3933,7 +3897,7 @@ fn stated_member_types(
 /// sequence, which is a dictionary only of pairs; `{a,}` is a set; a
 /// keyed brace is a dictionary or a struct; parentheses are a tuple.
 /// Only what the form rules out is false.
-fn form_admits(node: &SourceUse, ty: &Type) -> bool {
+pub(super) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
     let collection = matches!(
@@ -3942,8 +3906,13 @@ fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     );
     match node.view().aggregate() {
         Some(Aggregate::Sequence) => match ty {
-            Type::Dict { .. } => {
-                node.empty_collection() || node.view().entries().any(|entry| entry.pair())
+            Type::Dict { .. } | Type::Set(_) => {
+                // EXPR-9: the parser keeps entries uniform. Empty
+                // brackets take either kind from their place.
+                node.view()
+                    .entries()
+                    .next()
+                    .is_none_or(|entry| entry.pair() == matches!(ty, Type::Dict { .. }))
             }
             Type::Tuple(_) => false,
             Type::Scalar(scalar) if *scalar != Scalar::Any => false,
@@ -4174,6 +4143,7 @@ impl CallbackRequest<'_> {
             ty: Type::Function(Box::new(actual)),
             kind: ExprKind::StaticCallable(Box::new(Callee::Candidate {
                 operator: (operator.module, operator.declaration),
+                operator_defaulted: Box::default(),
                 operator_generics: Vec::new(),
                 operator_type_packs: Vec::new(),
                 module,
@@ -4567,6 +4537,10 @@ pub(super) fn bound<'g>(
 
 /// A candidate a call admits.
 pub(super) struct Chosen<'s> {
+    /// GEN-16f: the original guard inputs for a possible tie.
+    pub(super) guard: Option<Box<GuardFacts>>,
+    /// The test that admitted this candidate by its guard (GEN-16d).
+    pub(super) test: Option<Box<Testing>>,
     /// The position of its module in `Program::modules`.
     pub(super) module: usize,
     /// Its position in that module's `declarations`.
@@ -4655,7 +4629,7 @@ fn instance<'s>(
     signature: &'s Signature,
     (module, declaration): (usize, &Declaration),
     (given, bound): (&[Given], &[Place]),
-    wanted: &Wanted,
+    (wanted, listed): (&Wanted, Option<&Type>),
     (widens, defaults, converting): (
         &dyn Fn(&Type, &Type) -> bool,
         &defaults::CandidateDefault<'_>,
@@ -4689,7 +4663,7 @@ fn instance<'s>(
         signature,
         (module, declaration),
         (given, bound),
-        wanted,
+        (wanted, listed),
         (widens, converting),
         choose,
     )?;
@@ -4834,28 +4808,6 @@ fn fit_option_values(
     Some(failed_option)
 }
 
-/// The one destination that core's two permitted enum results share.
-fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a Type> {
-    match (one, two) {
-        (destination, Type::Result { value, error })
-        | (Type::Result { value, error }, destination)
-            if **error == Type::Error
-                && destination == value.as_ref()
-                && matches!(
-                    destination,
-                    Type::Named {
-                        kind: NamedKind::Enum,
-                        ..
-                    } | Type::Parameter { .. }
-                        | Type::PackMember { .. }
-                ) =>
-        {
-            Some(destination)
-        }
-        _ => None,
-    }
-}
-
 /// GEN-2b, GEN-12: after the result and operands, each generic
 /// option can bind types and sizes in its own pattern. Follow declaration
 /// order even where the call names the options in another order.
@@ -4904,7 +4856,7 @@ fn candidate_bindings(
     signature: &Signature,
     (module, declaration): (usize, &Declaration),
     (given, bound): (&[Given], &[Place]),
-    wanted: &Wanted,
+    (wanted, listed): (&Wanted, Option<&Type>),
     (widens, converting): (
         &dyn Fn(&Type, &Type) -> bool,
         Option<(
@@ -4975,14 +4927,14 @@ fn candidate_bindings(
     // inputs". The `V` of core's `get<V>(store: GlobalState, const key:
     // str) -> V` is the `i64?` that `get<i64?>(global_state, key)`
     // writes (core's CAP-6).
-    let result_fallback =
-        signature
-            .result
-            .as_ref()
-            .zip(wanted.place)
-            .and_then(|(result, place)| {
-                infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
-            });
+    let open_result = listed::bind_listed(listed, signature, &mut found);
+    let result_fallback = signature
+        .result
+        .as_ref()
+        .zip(wanted.place.filter(|_| listed.is_none()))
+        .and_then(|(result, place)| {
+            infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
+        });
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
@@ -4993,6 +4945,12 @@ fn candidate_bindings(
     let mut contextual = Vec::new();
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
+    // Every input that can say what a type pack is, in declared order.
+    let mut pack_inputs: Vec<(Type, Type)> = Vec::new();
+    let packs: Vec<Location> = (generics.iter())
+        .filter(|generic| is_pack(generic))
+        .map(|generic| generic.at)
+        .collect();
     // GEN-5, GEN-17: the result can give a tuple literal its place.
     // Only inputs can supply the reflected pack itself.
     let mut reflected_slots = Vec::new();
@@ -5140,18 +5098,24 @@ fn candidate_bindings(
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
                 .then(|| field_value_type(&parameter.ty));
-            infer(
-                payload.as_ref().unwrap_or(&parameter.ty),
-                input,
-                generics,
-                &mut found,
-            );
+            let pattern = payload.as_ref().unwrap_or(&parameter.ty);
+            infer(pattern, input, generics, &mut found);
+            if packs.iter().any(|&at| mentions(pattern, &[at])) {
+                pack_inputs.push((pattern.clone(), input.clone()));
+            }
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
     }
     super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+    // GEN-2b (item 4), GEN-5: a tuple known in part, `(1, null)`, decides no
+    // pack. A later input that is whole does, and where there is none the
+    // pack is unresolved, so the candidate is not admitted. A callback that
+    // reflects the pack supplies its types below (GEN-17).
+    let decides = |slot: usize| !reflected_slots.contains(&slot);
+    let inputs = || pack_inputs.iter().map(|(of, given)| (of, given)).collect();
+    reopen_where(generics, &mut found, decides, inputs, infer_whole_packs);
     for pack in
         super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
     {
@@ -5272,6 +5236,12 @@ fn candidate_bindings(
     if !solved_result {
         bind(&mut found);
     }
+    if let Some((index, listed)) = open_result
+        && found[index].is_none()
+    {
+        found[index] = Some(Argument::Type(listed.clone()));
+        bind(&mut found);
+    }
     Some((
         found,
         type_packs,
@@ -5343,8 +5313,9 @@ fn infer_payload<'t>(
 /// given to: `null` and `.member`, which have no type of their own
 /// (TYPE-14, TYPE-7), and a sequence or a tuple written out, whose
 /// entries are read as the parameter's (EXPR-5, EXPR-9), so that `[1]`
-/// is a `list<f64>` or a `set<i64>` where a candidate takes one. A block
-/// is, when its value is; an `if`, when a branch is (CTRL-10).
+/// is a `list<f64>` or a `set<i64>` where a candidate takes one. A loop
+/// also takes its fixed size from that place (EXPR-17). Blocks and
+/// conditionals pass the place to their values (CTRL-10).
 pub(super) fn typed_by_place(node: &SourceUse) -> bool {
     let node = &node.ungrouped();
     match node.term() {
@@ -5352,9 +5323,7 @@ pub(super) fn typed_by_place(node: &SourceUse) -> bool {
         Term::Iterate {
             collect: CollectionMode::List,
             ..
-        } => node
-            .iteration_body()
-            .is_some_and(|entry| super::braces::contains_braced_literal(entry.view())),
+        } => true,
         Term::Region { .. } => node
             .tail()
             .is_some_and(|value| typed_by_place(&value) || is_integer_written(&value)),
@@ -5453,6 +5422,7 @@ mod tests {
             place: None,
             among: None,
             explicit_result: false,
+            lifted: None,
             graph: false,
             scope: None,
             result: Some(Type::Scalar(Scalar::I64)),

@@ -592,6 +592,16 @@ class any final {
         held_ = std::make_unique<model<stored_t>>(static_cast<stored_t>(std::forward<T>(value)));
     }
 
+    /// GEN-5k, TYPE-8: a nullable taken whole has its own exact type.
+    /// Keep this explicit so widening to any? still preserves absence.
+    template <class T>
+        requires(detail::is_optional<T>::value || detail::is_recursive<T>::value)
+    static any box_nullable(T value) {
+        any boxed;
+        boxed.held_ = std::make_unique<model<T>>(std::move(value));
+        return boxed;
+    }
+
     any& operator=(const any& other) {
         if (this != &other) {
             held_ = other.held_ ? other.held_->clone() : nullptr;

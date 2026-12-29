@@ -55,7 +55,20 @@ use crate::{
 /// [`Module::decisions`] and their forms by term, and adding to
 /// [`Module::prelude_names`].
 pub fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+    resolve_except(program, store, diagnostics, None);
+}
+
+/// Resolve all modules except the one with an installed core scope.
+pub fn resolve_except(
+    program: &mut Program,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
+    resolved: Option<usize>,
+) {
     for index in 0..program.modules.len() {
+        if Some(index) == resolved {
+            continue;
+        }
         // A module is made from at least one file.
         let Some(first) = program.modules[index].files.first() else {
             continue;
@@ -1095,7 +1108,16 @@ impl<'a> Resolver<'a> {
         let configuration = if let Some(first) = module.store.first() {
             self.enter(first.file, first.owner, false);
             self.configures = true;
-            self.frames.push(Frame::default());
+            // UNIT-10, UNIT-14: the separate statement owners share one
+            // block, including the locations of its later injections.
+            let mut frame = Frame::default();
+            for statement in &module.store {
+                self.owner = Some(statement.owner);
+                for &(_, root) in &store.owner(statement.owner).roots {
+                    self.declared_step(root, &mut frame);
+                }
+            }
+            self.frames.push(frame);
             for statement in &module.store {
                 self.owner = Some(statement.owner);
                 self.roots(Within::default());
@@ -2367,44 +2389,49 @@ impl<'a> Resolver<'a> {
             return;
         };
         for &step in steps.iter().chain(tail) {
-            let names: Vec<&TokenSite> = match body.term(statement(body, step).term) {
-                Term::Bind { binder, .. }
-                    if matches!(
-                        binder.policy,
-                        Policy::Let | Policy::Var | Policy::State | Policy::Cache
-                    ) =>
-                {
-                    binder
-                        .name
-                        .iter()
-                        .filter(|name| name.is_identifier())
-                        .collect()
-                }
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Capability),
-                    inputs,
-                } => inputs
+            self.declared_step(step, frame);
+        }
+    }
+
+    fn declared_step(&self, step: Use, frame: &mut Frame) {
+        let body = self.body();
+        let names: Vec<&TokenSite> = match body.term(statement(body, step).term) {
+            Term::Bind { binder, .. }
+                if matches!(
+                    binder.policy,
+                    Policy::Let | Policy::Var | Policy::State | Policy::Cache
+                ) =>
+            {
+                binder
+                    .name
                     .iter()
-                    .filter_map(|input| match body.term(input.value.term) {
-                        Term::Bind { binder, .. } => binder.name.as_ref(),
-                        _ => None,
-                    })
-                    .collect(),
-                Term::Select {
-                    subject: Some(_),
-                    arms,
-                } => {
-                    for arm in arms {
-                        self.declared_later(arm.body, frame);
-                    }
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            };
-            for name in names {
-                let at = self.at(name);
-                frame.later.entry(name.text.to_string()).or_insert(at);
+                    .filter(|name| name.is_identifier())
+                    .collect()
             }
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                inputs,
+            } => inputs
+                .iter()
+                .filter_map(|input| match body.term(input.value.term) {
+                    Term::Bind { binder, .. } => binder.name.as_ref(),
+                    _ => None,
+                })
+                .collect(),
+            Term::Select {
+                subject: Some(_),
+                arms,
+            } => {
+                for arm in arms {
+                    self.declared_later(arm.body, frame);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        for name in names {
+            let at = self.at(name);
+            frame.later.entry(name.text.to_string()).or_insert(at);
         }
     }
 
@@ -3582,6 +3609,7 @@ impl<'a> Resolver<'a> {
             matches!(
                 declaration.kind,
                 DeclarationKind::Function(_)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::NativeFunction(_)
                     | DeclarationKind::Operator

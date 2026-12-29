@@ -5,6 +5,7 @@
 //! (TST-4). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::braces::AsWritten;
 use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
 use super::modes::Modes;
 use super::written::Written;
@@ -182,6 +183,7 @@ impl<'a> Typer<'a> {
                     identity,
                     at,
                     expected: symbol.place.map(Box::new),
+                    lifted: self.modes.lifts_call(at),
                     operand_at: only.source().at(),
                     configuration: self.deferred_configuration(given),
                     operand: Box::new(only.value),
@@ -503,28 +505,33 @@ impl<'a> Typer<'a> {
         // sequence written out, again as the parameter of the candidate
         // selected. EXPR-13: "left operand, configuration entries in
         // their written order, then right operand".
-        let left_place = if read.is_none()
+        let braced_left = if read.is_none()
             && super::braces::contains_braced_literal(left.view())
             && !super::braces::contains_braced_literal(right.view())
             && let Some(identity) = identity
         {
-            let mark = self.mark();
-            let entries = config
-                .as_ref()
-                .map(|config| self.configuration(operator.symbol(), config, identity).0)
-                .unwrap_or_default();
-            let other = self.operand(1, right.clone());
-            let found = self.braced_symbol_place(identity, (&left, 0), &other, &entries, place);
-            self.take_back(mark, false);
-            found
+            // The configuration and the right operand are evidence alone here,
+            // read again below where they are written (EXPR-13).
+            let evidence = |typer: &mut Self| {
+                let entries = config
+                    .as_ref()
+                    .map(|config| typer.configuration(operator.symbol(), config, identity).0)
+                    .unwrap_or_default();
+                (entries, typer.operand(1, right.clone()))
+            };
+            Some(self.braced_operand(identity, (left.clone(), 0), evidence, place))
         } else {
             None
         };
-        let left = match (read.take(), left_place) {
+        let presence = config.is_none()
+            && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+        let left_null = presence && written_null(&left);
+        let right_null = presence && written_null(&right);
+        let left = match (read.take(), braced_left) {
             (Some(value), _) => Given::read(0, left.clone(), value),
-            (None, Some(ty)) => {
-                let value = self.read_source(&left, Some(&ty));
-                Given::read(0, left.clone(), value)
+            (None, Some(given)) => given,
+            (None, None) if right_null && left.ungrouped().projection() => {
+                self.operand_with_fit(0, left, ExpressionFit::NullTest)
             }
             (None, None) => self.operand(0, left),
         };
@@ -536,7 +543,11 @@ impl<'a> Typer<'a> {
             (Some(_), None) => return (ExprKind::Unread, Type::Unknown),
             (None, _) => (Vec::new(), false),
         };
-        let right = self.right_operand(right, identity, Some(&left), &entries, place);
+        let right = if left_null && right.ungrouped().projection() {
+            self.operand_with_fit(1, right, ExpressionFit::NullTest)
+        } else {
+            self.right_operand(right, identity, Some(&left), &entries, place)
+        };
         if let Some(identity) = identity.filter(|_| config.is_none()) {
             self.report_key_comparison(node, (operator, operator_at), identity, (&left, &right));
         }
@@ -601,36 +612,74 @@ impl<'a> Typer<'a> {
     ) -> Given {
         if super::braces::contains_braced_literal(right.view())
             && let (Some(identity), Some(left)) = (identity, left)
-            && let Some(ty) = self.braced_symbol_place(identity, (&right, 1), left, entries, place)
         {
-            let value = self.read_source(&right, Some(&ty));
-            Given::read(1, right.clone(), value)
-        } else {
-            self.operand(1, right)
+            let evidence = |_: &mut Self| (entries.to_vec(), left.clone());
+            return self.braced_operand(identity, (right, 1), evidence, place);
+        }
+        self.operand(1, right)
+    }
+
+    /// The operand `node`, which holds a brace literal, read as the type the
+    /// candidates give it, else as any operand is. `evidence` gives the
+    /// configuration's entries and the other operand. The operand is read
+    /// with nothing expected of it only where a candidate asks for that or
+    /// none gives a type, and that reading then stands: it is not made, or
+    /// paid for, a second time (EXPR-5).
+    fn braced_operand(
+        &mut self,
+        identity: OperatorRef,
+        (node, position): (SourceUse, usize),
+        evidence: impl Fn(&mut Self) -> (Vec<Given>, Given),
+        place: Option<&Type>,
+    ) -> Given {
+        let mark = self.mark();
+        let at = (&node, position);
+        let mut written = AsWritten::Unasked;
+        let mut schema = self.braced_symbol_place(identity, at, &evidence, place, &mut written);
+        if matches!(written, AsWritten::Asked) {
+            // Made with nothing after it read, and before the evidence is
+            // read again, so that each has its own locals (EXPR-13).
+            written = AsWritten::Read(Box::new(self.operand(position, node.clone())));
+            schema = self.braced_symbol_place(identity, at, &evidence, place, &mut written);
+        }
+        if let Some(ty) = schema {
+            self.take_back(mark, false);
+            let value = self.read_source(&node, Some(&ty));
+            return Given::read(position, node, value);
+        }
+        match written {
+            AsWritten::Read(given) => *given,
+            _ => self.operand(position, node),
         }
     }
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
     /// the other operand alone determines the same place across signatures.
-    /// A candidate whose place remains generic supplies no schema; a
-    /// differing concrete candidate leaves the brace to its ordinary reading.
+    /// A candidate whose place remains generic supplies no schema; one that
+    /// takes the brace as `written`, or a differing concrete candidate,
+    /// leaves the brace to its ordinary reading. What `evidence` reads stands
+    /// while the candidates are asked, and is then taken back.
     fn braced_symbol_place(
         &mut self,
         operator: OperatorRef,
         (node, position): (&SourceUse, usize),
-        other: &Given,
-        entries: &[Given],
+        evidence: impl Fn(&mut Self) -> (Vec<Given>, Given),
         result: Option<&Type>,
+        written: &mut AsWritten,
     ) -> Option<Type> {
-        if !whole(other.ty()) || open(other.ty()) {
-            return None;
-        }
-        let mut given = entries.to_vec();
-        given.push(other.clone());
-        let target = entries.len() + position;
-        let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
-        given.insert(target, Given::read(position, node.clone(), unread));
-        self.candidate_brace_schema(operator, &mut given, target, result)
+        let mark = self.mark();
+        let (mut given, other) = evidence(self);
+        let schema = if whole(other.ty()) && !open(other.ty()) {
+            let target = given.len() + position;
+            given.push(other);
+            let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+            given.insert(target, Given::read(position, node.clone(), unread));
+            self.candidate_brace_schema(operator, &mut given, target, result, written)
+        } else {
+            None
+        };
+        self.take_back(mark, false);
+        schema
     }
 
     /// EXPR-6: read the right operand with the facts that hold on the
@@ -728,7 +777,8 @@ impl<'a> Typer<'a> {
 
     /// EXPR-10, EXPR-13: `left &&{option: value} right`: the left operand,
     /// the configuration's entries and then the right operand. `read` is the
-    /// left operand where it has been read.
+    /// left operand where it has been read. EXPR-20: the call evaluates both
+    /// operands, so what the left one tests is not proved in the right one.
     fn configured_logic(
         &mut self,
         (operator, at): (BinaryOperator, Location),
@@ -755,11 +805,8 @@ impl<'a> Typer<'a> {
         };
         let first = self.fit(first, &BOOL, &what);
         let (entries, faulty) = self.configuration(operator.symbol(), config, identity);
-        let second = if self.modes.graph() {
-            self.configured_operand(operator, &first, &right, &what)
-        } else {
-            self.guarded_operand(operator, &first, &right, &what)
-        };
+        let second = self.read_source(&right, Some(&BOOL));
+        let second = self.fit(second, &BOOL, &what);
         let given = vec![Given::read(0, left, first), Given::read(1, right, second)];
         let faulty = faulty || self.results.diagnostics.len() != reported;
         self.configured_call(
@@ -767,47 +814,6 @@ impl<'a> Typer<'a> {
             (identity, at),
             (given, entries, faulty),
         )
-    }
-
-    /// The right operand of a configured connective in a graph. EXPR-6:
-    /// only a link of two values skips it, so `left` guards it only where
-    /// both are values. The call of a link with a connection evaluates
-    /// both. As in [`Typer::graph_logic`], a probe learns the category,
-    /// and a tree of links is read again once, not once for each level.
-    /// The guarded reading must be a value too, or it is taken back.
-    fn configured_operand(
-        &mut self,
-        operator: BinaryOperator,
-        left: &Expr,
-        right: &SourceUse,
-        what: &str,
-    ) -> Expr {
-        let probing = self.modes.probing_logic();
-        if !probing && self.category(left) == ValueCategory::Value {
-            let mark = self.mark();
-            let probe = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
-                typer.read_source(right, Some(&BOOL))
-            });
-            let guarded = self.category(&probe) == ValueCategory::Value;
-            if !self.may_reread() {
-                return self.fit(probe, &BOOL, what);
-            }
-            self.take_back(mark, false);
-            if guarded {
-                let mark = self.mark();
-                let second = self.guarded_operand(operator, left, right, what);
-                // GEN-5: a narrowed operand may select another candidate,
-                // one that gives a connection. The link then evaluates both
-                // operands, so the guard's reading does not stand. With the
-                // allowance spent the construct is rejected already.
-                if self.category(&second) == ValueCategory::Value || !self.may_reread() {
-                    return second;
-                }
-                self.take_back(mark, false);
-            }
-        }
-        let second = self.read_source(right, Some(&BOOL));
-        self.fit(second, &BOOL, what)
     }
 
     /// EXPR-13: `!{option: value} operand`, the configuration first.
@@ -843,25 +849,16 @@ impl<'a> Typer<'a> {
     }
 
     /// The call of `identity` that a configured Boolean symbol is, its
-    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20).
-    ///
-    /// Among connections it is the call by name with the same options. A
-    /// link of values short-circuits (EXPR-6), and only a candidate a
-    /// program declares has an option to configure: nothing says yet what
-    /// that one gives where the left operand decides, so once it is
-    /// selected the form is left unread, which no target writes.
+    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20). In value
+    /// code as in a graph it is the call by name with the same options,
+    /// which evaluates every operand.
     fn configured_call(
         &mut self,
         form: Form,
         (identity, at): (OperatorRef, Location),
         (mut operands, entries, faulty): (Vec<Given>, Vec<Given>, bool),
     ) -> (ExprKind, Type) {
-        let values = !self.modes.graph()
-            || operands
-                .iter()
-                .all(|given| self.category(&given.value) == ValueCategory::Value);
-        let reported = self.results.diagnostics.len();
-        let (kind, ty) = match form {
+        match form {
             Form::Unary(operator) => self.negation(
                 (operator, at),
                 Some(identity),
@@ -882,18 +879,7 @@ impl<'a> Typer<'a> {
             Form::Named | Form::Slice => {
                 unreachable!("a Boolean symbol has an operator token")
             }
-        };
-        let selected = matches!(
-            kind,
-            ExprKind::Call {
-                callee: Callee::Candidate { .. },
-                ..
-            }
-        );
-        if values && selected && !faulty && self.results.diagnostics.len() == reported {
-            return (ExprKind::Unread, BOOL);
         }
-        (kind, ty)
     }
 
     /// EXPR-6 and OPS-5: a graph gives every operand to the selected
@@ -1008,6 +994,7 @@ impl<'a> Typer<'a> {
                 expected: Some(BOOL),
                 generics: None,
                 contextual: vec![false; arguments.len()],
+                lifted: false,
                 captured: false,
             };
             return (
@@ -1274,6 +1261,7 @@ impl<'a> Typer<'a> {
                     identity,
                     at,
                     expected: symbol.place.map(Box::new),
+                    lifted: self.modes.lifts_call(at),
                     operands,
                     configuration: self.deferred_configuration(entries),
                     left: Box::new(left),
@@ -1376,14 +1364,17 @@ impl<'a> Typer<'a> {
     /// Select a graph symbol once its operands have settled (GEN-5, GEN-7).
     /// Keep the operand HIR in written order and reuse the source selection.
     pub(super) fn settle_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
-        let (ExprKind::DeferredNegation { at, .. } | ExprKind::DeferredBinary { at, .. }) = kind
+        let (ExprKind::DeferredNegation { at, lifted, .. }
+        | ExprKind::DeferredBinary { at, lifted, .. }) = kind
         else {
             return None;
         };
         // GEN-10b: replay includes the pending configuration as well as
         // selection. The call at this token must keep the same allowance.
-        self.with_symbol_limit(*at, |typer| typer.read_deferred_symbol(kind))
-            .unwrap_or(Some((ExprKind::Unread, Type::Unknown)))
+        self.with_position(Modes::LIFTED_CALL, lifted.then_some(*at), |typer| {
+            typer.with_symbol_limit(*at, |typer| typer.read_deferred_symbol(kind))
+        })
+        .unwrap_or(Some((ExprKind::Unread, Type::Unknown)))
     }
 
     fn read_deferred_symbol(&mut self, kind: &ExprKind) -> Option<(ExprKind, Type)> {
@@ -1396,6 +1387,8 @@ impl<'a> Typer<'a> {
                 operand_at,
                 configuration,
                 operand,
+                // `settle_symbol` has set the place it stands for.
+                lifted: _,
             } if whole(&operand.ty) => {
                 let mut only =
                     Given::read(0, self.symbol_operand(*operand_at)?, (**operand).clone());
@@ -1426,6 +1419,8 @@ impl<'a> Typer<'a> {
                 configuration,
                 left,
                 right,
+                // `settle_symbol` has set the place it stands for.
+                lifted: _,
             } if whole(&left.ty) && whole(&right.ty) => {
                 let mut left = Given::read(0, self.symbol_operand(operands[0])?, (**left).clone());
                 let mut right =
@@ -1765,7 +1760,13 @@ impl<'a> Typer<'a> {
             operand.kind,
             ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_) | ExprKind::PresentChild(_)
         );
-        if refined || self.takes_nullable_form(operand) || !never_null(written) {
+        // ERR-14, ERR-15: the operand may already have taken its nullable
+        // form here, including when the checked read is inside a direct call.
+        if refined
+            || matches!(operand.kind, ExprKind::OrNull { .. })
+            || self.takes_nullable_form(operand)
+            || !never_null(written)
+        {
             return false;
         }
         if !self.env.instance().is_empty() {
@@ -1835,8 +1836,8 @@ impl<'a> Typer<'a> {
         let reread = |this: &mut Self, operand: &Given, other: Option<&Type>, null_beside: bool| {
             let inner = operand.source().ungrouped();
             if null_beside
-                && operand.value.ty == Type::Unknown
-                && (inner.block() || inner.conditional())
+                && (inner.projection()
+                    || operand.value.ty == Type::Unknown && (inner.block() || inner.conditional()))
             {
                 this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
             } else if inner.result_tag().is_some() {
@@ -1948,11 +1949,15 @@ impl<'a> Typer<'a> {
     /// candidate's parameter, or where the symbol is recorded as it is
     /// written, by [`Typer::operands_as_written`].
     pub(super) fn operand(&mut self, position: usize, node: SourceUse) -> Given {
+        self.operand_with_fit(position, node, ExpressionFit::Value)
+    }
+
+    fn operand_with_fit(&mut self, position: usize, node: SourceUse, fit: ExpressionFit) -> Given {
         if let Some(given) = self.sliced_operand(&Key::Position(position), &node) {
             return given;
         }
         let mark = self.mark();
-        let value = self.read_source(&node, Some(&Type::Unknown));
+        let value = self.read_source_with_fit(&node, Some(&Type::Unknown), fit);
         let by_place = typed_by_place(&node);
         let retried = (by_place || !whole(&value.ty))
             && self.results.diagnostics.len() == mark.results.diagnostics
@@ -1974,6 +1979,33 @@ impl<'a> Typer<'a> {
             retried,
             node: Some(node.clone()),
         }
+    }
+
+    /// GEN-19: select the call of core's `getattr_` that a dot denotes.
+    pub(super) fn call_member(
+        &mut self,
+        operator: OperatorRef,
+        given: Vec<Given>,
+        at: Location,
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        let written = given[0].source().parent().map_or(at, |source| source.at());
+        self.report_site(
+            operator,
+            written,
+            at,
+            crate::selections::Form::Named,
+            expected,
+        );
+        let symbol = Symbol {
+            form: Form::Named,
+            text: CoreName::GetAttr.identity(),
+            at,
+            rule: "GEN-19",
+            unjudged: Type::Unknown,
+            place: expected.filter(|ty| !open(ty)).cloned(),
+        };
+        self.call_symbol(symbol, operator, given)
     }
 
     /// EXPR-33: the call of `operator`, core's `make_set_` or `make_dict_`
@@ -2251,11 +2283,16 @@ impl<'a> Typer<'a> {
                 Vec::new(),
             )
         };
+        // GEN-5c condition 6: as a named call's place is.
+        let lifted = (symbol.place.as_ref())
+            .filter(|_| self.modes.lifts_call(symbol.at))
+            .map(|place| self.lifted_symbol_place(public, place));
         let wanted = Wanted {
             said: None,
             place: requested.as_ref().or(symbol.place.as_ref()),
             among,
             explicit_result: false,
+            lifted: lifted.map(|lifted| lifted.asking(requested.as_ref())),
             callback: None,
         };
         let past_requiring = self.solver.past_requiring();
@@ -2444,6 +2481,18 @@ impl<'a> Typer<'a> {
         // GEN-5: "the requested output before inputs".
         if let Some(place) = &symbol.place {
             takes = format!("{takes} to give `{place}`");
+        }
+        let missing = if symbol.text == CoreName::GetAttr.identity()
+            && let [base, name] = given.as_slice()
+            && let ExprKind::Literal(crate::hir::Value::Str(name)) = &name.value.kind
+        {
+            super::places::missing_member(&base.value.ty, name, symbol.at)
+        } else {
+            None
+        };
+        if let Some(missing) = missing.filter(|_| selected.is_empty()) {
+            self.results.diagnostics.emit(missing);
+            return (ExprKind::Unread, Type::Unknown);
         }
         let diagnostic = if selected.is_empty() {
             error(

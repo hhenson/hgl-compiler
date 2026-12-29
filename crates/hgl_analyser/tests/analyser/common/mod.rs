@@ -261,6 +261,28 @@ impl Checked {
             .collect()
     }
 
+    /// Asserts that the errors are `calls` ambiguous operator calls and
+    /// nothing else (GEN-5). Warnings are left out.
+    #[track_caller]
+    pub fn assert_ambiguous(&self, calls: usize) {
+        let errors: Vec<_> = self
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .filter(|code| {
+                // A code of the compiler alone is written `local:warning/...`.
+                let code = code.strip_prefix("local:").unwrap_or(code);
+                !code.starts_with("warning/")
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            vec!["operator/operator.ambiguous"; calls],
+            "{}",
+            self.report
+        );
+    }
+
     /// The names module `path` is waiting on the prelude for.
     pub fn prelude_names(&self, path: &str) -> Vec<&str> {
         self.program
@@ -708,6 +730,24 @@ pub fn selected(checked: &Checked, function: &str) -> Vec<String> {
             unit.declarations[*declaration].name,
             parameters.join(", ")
         ));
+    });
+    found
+}
+
+/// The generic arguments of each call of the function or the candidate
+/// `callee` in `caller` of module `m`, one entry for a call.
+pub fn call_generics(checked: &Checked, caller: &str, callee: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body(checked, caller).statements, &mut |node| {
+        if let Node::Expression(Expr {
+            kind: ExprKind::Call { callee: called, .. },
+            ..
+        }) = node
+            && let Some((module, declaration)) = called.declaration()
+            && checked.program.modules[module].declarations[declaration].name == callee
+        {
+            found.push(called.generics().iter().map(ToString::to_string).collect());
+        }
     });
     found
 }

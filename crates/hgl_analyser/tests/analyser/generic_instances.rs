@@ -1,11 +1,8 @@
-//! How a `requires`, an operator's candidate and a generic argument are
-//! judged for each concrete instance of a generic function (GEN-3,
-//! GEN-5, GEN-6, GEN-8, ERR-9, UNIT-13). A condition that is not known
-//! where the generic is declared is neither accepted nor rejected there:
-//! it is judged where an instance makes it known. Each test cites its
-//! rule.
+//! Analyser tests for generic declarations and instances. GEN-7 checks
+//! declarations first and defers only what needs concrete arguments.
 
 mod admitted_uses;
+mod declaration_checks;
 mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
@@ -14,6 +11,7 @@ mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
+mod value_equalities;
 
 use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
@@ -565,6 +563,72 @@ fn the_instances_one_call_makes_are_followed_up_to_one_bound() {
     assert_eq!(
         nest.summary(),
         ["m.hgl:6:24 type/generic.instance_limit GEN-13"]
+    );
+}
+
+/// GEN-13d, FN-7: a local anonymous function makes the same instances
+/// as a direct call, even though execution stops after three steps.
+#[test]
+fn a_let_bound_function_cannot_hide_unbounded_instances() {
+    let checked = module(concat!(
+        "const fn climb<const N: i64>(x: i64) -> i64 {\n",
+        "    let next = fn(y: i64) => climb<N + 1>(y)\n",
+        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "}\n",
+        "test endless { assert climb<0>(3) == 3 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:23 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
+    );
+    let finite = module(concat!(
+        "const fn turn<const N: i64>(x: i64) -> i64 {\n",
+        "    let next = fn(y: i64) => turn<((N + 1) % 4)>(y)\n",
+        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "}\n",
+        "test bounded { assert turn<0>(3) == 3 }\n",
+    ));
+    assert_eq!(finite.summary(), NONE, "{}", finite.report);
+}
+
+/// FN-7, GEN-13d: a test has no lexical caller. The initializer is
+/// the only place that starts the unbounded chain of instances.
+#[test]
+fn a_test_reaches_a_generic_root_in_a_local_function() {
+    let checked = module(concat!(
+        "const fn climb<const N: i64>(x: i64) -> i64 =>\n",
+        "    if x <= 0 { N } else { climb<N + 1>(x - 1) }\n",
+        "test endless {\n",
+        "    let next = fn(y: i64) => climb<0>(y)\n",
+        "    assert next(3) == 3\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:30 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13d: the argument doubles until substitution reaches its bound.
+/// An unknown type at that point cannot end the walk as a known instance.
+#[test]
+fn tuple_growth_in_a_generic_call_reports_the_instance_limit() {
+    let checked = module(concat!(
+        "const fn nest<T>(x: i64, v: T) -> i64 {\n",
+        "    if x <= 0 { return 0 }\n",
+        "    return nest<tuple<T, T>>(x - 1, (v, v))\n",
+        "}\n",
+        "const fn a() -> i64 => nest(3, 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:24 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
     );
 }
 
@@ -1700,11 +1764,8 @@ fn graph_instances_propagate_inferred_list_types() {
 /// type of an inferred list, but does not change a contextual type.
 #[test]
 fn graph_instances_join_pending_list_elements() {
-    let checked = module(
-        r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => true
-impl fn predicate(input: i64) -> bool { when { return input > 0 } }
-
+    let checked = late(
+        r#"
 fn recovered<T>(const input: T) -> f64 {
     let chosen = if predicate(input) { 2.5 }
     let forward = [1, chosen]
@@ -1757,13 +1818,13 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
     );
     let instance = instance_called_by(&checked, body(&checked, "accepted"));
     for (name, expected) in [
-        ("forward", "list<f64>"),
-        ("reverse", "list<f64>"),
-        ("copied", "list<f64>"),
+        ("forward", "list<f64, 2>"),
+        ("reverse", "list<f64, 2>"),
+        ("copied", "list<f64, 2>"),
         ("explicit", "list<f64, 2>"),
-        ("nullable", "list<f64?>"),
-        ("wrapped_null", "list<f64?>"),
-        ("known_float", "list<f64>"),
+        ("nullable", "list<f64?, 3>"),
+        ("wrapped_null", "list<f64?, 3>"),
+        ("known_float", "list<f64, 3>"),
     ] {
         let local = instance
             .locals
@@ -1811,11 +1872,8 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
 /// type from a sibling that settles in the instance.
 #[test]
 fn graph_instances_resolve_implied_members_of_inferred_lists() {
-    let checked = module(
-        r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => true
-impl fn predicate(input: i64) -> bool { when { return input > 0 } }
-enum Side { buy, sell }
+    let checked = late(
+        r#"enum Side { buy, sell }
 
 fn values<T>(const input: T) -> i64 {
     let chosen = if predicate(input) { Side.buy }
@@ -1842,16 +1900,15 @@ fn invalid() -> i64 => bad(3)"#,
         "{}",
         checked.report
     );
-    for (name, element, category) in [
-        ("temporal", "Side", ValueCategory::Connection),
-        ("ordinary", "Side?", ValueCategory::Value),
+    for (name, expected, category) in [
+        ("temporal", "list<Side, 2>", ValueCategory::Connection),
+        ("ordinary", "list<Side?>", ValueCategory::Value),
     ] {
         let instance = instance_called_by(&checked, body(&checked, name));
         let mut members = Vec::new();
         let mut block = false;
         walk_statements(&instance.statements, &mut |value| {
             if let ExprKind::Sequence(entries) = &value.kind {
-                let expected = format!("list<{element}>");
                 assert_eq!(value.ty.to_string(), expected, "{name}");
                 assert_eq!(value.category, category, "{name}");
                 members.push(entries.iter().position(|entry| {
@@ -1932,39 +1989,6 @@ fn rejected() -> f64 => mismatched("s")"#,
         assert_eq!(entry.ty.to_string(), "f64");
         assert!(matches!(entry.kind, ExprKind::Widen(_)));
     }
-}
-
-/// GEN-7, CTRL-12 and CTRL-15: the selected input determines what a
-/// deferred switch accepts as its selector and label types.
-#[test]
-fn graph_instances_check_settled_switch_selectors_and_labels() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-        "fn wrong_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case \"s\": return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn right_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case 1: return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn wrong() -> i64 => wrong_label(1)\n",
-        "fn nullable() -> i64 => right_label(\"s\")\n",
-        "fn temporal() -> i64 => right_label(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:15:22 type/type.mismatch EXPR-5",
-            "m.hgl:16:25 type/type.mismatch CTRL-15",
-        ],
-        "{}",
-        checked.report
-    );
 }
 
 /// TYPE-7, CTRL-6 and GEN-7: an implied label uses the settled selector
@@ -2720,14 +2744,11 @@ fn admitted() -> Side => through(1)"#;
 }
 
 /// GEN-7 and CTRL-15: settled sequence types reach the iteration
-/// binding and its local reads. A written list or a tuple that settles to
-/// a connection rejects.
+/// binding and its local reads. A connected literal has a fixed count
+/// (EXPR-9). A connection of an unsized list or a tuple rejects.
 #[test]
 fn graph_instances_settle_iteration_binding_types() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+    let checked = late(concat!(
         "fn list_loop<T>(const input: T) -> i64 {\n",
         "    for item in [if predicate(input) { 1 }] { let copied = item }\n",
         "    return 0\n",
@@ -2745,7 +2766,7 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn ordinary() -> i64 => list_loop(\"s\")\n",
-        "fn growing() -> i64 => list_loop(1)\n",
+        "fn inferred() -> i64 => list_loop(1)\n",
         "fn keyed() -> i64 => dict_loop(\"s\")\n",
         "fn rejected() -> i64 => wrong(1)\n",
         "fn fixed_loop<T>(const input: T) -> i64 {\n",
@@ -2754,18 +2775,25 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn connected() -> i64 => fixed_loop(1)\n",
+        "fn unsized_loop<T>(const input: T) -> i64 {\n",
+        "    let entries: list<i64> = [1]\n",
+        "    for item in (if predicate(input) { entries }) { let copied = item }\n",
+        "    return 0\n",
+        "}\n",
+        "fn growing() -> i64 => unsized_loop(1)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:22:24 type/for.sequence CTRL-15",
             "m.hgl:24:25 type/for.sequence CTRL-15",
+            "m.hgl:36:24 type/for.sequence CTRL-15",
         ],
         "{}",
         checked.report
     );
     for (name, ty, category) in [
         ("ordinary", "i64?", ValueCategory::Value),
+        ("inferred", "i64", ValueCategory::Connection),
         ("connected", "i64", ValueCategory::Connection),
     ] {
         let instance = instance_called_by(&checked, body(&checked, name));
@@ -5589,29 +5617,6 @@ fn settled_pack_preserves_a_value_inferred_from_a_struct() {
     );
 }
 
-/// GEN-3c.3, GEN-10b: a value equality connects two witnesses;
-/// only the last witness supplies the type of the empty list.
-#[test]
-fn settled_pack_reaches_a_place_through_a_value_equality() {
-    let checked = late(concat!(
-        "native const fn f<U, const N: i64, const M: i64, ...Ps>(tag: tuple<...Ps>, extra: list<U>) -> bool\n",
-        "    requires any T in types(Ps) { T == list<i64, N> } && M == N\n",
-        "        && any T in types(Ps) { T == tuple<list<i64, M>, U> }\n",
-        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
-        "    let chosen = if predicate(input) { 1 }\n",
-        "    return f((chosen, pair, (pair, true)), [])\n",
-        "}\n",
-        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let instance = instance_called_by(&checked, body(&checked, "run_it"));
-    let (_, _, arguments, _) = first_call(&instance);
-    assert!(
-        matches!(&arguments[0], Argument::Type(ty) if ty.to_string() == "bool"),
-        "{arguments:?}"
-    );
-}
-
 /// EXPR-9, GEN-10b: a membership tests its left operand, never binds it.
 #[test]
 fn settled_pack_does_not_bind_the_subject_of_membership() {
@@ -6358,8 +6363,9 @@ fn graph_instances_follow_completed_function_calls_for_admission() {
         "impl const fn predicate<T>(input: T) -> bool => true\n",
         "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
         "struct OnlyText<U> requires U in {str} { value: U }\n",
+        "struct Wrapped<U> { value: U\n proof: OnlyText<U>? }\n",
         "const fn through<U>(value: U) -> U {\n",
-        "    let held = OnlyText<U>(value: value)\n",
+        "    let held = Wrapped<U>(value: value)\n",
         "    return held.value\n",
         "}\n",
         "fn wrapped<T>(const input: T) -> i64 {\n",
@@ -6381,10 +6387,10 @@ fn graph_instances_follow_completed_function_calls_for_admission() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:15:21 constraint/requires.unmet GEN-3",
-            "m.hgl:16:23 constraint/requires.unmet GEN-3",
-            "m.hgl:23:30 constraint/requires.unmet GEN-3",
-            "m.hgl:24:32 constraint/requires.unmet GEN-3",
+            "m.hgl:17:21 constraint/requires.unmet GEN-3",
+            "m.hgl:18:23 constraint/requires.unmet GEN-3",
+            "m.hgl:25:30 constraint/requires.unmet GEN-3",
+            "m.hgl:26:32 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report
@@ -6408,12 +6414,14 @@ impl const fn predicate<T>(input: T) -> bool => true
 impl fn predicate(input: i64) -> bool { when { return input > 0 } }
 struct Box<U> { value: U }
 struct OnlyText<U> requires U in {str} { value: U }
+struct Wrapped<U> { value: U
+ proof: OnlyText<U>? }
 impl const fn add_<U>(lhs: Box<U>, rhs: Box<U>) -> U {
-    let held = OnlyText<U>(value: lhs.value)
+    let held = Wrapped<U>(value: lhs.value)
     return held.value
 }
 impl const fn neg_<U>(value: Box<U>) -> U {
-    let held = OnlyText<U>(value: value.value)
+    let held = Wrapped<U>(value: value.value)
     return held.value
 }
 fn binary<T>(const input: T) -> i64 {
@@ -6446,10 +6454,10 @@ fn admitted() -> str => text("s")"#,
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:26:12 constraint/requires.unmet GEN-3",
-            "m.hgl:30:12 constraint/requires.unmet GEN-3",
-            "m.hgl:38:32 constraint/requires.unmet GEN-3",
-            "m.hgl:39:31 constraint/requires.unmet GEN-3",
+            "m.hgl:28:12 constraint/requires.unmet GEN-3",
+            "m.hgl:32:12 constraint/requires.unmet GEN-3",
+            "m.hgl:40:32 constraint/requires.unmet GEN-3",
+            "m.hgl:41:31 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report

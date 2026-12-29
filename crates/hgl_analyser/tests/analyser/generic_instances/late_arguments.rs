@@ -28,7 +28,11 @@ fn check(declaration: &str, cases: &[(&str, &str, &[&str])]) {
         assert_eq!(early, *codes, "{call} with {chosen}, directly");
         let checked = late_pack_call(&declarations, chosen, call);
         let late = call_codes(&checked);
-        assert_eq!(late, *codes, "{call} with {chosen}, in a graph");
+        assert_eq!(
+            late, *codes,
+            "{call} with {chosen}, in a graph\n{}",
+            checked.report
+        );
         if codes.is_empty() {
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, call);
@@ -118,7 +122,9 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
     check(
         "const fn f<...Ps>(a: tuple<...Ps>, b: Box<tuple<...Ps>>) -> bool => true",
         &[
-            ("1", "f((1, [chosen]), mk((1, [])))", &[]),
+            // EXPR-9: select the whole ordinary list so its type is
+            // unsized and the later empty list can take its element type.
+            ("[1]", "f((1, chosen), mk((1, [])))", &[]),
             (
                 "1",
                 "f((1, [chosen]), mk((1, if true { if true { [1] } else { [2] } })))",
@@ -130,7 +136,7 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
                 "f((1, [chosen]), (mk((1, if true { if true { [1] } else { [2] } }))))",
                 &[],
             ),
-            ("1", "f((1, [chosen]), mk((1, id([]))))", &[]),
+            ("[1]", "f((1, chosen), mk((1, id([]))))", &[]),
             ("1", "f((1, [chosen]), mk((1, [\"a\"])))", MISMATCH),
         ],
     );
@@ -373,6 +379,17 @@ fn a_null_beside_a_late_value_is_kept_in_an_open_place() {
             assert_eq!(checked.summary(), NONE, "{kept}: {}", checked.report);
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, &kept);
+            // EXPR-9, TYPE-10: the field supplies the literal's list
+            // shape even when the connected entry settled first.
+            if payload == "L<i64?>" {
+                let mut lists = Vec::new();
+                walk_statements(&instance.statements, &mut |value| {
+                    if matches!(value.kind, hgl_analyser::hir::ExprKind::Sequence(_)) {
+                        lists.push(value.ty.to_string());
+                    }
+                });
+                assert_eq!(lists, ["list<i64?>"]);
+            }
         } else {
             let codes = checked.findings.iter().map(|finding| finding.code.as_str());
             assert!(codes.clone().next().is_some(), "{kept} as {payload}");
@@ -415,6 +432,38 @@ fn a_late_dictionary_key_is_reported_once() {
     }
 }
 
+/// EXPR-9, ERR-9: key validation agrees between a literal and its call,
+/// including a collection nested inside an argument.
+#[test]
+fn braced_key_faults_are_reported_once_at_calls() {
+    check(
+        "const fn table<K, V>(a: dict<K, V>) -> bool => true\n\
+         const fn nested<V>(a: list<set<V>>) -> bool => true\n\
+         operator unique_op<V>(a: set<V>) -> bool\n\
+         impl const fn unique_op<V>(a: set<V>) -> bool => true",
+        &[
+            ("1.5", "table({1: 1, chosen: 2})", &["type/key.unstable"]),
+            ("1", "table({1.5: 1, 2: chosen})", &["type/key.unstable"]),
+            ("1", "table({1: chosen, null: 2})", &["type/nullable.key"]),
+            ("1.5", "nested([{1, chosen}])", &["type/key.unstable"]),
+            ("1.5", "unique_op({1, chosen})", &["type/key.unstable"]),
+        ],
+    );
+}
+
+/// GEN-7, EXPR-9: the unplaced read can fit a bracketed member to a
+/// fixed list type supplied by a sibling once the graph settles.
+#[test]
+fn a_braced_set_can_take_its_member_type_from_a_late_entry() {
+    let checked = late_pack_call(
+        "const fn fixed() -> list<i64, 2> => [1, 2]\n\
+         const fn unique<V>(a: set<V>) -> bool => true",
+        "fixed()",
+        "unique({chosen, [1, 2]})",
+    );
+    settled_graph(&checked);
+}
+
 /// GEN-2, EXPR-9: a list that decides last keeps no struct of its own, and is
 /// read in the type the later argument gives (#2108).
 #[test]
@@ -436,10 +485,10 @@ fn a_list_that_decides_last_takes_the_structs_of_its_place() {
     );
 }
 
-/// GEN-2, EXPR-9: brackets with a late entry are the set or the dictionary
-/// that their parameter writes, as they are directly (#2668).
+/// GEN-2, EXPR-9, ERR-9: a late entry takes the collection type of its
+/// parameter as it does directly, with one report for an invalid key.
 #[test]
-fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
+fn a_literal_with_a_late_entry_is_the_collection_of_its_place() {
     check(
         "const fn unique<V>(a: set<V>) -> bool => true\n\
          const fn sets<V>(a: set<V>, b: set<V>) -> bool => true\n\
@@ -450,8 +499,8 @@ fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
          struct Table<K, V> { d: dict<K, V> }\n\
          const fn given<V>(a: V) -> bool => true",
         &[
-            ("1", "unique([1, chosen])", &[]),
-            ("1.5", "unique([1, chosen])", &["type/key.unstable"]),
+            ("1", "unique({1, chosen})", &[]),
+            ("1.5", "unique({1, chosen})", &["type/key.unstable"]),
             ("1", "sets([chosen], [1, 2])", &[]),
             ("1", "sets([], [chosen])", &[]),
             ("1", "table([1: 1, chosen: 2])", &[]),
@@ -628,7 +677,7 @@ fn late_graph_nested_calls() {
          const fn show{const p: str = \"{:x}\"}(v: f64) -> str => format(p, v)\n\
          const fn apply<V>(f: const fn(V) -> str, v: V) -> str => f(v)\n\
          struct One<V> requires V == i64 { v: V }\n\
-         const fn wrap_one<V>(v: V) -> One<V> => One(v: v)\n\
+         const fn wrap_one<V>(v: V) -> One<V> requires V == i64 => One(v: v)\n\
          const fn takes<V>(a: V) -> bool => true",
         "bool",
         "let x = if predicate(input) { 1.5 }\n\
@@ -638,12 +687,55 @@ fn late_graph_nested_calls() {
         checked.summary(),
         [
             "m.hgl:14:49 type/format.specifier FMT-4",
-            "m.hgl:16:24 type/format.specifier FMT-4",
-            "m.hgl:16:24 constraint/requires.unmet GEN-3"
+            "m.hgl:16:24 constraint/requires.unmet GEN-3",
+            "m.hgl:16:24 type/format.specifier FMT-4"
         ],
         "{}",
         checked.report
     );
+}
+
+/// GEN-3, GEN-7p, ERR-9: a call that a graph's instance rejects makes no
+/// instance, so its body adds no report. The call beside it is accepted,
+/// and what its body applies is told with its own path. The conditions are
+/// memberships: `V == i64` would give `V` its type before `x` has one (GEN-2d),
+/// and the argument would be refused before the `requires` is judged.
+#[test]
+fn late_graph_rejected_call_is_not_followed() {
+    let checked = late_graph(
+        "struct One<V> requires V in {str} { v: V }\n\
+         struct Wide<V> { one: One<V>? }\n\
+         const fn wrap_one<V>(v: V) -> One<V> requires V in {str} => One(v: v)\n\
+         const fn open_one<V>(v: V) -> bool {\n\
+             let w: Wide<V>? = null\n\
+             return true\n\
+         }\n\
+         const fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(wrap_one(x)) && open_one(x)",
+    );
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for finding in &checked.findings {
+        assert_eq!(
+            finding.code, "constraint/requires.unmet",
+            "{}",
+            checked.report
+        );
+    }
+    for (told, count) in [
+        ("the `requires` of `wrap_one` does not hold", 1),
+        ("the `requires` of `One` does not hold", 1),
+        ("makes the instance `open_one<f64>`", 1),
+        ("makes the instance `wrap_one<f64>`", 0),
+    ] {
+        assert_eq!(
+            checked.report.matches(told).count(),
+            count,
+            "{told}: {}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-2, EXPR-9: an inferred struct without a pack keeps the field
@@ -658,7 +750,7 @@ fn late_graph_contextual_fields() {
     settled_graph(&checked);
 }
 
-/// EXPR-9, TYPE-1, TYPE-14: judge the key once it has its type and
+/// EXPR-9, ERR-9, TYPE-1, TYPE-14: judge the key once it has its type and
 /// require a place for a null inside a tuple in a dictionary.
 #[test]
 fn late_graph_key_and_null_checks() {
@@ -669,7 +761,7 @@ fn late_graph_key_and_null_checks() {
          let kept = {x, 1}\n\
          let unplaced = {1: (1, null)}\n\
          let late_null = {1: (chosen, null)}\n\
-         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: [1, chosen, null]))",
+         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: {1, chosen, null}))",
     );
     assert_eq!(
         checked.summary(),

@@ -34,6 +34,7 @@ catalogue! {
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
+    MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
     LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;
@@ -44,7 +45,7 @@ catalogue! {
     CONSTANT_VALUE = "a constant with no value", Some("UNIT-13"), None;
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
-    ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), Some(3050);
+    ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), None;
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
     NATIVE_TYPE = "the native type `{}`{}", Some("NATIVE-7"), Some(519);
@@ -60,6 +61,8 @@ catalogue! {
     ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
     ERROR_PART = "this part of an error", None, None;
+    PLAIN_ABSTRACT = "this use of a connection that has a plain abstract struct in it", Some("TIME-9a"), None;
+    CAST_CONNECTION = "a cast of a plain connection anywhere but in a `let` or a null test", Some("EXPR-34"), None;
     STRUCT_TEST = "a test of the struct that a value holds", Some("EXPR-34"), None;
     TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
     TRACE_VALUE = "a trace", None, None;
@@ -181,6 +184,7 @@ mod tests {
         let value_and_type_writers = [
             include_str!("values.rs"),
             include_str!("expectations.rs"),
+            include_str!("given.rs"),
             include_str!("graphs.rs"),
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),

@@ -709,14 +709,14 @@ fn a_string_set_is_identified_by_its_members() {
     assert_eq!(found(&checked), ["4 type.mismatch"], "{}", checked.report);
 }
 
-/// EXPR-9, EXPR-22: repeated constant strings reject at the later member,
-/// including in a default or an explicit operator configuration.
+/// EXPR-9, EXPR-22, ERR-9: repeated constant strings reject once at the
+/// later member, including in a default or an explicit operator configuration.
 #[test]
 fn a_string_set_rejects_repeated_constant_members() {
     let checked = module(concat!(
-        "operator choose<const N: set<str> = [\"default\"]>() -> i64\n",
+        "operator choose<const N: set<str> = {\"default\",}>() -> i64\n",
         "impl const fn choose<const N: set<str>>() -> i64 => 11\n",
-        "const fn duplicate_override() -> i64 => choose{N: [\"key\", \"\\u{6b}ey\"]}()\n",
+        "const fn duplicate_override() -> i64 => choose{N: {\"key\", \"\\u{6b}ey\"}}()\n",
         "const fn duplicate_fallback<const N: set<str> = [\"key\", \"key\"]>() -> i64 => 0\n",
         "const repeated: set<str> = [\"key\", \"key\"]\n",
         "const fn literal_with_runtime(name: str) -> set<str> => [\"key\", name, \"key\"]\n",
@@ -994,6 +994,31 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
         ),
         &[],
     );
+}
+
+/// EXPR-6, EXPR-13, EXPR-20, TYPE-10: a known left operand cannot
+/// hide a live input read or a write in a configured call.
+#[test]
+fn a_configured_link_in_an_immediate_call_reads_every_argument() {
+    let inline = |body| {
+        format!(
+            "impl const fn and_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+             impl const fn or_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+             fn measured(input: bool, live: i64) -> i64 {{\n\
+             var held: list<i64, (fn() -> i64 {{ {body} }})()>\n\
+             return live\n}}\n"
+        )
+    };
+    for body in [
+        "if false &&{flip: true} input { return 3 }\nreturn 4",
+        "if true ||{flip: false} input { return 3 }\nreturn 4",
+        "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
+        "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
+    ] {
+        expect(&inline(body), &["5 list.size"]);
+    }
+    expect(&inline("if false && input { return 3 }\nreturn 4"), &[]);
+    expect(&inline("if true || input { return 3 }\nreturn 4"), &[]);
 }
 
 /// TYPE-10, EXPR-3 and FN-17: the immediate call preserves the category
@@ -1673,6 +1698,28 @@ fn a_nullable_constant_is_a_value_of_its_nullable_type() {
     );
 }
 
+/// TYPE-5, LEX-9, UNIT-13, GEN-8c: a supplied reserved-word field keeps
+/// its value when read as a constant generic argument.
+#[test]
+fn keyed_keyword_fields_keep_their_constant_values() {
+    expect(
+        concat!(
+            "struct Limits {\n",
+            "    if: i64 = 99\n",
+            "    return: i64?\n",
+            "    max: i64\n",
+            "}\n",
+            "const C: Limits = {if: 1, return: 7, max: 2}\n",
+            "struct IntBox<const N: i64> { v: i64 }\n",
+            "struct OptBox<const N: i64?> { v: i64 }\n",
+            "const fn first(x: IntBox<C.if>) -> IntBox<1> => x\n",
+            "const fn second(x: OptBox<C.return>) -> OptBox<7> => x\n",
+            "const fn third(x: IntBox<C.max>) -> IntBox<2> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// GEN-6: "An option the call omits takes its candidate's default",
 /// read as a value of the option's type (EXPR-5): integer literals past
 /// 2^53 joined by `+` where an `f64` is expected are `f64` arithmetic.
@@ -1887,9 +1934,8 @@ fn a_boolean_connective_short_circuits() {
     );
 }
 
-/// TYPE-7: a construction "takes one argument, by position, that is an
-/// `i64` or a `str`": one of another type, a `T?` among them (TYPE-14),
-/// constructs no member, and a member's number is no `T?` either.
+/// TYPE-7, ERR-12: a constructor takes an `i64` or `str`, reading a
+/// nullable argument's payload. An enum member number requires an `i64`.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_enum_construction_takes_an_integer_or_a_string() {
@@ -1910,14 +1956,13 @@ fn an_enum_construction_takes_an_integer_or_a_string() {
     expect(
         &format!(
             "{shared}const fn a(x: Box<Mode(A)>) -> Box<Mode.fast> => x\n\
-             const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n\
-             const fn c<const N: i64?>(x: Box<Mode(N)>) -> i64 => 1\n"
+             const fn c<const N: i64?>(x: Box<Mode(N)>) -> Box<Mode(N)> => x\n"
         ),
-        &[
-            "6 generic.argument_constant",
-            "7 generic.argument_constant",
-            "8 generic.argument_constant",
-        ],
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n"),
+        &["6 generic.argument_constant"],
     );
     // An enum member's number is an `i64`, and no `i64?`.
     expect(
@@ -2283,6 +2328,177 @@ fn a_constant_that_fails_is_rejected_where_it_is_declared() {
     );
 }
 
+/// GEN-8, EXPR-5: a written constant keeps its declared struct identity
+/// on either side of the argument, in a function and a type application.
+#[test]
+fn a_written_struct_value_must_fit_its_generic_parameter() {
+    let shared = concat!(
+        "struct S { w: i64 }\n",
+        "struct Other { w: i64 }\n",
+        "const F: S = S(w: 1)\n",
+        "const G: Other = Other(w: 1)\n",
+        "const K: i64 = 3\n",
+        "const XS: list<str> = [\"x\"]\n",
+        "struct B<const s: S> { v: i64 }\n",
+        "const fn b<const s: S>() -> i64 => s.w\n",
+        "const fn n<const s: i64>() -> i64 => s\n",
+        "const fn p(const s: S) -> i64 => s.w\n",
+        "const fn pi(const s: i64) -> i64 => s\n",
+        "const fn ints<const s: list<i64>>() -> i64 => 1\n",
+        "const fn pair<const s: tuple<i64, str>>() -> i64 => 1\n",
+    );
+    expect(
+        &format!("{shared}const fn good(x: B<F>) -> i64 => b<F>() + n<K>() + p(F) + pi(K)\n"),
+        &[],
+    );
+    for expression in ["b<3>()", "b<K>()", "b<G>()", "n<F>()"] {
+        let checked = module(&format!("{shared}const fn bad() -> i64 => {expression}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:15:28 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+    }
+    for expression in ["p(K)", "p(G)", "pi(F)", "ints<XS>()", "pair<XS>()"] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {expression}\n"),
+            &["15 type.mismatch"],
+        );
+    }
+    expect(
+        &format!("{shared}const fn bad(x: B<3>) -> i64 => x.v\n"),
+        &["15 type.mismatch"],
+    );
+}
+
+/// TYPE-3, GEN-8: a struct constant can stand for its parent. The
+/// corresponding list types remain distinct.
+#[test]
+fn a_struct_argument_can_inherit_the_expected_type() {
+    let shared = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Child: Base { x: i64 }\n",
+        "const C: Child = Child(id: 1, x: 2)\n",
+        "const fn take<const V: Base>() -> i64 => V.id\n",
+        "const fn good() -> i64 => take<C>()\n",
+    );
+    expect(shared, &[]);
+    expect(
+        &format!(
+            "{shared}const CS: list<Child> = [C]\n\
+             const fn many<const VS: list<Base>>() -> i64 => 1\n\
+             const fn bad() -> i64 => many<CS>()\n"
+        ),
+        &["9 type.mismatch"],
+    );
+}
+
+/// GEN-8, EXPR-5, TYPE-3: applied struct arguments are invariant even
+/// when both constants name the same declaration.
+#[test]
+fn a_concrete_struct_argument_keeps_its_type_arguments() {
+    let shared = concat!(
+        "struct Box<T> { v: T }\n",
+        "struct Hold<const V: Box<i64>> { x: i64 }\n",
+        "const ONE: Box<i64> = Box<i64>(v: 1)\n",
+        "const TEXT: Box<str> = Box<str>(v: \"x\")\n",
+        "const fn take<const V: Box<i64>>() -> i64 => V.v\n",
+        "const fn good(x: Hold<ONE>) -> i64 => take<ONE>()\n",
+    );
+    expect(shared, &[]);
+    for argument in ["3", "TEXT", "null"] {
+        let checked = module(&format!(
+            "{shared}const fn bad(x: Hold<{argument}>) -> i64 => 1\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:22 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+        expect(
+            &format!("{shared}const fn bad() -> i64 => take<{argument}>()\n"),
+            &["8 type.mismatch"],
+        );
+    }
+    expect(
+        concat!(
+            "struct Tag<const N: i64> { v: i64 }\n",
+            "struct Hold<const V: Tag<2>> { x: i64 }\n",
+            "const TWO: Tag<1 + 1> = Tag<2>(v: 1)\n",
+            "const fn good(x: Hold<TWO>) -> i64 => x.x\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-2d.2–4: a positive equality can replace a default, break a
+/// dependency cycle, or bind a remaining slot after defaults are taken.
+#[test]
+fn bare_structs_bind_equalities_before_and_after_defaults() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = B, const B: i64 = 2> requires B == 3 { v: i64 }\n",
+            "struct Ring<const A: i64 = B, const B: i64 = A> requires 3 == A { v: i64 }\n",
+            "struct Late<const A: i64 = A, const B: i64 = 2> requires A == B + 1 { v: i64 }\n",
+            "const fn first(w: W) -> W<3, 3> => w\n",
+            "const fn second(w: Ring) -> Ring<3, 3> => w\n",
+            "const fn third(w: Late) -> Late<3, 2> => w\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-2d, GEN-8: defaults depend on bindings in either direction.
+/// A chain resolves to the same arguments in a bare type and a call.
+#[test]
+fn generic_defaults_can_name_later_parameters() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }\n",
+            "const fn read(w: W) -> W<3, 2, 2> => w\n",
+            "const fn make<const A: i64 = B + 1, const B: i64 = 2>() -> W<A, B, B> =>\n",
+            "    W<A, B, B>(v: A)\n",
+            "const fn use_it() -> i64 {\n",
+            "    let w = make()\n",
+            "    return read(w).v\n",
+            "}\n",
+        ),
+        &[],
+    );
+    expect(
+        concat!(
+            "struct Loop<const A: i64 = B, const B: i64 = A> { v: i64 }\n",
+            "const fn bad(x: Loop) -> i64 => 1\n",
+        ),
+        &["3 generic.unresolved"],
+    );
+}
+
+/// GEN-7c, GEN-3: the wrapper must establish the callee's equality
+/// even when the only occurrence of its parameter is a written argument.
+#[test]
+fn a_written_type_argument_must_establish_the_callees_requirement() {
+    expect(
+        concat!(
+            "const fn g<T>() -> i64 requires T == i64 => 1\n",
+            "const fn w<T>() -> i64 => g<T>()\n",
+            "const fn bad() -> i64 => w<str>()\n",
+        ),
+        &["3 requires.unmet"],
+    );
+    expect(
+        concat!(
+            "const fn g<T>() -> i64 requires T == i64 => 1\n",
+            "const fn w<T>() -> i64 requires T == i64 => g<T>()\n",
+            "const fn good() -> i64 => w<i64>()\n",
+            "const fn bad() -> i64 => w<str>()\n",
+        ),
+        &["5 requires.unmet"],
+    );
+}
+
 /// GEN-8: "A call rejects when it leaves a generic parameter
 /// unresolved": a default that names its own parameter gives it no
 /// value. A default that names a parameter before its own is of what
@@ -2315,7 +2531,7 @@ fn a_default_that_names_its_own_parameter_gives_no_value() {
         ),
         &[
             "8 generic.unresolved",
-            "9 generic.argument_count",
+            "9 generic.unresolved",
             "12 type.mismatch",
         ],
     );

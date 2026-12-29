@@ -582,18 +582,7 @@ impl SourceUse {
 
     /// EXPR-9: only a single unquoted word can stand for a field.
     pub(crate) fn field_name(&self) -> Option<TokenSite> {
-        if !self.direct() || self.qualified() {
-            return None;
-        }
-        match self.term() {
-            // TYPE-5, LEX-9: the parser permits reserved words as member names.
-            Term::Ref(NameKey::Lexical(path)) => match path.as_slice() {
-                [name] => Some(name.clone()),
-                _ => None,
-            },
-            Term::Atom(Literal::Bool(_) | Literal::Null) => self.tokens().next().cloned(),
-            _ => None,
-        }
+        walk::field_name(self.body(), self.used).cloned()
     }
 
     /// EXPR-9: a bracket literal.
@@ -779,10 +768,11 @@ pub(super) fn takes_its_type(node: &SourceUse) -> bool {
 }
 
 /// CTRL-10, EXPR-9: a branch needs an outer type when none of its
-/// own value arms can supply one. Empty brackets can take a sibling's type.
+/// own value arms can supply one. An empty collection, `[]`, `{:}` or `{,}`,
+/// can take a sibling's type.
 pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
     !branch_has_tail(branch, |tail| {
-        !(takes_its_type(tail) || tail.sequence() && tail.empty_collection())
+        !(takes_its_type(tail) || tail.empty_collection())
     })
 }
 

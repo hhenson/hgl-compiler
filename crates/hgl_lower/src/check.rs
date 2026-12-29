@@ -33,6 +33,13 @@
 //! * **A called child is its call**: the graph of a map, a reduction or a
 //!   capture is one statement, whose last step is the call (MAP-1, RED-5,
 //!   ERR-7).
+//! * **A dispatch call chooses** from the arms it has, each of which takes
+//!   every input of the call (GEN-39e).
+//! * **An ask** of a mesh has its key as a connection, and each option fixed,
+//!   in the order declared (MESH-1, MESH-9).
+//! * **The meshes of a run** ([`meshes`]): each choice names an implementation,
+//!   and each mesh that the run asks is in one group, with all that it asks in
+//!   line (MESH-8).
 //! * **A run's plan** ([`RunPlan`], #1950): its call takes each
 //!   input the plan gives exactly once, and no two plans of a test
 //!   stand at one place.
@@ -54,8 +61,8 @@ use crate::runs::RunPlan;
 use crate::selection::{Form, Graph, Key, Output, Selection, Site, Step};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
-    Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Position, Reduction, Run,
-    Selector, Unwritten, Wire, Wired,
+    Binding, Call, Dispatched, Input, KeyedMap, MapSource, Operand, Parent, Parts, Position,
+    Reduction, Run, Selector, Unwritten, Wire, Wired,
 };
 
 /// What a temp space may name, beyond the temps of its own steps.
@@ -118,6 +125,12 @@ pub enum Rule {
     Taken(usize),
     /// Two plans of one test stand at the same place (#1950).
     SharedRun,
+    /// A dispatch call names an arm that it has not, or an arm does not take
+    /// each of its inputs (GEN-39e).
+    Dispatched,
+    /// An ask of a mesh has a fixed key, or an option that is not fixed, is
+    /// out of order or is the key (MESH-1, MESH-9).
+    Asked,
 }
 
 impl fmt::Display for Violation {
@@ -142,6 +155,8 @@ impl fmt::Display for Violation {
             Rule::SharedInside => "has two places that wire at one location".to_string(),
             Rule::Taken(index) => format!("takes in#{index} other than once"),
             Rule::SharedRun => "is a run at the place of another".to_string(),
+            Rule::Dispatched => "chooses other than from its arms".to_string(),
+            Rule::Asked => "asks a mesh with a key or an option out of its place".to_string(),
         };
         write!(f, "{} step {}: {what}", self.path, self.step)
     }
@@ -195,12 +210,28 @@ fn ordinary(statements: &[Stmt], value: Option<&Expr>, inside: &[Inside]) -> boo
         };
         // One that returns from the graph, or has a path with no value, is
         // the target's to refuse.
-        let apart = matches!(value.kind, ExprKind::If { .. } | ExprKind::Block { .. })
-            && (inside.iter().any(|entry| entry.at == value.at)
-                || returning(Some(value))
-                || value_statements(value).is_none());
+        let apart = match value.kind {
+            ExprKind::If { .. } | ExprKind::Block { .. } => {
+                inside.iter().any(|entry| entry.at == value.at)
+                    || returning(Some(value))
+                    || value_statements(value).is_none()
+            }
+            // EXPR-34.8: what it asks is a connection, which `inside` wires.
+            ExprKind::StructTest { .. } | ExprKind::CastPresence { .. } => {
+                inside.iter().any(|entry| entry.at == value.at)
+            }
+            _ => false,
+        };
         connection |= value.is_connection() && !apart;
-        !apart && !matches!(value.kind, ExprKind::ListComprehension { .. })
+        // EXPR-34.8–9: a test of a struct asks its connection as the graph is
+        // built, and takes no value from it.
+        !apart
+            && !matches!(
+                value.kind,
+                ExprKind::ListComprehension { .. }
+                    | ExprKind::StructTest { .. }
+                    | ExprKind::CastPresence { .. }
+            )
     });
     !connection
 }
@@ -624,6 +655,20 @@ impl Checker {
                 self.result(space, of)
             }
             Wired::Call { call } => self.call(space, call),
+            Wired::Ask { ask } => {
+                // MESH-9, condition 2: each option is fixed as the graph is
+                // built, and is one of its own. The key is a connection.
+                let options = || ask.options.iter();
+                let fixed = options().all(|option| option.constant.is_some());
+                let ordered = options().is_sorted_by(|a, b| a.parameter < b.parameter);
+                let own = options().all(|option| option.parameter != ask.key.parameter);
+                if ask.key.constant.is_some() || !fixed || !ordered || !own {
+                    self.report(space.step, Rule::Asked);
+                }
+                for input in ask.inputs() {
+                    self.result(space, &input.from);
+                }
+            }
             Wired::Constant { value, .. } => self.operand(space, value),
             Wired::Silent { .. } => {}
         }
@@ -633,6 +678,11 @@ impl Checker {
         // EXPR-2: the target takes them in written order; each is taken once.
         for Input { from, .. } in &call.inputs {
             self.result(space, from);
+        }
+        if let Some(dispatched) = &call.dispatch
+            && !chooses(dispatched, call.inputs.len())
+        {
+            self.report(space.step, Rule::Dispatched);
         }
     }
 
@@ -770,6 +820,19 @@ impl Checker {
     }
 }
 
+/// GEN-39e: whether a dispatch call with `inputs` inputs names arms it has,
+/// and each arm takes every input.
+fn chooses(dispatched: &Dispatched, inputs: usize) -> bool {
+    dispatched.selector < inputs
+        && dispatched.plans.iter().all(|plan| {
+            let mut numbers = plan.structs.iter().map(|(_, arm)| *arm);
+            numbers.all(|arm| arm < plan.arms.len())
+                && plan.otherwise.is_none_or(|arm| arm < plan.arms.len())
+                && (plan.chooses || plan.arms.len() == 1)
+                && plan.arms.iter().all(|arm| arm.inputs.len() == inputs)
+        })
+}
+
 /// What a step gives in its space and its parent's.
 fn outputs(step: &Step) -> &[Output] {
     match step {
@@ -785,6 +848,54 @@ fn outputs(step: &Step) -> &[Output] {
         Step::Block(block) => block.gives.as_slice(),
         Step::Evaluate(_) | Step::Reserve(_) | Step::Leave | Step::Refused { .. } => &[],
     }
+}
+
+/// Checks the meshes of a program and what each run lays out of them (GEN-40,
+/// MESH-8). The index is that of the mesh or the run.
+pub fn meshes(meshes: &crate::meshes::Meshes) -> Result<(), (usize, &'static str)> {
+    let all = meshes.all();
+    for (index, mesh) in all.iter().enumerate() {
+        let chosen = mesh.choices.iter().map(|(_, chosen)| chosen);
+        let mut chosen = chosen.chain(&mesh.default);
+        if chosen.any(|&chosen| chosen >= mesh.implementations.len()) {
+            return Err((index, "a choice names no implementation"));
+        }
+        let implementations = mesh.implementations.iter().enumerate();
+        for (place, implementation) in implementations {
+            let named = |&(_, chosen): &(_, usize)| chosen == place;
+            if mesh.default != Some(place) && !mesh.choices.iter().any(named) {
+                return Err((index, "nothing chooses an implementation"));
+            }
+            if implementation.body.is_some() && implementation.key.is_none() {
+                return Err((index, "an implementation takes no key"));
+            }
+        }
+    }
+    for (index, run) in meshes.runs().iter().enumerate() {
+        let group = |number: usize| {
+            let groups = run.groups.iter().enumerate();
+            let mut found = groups.filter(|(_, group)| group.asked.contains(&number));
+            let (place, _) = found.next()?;
+            found.next().is_none().then_some(place)
+        };
+        if run
+            .outside
+            .iter()
+            .any(|number| !run.in_line.contains_key(number))
+        {
+            return Err((index, "a mesh asked from outside is not laid out"));
+        }
+        for (&number, asked) in &run.in_line {
+            let own = group(number);
+            if own.is_none() {
+                return Err((index, "a mesh is not in one group"));
+            }
+            if asked.iter().any(|&other| group(other) != own) {
+                return Err((index, "a mesh asks one of another group in line"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check the identities, local roles and admission of written nodes
@@ -918,14 +1029,10 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
     Ok(())
 }
 
-// TYPE-8, CTRL-10, TIME-3. The analyser leaves both `any` and unknown
-// conditions open. An unannotated let can carry either into a hook.
+// TYPE-8, CTRL-10, TIME-3. Only an unresolved condition can still be open.
 fn is_condition(value: &crate::code::Value) -> bool {
     use hgl_analyser::{Scalar, Type};
-    matches!(
-        value.ty,
-        Type::Unknown | Type::Scalar(Scalar::Bool | Scalar::Any)
-    )
+    matches!(value.ty, Type::Unknown | Type::Scalar(Scalar::Bool))
 }
 
 /// What the code of a hook or of a default reads by index: each has locals
@@ -1251,7 +1358,13 @@ fn expression(
             }
         }
         K::Convert(of) => {
-            if value.ty != Type::Scalar(Scalar::F64) || of.ty != Type::Scalar(Scalar::I64) {
+            let numeric = matches!(
+                (&of.ty, &value.ty),
+                (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64))
+            );
+            let boxed = value.ty == Type::Scalar(Scalar::Any)
+                && matches!(&of.ty, Type::Nullable(inner) if **inner != value.ty);
+            if !numeric && !boxed {
                 return Err("invalid widening");
             }
             exits |= child(of)?;

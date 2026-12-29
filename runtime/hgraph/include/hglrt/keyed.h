@@ -155,7 +155,7 @@ struct keyed_form<S> {
     static hgraph::Value change(const arrival& value) {
         // TYPE-11: hgraph interprets an authored window delta as a push,
         // computing eviction from the receiving window's own history.
-        return hgraph::Value{value};
+        return hgraph::Value{detail::window_arrival<typename S::value_type>::value(value)};
     }
 };
 
@@ -818,7 +818,7 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
         bool initial_valid = true;
         bool current_valid = true;
         for (const auto& [key, child] : output.items()) {
-            if (!fn_valid(child)) {
+            if (!detail::asked_valid(child)) {
                 initial_valid = false;
                 if (!entries.contains(key_of<K>(key))) {
                     current_valid = false;
@@ -1291,6 +1291,53 @@ auto keyed_child(const E& book, const K& key) {
         }
     }
     return Child<V>{};
+}
+
+/// What a loop over `values` binds in each pass where the whole has no value to
+/// read (TIME-9a.3): each entry of a dictionary, its key and the child itself,
+/// and each element of a list. "A key whose entry is not valid is left out ...
+/// A list's position that has no value is counted, and a loop has a pass for it".
+template <class E>
+auto child_entries(const E& values) {
+    if constexpr (detail::list_schema<schema_of<E>>::value) {
+        std::vector<decltype(child(values, i64{0}))> entries;
+        const auto size = detail::present(values) ? detail::viewed(values).size() : 0;
+        for (std::size_t at = 0; at < size; ++at) {
+            entries.push_back(child(values, static_cast<i64>(at)));
+        }
+        return entries;
+    } else {
+        using K = typename keyed_form<schema_of<E>>::type::key_type;
+        std::vector<std::pair<K, decltype(keyed_child(values, std::declval<const K&>()))>> entries;
+        if (detail::present(values)) {
+            for (const auto& [view, entry] : detail::viewed(values).items()) {
+                if (fn_valid(entry)) {
+                    const K key = keyed_detail::key_of<K>(view);
+                    entries.emplace_back(key, keyed_child(values, key));
+                }
+            }
+        }
+        return entries;
+    }
+}
+
+/// The keys or the size of `values`, whose elements have no whole value: a
+/// dictionary or a list of empty ones (TIME-9a.3: `len`, `keys`, `has` and
+/// `in` "read no entry's value").
+template <class E>
+auto structure(const E& values) {
+    using Whole = schema_value_t<schema_of<E>>;
+    Whole made{};
+    if constexpr (detail::list_schema<schema_of<E>>::value) {
+        if constexpr (detail::list_schema<schema_of<E>>::growing) {
+            made.resize(detail::present(values) ? detail::viewed(values).size() : 0);
+        }
+    } else {
+        for (const auto& entry : child_entries(values)) {
+            made.try_emplace(entry.first);
+        }
+    }
+    return made;
 }
 
 /// `valid(book[key])` (END-1, TIME-9): whether the dictionary holds the key

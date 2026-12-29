@@ -1148,6 +1148,9 @@ pub enum ExprKind {
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
+        /// Whether a value function that lifting calls takes the result
+        /// (GEN-5c condition 6).
+        lifted: bool,
         /// Where the operand was written.
         operand_at: Location,
         /// Configuration entries in written order (EXPR-13).
@@ -1179,6 +1182,9 @@ pub enum ExprKind {
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
+        /// Whether a value function that lifting calls takes the result
+        /// (GEN-5c condition 6).
+        lifted: bool,
         /// The source locations of the two written operands.
         operands: [Location; 2],
         /// Configuration entries in written order (EXPR-13).
@@ -1189,7 +1195,8 @@ pub enum ExprKind {
         right: Box<Expr>,
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
-    /// is wanted (EXPR-5, NUM-1). The source writes nothing for it.
+    /// is wanted (EXPR-5, NUM-1), or a whole nullable boxed as `any`
+    /// (TYPE-8, GEN-5k). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -1294,6 +1301,12 @@ pub enum ExprKind {
         name: String,
         /// GEN-8c: the field name awaits generic fitting.
         instance_name: Option<crate::types::Constant>,
+        /// GEN-5: the output requested of a program candidate.
+        expected: Option<Box<Type>>,
+        /// GEN-5c: the call being read for a lifted value parameter.
+        lifted_call: Option<Location>,
+        /// GEN-20e: the outer projection of a plain assignment.
+        writing: bool,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base
@@ -1654,6 +1667,9 @@ pub struct DeferredOperator {
     pub contextual: Vec<bool>,
     /// Whether this call shares the enclosing `capture`'s argument list.
     pub captured: bool,
+    /// Whether a value function that lifting calls takes the result (FN-12,
+    /// GEN-5c condition 6).
+    pub lifted: bool,
 }
 
 /// What a construction leaves to its graph instance where its fields have
@@ -1749,6 +1765,8 @@ pub enum Callee {
         /// `Program::modules`, and its position in that module's
         /// `declarations`.
         operator: (usize, usize),
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// The operator's own generic arguments, used to read inherited
         /// configuration defaults in its defining scope (GEN-6, UNIT-7).
         operator_generics: Vec<GenericArgument>,
@@ -1828,6 +1846,8 @@ pub enum Callee {
 /// (SVC-3a item 3). A call of the function has them as its arguments.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServiceOptions {
+    /// MESH-9: configuration arguments supplied on a mesh reference, in source order.
+    pub mesh: Vec<(String, Expr)>,
     /// The `path`, a compile-time constant (SVC-3 item 2). It says which
     /// instance the function calls, so it is part of what the function is.
     pub path: Option<Expr>,
@@ -1840,14 +1860,40 @@ pub struct ServiceOptions {
 }
 
 impl ServiceOptions {
+    /// Values carried through a function parameter, in hidden slot order
+    /// (SVC-3a item 3, MESH-9, FN-17).
+    pub fn captured_values(&self) -> impl Iterator<Item = &Expr> {
+        self.timeout
+            .iter()
+            .chain(self.mesh.iter().map(|(_, value)| value))
+    }
+
+    /// Names and mutable values of the captured options, in hidden slot order.
+    pub fn captured_options_mut(&mut self) -> impl Iterator<Item = (&str, &mut Expr)> {
+        Self::named_captures_mut(&mut self.timeout, &mut self.mesh)
+    }
+
+    /// Iterates over the captures with field borrows separate from the path.
+    fn named_captures_mut<'a>(
+        timeout: &'a mut Option<Expr>,
+        mesh: &'a mut [(String, Expr)],
+    ) -> impl Iterator<Item = (&'a str, &'a mut Expr)> {
+        timeout
+            .iter_mut()
+            .map(|value| (crate::program::REQUEST_TIMEOUT, value))
+            .chain(mesh.iter_mut().map(|(name, value)| (name.as_str(), value)))
+    }
+
     /// The options, in the order an instance takes them.
     fn values(&self) -> impl Iterator<Item = &Expr> {
-        self.path.iter().chain(&self.timeout)
+        self.path.iter().chain(self.captured_values())
     }
 
     /// [`ServiceOptions::values`], each of which may be changed.
     fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.path.iter_mut().chain(&mut self.timeout)
+        self.path.iter_mut().chain(
+            Self::named_captures_mut(&mut self.timeout, &mut self.mesh).map(|(_, value)| value),
+        )
     }
 }
 
@@ -1870,8 +1916,7 @@ impl Callee {
 
     /// Takes the options out of a service that is now called, as the
     /// arguments its call gives (SVC-3a item 2: each call is a client).
-    /// `signature` is the service's own. A `path` comes last, as only a
-    /// `timeout` is evaluated when the graph is built.
+    /// MESH-9: a mesh carries its own options. The constant `path` comes last.
     pub fn take_service_options(&mut self, signature: &crate::types::Signature) -> Vec<Argument> {
         let Self::Function { options, .. } = self else {
             return Vec::new();
@@ -1885,19 +1930,28 @@ impl Callee {
                 .iter()
                 .position(|parameter| parameter.configuration && parameter.name == name)
         };
-        [
-            (crate::program::REQUEST_TIMEOUT, options.timeout),
-            (crate::program::INTERFACE_PATH, options.path),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| {
+        let argument = |name: &str, value: Expr| {
             Some(Argument {
                 parameter: Some(slot(name)?),
                 pack: None,
-                value: value?,
+                value,
             })
-        })
-        .collect()
+        };
+        options
+            .mesh
+            .into_iter()
+            .filter_map(|(name, value)| argument(&name, value))
+            .chain(
+                options
+                    .timeout
+                    .and_then(|value| argument(crate::program::REQUEST_TIMEOUT, value)),
+            )
+            .chain(
+                options
+                    .path
+                    .and_then(|value| argument(crate::program::INTERFACE_PATH, value)),
+            )
+            .collect()
     }
 
     /// The test module whose candidates are visible while instantiating this call (TST-1).
@@ -1968,6 +2022,17 @@ impl Callee {
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
             | Callee::Unread => &[],
+        }
+    }
+
+    /// What answers each requirement of the function or the candidate
+    /// selected (GEN-16). Empty for a callee that is neither.
+    pub fn requirements(&self) -> &[Answer] {
+        match self {
+            Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+                requirements
+            }
+            _ => &[],
         }
     }
 
@@ -2158,6 +2223,17 @@ impl TypePackArgument {
         }
     }
 
+    /// Records each enclosing pack that stands among `types`, once and in
+    /// their order. `source` gives the pack a type is a marker of (GEN-10).
+    pub fn mark_sources(&mut self, source: impl Fn(&Type) -> Option<Location>) {
+        for at in self.types.iter().filter_map(source) {
+            if !self.tuple_sources.contains(&at) {
+                self.tuple_sources.push(at);
+            }
+        }
+        self.forwarded_from = self.tuple_sources.first().copied();
+    }
+
     /// A forwarded pack whose source pack still stands among `types`, as
     /// its marker `Us` or a pattern written for it, `...list<Us>` (GEN-10,
     /// GEN-30). Such a capture is completed from the source's own types.
@@ -2308,6 +2384,10 @@ pub enum Answer {
         generics: Vec<GenericArgument>,
         /// The types of its generic packs in binding order (GEN-10).
         type_packs: Vec<TypePackArgument>,
+        /// GEN-2d: omitted generic arguments by candidate slot.
+        defaulted: Vec<usize>,
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// What answers each requirement the candidate states itself.
         requirements: Vec<Answer>,
     },
@@ -3091,6 +3171,27 @@ pub enum Node<'a> {
     Statement(&'a Stmt),
     /// An expression.
     Expression(&'a Expr),
+}
+
+/// Gives `found` the place of the struct construction `expr` is, and of
+/// each in the body of an anonymous function it calls or passes on. A
+/// keyed literal read as a struct is one, and one read as a dictionary
+/// is none (EXPR-9, TYPE-5).
+///
+/// FN-14, FN-17: the expression walk visits a call or static callback
+/// but leaves its anonymous body's statements to the callee.
+pub fn constructions_at(expr: &Expr, found: &mut dyn FnMut(Location)) {
+    let callee = match &expr.kind {
+        ExprKind::Construct { .. } => return found(expr.at),
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        ExprKind::Call { callee, .. } => callee,
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        walk_statements(&function.body.statements, &mut |inner| {
+            constructions_at(inner, found);
+        });
+    }
 }
 
 /// Calls `visit` with every expression of `statements`, as

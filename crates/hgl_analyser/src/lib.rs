@@ -94,8 +94,8 @@ pub use hgl_program::{
     octets, selections,
 };
 use hgl_program::{
-    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, program,
-    program_tables, resolve, signals, test_candidates, type_facts, types, warning,
+    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
+    program, program_tables, resolve, signals, test_candidates, type_facts, types, warning,
 };
 
 #[cfg(test)]
@@ -108,6 +108,7 @@ mod constant;
 mod constant_terms;
 mod cycles;
 mod declared;
+pub mod denied;
 mod documentation;
 pub mod formatting;
 mod forms;
@@ -164,9 +165,13 @@ pub use service_instances::{AdaptorChannel, ServedInstance, adaptor_channel};
 pub use store_keys::StoreKeys;
 pub use substitution::substitute_within;
 pub use type_values::TypeValues;
+pub use values::dispatch::{
+    DispatchArm, DispatchChoice, DispatchRound, dispatch_choices, dispatch_round, dispatch_selector,
+};
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
 pub use values::{
-    held_type, infer_struct_from_parent, interface_signature, interface_value, response_reply,
+    dispatch_signature, entry_name, held_type, infer_struct_from_parent, interface_signature,
+    interface_value, response_reply,
 };

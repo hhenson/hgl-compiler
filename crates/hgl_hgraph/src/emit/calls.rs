@@ -328,6 +328,8 @@ impl Emitter<'_> {
         }
         scope.acted = true;
         let hold = call.hold(copied.contains(&true));
+        // FN-18: each argument stands in its parameter's slot, those of the
+        // braces included, whatever the order they are written in.
         let joined = |given: Vec<String>| {
             let given = call.order.iter().map(|&index| {
                 // The key, read or held, is checked where the operation is
@@ -614,11 +616,7 @@ impl Emitter<'_> {
                 GenericArgument::Type(ty) => self.named_type(ty),
                 GenericArgument::NoResult => None,
                 GenericArgument::Constant(constant) => {
-                    if let ConstantValue::Member(member) = &constant.value
-                        && let Some(of) = &member.of
-                    {
-                        self.note_enum(of.declared.0, of.declared.1);
-                    }
+                    self.note_constant_enum(&constant.value);
                     constant_value(self.program, &constant.value)
                 }
             };

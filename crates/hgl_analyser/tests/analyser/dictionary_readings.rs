@@ -45,8 +45,24 @@ fn codes(checked: &Checked) -> Vec<String> {
         .collect()
 }
 
-const WARNING: &str = "warning/operator.sequence_reading";
+const WARNING: &str = "local:warning/operator.sequence_reading";
 const AMBIGUOUS: &str = "operator/operator.ambiguous";
+
+/// ERR-1: a warning is no error, one of the compiler's own included, so
+/// the shared assertion counts neither.
+#[test]
+fn a_local_warning_is_no_ambiguous_call() {
+    let candidates = [
+        "(values: list<tuple<str, i64>>)",
+        "(values: dict<str, i64>)",
+    ];
+    let checked = module(&format!(
+        "{}const fn calls() -> i64 => pick([\"a\": 1])\n",
+        operator("pick", "<C>(values: C)", &candidates)
+    ));
+    assert_eq!(codes(&checked), [WARNING], "{}", checked.report);
+    checked.assert_ambiguous(0);
+}
 
 /// GEN-5g, conditions 1, 2 and 5: the list of pairs is preferred, and the
 /// warning at the literal shows the binding that selects the dictionary.

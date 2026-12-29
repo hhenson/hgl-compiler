@@ -151,6 +151,7 @@ mod inference;
 mod shared_packs;
 // Per-program implementation choices and coverage (GEN-39c, GEN-39d).
 pub(crate) mod dispatch;
+pub use dispatch::entry_name;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
@@ -178,7 +179,7 @@ mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;
-pub use services::{interface_signature, interface_value, response_reply};
+pub use services::{dispatch_signature, interface_signature, interface_value, response_reply};
 mod written;
 pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
@@ -422,12 +423,17 @@ pub fn infer_struct_from_parent(
     Some(ty)
 }
 
+/// UNIT-13: the typed generic defaults and enum numbers, indexed by
+/// declaration and then by parameter or member position.
+pub(crate) type HeaderConstants = std::collections::BTreeMap<((usize, usize), usize), hir::Expr>;
+
 /// Types the bodies of the program, filling in [`Module::bodies`].
 pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
     reports: Option<&Reports>,
-) -> crate::store_keys::KeyUses {
+) -> (crate::store_keys::KeyUses, HeaderConstants) {
+    let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
@@ -541,14 +547,15 @@ pub(crate) fn check(
                 header.bind_required();
                 header.check_declaration_size_expressions();
                 header.check_configured_law_defaults();
-                if let Some(reports) = reports.filter(|reports| reports.every_call()) {
-                    defaults::observe_constants(
-                        (program, module, declaration),
-                        header_signature,
-                        found,
-                        reports,
-                    );
-                }
+                defaults::header_constants(
+                    (program, module, declaration),
+                    header_signature,
+                    found,
+                    reports.filter(|reports| reports.every_call()),
+                    |slot, value| {
+                        headers.insert(((index, position), slot), value);
+                    },
+                );
             }
             let mut check_return = None;
             let deferred_fit = Cell::new(false);
@@ -586,6 +593,7 @@ pub(crate) fn check(
                 // the phase pass holds it to.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _),
                     Some(Detail::Callable(signature)),
@@ -621,6 +629,7 @@ pub(crate) fn check(
                 // SVC-10: an adaptor's body is one too.
                 (
                     DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::Adaptor,
@@ -988,11 +997,12 @@ pub(crate) fn check(
         read,
         diagnostics,
     );
+    requirements::check_constant_calls(program, &source, diagnostics);
     application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);
-    store_keys
+    (store_keys, headers)
 }
 
 /// The body and the evidence from the same GEN-7 reading.

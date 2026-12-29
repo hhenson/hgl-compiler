@@ -44,20 +44,18 @@ use crate::types::Detail;
 use crate::{codes, error};
 
 /// Fills in [`crate::Module::phases`], and which declarations are
-/// sources, for every module of the program.
-pub(crate) fn classify(program: &mut Program, store: &BodyStore) {
-    for module in &mut program.modules {
-        module.phases = module
-            .declarations
-            .iter()
-            .map(|declaration| phase_of(store, declaration))
-            .collect();
-        module.sources = module
-            .declarations
-            .iter()
-            .map(|declaration| source(store, declaration))
-            .collect();
-    }
+/// sources, for the given module.
+pub(crate) fn classify(module: &mut Module, store: &BodyStore) {
+    module.phases = module
+        .declarations
+        .iter()
+        .map(|declaration| phase_of(store, declaration))
+        .collect();
+    module.sources = module
+        .declarations
+        .iter()
+        .map(|declaration| source(store, declaration))
+        .collect();
 }
 
 /// What a temporal HGL body or native implementation contract describes.
@@ -65,6 +63,7 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
     let body = store.owner(declaration.owner?);
     match declaration.kind {
         DeclarationKind::Function(Role::Temporal)
+        | DeclarationKind::Mesh
         | DeclarationKind::Dispatch
         | DeclarationKind::Implementation(Role::Temporal, _) => {}
         // SVC-10 item 2: an adaptor's body is composition whatever is in
@@ -1178,16 +1177,11 @@ fn node_body(
             // functions."
             if kind == Construct::Inject && outputless {
                 for name in names(body, statement.at).filter(|name| &*name.text == "out") {
-                    diagnostics.emit(error(
-                        Category::Injectable,
-                        codes::INJECT_OUT_WITHOUT_RESULT,
+                    out_without_result(
                         Location::new(file, name.span),
-                        format!(
-                            "`out` is a node's result, and `{}` declares none",
-                            declaration.name
-                        ),
-                        "TIME-7",
-                    ));
+                        &declaration.name,
+                        diagnostics,
+                    );
                 }
             }
         } else if kind.is_hook() {
@@ -1210,4 +1204,15 @@ fn node_body(
             }
         }
     }
+}
+
+/// TIME-7: `out` requires a result, including in a native contract.
+pub(crate) fn out_without_result(at: Location, name: &str, diagnostics: &mut Diagnostics) {
+    diagnostics.emit(error(
+        Category::Injectable,
+        codes::INJECT_OUT_WITHOUT_RESULT,
+        at,
+        format!("`out` is a node's result, and `{name}` declares none"),
+        "TIME-7",
+    ));
 }

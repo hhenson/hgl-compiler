@@ -1033,11 +1033,13 @@ impl<'a> Typer<'a> {
                     let place = argument_place(&slot.ty, node);
                     // FN-12, TYPE-10: a block or branch can supply an
                     // endpoint or a fixed list. Keep its actual type.
+                    // GEN-5c condition 6: a call is asked for the value
+                    // that lifting passes, a call of a tail among them.
                     let lifted = slot.listed && self.in_composition();
-                    if takes == Takes::Parameters
-                        && (lifted || slot.any_size && super::slots::takes_any_size(&slot.ty))
-                        && (node.ungrouped().block() || node.ungrouped().conditional())
-                    {
+                    let sized = slot.any_size
+                        && super::slots::takes_any_size(&slot.ty)
+                        && (node.ungrouped().block() || node.ungrouped().conditional());
+                    if takes == Takes::Parameters && (lifted || sized) {
                         self.read_source_with_fit(
                             node,
                             place,
@@ -1051,6 +1053,7 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
+                self.check_constant_input(node, &value, slot, takes);
                 self.fit_argument(value, slot, traced, takes)
             }
         };
@@ -1058,6 +1061,27 @@ impl<'a> Typer<'a> {
             parameter,
             pack: None,
             value,
+        }
+    }
+
+    /// ERR-9, GEN-7l: a fixed argument can still fail. Revisit
+    /// a symbolic constant when the instance supplies its value.
+    pub(super) fn check_constant_input(
+        &mut self,
+        node: &SourceUse,
+        value: &Expr,
+        slot: &Slot,
+        takes: Takes,
+    ) {
+        if takes == Takes::Parameters
+            && slot.constant
+            && !self.modes.graph()
+            && !self.modes.value_code()
+            && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
+            && !self.defer_value_check(&read.value, node.view())
+            && read.evaluation_failed()
+        {
+            self.report_failed_constant(node.view(), &value.ty, value.at, "a constant argument");
         }
     }
 
@@ -1171,7 +1195,7 @@ impl<'a> Typer<'a> {
         let (Type::Function(template), Type::Function(actual)) = (&slot.ty, &value.ty) else {
             return self.fit_argument(value, slot, traced, takes);
         };
-        if super::fit::matches_template(self.env.program, template, actual) {
+        if self.fits_template(template, actual) {
             return value;
         }
         self.template_mismatch(value.at, template, actual);
@@ -1435,11 +1459,12 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
 }
 
 impl CheckedArguments {
-    /// Only native renderers, schedule and a service have a source-based
+    /// Native renderers, schedule, services and meshes have a source-based
     /// call check.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
         let declared = &program.modules[module].declarations[declaration];
         let checked = declared.kind.interface().is_some()
+            || declared.kind == crate::program::DeclarationKind::Mesh
             || Some(module) == program.core()
                 && matches!(
                     declared.name.as_str(),

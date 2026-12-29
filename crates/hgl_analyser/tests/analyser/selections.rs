@@ -348,6 +348,32 @@ const fn widen(x: i64) -> i64 => shared(fn(v) => 3, x)
     );
 }
 
+/// GEN-5m, FN-17: the first reading can lack the result, and only
+/// the possible rival needs to share its input with the other argument.
+#[test]
+fn concrete_callback_fits() {
+    let calls = check(
+        "module m
+operator run_cb<F>(f: F) -> i64
+impl const fn run_cb(f: const fn(i64)) -> i64 => 1
+operator shared<R, F>(f: const fn(F) -> i64, x: R) -> i64
+impl const fn shared(f: const fn(i64?) -> i64, x: i64) -> i64 => f(x)
+const fn drop_it() -> i64 => run_cb(fn(v) => v)
+const fn widen(x: i64) -> i64 => shared(fn(v) => 3, x)
+",
+        &[],
+    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        first(&calls[0]).taken,
+        Taken::Widened(Widening::FunctionResult)
+    );
+    assert_eq!(
+        first(&calls[1]).taken,
+        Taken::Widened(Widening::FunctionInput)
+    );
+}
+
 /// FN-17 and GEN-5m: the winner can keep the callback from a trial
 /// instead of typing it again. Its bare operator must survive with it.
 #[test]
@@ -1632,11 +1658,12 @@ const fn value(a: bool, b: bool) -> bool => a &&{strict: true} b
     }
 }
 
-/// EXPR-6, ERR-12, GEN-5: the null test on the left of a configured link
-/// narrows no read on its right where the narrowed operand would select a
-/// candidate that gives a connection: the link would evaluate both (#2669).
+/// EXPR-20, EXPR-6, ERR-12, GEN-5: a configured link evaluates both operands,
+/// so the null test on its left narrows no read on its right, whether the
+/// candidate that the right operand selects gives a value or a connection.
+/// The read selects the candidate of the whole `T?` (#2669).
 #[test]
-fn a_configured_links_guard_selects_no_connection() {
+fn a_configured_link_narrows_no_selection_in_its_right_operand() {
     let program = |body: &str| {
         format!(
             "module m\n\

@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Seek, Write};
 use std::path::Path;
-use std::process::Command;
+use std::time::Instant;
 
 use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::CaseResult;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(crate) mod programs;
+mod timing;
 
 #[cfg(unix)]
 pub(crate) mod children;
@@ -67,24 +68,10 @@ impl Job {
     }
 }
 
-/// A standalone SDK harness has the full grant. The plain steps also
-/// check Core and (on Linux) its documentation in the same relocated pack.
-pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
-    let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
-        .unwrap_or_else(|_| "1".into())
-        .parse::<std::num::NonZeroUsize>()?
-        .get();
-    let report = programs::Report::from_env()?;
-    let mut plan = match suite {
-        Suite::Gate if report.enabled => {
-            vec![Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]
-        }
-        Suite::Gate => vec![Job::Harness("--gate")],
-        Suite::Full => vec![Job::Harness("--full")],
-    };
-    let split = plan.len();
-    if standalone.is_none() {
-        if report.enabled {
+fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
+    let mut plan = Vec::new();
+    if !standalone {
+        if report_enabled {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
             plan.push(Job::Core(None));
@@ -93,34 +80,46 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
             plan.push(Job::Docs);
         }
     }
-    children::watch()?;
-    let run = |job, slots| run_job(job, slots, root, standalone, &report);
-    let group = |tasks: &[Job], slots| -> Result<u8> {
-        let mut code = 0;
-        for &job in tasks {
-            code = first_failure(code, run(job, slots)?);
+    match suite {
+        Suite::Gate if report_enabled => {
+            plan.extend([Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]);
         }
-        Ok(code)
-    };
-    report.run(
+        Suite::Gate => plan.push(Job::Harness("--gate")),
+        Suite::Full => plan.push(Job::Harness("--full")),
+    }
+    plan
+}
+
+/// A standalone SDK harness has the full grant. The plain steps first
+/// check Core and (on Linux) its documentation in the same relocated pack.
+pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
+    let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<std::num::NonZeroUsize>()?
+        .get();
+    let report = programs::Report::from_env()?;
+    let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
+    children::watch()?;
+    let timings = tempfile::tempdir()?;
+    let clock = Instant::now();
+    let start = timing::now();
+    let run = |job| run_job(job, jobs, root, standalone, &report, timings.path());
+    let result = report.run(
         io::stdout(),
         &plan,
         Job::id,
         || {
-            if jobs == 1 || standalone.is_some() {
-                return group(&plan, jobs);
+            let mut code = 0;
+            for &job in &plan {
+                code = first_failure(code, run(job)?);
             }
-            // Split only the first attempt. Join both groups even on cancellation.
-            std::thread::scope(|scope| {
-                let sdk = scope
-                    .spawn(|| group(&plan[..split], jobs.div_ceil(2)).map_err(|e| e.to_string()));
-                let core = group(&plan[split..], jobs / 2);
-                let sdk = sdk.join().expect("SDK group panicked")?;
-                Ok(first_failure(sdk, core?))
-            })
+            Ok(code)
         },
-        |job| run(job, jobs),
-    )
+        run,
+    );
+    let wall = clock.elapsed();
+    timing::report(timings.path(), start, wall, io::stdout().lock())?;
+    result
 }
 
 fn first_failure(first: u8, next: u8) -> u8 {
@@ -133,11 +132,14 @@ fn run_job(
     root: &Path,
     standalone: Option<&Path>,
     report: &programs::Report,
+    timings: &Path,
 ) -> Result<u8> {
     let hgl = root.join("target/debug/hgl");
     let core = root.join("spec/hgl_core");
     let work = tempfile::tempdir()?;
     let cases = work.path().join("cases.json");
+    let cpu = work.path().join("cpu");
+    let timed = |program: &Path| timing::command(program, &cpu);
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
@@ -146,7 +148,7 @@ fn run_job(
             } else {
                 jobs.min(8)
             };
-            let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
+            let mut command = timed(&root.join("scripts/check-hgraph-sdk.sh"));
             command
                 .current_dir(root)
                 .arg(jobs.to_string())
@@ -156,7 +158,7 @@ fn run_job(
             command
         }
         Job::Core(module) => {
-            let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
+            let mut command = timed(&root.join("target/debug/hgl_build_tool"));
             command
                 .current_dir(work.path())
                 .arg("check-core")
@@ -168,7 +170,7 @@ fn run_job(
             command
         }
         Job::Docs => {
-            let mut command = Command::new(&hgl);
+            let mut command = timed(&hgl);
             command
                 .current_dir(work.path())
                 .arg("test")
@@ -179,19 +181,23 @@ fn run_job(
         }
     };
     command
+        .env("HGL_PACKED_SDK_TIMING", timings)
         .env("TMPDIR", work.path())
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
     let mut log = programs::Report::capture(&mut command)?;
+    let clock = Instant::now();
     let child = if matches!(job, Job::Harness(_)) {
         children::spawn_sdk(&mut command)?
     } else {
         children::spawn(&mut command)?
     };
     let status = children::wait(child);
+    let wall = clock.elapsed();
     // Keep each Cargo group together and replay partial output on cancellation.
     log.rewind()?;
     let mut out = io::stdout().lock();
     report.replay(io::BufReader::new(log), &mut out)?;
+    timing::job(&job.id(), wall, &cpu, &mut out)?;
     let status = status?;
     let mut passed = status.success();
     if matches!(job, Job::Docs) {
@@ -214,6 +220,30 @@ fn run_job(
         return Ok(crate::test_pack::exit_code(status));
     }
     Ok(u8::from(!passed))
+}
+
+#[test]
+fn sdk_plan_runs_core_and_docs_before_the_harness() {
+    let mut expected: Vec<_> = crate::core_gate::modules()
+        .map(|module| format!("core:{module}"))
+        .collect();
+    if cfg!(target_os = "linux") {
+        expected.push("core:docs".into());
+    }
+    expected.extend(["sdk:gate-runtime".into(), "sdk:gate-rest".into()]);
+    let ids = |suite, standalone, report| {
+        sdk_plan(suite, standalone, report)
+            .into_iter()
+            .map(Job::id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(Suite::Gate, false, true), expected);
+    assert_eq!(
+        ids(Suite::Gate, true, true),
+        ["sdk:gate-runtime", "sdk:gate-rest"]
+    );
+    assert_eq!(ids(Suite::Gate, true, false), ["sdk:gate"]);
+    assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
 }
 
 #[test]

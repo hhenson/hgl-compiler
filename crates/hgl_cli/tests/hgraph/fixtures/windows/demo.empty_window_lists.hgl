@@ -1,0 +1,87 @@
+module demo.empty_window_lists
+
+# eval-run: compiler, 8 tests: the C++ of an empty list of windows that a node publishes whole #2160
+# TIME-7, TYPE-11, TYPE-16, EXPR-5: `[]` holds no window, so a node can give
+# it whole. The first ticks, an equal one is silent, and one after a value
+# removes the positions, whose windows start again.
+
+struct Rows {
+    n: i64
+    rows: list<rolling_window<i64, 3, 1>>
+}
+
+fn row(x: i64) -> list<rolling_window<i64, 3, 1>> {
+    when {
+        if x == 0 { return [] }
+        return delta<list<rolling_window<i64, 3, 1>>>(updated: [0: x])
+    }
+}
+fn growing(x: i64) -> list<rolling_window<i64, 3, 1>> {
+    when { return [] }
+}
+fn timed(x: i64) -> list<rolling_window<i64, 2us, 0s>> {
+    when {
+        if x == 0 { return [] }
+        return delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: x])
+    }
+}
+fn fixed(x: i64) -> list<rolling_window<i64, 3, 1>, 0> {
+    when { return [] }
+}
+fn nested(x: i64) -> list<list<rolling_window<i64, 3, 1>>> {
+    when { return [[]] }
+}
+fn held(w: rolling_window<i64, 3, 1>) -> list<i64> {
+    when all_valid(w) { return w }
+}
+fn history(x: i64) -> list<i64> => held(row(x)[0])
+fn structs(x: i64) -> list<Rows> {
+    when { return [Rows(n: x, rows: [])] }
+}
+fn number(x: i64) -> i64 => structs(x)[0].n
+fn plain(x: i64) -> list<list<i64>> {
+    when {
+        if x == 0 { return [] }
+        return [[x, x + 1]]
+    }
+}
+
+test empty_and_full {
+    let a = delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1)
+    let b = delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0)
+    assert eval row([0, 0, 7, 0, 0, 7]) == [[], _, a, b, _, a]
+}
+test growing_empty {
+    assert eval growing([1, 1]) == [[], _]
+}
+# The removed window's pending expiry does not tick.
+test timed_empty {
+    let a = delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: 7], size_modified: 1)
+    let b = delta<list<rolling_window<i64, 2us, 0s>>>(removed: [0], size_modified: 0)
+    assert eval timed([7, 0, _, 0]) == [a, b, _, _]
+}
+test fixed_empty {
+    assert eval fixed([1, 1]) == [[], _]
+}
+test nested_empty {
+    let a = delta<list<list<rolling_window<i64, 3, 1>>>>(updated: [0: delta<list<rolling_window<i64, 3, 1>>>()], size_modified: 1)
+    assert eval nested([1, 1]) == [a, _]
+}
+test regrown {
+    assert eval history([7, 8, 0, 9]) == [[7], [7, 8], _, [9]]
+}
+test empty_in_a_struct {
+    assert eval number([1, 2]) == [1, 2]
+}
+# The control: a list of ordinary lists publishes its members whole.
+test ordinary_members {
+    let a = delta<list<i64>>(updated: [0: 7, 1: 8], size_modified: 2)
+    let b = delta<list<i64>>(updated: [0: 7, 1: 8])
+    assert eval plain([7, 7, 0, 0, 7]) == [
+        delta<list<list<i64>>>(updated: [0: a], size_modified: 1),
+        delta<list<list<i64>>>(updated: [0: b]),
+        delta<list<list<i64>>>(removed: [0], size_modified: 0),
+        _,
+        delta<list<list<i64>>>(updated: [0: a], size_modified: 1),
+    ]
+}

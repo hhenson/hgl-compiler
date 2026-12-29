@@ -39,7 +39,10 @@ use crate::natives::{self, Node};
 use crate::program::place;
 use crate::{TARGET, codes};
 
+mod structs;
 mod test_body;
+
+pub(crate) use structs::uncarried;
 
 /// What one function or one test is written as.
 #[derive(Default)]
@@ -107,6 +110,8 @@ pub(crate) struct Writer<'a> {
     locals: Vec<String>,
     /// Which of them are assigned again: a `var` (CTRL-14).
     vars: Vec<bool>,
+    /// Which of them are connections of a struct, whose Rust is no `Copy`.
+    structs: Vec<bool>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
     /// The types of the nodes of lifted calls so far, and how many there are.
@@ -123,6 +128,7 @@ impl<'a> Writer<'a> {
             module,
             locals: Vec::new(),
             vars: Vec::new(),
+            structs: Vec::new(),
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
@@ -157,6 +163,10 @@ impl<'a> Writer<'a> {
             self.vars = locals
                 .iter()
                 .map(|local| local.kind == LocalKind::Var)
+                .collect();
+            self.structs = locals
+                .iter()
+                .map(|local| structs::struct_of(&local.ty).is_some())
                 .collect();
         }
         self.piece.engine.insert("Wiring");
@@ -207,6 +217,10 @@ impl<'a> Writer<'a> {
 
     /// The Rust of a connection's type.
     fn wire_type(&mut self, ty: &Type, at: Location) -> String {
+        if let Some(held) = structs::struct_of(ty) {
+            self.carries(held, at);
+            return structs::WIRE.to_string();
+        }
         self.piece.engine.insert("Wire");
         format!("Wire<{}>", self.scalar(ty, at))
     }
@@ -227,8 +241,42 @@ impl<'a> Writer<'a> {
         text
     }
 
+    /// MESH-1: report an ask at its own site even when the enclosing
+    /// selection, map or result type would otherwise be declined first.
+    fn mesh_ask(&self, step: &Step) -> Option<Location> {
+        let nested = |body: &[Statement]| {
+            body.iter()
+                .flat_map(|statement| &statement.steps)
+                .find_map(|step| self.mesh_ask(step))
+        };
+        match step {
+            Step::Wire(wire) => match &wire.what {
+                Wired::Ask { ask, .. } => Some(ask.site),
+                Wired::Call { call, .. } => {
+                    nested(&call.graph.as_deref()?.as_ref().ok()?.graph.body)
+                }
+                Wired::Capture { capture, .. } => nested(&capture.child.body),
+                _ => None,
+            },
+            Step::KeyedMap(map) => nested(&map.child.body),
+            Step::Reduction(fold) => nested(&fold.child.body),
+            Step::Selection(selection) => selection
+                .branches
+                .iter()
+                .find_map(|branch| nested(&branch.body.body)),
+            Step::Choice(choice) => choice.arms.iter().find_map(|arm| nested(&arm.body)),
+            Step::Block(block) => nested(&block.body),
+            Step::Each(each) => nested(&each.pass),
+            _ => None,
+        }
+    }
+
     /// One step of a statement at `at`.
     fn step(&mut self, step: &Step, at: Location, depth: usize, ends: bool) -> String {
+        if let Some(site) = self.mesh_ask(step) {
+            self.piece.reach.broken = Some(unsupported(site, "a mesh ask"));
+            return String::new();
+        }
         match step {
             Step::Wire(wire) => return self.wire(wire, depth, ends),
             Step::Each(each) => return self.each(each, depth, ends),
@@ -239,10 +287,7 @@ impl<'a> Writer<'a> {
                 let what = format!("{} over a connection", keyword(selection.form));
                 self.decline(selection.at, what);
             }
-            Step::Choice(choice) => {
-                let what = format!("{} in a graph", keyword(choice.form));
-                self.decline(choice.at, what);
-            }
+            Step::Choice(choice) => return self.choice(choice, depth, ends),
             Step::Block(block) => self.decline(block.at, "a block in a graph"),
             Step::Evaluate(_) => self.decline(at, "an ordinary statement in a graph"),
             Step::Reserve(_) => self.decline(at, "a connection that is given its value later"),
@@ -290,14 +335,11 @@ impl<'a> Writer<'a> {
             }
             Wired::Call { call, .. } => return self.call(call, wire.at),
             Wired::Lifted { lifted, .. } => return self.lifted(lifted, wire.at),
-            Wired::Child { .. } => "a part of a connection",
-            Wired::Made { .. } => "a connection made of parts",
-            Wired::Read { .. } => "a read of a connection",
             Wired::Capture { .. } | Wired::Captured { .. } => "a `capture`",
-            Wired::Constant { .. } => "an ordinary value as a connection",
-            Wired::Silent { .. } => "a connection that never ticks",
-            Wired::Struct { .. } => "a struct test or cast on a connection",
-            Wired::View { .. } => "a connection taken as another type",
+            structural => match self.structural(structural, wire.at) {
+                Ok(made) => return made,
+                Err(what) => what,
+            },
         };
         self.decline(wire.at, what);
         String::new()
@@ -539,6 +581,10 @@ impl<'a> Writer<'a> {
     /// A connection by its name, or an ordinary value. `at` is the step's.
     fn operand(&mut self, operand: &Operand, at: Location) -> String {
         match operand {
+            // A struct's connection can be read again after this use.
+            Operand::Local { local, .. } if self.structs[*local] => {
+                format!("{}.clone()", self.locals[*local])
+            }
             Operand::Local { local, .. } => self.locals[*local].clone(),
             Operand::Temp { name, .. } => names::temporary(name.0),
             Operand::Value { value, .. } => self.value(operand.simple(), value.value.at),
