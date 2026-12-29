@@ -190,17 +190,21 @@ impl Typer<'_> {
                     )
                 })
             };
-            match fits(resolved) {
+            let read = fits(resolved);
+            let unvalued = match &read {
+                Ok(value) => !crate::constant::worked_out(value),
+                Err(fault) => *fault == Fault::NotConstant,
+            };
+            // LEX-12, GEN-2d.7: one that reads a zoned datetime with no
+            // offset has the call rejected for it where its value is
+            // required, whatever a `requires` reads. EXPR-6: the types of a
+            // side that the call skips are checked all the same.
+            if unvalued && (self.constants).reads_left_out(program, (default.owner, default.used)) {
+                return (!self.default_expression_fits(trial, written, &default, resolved))
+                    .then_some(false);
+            }
+            match read {
                 Ok(_) => None,
-                // LEX-12, GEN-2d.7: one that reads a zoned datetime with no
-                // offset has the call rejected for it where its value is
-                // required, whatever a `requires` reads.
-                Err(Fault::NotConstant)
-                    if (self.constants).reads_left_out(program, (default.owner, default.used)) =>
-                {
-                    (calls() && !self.default_expression_fits(trial, written, &default, resolved))
-                        .then_some(false)
-                }
                 // GEN-13: a call that cannot be folded still has a type.
                 // Check the complete expression in its defining module.
                 Err(Fault::NotConstant) if calls() => {

@@ -77,7 +77,7 @@ use crate::body::terms::{
 use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
 use crate::codes;
-use crate::constant_terms::temporal;
+use crate::constant_terms::{checked_where_written, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
@@ -92,6 +92,7 @@ mod operator_calls;
 mod parts;
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
+use operator_calls::declared_result;
 pub(crate) use parts::position;
 
 // ---- What a reading is given ----
@@ -2655,18 +2656,16 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
                 | BinaryOperator::Greater
                 | BinaryOperator::GreaterEqual
         );
-    // OPS-12: a program may declare a candidate for two such types.
-    let undeclared = || {
-        let followed = scope.constants.left_out.borrow();
-        !followed.declared_for_apart(scope.program, (at.owner, at.used), operator)
-    };
-    left.mistyped |= compares && differ(&left.ty, &right.ty) && undeclared();
+    // OPS-12: a program may declare a candidate for two such types. Where this
+    // reader cannot tell that it is selected, the typing pass may.
+    let types = (left.ty.clone(), right.ty.clone());
+    let declared = || declared_for(at, operator, &types, scope);
+    let unchecked = || !checked_where_written(scope.program, (at.owner, at.used));
+    left.mistyped |= compares && differ(&left.ty, &right.ty) && declared().is_none() && unchecked();
     let mistyped = left.mistyped || right.mistyped;
     if !equality && (nullable(&left) || nullable(&right)) {
-        return Ok(Typed {
-            mistyped: mistyped || undeclared(),
-            ..Typed::invalid_operation()
-        });
+        let read = Typed::invalid_operation();
+        return Ok(apart(read, mistyped, declared(), unchecked));
     }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
     let boolean = Type::Scalar(Scalar::Bool);
@@ -2730,12 +2729,55 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         };
         return Ok(Typed::of(value, Some(boolean)));
     }
-    let invalid = left.invalid_operands || right.invalid_operands;
     let read = fold_binary(operator, left, right);
-    Ok(Typed {
-        mistyped: mistyped || !invalid && read.invalid_operands && undeclared(),
-        ..read
-    })
+    if read.invalid_operands {
+        return Ok(apart(read, mistyped, declared(), unchecked));
+    }
+    Ok(Typed { mistyped, ..read })
+}
+
+/// `read`, an operation that core's operators do not take. A candidate that a
+/// program declares gives it the type `declared` (OPS-12). It is `mistyped`
+/// where an operand is, and where no candidate is known and no later check of
+/// it is made: `unchecked`.
+fn apart(
+    read: Typed,
+    mistyped: bool,
+    declared: Option<Type>,
+    unchecked: impl FnOnce() -> bool,
+) -> Typed {
+    match declared {
+        Some(ty) => Typed {
+            failed: read.failed,
+            mistyped,
+            ..Typed::unevaluated(Some(ty))
+        },
+        None => Typed {
+            mistyped: mistyped || unchecked(),
+            ..read
+        },
+    }
+}
+
+/// [`declared_result`] of the operation at `at`, with operands of the types
+/// `types`, by the candidates that `scope` sees.
+fn declared_for(
+    at: At,
+    operator: BinaryOperator,
+    types: &(Option<Type>, Option<Type>),
+    scope: &Scope,
+) -> Option<Type> {
+    let (Some(left), Some(right)) = types else {
+        return None;
+    };
+    declared_result(
+        scope.program,
+        (at.owner, at.used),
+        operator,
+        (left, right),
+        scope.constants.left_out.borrow().candidates(),
+        &|written, file| written_type(written, scope.program, file, scope.constants),
+    )
 }
 
 /// EXPR-6: whether `left`, the left operand of an `&&` or `||`, may come to a

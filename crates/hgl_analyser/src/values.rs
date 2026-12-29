@@ -552,6 +552,7 @@ pub(crate) fn check(
                     header_signature,
                     found,
                     reports.filter(|reports| reports.every_call()),
+                    diagnostics,
                     |slot, value| {
                         headers.insert(((index, position), slot), value);
                     },

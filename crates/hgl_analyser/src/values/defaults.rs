@@ -24,6 +24,7 @@ use crate::body::{
     terms::{Head, Match, Role as InputRole},
     walk,
 };
+use crate::constant_terms::checked_where_written;
 use crate::declared::names_parameter;
 use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program, Role};
@@ -35,12 +36,15 @@ use crate::{codes, error};
 
 /// UNIT-8, TYPE-7: keep the selected calls in generic defaults and enum
 /// numbers for UNIT-13. CORE-11 can also observe these and law identities.
-/// The private reading publishes no additional diagnostics.
+/// `published` gets what is wrong with a generic default that depends on no
+/// call, unless something in it is reported already (ERR-9). What is wrong
+/// with another is reported by its own reading, or at the call.
 pub(super) fn header_constants<'a>(
     (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
     signature: &'a Signature,
     found: Tables<'a>,
     reports: Option<&'a Reports>,
+    published: &mut Diagnostics,
     mut keep: impl FnMut(usize, crate::hir::Expr),
 ) {
     let Some(owner) = declaration.owner else {
@@ -73,29 +77,32 @@ pub(super) fn header_constants<'a>(
                 ty,
             ))
         });
-    let read = |written: Written<'a>, ty: Option<&Type>| {
+    let read = |written: Written<'a>, ty: Option<&Type>, diagnostics: &mut Diagnostics| {
         let selecting = RefCell::default();
         let tables = Tables {
             selecting: &selecting,
             ..found
         };
-        let mut diagnostics = Diagnostics::new();
-        let typer = Typer::bare(
-            program,
-            module,
-            declaration,
-            signature,
-            tables,
-            &mut diagnostics,
-        );
+        let typer = Typer::bare(program, module, declaration, signature, tables, diagnostics);
         let mut typer = typer.report_calls(reports, Part::Default);
         typer.expression_use(written, ty)
     };
     for (index, written, ty) in numbers.chain(generics) {
-        keep(
-            index,
-            read(written, Some(ty).filter(|ty| !names_parameter(ty))),
-        );
+        let mut found = Diagnostics::new();
+        let expected = Some(ty).filter(|ty| !names_parameter(ty));
+        keep(index, read(written, expected, &mut found));
+        let at = written.at();
+        let reported = published.as_slice().iter().any(|diagnostic| {
+            let span = diagnostic.primary.span;
+            diagnostic.primary.file == at.file
+                && span.start >= at.span.start
+                && span.end <= at.span.end
+        });
+        if !reported && checked_where_written(program, (written.owner, written.used)) {
+            for diagnostic in found.as_slice() {
+                published.emit(diagnostic.clone());
+            }
+        }
     }
     let Some(reports) = reports else { return };
     if declaration.kind != DeclarationKind::Operator {
@@ -106,7 +113,7 @@ pub(super) fn header_constants<'a>(
     for (written, ty) in identities {
         // Each domain has its own reading, and so its own calls.
         let start = reports.len();
-        read(written, Some(ty));
+        read(written, Some(ty), &mut Diagnostics::new());
         reports.list_cases(start);
     }
 }

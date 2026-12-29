@@ -19,9 +19,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use super::operator_calls::{Candidates, declared_for_apart, of_symbol, selectable};
+use super::operator_calls::{Candidates, of_symbol, selectable};
 use crate::TestCandidateScope;
-use crate::body::operators::BinaryOperator;
 use crate::body::terms::{Head, Literal, Operand, Policy, Role};
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, TermId, Use, WrittenForm};
@@ -158,14 +157,9 @@ impl Followed {
         self.candidates.view()
     }
 
-    /// [`declared_for_apart`], of the candidates that this reader sees.
-    pub(super) fn declared_for_apart(
-        &self,
-        program: &Program,
-        used: (OwnerId, Use),
-        name: BinaryOperator,
-    ) -> bool {
-        declared_for_apart(program, used, name, &self.candidates)
+    /// The candidates that this reader sees.
+    pub(super) fn candidates(&self) -> &Candidates {
+        &self.candidates
     }
 
     /// Keeps the answer for the constant `key`.

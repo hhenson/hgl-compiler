@@ -6,10 +6,12 @@ use hgl_lexer::literal::{decode_integer, decode_temporal};
 use hgl_source::FileId;
 
 use crate::body::terms::{Binder, Head, Policy, Primitive, TypeConstructor};
-use crate::body::walk::own;
-use crate::body::{OriginId, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::body::walk::{own, reached, references};
+use crate::body::{
+    OriginId, OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
+};
 use crate::hir::{CalendarDate, ClockTime, Temporal};
-use crate::program::{DeclarationKind, Program};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::resolve::type_position;
 use crate::type_facts::temporal_type;
 use crate::types::{Argument, Scalar};
@@ -82,6 +84,41 @@ pub(crate) fn constant_expression(body: &OwnerBody) -> Option<Use> {
 /// The written default of a binder, when one is written after its `=`.
 pub(crate) fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
     binder.default.filter(|default| !missing(body, *default))
+}
+
+/// Whether the typing pass checks the expression `used` of `owner` where it is
+/// written, and reports each operand in it that its operator does not take: in
+/// a constant's value (UNIT-13), and in the default of a generic value
+/// parameter that names no generic parameter, nor its type. What another
+/// default is depends on a call (GEN-2d, items 7 and 8).
+pub(crate) fn checked_where_written(program: &Program, (owner, used): (OwnerId, Use)) -> bool {
+    let body = program.body_tree.owner(owner);
+    let holds = |root: Use| {
+        reached(body, [root])
+            .iter()
+            .any(|part| part.term == used.term)
+    };
+    if body.declaration.role == OwnerRole::Constant {
+        return constant_expression(body).is_some_and(holds);
+    }
+    let of_a_call = |root: Use| names_generic_parameter(program, (owner, root));
+    (body.declaration.generics.iter()).any(|generic| {
+        default_of(body, generic).is_some_and(|default| holds(default) && !of_a_call(default))
+            && !generic.annotation.is_some_and(of_a_call)
+    })
+}
+
+/// Whether the expression or type `used` of `owner` names a generic parameter.
+pub(crate) fn names_generic_parameter(program: &Program, (owner, used): (OwnerId, Use)) -> bool {
+    references(program.body_tree.owner(owner), used).any(|used| {
+        matches!(
+            program.binding_of(owner, used),
+            Some(Binding::Local {
+                kind: LocalKind::GenericParameter,
+                ..
+            })
+        )
+    })
 }
 
 /// GEN-2d: take defaults whose diagnostics are judged separately.

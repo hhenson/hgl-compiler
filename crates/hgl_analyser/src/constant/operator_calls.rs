@@ -15,10 +15,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use hgl_source::FileId;
+
 use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    CoreName, Head, Literal, NameKey, Operand, Policy, Primitive, Role, TypeConstructor,
+    Binder, CoreName, Head, Literal, NameKey, Operand, Policy, Primitive, Role, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
@@ -27,10 +29,13 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::Scalar;
+use crate::types::{Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
+
+/// Reads the type written at a use of a body, in a file.
+type ReadType<'r> = dyn Fn((OwnerId, &OwnerBody, Use), FileId) -> Option<Type> + 'r;
 
 /// The value candidates of the operators followed so far that a reader of
 /// one view sees, each operator's listed once.
@@ -163,17 +168,23 @@ pub(super) fn selectable(
     fitting.into_iter().map(|fitting| fitting.id).collect()
 }
 
-/// OPS-12: whether a value candidate that a program declares may take the
-/// operation `used`, of the symbol `name`, whose operands are of two types
-/// known to differ. Core's own order and equality of two types ask for the
-/// `compare_` that a program declares.
-pub(super) fn declared_for_apart(
+/// OPS-12: the type that the operation `used`, of the symbol `name` and with
+/// operands of the types `operands`, gives by a candidate that a program
+/// declares for just those two types. One of exactly those types and with no
+/// `requires` is the one selected (GEN-5). Another that fits may be ruled out
+/// by its `requires` or its generic parameters, which only the typing pass
+/// checks, so it gives none. Core's own order and equality of two types ask
+/// for the `compare_` that a program declares. `read` gives the type that is
+/// written at a use.
+pub(super) fn declared_result(
     program: &Program,
     (owner, used): (OwnerId, Use),
     name: BinaryOperator,
+    operands: (&Type, &Type),
     candidates: &Candidates,
-) -> bool {
-    let core = program.core();
+    read: &ReadType,
+) -> Option<Type> {
+    let core = program.core()?;
     let compares = matches!(
         name,
         BinaryOperator::Equal
@@ -183,7 +194,7 @@ pub(super) fn declared_for_apart(
             | BinaryOperator::Greater
             | BinaryOperator::GreaterEqual
     );
-    let compare = (compares.then_some(core).flatten()).and_then(|core| {
+    let compare = compares.then_some(()).and_then(|()| {
         let module = &program.modules[core];
         let mut found = module.scope.get("compare_")?.iter();
         found
@@ -194,28 +205,44 @@ pub(super) fn declared_for_apart(
     });
     (of_symbol(program, CoreName::Binary(name)).into_iter())
         .chain(compare)
-        .flat_map(|operator| selectable(program, (owner, used), operator, candidates))
-        .any(|id| Some(id.0) != core && !takes_one_type(program, id))
+        .find_map(|operator| {
+            let mut results = selectable(program, (owner, used), operator, candidates)
+                .into_iter()
+                .filter(|id| id.0 != core)
+                .filter_map(|id| result_for(program, id, operands, read));
+            // GEN-6: two of the same types tie, and the call selects neither.
+            results.next().filter(|_| results.next().is_none())
+        })
+        .map(|result| match compares {
+            true => Type::Scalar(Scalar::Bool),
+            false => result,
+        })
 }
 
-/// Whether the candidate `id` declares its two operands of one generic
-/// parameter: `<T>(lhs: T, rhs: T)`.
-fn takes_one_type(program: &Program, id: Id) -> bool {
-    let Some(of) = program.modules[id.0].declarations[id.1].owner else {
-        return false;
-    };
+/// The type that the candidate `id` gives, where it takes two operands of
+/// exactly the types `operands` and nothing can rule it out.
+fn result_for(
+    program: &Program,
+    id: Id,
+    operands: (&Type, &Type),
+    read: &ReadType,
+) -> Option<Type> {
+    let module = &program.modules[id.0];
+    let declared = &module.declarations[id.1];
+    let of = declared.owner?;
     let body = program.body_tree.owner(of);
-    let parameter = |index: usize| {
-        let annotation = body.declaration.parameters.get(index)?.annotation?;
-        match program.binding_of(of, walk::own(body, annotation))? {
-            Binding::Local {
-                at,
-                kind: LocalKind::GenericParameter,
-            } => Some(*at),
-            _ => None,
-        }
+    let file = module.files[declared.file].file;
+    let read = |used: Use| read((of, body, used), file);
+    let [left, right] = body.declaration.parameters.as_slice() else {
+        return None;
     };
-    matches!((parameter(0), parameter(1)), (Some(left), Some(right)) if left == right)
+    let takes = |parameter: &Binder, ty: &Type| {
+        parameter.policy != Policy::Pack && parameter.annotation.and_then(read).as_ref() == Some(ty)
+    };
+    let open = !body.declaration.generics.is_empty() || body.root(Slot::Requires).is_some();
+    (!open && takes(left, operands.0) && takes(right, operands.1))
+        .then(|| read(body.root(Slot::Result)?))
+        .flatten()
 }
 
 /// The operators of core that the symbol `name` may call (GEN-4). `a != b`

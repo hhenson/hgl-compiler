@@ -467,3 +467,40 @@ fn a_written_argument_is_no_default_whatever_it_says() {
         );
     }
 }
+
+/// UNIT-8, GEN-5: a default that names no generic parameter is checked where
+/// it is written, as a constant's value is. One that names a parameter is
+/// judged at the call.
+#[test]
+fn an_operand_in_a_default_is_of_a_type_its_operator_takes() {
+    for (value, at) in [
+        ("[1 + \"a\"] == [2]", vec!["2:32 OPS-1", "2:39 OPS-2"]),
+        ("1 + \"a\" == 2", vec!["2:31 OPS-1"]),
+        (
+            "@2026-09-03T09:30+01:00[Europe/London] == 1",
+            vec!["2:68 OPS-2"],
+        ),
+    ] {
+        let expected: Vec<_> = at
+            .iter()
+            .map(|at| {
+                let (at, rule) = at.split_once(' ').unwrap();
+                format!("m.hgl:{at} operator/operator.no_candidate {rule}")
+            })
+            .collect();
+        let default = module(&format!(
+            "const fn n<const on: bool = {value}>() -> bool => on\n\
+             const fn called() -> bool => n()\n"
+        ));
+        assert_eq!(default.summary(), expected, "{value}: {}", default.report);
+        let constant = module(&format!("const G: bool = {value}\n"));
+        assert_eq!(constant.summary().len(), expected.len(), "{value}");
+    }
+    let valid = module(concat!(
+        "const fn same<const on: bool = [1 + 1] == [2]>() -> bool => on\n",
+        "const fn next<const n: i64, const m: i64 = n + 1>() -> i64 => m\n",
+        "const fn called() -> bool => same()\n",
+        "const fn after() -> i64 => next<1>()\n",
+    ));
+    assert_eq!(valid.summary(), [""; 0], "{}", valid.report);
+}

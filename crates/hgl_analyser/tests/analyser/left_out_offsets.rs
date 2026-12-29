@@ -22,6 +22,21 @@ fn says_to_write_the_offset(source: &str, finding: &str) {
     assert!(message.contains("write the offset"), "{message}");
 }
 
+/// `source` has only operators that no candidate takes, all at line `line`.
+fn says_no_candidate_takes_it(source: &str, line: usize) {
+    let checked = checked(source);
+    let found = checked.summary();
+    let at = format!("m.hgl:{line}:");
+    assert!(
+        !found.is_empty()
+            && (found.iter()).all(|found| {
+                found.starts_with(&at) && found.contains(" operator/operator.no_candidate ")
+            }),
+        "{source}{}",
+        checked.report
+    );
+}
+
 #[test]
 fn it_is_a_zoned_datetime_wherever_a_value_is() {
     // LEX-11: "with a zone, with an offset or without one, a
@@ -816,22 +831,27 @@ fn a_side_that_a_written_operand_skips_is_not_read() {
         let checked = self::checked(&given);
         assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
     }
-    // One that is read, and one of a type that its operator does not take.
+    // One that is read, one that is no `bool`, and a list of two types.
     for value in [
         &format!("false || {same}"),
         &format!("true && {same}"),
-        &format!("true || {at} == 1"),
-        &format!("true || {at} < 1"),
         &format!("true || {at}.hour"),
-        &format!("true || [{at}] == [1]"),
         &format!("true || [{at}, 1] == [{at}, {at}]"),
-        &format!("true || ([1 + \"a\"] == [2] && {same})"),
-        &format!("true || ({at}, 1) == ({at}, \"a\")"),
     ] {
         says_to_write_the_offset(
             &default(value),
             "m.hgl:4:29 type/generic.argument_constant GEN-8",
         );
+    }
+    // An operand of a type that its operator does not take.
+    for value in [
+        &format!("true || {at} == 1"),
+        &format!("true || {at} < 1"),
+        &format!("true || [{at}] == [1]"),
+        &format!("true || ([1 + \"a\"] == [2] && {same})"),
+        &format!("true || ({at}, 1) == ({at}, \"a\")"),
+    ] {
+        says_no_candidate_takes_it(&default(value), 4);
     }
 }
 
@@ -875,9 +895,9 @@ fn a_skipped_operation_of_two_types_may_have_a_declared_candidate() {
         (equal, "== \"a\""),
         (sum, "+ 1 == 9"),
     ] {
-        says_to_write_the_offset(
+        says_no_candidate_takes_it(
             &default(declared, &format!("true || ({at} {operation})")),
-            "m.hgl:3:29 type/generic.argument_constant GEN-8",
+            3,
         );
     }
     // What a call gives may skip it as well.
@@ -893,4 +913,137 @@ fn a_skipped_operation_of_two_types_may_have_a_declared_candidate() {
         &given(false),
         "m.hgl:4:30 type/generic.argument_constant GEN-8",
     );
+}
+
+/// The generic value parameter `on` of a function, with the default `value`.
+fn defaulted(declared: &str, value: &str) -> String {
+    format!("{declared}const fn n<const on: bool = {value}>() -> bool => on\n")
+}
+
+/// The same with the value `value` given by a call.
+fn given(declared: &str, value: &str) -> String {
+    format!(
+        "{declared}const fn n<const on: bool>() -> bool => on\n\
+         const fn called() -> bool => n<{value}>()\n"
+    )
+}
+
+/// Declares the equality of a `zoned_datetime` and a `str` alone.
+const ONLY_TEXT: &str =
+    "impl const fn eq_<T>(lhs: zoned_datetime, rhs: T) -> bool requires T == str => false\n";
+/// The sum of a `zoned_datetime` and a `str`, which is a `str`.
+const TEXT_SUM: &str = "impl const fn add_(lhs: zoned_datetime, rhs: str) -> str => rhs\n";
+const AT: &str = "@2026-09-03T09:30[Europe/London]";
+
+#[test]
+fn a_skipped_operation_needs_a_candidate_that_its_requirement_admits() {
+    // GEN-5, EXPR-6: a candidate that its `requires` leaves out takes nothing.
+    let any = "impl const fn eq_<T>(lhs: zoned_datetime, rhs: T) -> bool => false\n";
+    let number = ONLY_TEXT.replace("== str", "== i64");
+    for (declared, right) in [(ONLY_TEXT, "\"a\""), (any, "9"), (&number, "9")] {
+        for side in [
+            format!("true || ({AT} == {right})"),
+            format!("false && ({AT} == {right})"),
+        ] {
+            let checked = checked(&defaulted(declared, &side));
+            assert_eq!(checked.summary(), NONE, "{side}: {}", checked.report);
+        }
+    }
+    for (value, at) in [
+        (format!("true || ({AT} == 9)"), "3:71"),
+        (format!("false && ({AT} == 9)"), "3:72"),
+        (format!("true || ([{AT}] == [9])"), "3:73"),
+    ] {
+        assert_eq!(
+            checked(&defaulted(ONLY_TEXT, &value)).summary(),
+            [format!("m.hgl:{at} operator/operator.no_candidate OPS-2")],
+            "{value}"
+        );
+    }
+    // A constant's value is checked where it is written as well.
+    let named = format!("{ONLY_TEXT}const G: bool = true || ({AT} == 9)\n");
+    assert_eq!(
+        checked(&given(&named, "G")).summary(),
+        ["m.hgl:3:59 operator/operator.no_candidate OPS-2"]
+    );
+}
+
+#[test]
+fn a_skipped_operation_has_the_type_that_its_candidate_gives() {
+    // EXPR-6, OPS-12: the sum is a `str`, which no `==` compares to an `i64`.
+    let moment = "impl const fn add_(lhs: zoned_datetime, rhs: str) -> zoned_datetime => lhs\n";
+    for (declared, side) in [
+        (TEXT_SUM, format!("{AT} + \"a\" == \"a\"")),
+        (moment, format!("{AT} + \"a\" + \"b\" == {AT}")),
+    ] {
+        for source in [
+            defaulted(declared, &format!("true || ({side})")),
+            given(declared, &format!("true || ({side})")),
+        ] {
+            let checked = checked(&source);
+            assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+        }
+    }
+    for (declared, side, at) in [
+        (TEXT_SUM, format!("{AT} + \"a\" == 9"), "3:77"),
+        (moment, format!("{AT} + \"a\" + \"b\" == 9"), "3:83"),
+    ] {
+        let value = format!("true || ({side})");
+        assert_eq!(
+            checked(&defaulted(declared, &value)).summary(),
+            [format!("m.hgl:{at} operator/operator.no_candidate OPS-2")],
+            "{value}"
+        );
+        says_to_write_the_offset(
+            &given(declared, &value),
+            "m.hgl:4:32 type/generic.argument_constant GEN-8",
+        );
+    }
+    says_to_write_the_offset(
+        &defaulted(TEXT_SUM, &format!("true || ({AT} + \"a\")")),
+        "m.hgl:3:29 type/generic.argument_constant GEN-8",
+    );
+}
+
+#[test]
+fn an_operation_that_a_call_skips_is_of_types_its_operator_takes() {
+    // GEN-2d.7, EXPR-6: the call decides whether the side is evaluated, and
+    // its types are checked whichever it gives.
+    let function = |declared: &str, side: &str| {
+        format!(
+            "{declared}const fn n<const flag: bool, const on: bool = flag || ({side})>() -> bool => on\n\
+             const fn called() -> bool => n<true>()\n"
+        )
+    };
+    let candidate = |declared: &str, side: &str| {
+        format!(
+            "{declared}operator pick<const flag: bool>(v: i64) -> bool\n\
+             impl const fn pick<const flag: bool, const on: bool = flag || ({side})>(v: i64) -> bool => on\n\
+             const fn called() -> bool => pick<true>(1)\n"
+        )
+    };
+    for (declared, side) in [
+        (ONLY_TEXT, format!("{AT} == 9")),
+        (TEXT_SUM, format!("{AT} + \"a\" == 9")),
+    ] {
+        assert_eq!(
+            checked(&function(declared, &side)).summary(),
+            ["m.hgl:4:30 type/generic.argument_constant GEN-8"],
+            "{side}"
+        );
+        assert_eq!(
+            checked(&candidate(declared, &side)).summary(),
+            ["m.hgl:5:30 operator/operator.no_candidate GEN-5"],
+            "{side}"
+        );
+    }
+    let sum = format!("{AT} + \"a\" == \"a\"");
+    for source in [
+        function(TEXT_SUM, &sum),
+        candidate(TEXT_SUM, &sum),
+        candidate(ONLY_TEXT, &format!("{AT} == \"a\"")),
+    ] {
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+    }
 }

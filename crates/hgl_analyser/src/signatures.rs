@@ -698,15 +698,8 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                         .is_ok_and(|value| !crate::constant::worked_out(&value)),
                     Err(fault) => fault == Fault::NotConstant,
                 };
-                let reads_parameter = references(body, default).any(|used| {
-                    matches!(
-                        program.binding_of(owner, used),
-                        Some(Binding::Local {
-                            kind: LocalKind::GenericParameter,
-                            ..
-                        })
-                    )
-                });
+                let reads_parameter =
+                    crate::constant_terms::names_generic_parameter(program, (owner, default));
                 if unknown
                     && !reads_parameter
                     && constants.reads_left_out(program, (owner, default))
