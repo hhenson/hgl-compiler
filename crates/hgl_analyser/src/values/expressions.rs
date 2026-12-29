@@ -1425,7 +1425,7 @@ impl<'a> Typer<'a> {
                 ),
             );
         }
-        let (ty, present) = self.flow.local_read_type(local);
+        let (ty, present) = self.local_read_type(local);
         let narrowed = present && *ty != self.flow.locals()[local].ty;
         let ty = self.membership_type(ty.into_owned());
         if let Some((_, Argument::Constant(value))) = self

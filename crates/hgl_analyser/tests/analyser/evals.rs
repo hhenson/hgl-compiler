@@ -1940,6 +1940,26 @@ test options {
     );
 }
 
+/// EXPR-8, TYPE-5: a brace beside a hole does not hide it, whether the
+/// other operand gives the brace its type or not.
+#[test]
+fn braced_operands_keep_their_holes() {
+    let checked = common::module(
+        "test holes {\n    let sets: list<set<i64>> = []\n    let typed = [_, {1, 2}] == sets\n    \
+         let untyped = [_, {1, 2}] == missing\n}\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:18 type/trace.placeholder EXPR-8",
+            "m.hgl:5:20 type/trace.placeholder EXPR-8",
+            "m.hgl:5:34 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// EXPR-5, TST-4: ordinary block tails must not multiply equality reads.
 #[test]
 fn nested_boolean_blocks_do_not_need_trace_probes() {
