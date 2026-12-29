@@ -572,9 +572,6 @@ impl Emitter<'_> {
             DeclarationKind::Interface(_) => {
                 return self.service_call(at, call).map(|name| (name, false));
             }
-            DeclarationKind::Mesh => {
-                return Some((self.missing_reason(call.site, &reasons::MESH_ASK), false));
-            }
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {
@@ -1148,6 +1145,14 @@ impl<'a> Printer<'a> {
                     "captured_value"
                 };
                 Some(format!("::{}::{field}({boundary})", runtime::NAMESPACE))
+            }
+            Wired::Ask { ask, .. } => {
+                let refused = emitter.missing_reason(ask.site, &reasons::MESH_ASK);
+                // EXPR-2: what the inputs refuse is reported too.
+                for input in ask.evaluation_order() {
+                    self.supply(emitter, scope, &input.from);
+                }
+                Some(refused)
             }
             Wired::Call { call, .. } => {
                 let form = if let Some(read) = call.publishes.first() {

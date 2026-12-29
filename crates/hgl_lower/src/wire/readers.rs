@@ -145,8 +145,11 @@ pub(super) fn node_reads(
     };
     let (module, declaration) = callee.declaration()?;
     let unit = &program.modules[module];
+    // GEN-39c, GEN-40: the phase of a mesh or a dispatch is that of its default
+    // block. The implementation that answers takes the value already read.
     if unit.phases.get(declaration).copied().flatten() != Some(Phase::Node)
         || unit.is_source(declaration)
+        || unit.declarations[declaration].kind.chooses_per_program()
     {
         return None;
     }

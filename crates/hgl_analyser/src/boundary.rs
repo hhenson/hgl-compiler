@@ -149,6 +149,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirements/omitted_arguments.rs",
     "values/requirements/options.rs",
     "values/requirements/pack_keys.rs",
+    "values/requirements/pack_predicates.rs",
     "values/requirements/rejections.rs",
     "values/requirements/solving.rs",
     "values/requirements/stated.rs",
@@ -371,6 +372,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/requirements/omitted_arguments.rs", 0),
     ("values/requirements/options.rs", 0),
     ("values/requirements/pack_keys.rs", 0),
+    ("values/requirements/pack_predicates.rs", 0),
     ("values/requirements/rejections.rs", 0),
     ("values/requirements/solving.rs", 0),
     ("values/requirements/stated.rs", 0),
@@ -1425,6 +1427,9 @@ mod tests {
                         "bindings"
                         | "decided"
                         | "uses"
+                        // Keep the GEN-14 publication list with its keyed table
+                        // when freezing and installing a core scope (#3221).
+                        | "decisions"
                         | "written"
                         | "call_arguments"
                         | "annotation_slots"

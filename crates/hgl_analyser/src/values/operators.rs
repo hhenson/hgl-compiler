@@ -4,7 +4,8 @@
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
 use super::braces::{
-    bracket_evidence, contains_braced_literal, contains_field_literal, supplies_field_schema,
+    AsWritten, bracket_evidence, contains_braced_literal, contains_field_literal,
+    supplies_field_schema,
 };
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
@@ -883,36 +884,59 @@ impl<'a> Typer<'a> {
         written: &[(&Key, Written<'_>, Option<&Expr>)],
         expected: Option<&Type>,
     ) -> Option<Type> {
-        let (target, (_, literal, _)) = written
+        let (target, (key, literal, _)) = written
             .iter()
             .enumerate()
             .find(|(_, (key, ..))| key.public_parameter(public) == Some(slot))?;
         if written.len() < 2 || !contains_field_literal(*literal) || !self.may_reread() {
             return None;
         }
-        let mark = self.mark();
-        let mut given: Vec<_> = written
-            .iter()
-            .enumerate()
-            .map(|(at, (key, node, ready))| {
-                let key = (*key).clone();
-                let value = match ready {
-                    _ if at == target => {
-                        Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at())
-                    }
-                    Some(value) => (*value).clone(),
-                    None => return self.give(key, node.retain()),
-                };
-                Given {
-                    node: Some(node.retain()),
-                    ..Given::witness(key, value)
-                }
-            })
-            .collect();
-        if !self.take_back(mark, false) {
+        // Every argument in written order (EXPR-2), the literal as `literal_read`
+        // reads it, so that each sees what those before it assigned.
+        let read_in_order = |typer: &mut Self, literal_read: &dyn Fn(&mut Self) -> Given| {
+            written
+                .iter()
+                .enumerate()
+                .map(|(at, (key, node, ready))| match ready {
+                    _ if at == target => literal_read(typer),
+                    Some(value) => Given {
+                        node: Some(node.retain()),
+                        ..Given::witness((*key).clone(), (*value).clone())
+                    },
+                    None => typer.give((*key).clone(), node.retain()),
+                })
+                .collect::<Vec<_>>()
+        };
+        let unread = |_: &mut Self| Given {
+            node: Some(literal.retain()),
+            ..Given::witness(
+                (*key).clone(),
+                Expr::unsettled(ExprKind::Unread, Type::Unknown, literal.at()),
+            )
+        };
+        let mut mark = self.mark();
+        let mut given = read_in_order(self, &unread);
+        if self.results.diagnostics.len() != mark.results.diagnostics {
+            self.take_back(mark, false);
             return None;
         }
-        let schema = self.candidate_brace_schema(operator, &mut given, target, expected)?;
+        let mut reading = AsWritten::Unasked;
+        let mut schema =
+            self.candidate_brace_schema(operator, &mut given, target, expected, &mut reading);
+        if matches!(reading, AsWritten::Asked) {
+            // Read again with the literal in its own place, not after the
+            // arguments that follow it.
+            self.take_back(mark, false);
+            mark = self.mark();
+            given = read_in_order(self, &|typer| typer.give((*key).clone(), literal.retain()));
+            let placeholder = unread(self);
+            let literal = std::mem::replace(&mut given[target], placeholder);
+            reading = AsWritten::Read(Box::new(literal));
+            schema =
+                self.candidate_brace_schema(operator, &mut given, target, expected, &mut reading);
+        }
+        self.take_back(mark, false);
+        let schema = schema?;
         supplies_field_schema(*literal, &schema).then_some(schema)
     }
 
@@ -1047,7 +1071,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|given| given.by_place || given.by_function)
                 .collect(),
-            captured: self.modes.callable().is_some(),
+            captured: self.names_captured_call(list.view()),
             lifted: self.modes.lifts_call(list.at()),
         };
         let mut kind = self.unselected(given, Form::Named);

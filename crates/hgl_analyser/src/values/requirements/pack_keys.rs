@@ -5,7 +5,7 @@
 
 use super::{conjoined_terms, guaranteed_member, pack_view};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
-use crate::body::terms::{CoreName, Head, Operand, Predicate, Term};
+use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::declared::same_type;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
@@ -29,6 +29,13 @@ pub(super) struct StatedPack {
     named: bool,
     /// Each constant key the `requires` states, and whether it has it.
     keys: Vec<(PackKey, bool)>,
+}
+
+impl StatedPack {
+    /// GEN-10a: every admitted width is zero.
+    pub(super) fn is_empty(&self) -> bool {
+        self.most == Some(0)
+    }
 }
 
 /// The key that a constant is: a `str`, or an `i64` that is no less than 0
@@ -304,14 +311,16 @@ impl Typer<'_> {
             &|node| node.predicate() != Some(Predicate::And),
             &mut conjuncts,
         );
-        for node in &conjuncts {
-            if node.predicate() == Some(Predicate::Not) {
-                let absent = node.operand(Operand::Sole);
-                let key = absent.and_then(|node| self.stated_key(&node.condition_term(), pack));
-                stated.keys.extend(key.map(|key| (key, false)));
-            } else if let Some(key) = self.stated_key(node, pack) {
-                stated.keys.push((key, true));
-            }
+        for node in conjuncts {
+            let Some((node, negated)) = peel_negation(node) else {
+                continue;
+            };
+            let key = self
+                .quantified_key(&node, pack)
+                .or_else(|| self.stated_key(&node, pack).map(|key| (key, true)));
+            stated
+                .keys
+                .extend(key.map(|(key, present)| (key, present != negated)));
         }
         // Each key is an entry of its own. A position counts the entries
         // before it, those under names too where a function has them.
@@ -330,6 +339,17 @@ impl Typer<'_> {
         }
         stated.fewest = stated.fewest.max(entries);
         stated
+    }
+
+    /// GEN-10a, GEN-17c: a singleton key test supplies membership evidence.
+    fn quantified_key(&self, node: &SourceUse, pack: Location) -> Option<(PackKey, bool)> {
+        let view = self.view_of(node.iteration_domain()?, pack)?;
+        if view.bare_name() != Some("arg_keys") {
+            return None;
+        }
+        let (operand, present) = quantified_operand(node)?;
+        let key = pack_key(&self.source_constant(&operand, None).ok()?)?;
+        Some((key, present))
     }
 
     /// The key that `node` says is in `arg_keys` of the pack at `pack`.
@@ -356,4 +376,51 @@ impl Typer<'_> {
         let binding = self.env.program.binding_of(name.owner, name.used)?;
         matches!(binding, Binding::Local { at, .. } if *at == pack).then_some(view)
     }
+}
+
+/// GEN-10a, GEN-17c: `any k { k == x }` asks for membership and
+/// `each k { k != x }` asks for absence, including over an empty pack.
+pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> {
+    let present = match node.quantifier()? {
+        CollectionMode::Any => true,
+        CollectionMode::All => false,
+        _ => return None,
+    };
+    let bound = node.quantifier_name()?;
+    let name = bound.text.as_ref();
+    let (compared, negated) = peel_negation(node.iteration_body()?)?;
+    let equal = present != negated;
+    let predicate = if equal {
+        Predicate::Equal
+    } else {
+        Predicate::NotEqual
+    };
+    if compared.predicate() != Some(predicate) {
+        return None;
+    }
+    let (left, right) = compared.predicate_pair()?;
+    let (left, right) = (left.ungrouped(), right.ungrouped());
+    let left_is_key = left.bare_name() == Some(name);
+    let right_is_key = right.bare_name() == Some(name);
+    let operand = match (left_is_key, right_is_key) {
+        (true, false) => right,
+        (false, true) => left,
+        _ => return None,
+    };
+    let is_key = |part: SourceUse| part.bare_name() == Some(name);
+    if operand.operations().any(is_key) {
+        return None;
+    }
+    Some((operand, present))
+}
+
+/// GEN-15: read through groups and count negations by their parity.
+fn peel_negation(node: SourceUse) -> Option<(SourceUse, bool)> {
+    let mut node = node.condition_term();
+    let mut negated = false;
+    while node.predicate() == Some(Predicate::Not) {
+        node = node.operand(Operand::Sole)?.condition_term();
+        negated = !negated;
+    }
+    Some((node, negated))
 }

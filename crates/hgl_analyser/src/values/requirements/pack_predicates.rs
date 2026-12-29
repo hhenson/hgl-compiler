@@ -1,0 +1,71 @@
+//! The `each` predicates that a declaration's `requires` states of the entries
+//! of a type pack (GEN-10), for the reading of its body (GEN-7b). Part of the
+//! `requires` checks ([`super`]).
+
+use super::{conjoined_terms, pack_view};
+use crate::body::terms::CollectionMode;
+use crate::program::Binding;
+use crate::types::{Argument, Constant, Type};
+use crate::values::operands::SourceOperands;
+use crate::values::{SourceUse, Typer};
+use hgl_diagnostics::Location;
+
+/// GEN-10: the body and binding of an each over pack types or keys.
+pub(super) struct PackPredicate {
+    pub(super) name: String,
+    pub(super) pack: Location,
+    pub(super) bound: Location,
+    pub(super) of_types: bool,
+    pub(super) body: SourceUse,
+}
+
+impl PackPredicate {
+    pub(super) fn argument(&self, ty: &Type, key: &Constant) -> Argument {
+        if self.of_types {
+            Argument::Type(ty.clone())
+        } else {
+            Argument::Constant(key.clone())
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// GEN-10: only conjoined universal predicates constrain an arbitrary entry.
+    pub(super) fn pack_predicates(&self, condition: &SourceUse) -> Vec<PackPredicate> {
+        let mut quantifiers = Vec::new();
+        conjoined_terms(
+            condition,
+            &|node| node.quantifier() == Some(CollectionMode::All),
+            &mut quantifiers,
+        );
+        quantifiers
+            .iter()
+            .filter_map(|each| self.pack_predicate(each))
+            .collect()
+    }
+
+    pub(super) fn pack_predicate(&self, each: &SourceUse) -> Option<PackPredicate> {
+        let (view, name) = pack_view(each.iteration_domain()?)?;
+        let Binding::Local { at, .. } = self.binding(&name)? else {
+            return None;
+        };
+        if self.binding(&view).is_some()
+            || !self
+                .env
+                .signature
+                .generics
+                .iter()
+                .any(|generic| generic.at == *at)
+        {
+            return None;
+        }
+        let bound = each.quantifier_name()?;
+        Some(PackPredicate {
+            pack: *at,
+            bound: Location::new(self.env.file, bound.span),
+            name: bound.text.to_string(),
+            of_types: view.bare_name() == Some("types"),
+            body: each.iteration_body()?,
+        })
+    }
+}
