@@ -42,9 +42,15 @@ FN-7
 FN-9
 FN-14
 FN-16
+FN-19
 FN-20
 # rules/generics-and-operators.md
+GEN-3
+GEN-8
+GEN-10
 GEN-13
+GEN-17
+GEN-18
 GEN-31
 # rules/temporal-model.md
 TIME-4

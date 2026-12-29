@@ -413,12 +413,16 @@ fn readings_link_open_issues() {
 #[test]
 fn a_long_entry_needs_its_own_repositorys_issue_or_an_exception() {
     let mut rules = BTreeMap::new();
-    // Five words, with the bullet and the ID, and a table of six; the illustration is not the rule.
+    // Five words, with the bullet and the ID, and a table of six. Neither the
+    // code inside the item nor the illustration after it is the rule.
     rule_words(
-        "- **NEW-1.** One two\n\n  three.\n\n| a |\n| - |\n\nAn illustration.\n",
+        "- **NEW-1.** One two\n\n  ```hgl\n  let x = 1\n\n  let y = 2\n  ```\n\n  three.\n\n\
+         | a |\n| - |\n\nAn illustration.\n\n```hgl\nlet z = 3\n```\n\n\
+         - **NEW-2.** Four.\n",
         &mut rules,
     );
     assert_eq!(rules["NEW-1"], 11);
+    assert_eq!(rules["NEW-2"], 3);
 
     let problems = |last: &str, excepted: bool| {
         let mut notes = BTreeMap::new();

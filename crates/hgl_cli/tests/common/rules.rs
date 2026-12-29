@@ -1,6 +1,7 @@
 //! One index of the pinned rule heads for the stage table and document links.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -45,9 +46,14 @@ pub fn rules_defined() -> &'static BTreeMap<String, PathBuf> {
 }
 
 /// The number of words of each rule that a chapter defines: those of its list
-/// item, and of a table that directly follows it. An illustration after the
-/// item is not the rule.
+/// item, and of a table that directly follows it. An illustration is not the
+/// rule: neither a code block inside the item nor what comes after the item.
 pub fn rule_words(text: &str, words: &mut BTreeMap<String, usize>) {
+    let count = |range: &Range<usize>| text[range.clone()].split_whitespace().count();
+    let code: Vec<_> = markdown(text)
+        .filter(|(event, _, _)| matches!(event, Event::Start(Tag::CodeBlock(_))))
+        .map(|(_, range, _)| range)
+        .collect();
     for (event, range, _) in markdown(text) {
         if let Event::Start(Tag::Item) = event
             && let Some(head) = text[range.clone()].strip_prefix("- **")
@@ -60,8 +66,12 @@ pub fn rule_words(text: &str, words: &mut BTreeMap<String, usize>) {
                 .take_while(|line| line.starts_with('|'))
                 .flat_map(str::split_whitespace)
                 .count();
-            let item = text[range].split_whitespace().count();
-            words.insert(id.to_owned(), item + table);
+            let shown: usize = code
+                .iter()
+                .filter(|block| range.start <= block.start && block.end <= range.end)
+                .map(count)
+                .sum();
+            words.insert(id.to_owned(), count(&range) - shown + table);
         }
     }
 }

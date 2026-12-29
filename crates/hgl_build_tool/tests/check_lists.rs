@@ -76,6 +76,8 @@ fn the_list_of_long_rule_entries_only_shrinks() -> Result<()> {
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("LEX-2 is new"), "{message}");
     assert!(!message.contains("LEX-12"), "{message}");
+    std::fs::remove_file(&list)?;
+    assert!(!check()?.status.success(), "a missing list passed");
     Ok(())
 }
 

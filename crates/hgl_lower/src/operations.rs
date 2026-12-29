@@ -1,6 +1,5 @@
 //! The checked list of core's operations (NATIVE-1, NATIVE-7): each native
-//! function of core by its identity, and what a call of it can do that the
-//! order of evaluation shows (EXPR-2).
+//! function of core by its identity.
 //!
 //! ```text
 //! core's `native` declarations --[Operations::of]--> OperationId --> each target's name for it
@@ -40,9 +39,6 @@ pub struct Operation {
     pub parameters: &'static [&'static str],
     /// The declared result type, which can itself be a `result`.
     pub result: Option<&'static str>,
-    /// False only where no policy lets an evaluation end in a failure that
-    /// leaves the call (ERR-5). A new row starts as true.
-    pub fails: bool,
     /// True while the pinned core does not declare it yet.
     pub ahead: bool,
 }
@@ -59,7 +55,7 @@ pub enum Form {
 }
 
 impl Operation {
-    /// A row with every fact at its most careful.
+    /// A row for a declaration in the pinned core.
     const fn new(
         form: Form,
         name: &'static str,
@@ -72,7 +68,6 @@ impl Operation {
             generics: &[],
             parameters,
             result,
-            fails: true,
             ahead: false,
         }
     }
@@ -83,25 +78,10 @@ impl Operation {
         self
     }
 
-    /// No evaluation of it fails.
-    const fn total(mut self) -> Self {
-        self.fails = false;
-        self
-    }
-
     /// The pinned core does not declare it yet.
     const fn ahead(mut self) -> Self {
         self.ahead = true;
         self
-    }
-
-    /// Whether a call may change something outside its result: a place given
-    /// to a `var` parameter (FN-15), the store, a stream, a timer or an input's
-    /// activity. A value operation that gives nothing is called for that alone.
-    /// A wired one runs the functions it is given, which can do any of these,
-    /// whether or not it gives a result (MAP-10).
-    pub fn changes(&self) -> bool {
-        self.form == Form::Wired || self.result.is_none()
     }
 
     /// Whether core declares it with these types, however it spells the
