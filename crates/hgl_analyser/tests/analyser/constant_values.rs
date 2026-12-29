@@ -996,6 +996,31 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
     );
 }
 
+/// EXPR-6, EXPR-13, EXPR-20, TYPE-10: a known left operand cannot
+/// hide a live input read or a write in a configured call.
+#[test]
+fn a_configured_link_in_an_immediate_call_reads_every_argument() {
+    let inline = |body| {
+        format!(
+            "impl const fn and_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+             impl const fn or_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+             fn measured(input: bool, live: i64) -> i64 {{\n\
+             var held: list<i64, (fn() -> i64 {{ {body} }})()>\n\
+             return live\n}}\n"
+        )
+    };
+    for body in [
+        "if false &&{flip: true} input { return 3 }\nreturn 4",
+        "if true ||{flip: false} input { return 3 }\nreturn 4",
+        "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
+        "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
+    ] {
+        expect(&inline(body), &["5 list.size"]);
+    }
+    expect(&inline("if false && input { return 3 }\nreturn 4"), &[]);
+    expect(&inline("if true || input { return 3 }\nreturn 4"), &[]);
+}
+
 /// TYPE-10, EXPR-3 and FN-17: the immediate call preserves the category
 /// of a reached supplied callback, including through a local binding.
 #[test]
@@ -1670,6 +1695,24 @@ fn a_nullable_constant_is_a_value_of_its_nullable_type() {
             "11 type.mismatch",
             "11 type.mismatch",
         ],
+    );
+}
+
+/// TYPE-5, LEX-9, UNIT-13, GEN-8c: a supplied reserved-word field keeps
+/// its value when read as a constant generic argument.
+#[test]
+fn keyed_keyword_fields_keep_their_constant_values() {
+    expect(
+        concat!(
+            "struct Limits { if: i64 = 99, return: i64?, max: i64 }\n",
+            "const C: Limits = {if: 1, return: 7, max: 2}\n",
+            "struct IntBox<const N: i64> { v: i64 }\n",
+            "struct OptBox<const N: i64?> { v: i64 }\n",
+            "const fn first(x: IntBox<C.if>) -> IntBox<1> => x\n",
+            "const fn second(x: OptBox<C.return>) -> OptBox<7> => x\n",
+            "const fn third(x: IntBox<C.max>) -> IntBox<2> => x\n",
+        ),
+        &[],
     );
 }
 

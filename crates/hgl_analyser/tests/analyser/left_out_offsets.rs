@@ -200,6 +200,25 @@ fn a_struct_that_holds_it_is_unknown_and_its_other_parts_are_not() {
     assert_eq!(checked(&source).summary(), NONE);
 }
 
+/// LEX-9, LEX-12, TYPE-5, GEN-8c: the default without an offset is
+/// consulted only when the reserved-word field is omitted.
+#[test]
+fn a_keyed_keyword_field_can_override_a_default_without_an_offset() {
+    let given = concat!(
+        "struct Quote { if: zoned_datetime = @2026-09-03T09:30[Europe/London], width: i64 }\n",
+        "const fn f<const Q: Quote>() -> i64 => 1\n",
+    );
+    let read = "const fn g() -> i64 => f<q>()\n";
+    let supplied = format!(
+        "{given}const q: Quote = {{if: @2026-09-03T09:30+01:00[Europe/London], width: 4}}\n{read}"
+    );
+    assert_eq!(checked(&supplied).summary(), NONE, "{supplied}");
+    says_to_write_the_offset(
+        &format!("{given}const q: Quote = {{width: 4}}\n{read}"),
+        "m.hgl:5:26 type/generic.argument_constant GEN-8",
+    );
+}
+
 #[test]
 fn it_is_not_seen_to_be_another_key_or_member() {
     // LEX-12: "it is not seen to be the same as another key or member
