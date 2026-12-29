@@ -434,8 +434,15 @@ impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 test a_pair_of_readings_has_its_own_candidate {
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
+    # GEN-5h. The second candidate widens the differing literal in closing.
+    assert closing_reading(ReadingBounds(opening: 2, closing: 5)) == 5.0
 }
 ```
+
+`closing_reading(ReadingBounds(opening: 2, closing: 5))` takes the
+`ReadingBounds<f64, f64>` candidate and returns `5.0`. Both candidates
+take the opening as an `f64`, so the choice turns on the closing literal
+([GEN-5h][generics]).
 
 `changed_fields` is instantiated for `Money`, whose fields are compared
 in declaration order. Each audit row starts with the names of the
