@@ -8,7 +8,8 @@ root=$2
 target=aarch64-apple-darwin
 cargo_target=$root/target
 export HGL_RELEASE_NATIVE_CACHE=cache
-unset CMAKE_TOOLCHAIN_FILE HGL_RELEASE_SOURCE_{FMT,SPDLOG,SIMDJSON,DATE}
+unset CMAKE_TOOLCHAIN_FILE CFLAGS CXXFLAGS LDFLAGS CPPFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+unset CMAKE_{C,CXX}_COMPILER_LAUNCHER HGL_RELEASE_SOURCE_{FMT,SPDLOG,SIMDJSON,DATE}
 source scripts/hgraph-dependencies.sh
 fail() { echo "$*" >&2; exit 1; }
 script=scripts/package-release.sh
@@ -112,4 +113,61 @@ for flags in -O0 -O2; do
     prepare "toolchain$flags" miss
     [[ -z $native_cache ]] || fail "toolchain selected a cache"
     publish
+done
+
+unset CMAKE_TOOLCHAIN_FILE
+mkdir -p "$root/headers-A" "$root/headers-B"
+printf '#define FIXTURE_MODE 1\n' > "$root/headers-A/release-config.h"
+printf '#define FIXTURE_MODE 2\n' > "$root/headers-B/release-config.h"
+(
+    export CPATH=$root/headers-A
+    prepare header-path miss
+    [[ -z $native_cache ]] || fail "header search path selected a cache"
+    export CXXFLAGS='-include release-config.h'
+    prepare forced-a miss
+    [[ -z $native_cache ]] || fail "forced header selected a cache"
+    export CPATH=$root/headers-B
+    prepare forced-b miss
+    [[ -z $native_cache ]] || fail "changed header search path selected a cache"
+    printf '#define FIXTURE_MODE 3\n' > "$CPATH/release-config.h"
+    prepare forced-edit miss
+    [[ -z $native_cache ]] || fail "edited forced header selected a cache"
+)
+(
+    export CMAKE_CXX_COMPILER_LAUNCHER=$root/launcher
+    prepare launcher miss
+    [[ -z $native_cache ]] || fail "compiler launcher selected a cache"
+)
+
+export HGL_RELEASE_SOURCE_FMT=$root/current
+rm "$root/B/doc-link"
+# Staging adds owner-write permission, so changing 0444 to 0644 alone
+# would reuse the earlier public fixture's staged snapshot.
+chmod 0644 "$root/B/LICENSE"
+printf '%s' 'umask fixture' > "$root/B/LICENSE"
+(
+    umask 077
+    prepare private-mask miss
+    publish
+)
+prepare public-mask miss
+publish
+prepare public-mask-hit hit
+publish
+
+mode() {
+    if [[ $(uname -s) == Darwin ]]; then
+        stat -f '%Lp' "$1"
+    else
+        stat -c '%a' "$1"
+    fi
+}
+for tree in release debug/libexec/hgraph-debug; do
+    notice="$tree/licenses/fmt"
+    for path in "$notice" "$notice/LICENSE"; do
+        [[ $(mode "$root/public-mask/$path") == "$(mode "$root/public-mask-hit/$path")" ]] ||
+            fail "warm and cold notice modes differ for $path"
+        [[ $(mode "$root/private-mask/$path") != "$(mode "$root/public-mask/$path")" ]] ||
+            fail "private and public notice modes match for $path"
+    done
 done

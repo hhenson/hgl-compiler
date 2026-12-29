@@ -120,8 +120,10 @@ impl Writer<'_> {
                 self.take(read, "value.null", at)
             }
             K::Ask(operation, inputs) => self.ask(*operation, inputs.as_deref(), at),
+            // TYPE-8. A boxed nullable has no scalar representation here.
+            K::Convert(_) if intrinsic.is_none() => self.missing(at, "a boxed nullable"),
             K::Convert(of) => {
-                // EXPR-5, NUM-1. The lowered conversion widens to f64.
+                // EXPR-5, NUM-1. The numeric conversion widens to f64.
                 format!("({} as f64)", self.value(of, depth))
             }
             K::Take(Taken::Nullable, of) => {

@@ -3,8 +3,11 @@
 //! (EXPR-2, CTRL-10, FN-7).
 
 use super::{Alternatives, Emitter, INDENT, Scope};
+use crate::emit::given::local_leaf;
+use crate::emit::nodes::OUT;
 use crate::emit::{losses, nullables, windows};
-use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, ValueKind};
+use crate::runtime;
+use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
 
 impl Emitter<'_> {
     /// The statements of a hook, a value function or one of their branches.
@@ -80,6 +83,14 @@ impl Emitter<'_> {
                 {
                     return false;
                 }
+                if let Some(view) = self.passed_on(scope, value) {
+                    let at = self.source_location(statement.at);
+                    text.push_str(&format!(
+                        "{indent}::{}::pass_on({OUT}, {view}, {at});\n",
+                        runtime::NAMESPACE
+                    ));
+                    return true;
+                }
                 let written = self.code_value(scope, value);
                 text.push_str(&self.publish_result(&result, &written, statement.at, indent));
             }
@@ -88,6 +99,27 @@ impl Emitter<'_> {
             StatementKind::Typed(stmt) => self.statement_text(scope, stmt, depth, text),
         }
         true
+    }
+}
+
+impl Emitter<'_> {
+    /// TIME-9a.3, TIME-7: the endpoint that `value` names, where its type has
+    /// a plain abstract struct in it. It has no whole value to publish, so
+    /// what it published in the cycle is passed on.
+    fn passed_on(&mut self, scope: &mut Scope, value: &Value) -> Option<String> {
+        if !self.keeps_given(&value.ty) {
+            return None;
+        }
+        let named;
+        let endpoint = match &value.kind {
+            ValueKind::Read(local) => {
+                named = local_leaf(value, *local);
+                &named
+            }
+            ValueKind::Typed(expr) => &**expr,
+            _ => return None,
+        };
+        self.structure_view(scope, endpoint)
     }
 }
 

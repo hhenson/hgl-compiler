@@ -3,3 +3,4 @@
 
 mod common;
 mod generic_instances;
+mod index_instances;

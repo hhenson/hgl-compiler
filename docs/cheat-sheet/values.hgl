@@ -263,6 +263,7 @@ fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
 fn under(name: str, bid: i64) -> dict<str, i64> => {name: bid}
 fn side_of(n: i64) -> Side => Side(n)
 fn side_named(name: str) -> Side => Side(name)
+const fn side_from_optional(n: i64?) -> Side => Side(n)
 fn level_at(levels: list<i64>, at: i64) -> i64 => levels[at]
 fn last_level(levels: list<i64>) -> i64 => levels[-1]
 fn replaced(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
@@ -274,6 +275,11 @@ fn raised(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] += ask
     return next
+}
+
+test enum_payload {
+    assert side_from_optional(1) == Side.sell
+    assert raises("value.null") { let ignored = side_from_optional(null) }
 }
 
 test of_connections {
@@ -351,6 +357,14 @@ fn entry_listed(prices: dict<str, i64>) -> bool {
         return is_ok(r)
     }
 }
+fn entry_in_nullable_result(prices: dict<str, i64>) -> str {
+    when all_valid(prices) {
+        let r: result<i64, error>? = prices["b"]
+        if r == null { return "null" }
+        if is_err(r) { return r.error.code }
+        return "held"
+    }
+}
 fn listed_or_null(prices: dict<str, i64>) -> i64? {
     when all_valid(prices) { return prices["b"] }
 }
@@ -360,6 +374,7 @@ fn listed_price(prices: dict<str, i64>) -> i64 {
 
 test an_entry_in_a_hook {
     assert eval entry_listed(prices: [["a": 1], ["b": 2]]) == [false, true]
+    assert eval entry_in_nullable_result(prices: [["a": 1], ["b": 2]]) == ["value.unset_read", "held"]
     assert eval listed_or_null(prices: [["a": 1], ["b": 2]]) == [null, 2]
     assert raises("value.unset_read") { eval listed_price(prices: [["a": 1]]) }
 }
@@ -456,6 +471,37 @@ const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 
 test one_branch_for_each_type {
     assert radius_of(Round(area: 12.5, radius: 2.0)) == 2.0
     assert radius_of(7) == 0.0
+}
+
+# EXPR-34: of a value, whatever type its place has.
+const fn held_radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
+const fn as_round(shape: Shape) -> Round? => shape as Round
+
+struct Square : Shape { side: f64 }
+
+test the_struct_a_value_holds {
+    let circle = Round(area: 12.5, radius: 2.0)
+    let square = Square(area: 9.0, side: 3.0)
+    assert [held_radius(circle), held_radius(square)] == [2.0, 0.0]
+    assert as_round(circle) == circle
+    assert as_round(square) == null
+}
+
+# TIME-9a: a graph keeps the struct it is given.
+fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
+fn tested_radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
+fn round_radius(circle: Round) -> f64 => radius(circle)
+fn round_tested(circle: Round) -> f64 => tested_radius(circle)
+fn square_radius(square: Square) -> f64 => radius(square)
+
+test the_struct_a_graph_is_given {
+    assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
+    assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
+    assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
 }
 
 const BID: str = "bid"
@@ -583,4 +629,15 @@ test numbers_as_bytes {
     assert convert<i64>{invalid: .fail}(data) == 258
     assert convert<i64>{order: .little, invalid: .fail}(data) == 513
     assert contiguous(data + data).is_contiguous
+}
+
+# TYPE-8, CTRL-10, ERR-12
+const fn chosen_tag(chosen: bool, value: any) -> any {
+    let tag: any = if chosen { value }
+    return tag
+}
+
+test reading_an_optional_tag {
+    assert chosen_tag(true, 3) == 3
+    assert raises("value.null") { chosen_tag(false, 3) }
 }

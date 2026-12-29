@@ -1,7 +1,6 @@
 //! GEN-7e, GEN-19d: how the analyser binds a written index in each instance.
 
-#[path = "analyser/common/mod.rs"]
-mod common;
+use crate::common;
 
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Callee, ExprKind, Node, Value, ValueCategory, walk_statement_nodes};

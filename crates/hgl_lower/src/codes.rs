@@ -1,6 +1,16 @@
 //! The diagnostic codes this stage reports of its own: those of a run's
 //! admission (RUN-2, SVC-11). The specification's catalogue has no row for
-//! one yet (hgl_spec#479), so each is local.
+//! one yet (hgl_spec#479), so each is local. Beside them are the catalogued
+//! codes that a target fails a dispatch call with, as its plan says (GEN-42).
+
+/// GEN-39f.2, GEN-42: what a run fails with where a dispatch with no block
+/// meets a struct that the program does not know
+/// ([`Plan::otherwise`](crate::wire::Plan::otherwise)).
+pub const IMPL_UNMATCHED: &str = "impl.unmatched";
+
+/// GEN-39g.6, GEN-42: what wiring fails with where the calls on a round ask
+/// for more layouts than [`LAYOUTS`](crate::wire::LAYOUTS).
+pub const GRAPH_INSTANCE_LIMIT: &str = "graph.instance_limit";
 
 /// Codes of this compiler's own.
 pub mod local {
