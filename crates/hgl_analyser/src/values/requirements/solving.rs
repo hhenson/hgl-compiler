@@ -206,16 +206,7 @@ impl<'a> Typer<'a> {
         result
     }
 
-    pub(super) fn requires_told(
-        &mut self,
-        callee: (usize, usize),
-        generics: &[Argument],
-    ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
-        self.requires_told_with_packs(callee, generics, &[], None)
-    }
-
-    /// The same check with any resolved type packs available to GEN-10
-    /// quantifiers in the condition.
+    /// Test a requirement with resolved type packs available to GEN-10 quantifiers.
     pub(in crate::values) fn requires_told_with_packs(
         &mut self,
         (module, declaration): (usize, usize),
@@ -373,7 +364,7 @@ impl<'a> Typer<'a> {
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
         let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
-        let supplied_packs = trial.supplied_packs || matches!(applied, Cow::Owned(_));
+        let supplied_packs = trial.supplied_packs || packed_struct(program, owner).is_some();
         let (generics, type_packs) = (&*generics, &*applied);
         let (parameters, condition) = required(program, owner)?;
         let condition = trial.part.cloned().unwrap_or(condition);
@@ -896,6 +887,8 @@ impl<'a> Typer<'a> {
                 declaration,
                 generics,
                 type_packs,
+                defaulted,
+                operator_defaulted,
                 tested,
                 comparison,
             }) => {
@@ -932,6 +925,8 @@ impl<'a> Typer<'a> {
                     declaration,
                     generics,
                     type_packs,
+                    defaulted,
+                    operator_defaulted,
                     requirements,
                 }
             }
@@ -1533,6 +1528,8 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
+            defaulted,
+            operator_defaulted,
             ..
         } = self
             .answered(
@@ -1582,7 +1579,8 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
-            defaulted: Vec::new(),
+            defaulted,
+            operator_defaulted,
             requirements,
             test_candidates: self.env.test_candidates,
         })
@@ -1907,6 +1905,8 @@ impl<'a> Typer<'a> {
                 Answered::Selected {
                     module: chosen.module,
                     declaration: chosen.declaration,
+                    defaulted: chosen.defaulted().to_vec(),
+                    operator_defaulted: chosen.operator_defaulted(),
                     generics: chosen.generics,
                     type_packs: chosen.type_packs,
                     tested: key.clone().map(Box::new),

@@ -310,7 +310,7 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
-        for (struct_, arguments, widths) in &found {
+        for (position, (struct_, arguments, widths)) in found.iter().enumerate() {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -318,9 +318,16 @@ impl<'a> Typer<'a> {
                 }
                 Argument::NoResult => false,
             });
-            self.struct_forwards_fit(at, *struct_, arguments);
+            // Two identical applications in one annotation have distinct
+            // written entries. Count earlier occurrences only on failure.
+            self.struct_forwards_fit(at, *struct_, arguments, widths.as_deref(), || {
+                found[..position]
+                    .iter()
+                    .filter(|prior| **prior == found[position])
+                    .count()
+            });
             if !deferred && required(self.env.program, *struct_).is_some() {
-                self.struct_requires_met(at, *struct_, arguments, widths.as_deref());
+                self.struct_requires_met(at, *struct_, arguments, widths.as_deref(), false);
             }
         }
     }
@@ -333,12 +340,20 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         arguments: &[Argument],
         widths: Option<&[usize]>,
+        inferred: bool,
     ) {
-        let packs = crate::key_types::retained_packs(self.env.program, callee, arguments, widths);
+        let packs = crate::key_types::construction_packs(
+            self.env.program,
+            callee,
+            arguments,
+            widths,
+            inferred,
+        );
         if packs.is_empty() {
             self.requires_met(at, callee, arguments);
         } else {
-            self.pack_requires_met(at, callee, arguments, &packs);
+            let slots = requirement_slots(self.env.program, callee, arguments, &packs);
+            self.pack_requires_met(at, callee, &slots, &packs);
         }
     }
 
@@ -722,7 +737,7 @@ impl<'a> Typer<'a> {
         {
             return Some(why.report(program, callee, at, condition));
         }
-        (judgeable(program, callee, generics)
+        (judgeable(program, callee, generics, &[])
             && self.solver.misdeclared() == misdeclared
             && !rejected_where_written(self.results.diagnostics, condition))
         .then(|| unjudged(program, callee, at, condition))
@@ -1291,7 +1306,12 @@ impl<'a> Typer<'a> {
         stated.extend(
             self.conjuncts_of_field_names(callee, (generics, type_packs))
                 .iter()
-                .chain(&conjuncts_of_spreads(program, callee, generics))
+                .chain(&conjuncts_of_spreads(
+                    program,
+                    callee,
+                    (generics, type_packs),
+                ))
+                .chain(&self.conjuncts_of_selected_types(callee, (generics, type_packs)))
                 .map(SourceUse::site),
         );
         if !memberships.is_empty() && combinations.is_empty() {
@@ -1517,7 +1537,8 @@ impl<'a> Typer<'a> {
             .conjuncts_of_operators(callee, (generics, packs))
             .iter()
             .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
-            .chain(&conjuncts_of_spreads(program, callee, generics))
+            .chain(&conjuncts_of_spreads(program, callee, (generics, packs)))
+            .chain(&self.conjuncts_of_selected_types(callee, (generics, packs)))
             .map(SourceUse::site)
             .collect();
         trials.iter().all(|types| {
@@ -1539,7 +1560,7 @@ impl<'a> Typer<'a> {
         }) && used_value_type.get()
     }
 
-    /// GEN-7c: read direct written plain type bounds on forwarded values. They
+    /// GEN-7c: read direct type bounds on forwarded values. They
     /// stay independent of the ordinary type and reflected member trials.
     fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
         let own = self.env.generic_locations();
@@ -1570,9 +1591,9 @@ impl<'a> Typer<'a> {
         if forwarded.is_empty() {
             return (!computed.is_empty()).then_some(vec![computed]);
         }
-        // GEN-7c item 2: a plain scalar or enum type declared on a
-        // forwarded value parameter supplies its own single-type domain
-        // when the caller's `requires` states no bound for it.
+        // GEN-7c item 2: a declared type can supply a single-type domain.
+        // A concrete list is evidence only for a directly forwarded
+        // value in an unmarked struct slot (see plain_forwarding).
         let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
         for (_, at) in &forwarded {
             if bounds.iter().any(|(source, _)| source == at) {
@@ -1589,7 +1610,7 @@ impl<'a> Typer<'a> {
             };
             let types = match &parameter.stated_types {
                 Some(types) if *mark == Type::Unknown => types.clone(),
-                _ if !plain_value_type(mark) => return None,
+                _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
                 Some(types) => types
                     .iter()
                     .filter(|ty| same_type(ty, mark) == Some(true))
@@ -2084,54 +2105,64 @@ impl<'a> Typer<'a> {
     /// Reports a `requires` that does not hold, or is not told for a
     /// constant this compiler does not work out, for an instance a call
     /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`instances_hold`]).
+    /// body of what `at` calls ([`instances_hold`]). `path` gives the calls
+    /// from that body's instance out to `at`, which the report names from
+    /// the outside in (GEN-7p). True where the application is rejected: it
+    /// makes no instance, and what its fields apply is not judged (ERR-9).
     fn instance_met(
         &mut self,
         (at, made): (Location, Location),
         callee: (usize, usize),
-        generics: &[Argument],
-    ) {
+        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
+        path: &dyn Fn() -> Vec<MakingCall>,
+    ) -> bool {
         let past_requiring = self.solver.past_requiring();
         let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
-        let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
-            return;
+        let slots = requirement_slots(self.env.program, callee, generics, packs);
+        let Some((condition, held, unvalued)) =
+            self.requires_told_with_packs(callee, &slots, packs, None)
+        else {
+            return false;
         };
-        if unmet_reported(self.results.diagnostics, at) {
-            return;
-        }
         // GEN-16: a cycle found under the test of this `requires` is
         // its rejection, already reported where the test began.
         if self.solver.cycles() > cycles_before {
-            return;
+            return false;
         }
         let program = self.env.program;
         let report = match held {
             Some(false) => unmet(program, callee, at, &condition),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
-            // is not told, at the application that makes the instance.
+            // is not told, at the application that makes the instance. A
+            // call rejected already is not told of the bound too (ERR-9).
             None => match self.past_requiring_since(past_requiring, at) {
-                Some(report) if !limit_reported(self.results.diagnostics, at) => report,
-                Some(_) => return,
+                Some(report)
+                    if !limit_reported(self.results.diagnostics, at)
+                        && !unmet_reported(self.results.diagnostics, at) =>
+                {
+                    report
+                }
+                Some(_) => return false,
                 None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
-                None if judgeable(program, callee, generics)
+                None if judgeable(program, callee, generics, packs)
                     && self.solver.misdeclared() == misdeclared
                     && !rejected_where_written(self.results.diagnostics, &condition) =>
                 {
                     unjudged(program, callee, at, &condition)
                 }
-                None => return,
+                None => return false,
             },
-            Some(true) => return,
+            Some(true) => return false,
         };
+        let rejected = report.code == Code::Catalogued(codes::REQUIRES_UNMET);
         let name = &program.modules[callee.0].declarations[callee.1].name;
-        self.results.diagnostics.emit(report.with_related(
-            made,
-            format!(
-                "`{name}` is called here, with the generic arguments this call gives the \
-                 function it calls"
-            ),
-        ));
+        let applied = format!(
+            "`{name}` is called here, with the generic arguments this call gives the \
+             function it calls"
+        );
+        line_reports::tell_application(report, (made, applied), path(), self.results.diagnostics);
+        rejected
     }
 
     /// Whether the `requires` of `callee` holds with `generics` for its
@@ -4090,7 +4121,8 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
         // TYPE-9: formed again with what its payload now is, so that
         // `atomic<strip_null(bool?)>` is a `bool`, as `atomic<bool>` is.
         Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
-        Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),
+        // TYPE-16a: a resolved scalar is its own delta.
+        Type::Delta(inner) => Some(Type::delta(*part(*inner)?)),
         Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
         Type::Dict { key, value } => Some(Type::Dict {
             key: part(*key)?,
@@ -4722,10 +4754,33 @@ pub(super) fn rejected_where_written(diagnostics: &Diagnostics, condition: &Sour
 /// compiler cannot judge: every argument is known. Where a struct's
 /// arguments do not say what its type pack holds, the application has
 /// another fault, or is read again once they do (GEN-3, GEN-10).
-fn judgeable(program: &Program, callee: (usize, usize), generics: &[Argument]) -> bool {
+fn judgeable(
+    program: &Program,
+    callee: (usize, usize),
+    generics: &[Argument],
+    packs: &[hir::TypePackArgument],
+) -> bool {
     all_known(generics)
-        && (packed_struct(program, callee).is_none()
+        && (!packs.is_empty()
+            || packed_struct(program, callee).is_none()
             || applied_packs(program, callee, generics).is_some())
+}
+
+/// GEN-10d: convert flat struct arguments to declaration slots once,
+/// before trials, stated requirements and rejection records use them.
+/// Without separate packs the solver itself settles written spreads.
+pub(super) fn requirement_slots<'a>(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &'a [Argument],
+    packs: &[hir::TypePackArgument],
+) -> Cow<'a, [Argument]> {
+    if !packs.is_empty()
+        && let Some(read) = packed_struct(program, callee)
+    {
+        return read.slotted_in(arguments, read.pack_widths(packs).as_deref());
+    }
+    Cow::Borrowed(arguments)
 }
 
 /// The rejection of a call or an application whose generic arguments are

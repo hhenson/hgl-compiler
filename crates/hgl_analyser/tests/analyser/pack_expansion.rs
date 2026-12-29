@@ -1666,6 +1666,76 @@ fn a_structs_requires_reads_the_types_of_its_pack() {
     }
 }
 
+/// GEN-3, GEN-10d: identical flat arguments can put a different type
+/// between the packs. An empty last pack still has its own slot.
+#[test]
+fn a_struct_requirement_reads_the_slot_between_inferred_packs() {
+    let declared = "struct S<...As, T, ...Ps> requires T in {str} {
+        left: tuple<...As>
+        middle: T
+        right: tuple<...Ps>
+    }\n";
+    let check = |fields: &str| {
+        codes_by_line(&format!(
+            "{declared}const fn f() -> bool {{ let s = S({fields})\n return true\n}}\n"
+        ))
+    };
+    assert_eq!(check(r#"left: (1,), middle: "s", right: (true, 2)"#), NONE);
+    assert_eq!(
+        check(r#"left: (1, "s"), middle: true, right: (2,)"#),
+        ["7 constraint/requires.unmet"]
+    );
+    assert_eq!(
+        check(r#"left: (1, "s"), middle: true, right: ()"#),
+        ["7 constraint/requires.unmet"]
+    );
+}
+
+/// GEN-7c.6, GEN-10d: the named operation for the middle type is
+/// selected at the outer call. Neither adjacent pack supplies that type.
+#[test]
+fn an_instance_checks_the_requirement_between_inferred_packs() {
+    let declared = r#"operator shown<T>(x: T) -> str
+impl const fn shown<T>(x: T) -> str requires T == str => "s"
+struct S<...As, B, ...Ps> requires shown(B) -> str {
+    left: tuple<...As>
+    middle: B
+    right: tuple<...Ps>
+}
+const fn wrap<U>(x: U) -> bool {
+    let s = S(left: (1,), middle: x, right: ("a", true))
+    return true
+}
+"#;
+    let check = |value: &str| {
+        codes_by_line(&format!(
+            "{declared}const fn f() -> bool => wrap({value})\n"
+        ))
+    };
+    assert_eq!(check(r#""yes""#), NONE);
+    assert_eq!(check("1"), ["13 constraint/requires.unmet"]);
+}
+
+/// GEN-7, GEN-10d: a provisional result cannot postpone a failure
+/// decided entirely by the second pack.
+#[test]
+fn a_provisional_field_keeps_an_independent_pack_rejection() {
+    let source = r#"operator items_of<T, C>(value: T) -> C
+impl const fn items_of<T>(value: T) -> list<i64, 2> => [1, 2]
+impl const fn items_of(value: i64) -> list<i64, 3> => [1, 2, 3]
+struct S<...As, B, ...Ps> requires each P in types(Ps) { P == i64 } {
+    left: tuple<...As>
+    middle: B
+    right: tuple<...Ps>
+}
+export const fn wrong<T>(value: T) -> i64 {
+    let values = items_of(value)
+    return S(left: (true,), middle: values, right: ("x", 1)).middle[0]
+}
+"#;
+    assert_eq!(codes_by_line(source), ["12 constraint/requires.unmet"]);
+}
+
 /// GEN-3, GEN-7, GEN-10d: a struct applied to a pack of the body is judged in
 /// each instance, with every type the instance gives the pack.
 #[test]

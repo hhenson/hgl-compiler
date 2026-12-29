@@ -33,33 +33,46 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-/// The operator calls of the constants a declaration writes in its header:
-/// an enum's numbers (TYPE-7), the defaults of its generic value parameters
-/// (UNIT-8) and the identities of its laws (GEN-9). The ordinary report has
-/// none of them, so they are read here for `reports` alone (CORE-11), and
-/// whatever the reading finds is left out.
-pub(super) fn observe_constants<'a>(
+/// UNIT-8, TYPE-7: keep the selected calls in generic defaults and enum
+/// numbers for UNIT-13. CORE-11 can also observe these and law identities.
+/// The private reading publishes no additional diagnostics.
+pub(super) fn header_constants<'a>(
     (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
     signature: &'a Signature,
     found: Tables<'a>,
-    reports: &'a Reports,
+    reports: Option<&'a Reports>,
+    mut keep: impl FnMut(usize, crate::hir::Expr),
 ) {
     let Some(owner) = declaration.owner else {
         return;
     };
     let integer = Type::Scalar(Scalar::I64);
-    let members = program.body_tree.owner(owner).declaration.members.iter();
-    let numbers = members
-        .filter_map(|member| member.default)
-        .filter_map(|used| program.operand_use(owner, used).child_use(used))
-        .map(|written| (written, &integer));
-    let generics = signature.generics.iter().filter_map(|generic| {
-        let GenericKind::Value(ty) = &generic.kind else {
-            return None;
-        };
-        Some((written_generic_default(program, declaration, generic)?, ty))
+    let members = program
+        .body_tree
+        .owner(owner)
+        .declaration
+        .members
+        .iter()
+        .filter(|member| declaration.kind == DeclarationKind::Enum && member.name.is_some());
+    let numbers = members.enumerate().filter_map(|(index, member)| {
+        let used = member.default?;
+        let written = program.operand_use(owner, used).child_use(used)?;
+        Some((index, written, &integer))
     });
-    let numbers = numbers.filter(|_| declaration.kind == DeclarationKind::Enum);
+    let generics = signature
+        .generics
+        .iter()
+        .enumerate()
+        .filter_map(|(index, generic)| {
+            let GenericKind::Value(ty) = &generic.kind else {
+                return None;
+            };
+            Some((
+                index,
+                written_generic_default(program, declaration, generic)?,
+                ty,
+            ))
+        });
     let read = |written: Written<'a>, ty: Option<&Type>| {
         let selecting = RefCell::default();
         let tables = Tables {
@@ -75,12 +88,16 @@ pub(super) fn observe_constants<'a>(
             tables,
             &mut diagnostics,
         );
-        let mut typer = typer.report_calls(Some(reports), Part::Default);
-        typer.expression_use(written, ty);
+        let mut typer = typer.report_calls(reports, Part::Default);
+        typer.expression_use(written, ty)
     };
-    for (written, ty) in numbers.chain(generics) {
-        read(written, Some(ty).filter(|ty| !names_parameter(ty)));
+    for (index, written, ty) in numbers.chain(generics) {
+        keep(
+            index,
+            read(written, Some(ty).filter(|ty| !names_parameter(ty))),
+        );
     }
+    let Some(reports) = reports else { return };
     if declaration.kind != DeclarationKind::Operator {
         return;
     }

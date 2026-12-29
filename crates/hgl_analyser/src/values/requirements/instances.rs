@@ -54,6 +54,17 @@ pub(in crate::values) struct Made {
 type Given<'a> = (&'a [Argument], &'a [hir::TypePackArgument]);
 
 impl Made {
+    /// GEN-7p: the same instance and pack bindings at every step of the path.
+    fn making_call(&self, program: &Program) -> MakingCall {
+        MakingCall::new(
+            program,
+            self.callee,
+            &self.generics,
+            &self.type_packs,
+            self.at,
+        )
+    }
+
     fn given(&self) -> Given<'_> {
         (&self.generics, &self.type_packs)
     }
@@ -937,7 +948,8 @@ pub(in crate::values) fn instances_hold(
             // What each call of the instance calls, with what it gives
             // the callee's generic parameters and what answers the
             // callee's requirements there, and where it is written.
-            let mut calls: Vec<Resolved> = instance_calls.into_iter().map(Resolved::from).collect();
+            let mut calls: Vec<Resolved> =
+                instance_calls.into_iter().map(Resolved::reread).collect();
             for call in inner.iter().filter(|call| !replaced.contains(&call.at)) {
                 // A call of an operation the body requires is a call of
                 // the candidate this instance's caller answers it with
@@ -1186,6 +1198,15 @@ pub(in crate::values) fn instances_hold(
                     }
                 }
             }
+            // GEN-3, ERR-9: a call whose `requires` the graph's reading found
+            // not to hold is told above, and makes no instance. A report
+            // from its body would cascade.
+            if recheck_graph {
+                calls.retain(|call| {
+                    let given = (&call.generics[..], &call.type_packs[..]);
+                    !rejected_instance(program, (call.callee, call.at), given, &body_reports)
+                });
+            }
             let mut link = None;
             let shape = PackShape::of_struct(program, made.callee, &made.generics);
             for Resolved {
@@ -1242,21 +1263,18 @@ pub(in crate::values) fn instances_hold(
                     let env = values::Env::new(program, unit, item, &empty, found)
                         .with_test_candidates(test_candidates);
                     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-                    let before = typer.results.diagnostics.len();
-                    for (&root, call) in from.iter().zip(&root_calls) {
-                        if forwarded {
-                            check_forwarded_call(
-                                &mut typer,
-                                root,
-                                callee,
-                                (&generics, &type_packs),
-                                &laws,
-                            );
-                        } else {
-                            typer.instance_met((call.outermost(), at), callee, &generics);
-                        }
-                    }
-                    if forwarded && typer.results.diagnostics.len() != before {
+                    let chain = InstanceChain {
+                        made: &made,
+                        from: &root_calls,
+                        parent,
+                        parents: &parents,
+                    };
+                    if chain.rejects_application(
+                        &mut typer,
+                        (callee, at),
+                        (&generics, &type_packs),
+                        forwarded.then_some(&laws),
+                    ) {
                         continue;
                     }
                 }
@@ -1269,16 +1287,7 @@ pub(in crate::values) fn instances_hold(
                 if !child_calls.is_empty() && seen.insert(key) {
                     let mut caller = *link.get_or_insert_with(|| {
                         let index = parents.len();
-                        parents.push((
-                            MakingCall::new(
-                                program,
-                                made.callee,
-                                &made.generics,
-                                &made.type_packs,
-                                made.at,
-                            ),
-                            parent,
-                        ));
+                        parents.push((made.making_call(program), parent));
                         index
                     });
                     if let Some(path) = via {
@@ -1319,21 +1328,6 @@ pub(in crate::values) fn instances_hold(
         }
     }
     rejected_calls.emit(diagnostics);
-}
-
-/// GEN-7: check a forwarded pack before reading the callee's requirements.
-fn check_forwarded_call(
-    typer: &mut Typer<'_>,
-    at: Location,
-    callee: (usize, usize),
-    (generics, packs): Given<'_>,
-    laws: &[LawAnswer],
-) {
-    let reported = typer.results.diagnostics.len();
-    typer.check_forwarded_packs(at, callee, generics, packs);
-    if typer.results.diagnostics.len() == reported {
-        typer.pack_requires_met_with_laws(at, callee, generics, packs, laws);
-    }
 }
 
 /// Whether a call's generic arguments hold a type not yet known: in a
@@ -1451,6 +1445,34 @@ struct InstanceChain<'a> {
 }
 
 impl InstanceChain<'_> {
+    /// GEN-7, GEN-7p: check forwarded calls and struct applications
+    /// with each root's own path to the instance making the call.
+    fn rejects_application(
+        &self,
+        typer: &mut Typer<'_>,
+        (callee, at): ((usize, usize), Location),
+        (generics, packs): Given<'_>,
+        forwarded: Option<&[LawAnswer]>,
+    ) -> bool {
+        let program = typer.env.program;
+        let mut rejected = false;
+        for call in self.from {
+            if let Some(laws) = forwarded {
+                let before = typer.results.diagnostics.len();
+                typer.check_forwarded_packs(call.at, callee, generics, packs);
+                if typer.results.diagnostics.len() == before {
+                    typer.pack_requires_met_with_laws(call.at, callee, generics, packs, laws);
+                }
+                rejected |= typer.results.diagnostics.len() != before;
+            } else {
+                let path = || self.paths(program, [call]).pop().unwrap_or_default();
+                rejected |=
+                    typer.instance_met((call.outermost(), at), callee, (generics, packs), &path);
+            }
+        }
+        rejected
+    }
+
     /// Checks inherited field agreement (TYPE-4), deltas (TYPE-16) of the
     /// terms that `judged` admits, and other written types in this instance.
     /// Returns true if any check rejects the instance.
@@ -1578,13 +1600,7 @@ impl InstanceChain<'_> {
         program: &Program,
         from: impl IntoIterator<Item = &'a InstanceRoot>,
     ) -> Vec<Vec<MakingCall>> {
-        let current = MakingCall::new(
-            program,
-            self.made.callee,
-            &self.made.generics,
-            &self.made.type_packs,
-            self.made.at,
-        );
+        let current = self.made.making_call(program);
         let path = making_path(current, self.parent, |index| &self.parents[index]);
         let (root, inner) = path
             .split_last()
@@ -1857,11 +1873,13 @@ impl InstanceCallRejections {
             }
             // GEN-7i: a bound that settles in a graph names the same
             // instances as a bound checked by rereading a value body.
-            // So does what a body does with a `signal` (GEN-7m, GEN-7o).
+            // So does what a body does with a `signal` (GEN-7m, GEN-7o), and
+            // a `requires` that does not hold in the instance (GEN-7g).
             if [
                 codes::LIST_INDEX,
                 codes::SIGNAL_POSITION,
                 codes::DELTA_UNSUPPORTED_SHAPE,
+                codes::REQUIRES_UNMET,
             ]
             .map(Code::Catalogued)
             .contains(&report.code)
@@ -1995,8 +2013,11 @@ pub(in crate::values) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    unmet_reported(diagnostics, at)
-        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs), None)
+    if !unmet_reported(diagnostics, at) {
+        return false;
+    }
+    let slots = requirement_slots(program, callee, generics, type_packs);
+    rejections::recorded_rejection(program, (callee, at), (&slots, type_packs), None)
 }
 
 /// The types of each pack in `type_packs`, by the pack's generic
@@ -2198,8 +2219,10 @@ struct Resolved {
     via: Option<Rc<MakingPath>>,
 }
 
-impl From<Made> for Resolved {
-    fn from(call: Made) -> Self {
+impl Resolved {
+    /// A call that the reading of an instance's own body made: it has the
+    /// instance's arguments and answers already (GEN-7).
+    fn reread(call: Made) -> Self {
         Self {
             rejected: call.rejected,
             callee: call.callee,
@@ -2480,6 +2503,15 @@ pub(super) fn plain_forwarding(
             let Some((_, actual)) = value_types.iter().find(|(index, _)| *index == slot) else {
                 return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
             };
+            // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
+            // forwarded list's declared type, with no conversion.
+            if *mark == Type::Unknown
+                && constants::known_list(actual)
+                && forwarded_parameter(argument).is_some()
+                && program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct
+            {
+                return true;
+            }
             plain_value_type(actual)
                 && (*mark == Type::Unknown
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
@@ -2740,7 +2772,13 @@ fn spread_call(
     let packs = match split {
         Some(split) => {
             let widths = split.expanded(lengths.into_iter(), &arguments);
-            crate::key_types::retained_packs(program, call.callee, &arguments, widths.as_deref())
+            crate::key_types::construction_packs(
+                program,
+                call.callee,
+                &arguments,
+                widths.as_deref(),
+                true,
+            )
         }
         None => call.type_packs.clone(),
     };
@@ -3221,6 +3259,7 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
             module,
             declaration,
             defaulted,
+            infer_types,
             ..
         } if let Type::Named {
             arguments, widths, ..
@@ -3231,11 +3270,12 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
                 rejected: false,
                 callee: (*module, *declaration),
                 generics: arguments.clone(),
-                type_packs: crate::key_types::retained_packs(
+                type_packs: crate::key_types::construction_packs(
                     program,
                     (*module, *declaration),
                     arguments,
                     widths.as_deref(),
+                    *infer_types,
                 ),
                 defaulted: defaulted.clone(),
                 constants: ConstArguments::default(),
@@ -3357,12 +3397,16 @@ fn answered_in(
             declaration,
             generics,
             type_packs,
+            defaulted,
+            operator_defaulted,
             requirements,
         } => {
             let mut type_packs = type_packs.clone();
             place_packs(&mut type_packs, map, declared, enclosing_packs);
             hir::Answer::Candidate {
                 operator: *operator,
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
                 module: *module,
                 declaration: *declaration,
                 generics: generics

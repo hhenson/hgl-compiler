@@ -148,11 +148,21 @@ fn fill<'g>(
 pub(super) fn open_parameters(
     program: &Program,
     callee: (usize, usize),
-    arguments: &[Argument],
+    (arguments, packs): (&[Argument], &[TypePackArgument]),
 ) -> Vec<bool> {
     let Some(read) = packed_struct(program, callee) else {
         return Vec::new();
     };
+    if !packs.is_empty() {
+        let mut open = vec![false; read.generics.len()];
+        for pack in packs {
+            open[pack.parameter] = pack
+                .types
+                .iter()
+                .any(|ty| spread_source(program, ty).is_some());
+        }
+        return open;
+    }
     let settled = Settled::of(program, read, arguments);
     let spreads = |argument: &Argument| spread_pack(program, argument).is_some();
     let pack_waits = settled.packed.is_none_or(|types| types.iter().any(spreads));
@@ -178,23 +188,10 @@ pub(super) fn arguments_by_slot<'g>(
     let Some(read) = packed_struct(program, callee) else {
         return (Cow::Borrowed(generics), Cow::Borrowed(type_packs));
     };
+    // Callers with separate packs have already placed the fixed slots.
+    // Unknown arguments can occur both inside and outside a pack.
     if !type_packs.is_empty() {
-        // Trial arguments already have a placeholder for each pack.
-        // A construction retains its flat list alongside the split.
-        if generics.len() == read.generics.len()
-            && type_packs.iter().all(|pack| {
-                matches!(
-                    generics.get(pack.parameter),
-                    Some(Argument::Type(Type::Unknown))
-                )
-            })
-        {
-            return (Cow::Borrowed(generics), Cow::Borrowed(type_packs));
-        }
-        return (
-            read.slotted_in(generics, read.pack_widths(type_packs).as_deref()),
-            Cow::Owned(type_packs.to_vec()),
-        );
+        return (Cow::Borrowed(generics), Cow::Borrowed(type_packs));
     }
     let unknown = Argument::Type(Type::Unknown);
     let settled = Settled::of(program, read, generics);

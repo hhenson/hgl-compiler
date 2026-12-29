@@ -926,9 +926,30 @@ pub(crate) fn retained_packs(
     arguments: &[Argument],
     widths: Option<&[usize]>,
 ) -> Vec<crate::hir::TypePackArgument> {
-    match (widths, &program.modules[module].details[declaration]) {
-        (Some(_), Detail::Struct(read)) => applied_packs(read, arguments, widths),
-        _ => Vec::new(),
+    construction_packs(program, (module, declaration), arguments, widths, false)
+}
+
+/// GEN-10d: an inferred construction knows the split even when every
+/// later pack has one type and the type itself needs no stored widths.
+/// A written application still goes through the ordinary spread checks.
+pub(crate) fn construction_packs(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+    inferred: bool,
+) -> Vec<crate::hir::TypePackArgument> {
+    let Detail::Struct(read) = &program.modules[module].details[declaration] else {
+        return Vec::new();
+    };
+    let mut packs = read
+        .generics
+        .iter()
+        .filter(|p| matches!(p.kind, GenericKind::Pack { .. }));
+    if widths.is_some() || inferred && packs.nth(1).is_some() {
+        applied_packs(read, arguments, widths)
+    } else {
+        Vec::new()
     }
 }
 

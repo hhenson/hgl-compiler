@@ -726,6 +726,11 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TYPE-11: use declared parameter types for both written and inferred arguments.
+    pub(super) fn value_type_from_signature(&self, value: &ConstantValue) -> Option<Type> {
+        self.inferred_value_type(value, &|at| self.declared_parameter_type(at))
+    }
+
     /// The type of `value`, a constant an argument's type gives: of one
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
@@ -881,19 +886,12 @@ impl<'a> Typer<'a> {
         slot: Option<Type>,
         expected: &Type,
     ) -> Option<String> {
-        let declared = |at| {
-            self.env
-                .signature
-                .generics
-                .iter()
-                .find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
-                    _ => None,
-                })
-        };
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value, &declared)),
+            // GEN-13b: an unmarked struct parameter has the type of
+            // its argument. Its placeholder must not hide that type.
+            slot.filter(|ty| *ty != Type::Unknown)
+                .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
@@ -1282,7 +1280,11 @@ impl<'a> Typer<'a> {
         faulty |= self.misforwarded(
             &name.text,
             generics,
-            slots.iter().copied().zip(supplied.unwrap_or_default()),
+            slots
+                .iter()
+                .copied()
+                .zip(supplied.unwrap_or_default())
+                .map(|(slot, (at, argument))| (slot, argument, move || *at)),
         );
         let mut pack = None;
         if let Some(index) = positional
@@ -4365,7 +4367,7 @@ impl Typer<'_> {
     pub(super) fn defer_provisional_use(
         &mut self,
         (source, at): (&super::SourceUse, Location),
-        (callee, applied): ((usize, usize), &[Argument]),
+        (ty, inferred): (&Type, bool),
         arguments: &[hir::Argument],
         from: usize,
     ) -> bool {
@@ -4385,6 +4387,17 @@ impl Typer<'_> {
         if provisional.is_empty() {
             return false;
         }
+        let Type::Named {
+            module,
+            declaration,
+            arguments: applied,
+            widths,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let callee = (*module, *declaration);
         // The generic arguments a selected result gives, unknown: what
         // fails still fails for every instance.
         let masked: Vec<Argument> = applied
@@ -4399,7 +4412,16 @@ impl Typer<'_> {
             })
             .collect();
         let before = self.results.diagnostics.len();
-        let told = self.requires_told_with_packs(callee, &masked, &[], None);
+        let program = self.env.program;
+        let packs = crate::key_types::construction_packs(
+            program,
+            callee,
+            &masked,
+            widths.as_deref(),
+            inferred,
+        );
+        let slots = super::requirements::requirement_slots(program, callee, &masked, &packs);
+        let told = self.requires_told_with_packs(callee, &slots, &packs, None);
         self.results.drop_diagnostics(before);
         if matches!(told, Some((_, Some(false), _))) {
             return false;

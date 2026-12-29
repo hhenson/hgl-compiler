@@ -4182,14 +4182,15 @@ impl<'a> Typer<'a> {
             }
             let checked_from = self.results.diagnostics.len();
             self.with_defaulted((module, declaration), &defaulted, |typer| {
-                typer.struct_requires_met(at, (module, declaration), applied, widths.as_deref());
+                typer.struct_requires_met(
+                    at,
+                    (module, declaration),
+                    applied,
+                    widths.as_deref(),
+                    inferring,
+                );
             });
-            self.defer_provisional_use(
-                (list, at),
-                ((module, declaration), applied),
-                &arguments,
-                checked_from,
-            );
+            self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
         }
         // TST-3: a trace "is stored in no field", bare or inside a
         // value given to one.
