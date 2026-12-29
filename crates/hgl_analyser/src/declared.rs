@@ -2593,6 +2593,10 @@ pub(crate) fn forward_match(
     if allow_unresolved && (crate::constant::unknown(ty) || crate::constant::unknown(expected)) {
         return true;
     }
+    // TYPE-8: forwarding into a box widens in one direction only.
+    if *expected == Type::Scalar(Scalar::Any) {
+        return true;
+    }
     let part = |left: &Type, right: &Type| forward_match(left, right, own, allow_unresolved);
     match (ty, expected) {
         (Type::Nullable(left), Type::Nullable(right)) => part(left, right),

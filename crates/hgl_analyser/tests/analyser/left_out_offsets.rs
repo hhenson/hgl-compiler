@@ -484,20 +484,24 @@ fn a_generic_default_that_a_call_decides_is_reported_at_the_call() {
     );
 }
 
+/// An operator with two candidates, of which the first has a default that adds
+/// `hour` to what the call gives, and `requires` as its requirement.
+fn wide(hour: &str, requires: &str) -> String {
+    format!(
+        concat!(
+            "operator wide<T, const a: i64>(x: T) -> i64\n",
+            "impl const fn wide<T, const a: i64, const size: i64 = a + {}>(x: T) -> i64{} => size\n",
+            "impl const fn wide<const a: i64>(x: i64) -> i64 => 0\n",
+        ),
+        hour, requires
+    )
+}
+
 #[test]
 fn a_candidates_default_that_a_call_decides_rejects_the_call() {
     // GEN-2d, item 7: the candidate that fits must not take the call from
     // one whose admission reads such a default (hgl_spec#605).
-    let wide = |requires: &str| {
-        format!(
-            concat!(
-                "operator wide<T, const a: i64>(x: T) -> i64\n",
-                "impl const fn wide<T, const a: i64, const size: i64 = a + hour>(x: T) -> i64{} => size\n",
-                "impl const fn wide<const a: i64>(x: i64) -> i64 => 0\n",
-            ),
-            requires
-        )
-    };
+    let wide = |requires: &str| wide("hour", requires);
     let read = wide(" requires size != 3");
     only_without_the_offset(
         &format!("{read}const fn called() -> i64 => wide(1, a: 1)\n"),
@@ -605,16 +609,7 @@ fn a_default_that_writes_the_literal_is_judged_as_one_that_names_it() {
         let with = checked(&written);
         assert_eq!(with.summary(), NONE, "{written}{}", with.report);
     };
-    let wide = |requires: &str| {
-        format!(
-            concat!(
-                "operator wide<T, const a: i64>(x: T) -> i64\n",
-                "impl const fn wide<T, const a: i64, const size: i64 = a + {}>(x: T) -> i64{} => size\n",
-                "impl const fn wide<const a: i64>(x: i64) -> i64 => 0\n",
-            ),
-            hour, requires
-        )
-    };
+    let wide = |requires: &str| wide(hour, requires);
     let call = "const fn called() -> i64 => wide(1, a: 1)\n";
     let at_call = "m.hgl:5:29 type/generic.argument_constant GEN-8";
     both(&format!("{}{call}", wide(" requires size != 3")), at_call);
@@ -1123,4 +1118,42 @@ fn a_default_is_checked_where_no_call_decides_a_type_in_it() {
          const fn called() -> bool => n<str, \"a\">()\n"
     ));
     assert_eq!(generic.summary(), NONE, "{}", generic.report);
+}
+
+#[test]
+fn a_box_in_a_skipped_side_is_compared_and_not_computed_with() {
+    // TYPE-8, EXPR-6: arithmetic and an order cannot use what a box holds.
+    let boxed = "const box: any = 1\n";
+    for side in ["+ box == 9", "< box"] {
+        let value = format!("true || ({AT} {side})");
+        let default = defaulted(boxed, &value);
+        if side == "< box" {
+            // The constant reader gives this order no type, so it refuses it.
+            says_to_write_the_offset(&default, "m.hgl:3:29 type/generic.argument_constant GEN-8");
+        } else {
+            says_no_candidate_takes_it(&default, 3);
+        }
+        says_to_write_the_offset(
+            &given(boxed, &value),
+            "m.hgl:4:32 type/generic.argument_constant GEN-8",
+        );
+    }
+    // EXPR-5: the other operand of an equality is boxed as well.
+    for side in [format!("{AT} == box"), format!("box != {AT}")] {
+        let value = format!("true || ({side})");
+        for source in [defaulted(boxed, &value), given(boxed, &value)] {
+            let checked = checked(&source);
+            assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+        }
+    }
+    // OPS-12: a program may declare what takes one.
+    let sum = "impl const fn add_(lhs: zoned_datetime, rhs: any) -> i64 => lhs.hour\n";
+    let value = format!("true || ({AT} + box == 9)");
+    for source in [
+        defaulted(&format!("{boxed}{sum}"), &value),
+        given(&format!("{boxed}{sum}"), &value),
+    ] {
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+    }
 }
