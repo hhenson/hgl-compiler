@@ -102,6 +102,45 @@ struct IndexedChecked {
     }
 };
 
+template <int N, class T>
+struct ValueFirst {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const ValueFirst& a, const ValueFirst& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+struct P {
+    hglrt::recursive<ValueFirst<1, P>> next;
+};
+
+template <class T>
+struct Inner;
+
+template <class T>
+struct Outer {
+    hglrt::recursive<Inner<T>> value;
+
+    friend bool operator==(const Outer& a, const Outer& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct Inner {
+    hglrt::recursive<Outer<T>> back;
+};
+
+// TYPE-6: deduction needs two Inner operands. T itself is never stored.
+template <class T>
+    requires std::same_as<T, NoEqual>
+bool operator==(const Inner<T>& a, const Inner<T>& b) {
+    return a.back == b.back;
+}
+
 template <class T>
 struct DerefChecked {
     T value;
@@ -245,6 +284,26 @@ struct hglrt::fields<IndirectChecked<T>> {
 template <class T, int N>
 struct hglrt::fields<IndexedChecked<T, N>> {
     static constexpr auto members = std::tuple{&IndexedChecked<T, N>::value};
+};
+
+template <int N, class T>
+struct hglrt::fields<ValueFirst<N, T>> {
+    static constexpr auto members = std::tuple{&ValueFirst<N, T>::value};
+};
+
+template <>
+struct hglrt::fields<P> {
+    static constexpr auto members = std::tuple{&P::next};
+};
+
+template <class T>
+struct hglrt::fields<Outer<T>> {
+    static constexpr auto members = std::tuple{&Outer<T>::value};
+};
+
+template <class T>
+struct hglrt::fields<Inner<T>> {
+    static constexpr auto members = std::tuple{&Inner<T>::back};
 };
 
 template <class T>
@@ -499,6 +558,14 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // TYPE-6, TYPE-8: enter the cycle through each wrapper before the missing operator.
     check_missing_equality(IndexedChecked<ParameterAncestor, 1>{ParameterAncestor{}});
     check_missing_equality(DerefChecked<hglrt::recursive<ParameterAncestor>>{ParameterAncestor{}});
+    // TYPE-6, TYPE-8: the peer follows a value argument or is absent
+    // from the arguments altogether. Enter through the dependent operator.
+    check_missing_equality(ValueFirst<1, P>{P{}});
+    check_missing_equality(Outer<i64>{});
+    const any comparable = Outer<NoEqual>{Inner<NoEqual>{}};
+    CHECK(comparable == any{comparable});
+    CHECK(comparable != any{Outer<NoEqual>{}});
+
     using Indexed = IndexedChecked<i64, 1>;
     using Deref = DerefChecked<hglrt::recursive<i64>>;
     CHECK(any{Indexed{1}} == any{Indexed{1}});

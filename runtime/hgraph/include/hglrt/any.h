@@ -411,9 +411,32 @@ inline constexpr bool equality_reaches = trait_reach<true>(
     &trait_node_holder<eq_tag, From>::value,
     [](const trait_node& node) { return node.id == trait_type_id<To>(); });
 
-// Within a cycle there is no child-first order. A wrapper may still
-// need its argument's operator (including a missing or deleted one).
-// These dependencies only go from a specialization to its arguments.
+// TYPE-6, TYPE-8: in a cycle neither end can always be checked first.
+// Give a normal T == T and a fallback equally good conversions of the
+// right operand. Ambiguity leaves the real operator unselected, so its
+// exception specification need not be instantiated. If the fallback wins,
+// check T directly before probing wrappers anywhere in the cycle. A
+// deduced operator template may accept T but not the probe, so only the
+// real equality concept can decide that an operator is missing.
+template <class T>
+struct equality_probe {
+    struct fallback {};
+    const T& value;
+
+    operator const T&() const { return value; }
+    operator fallback() const { return {}; }
+
+    friend fallback operator==(const T&, fallback) { return {}; }
+};
+
+template <class T>
+concept needs_equality_check = requires(const T& lhs, const equality_probe<T>& rhs) {
+    fields<T>::members;
+    { lhs == rhs } -> std::same_as<typename equality_probe<T>::fallback>;
+};
+
+// A deleted operator also makes the probe ambiguous. Keep the ordering
+// from a specialization to its stored arguments for that case.
 template <class Owner, class T>
 struct equality_argument : std::false_type {};
 
@@ -442,6 +465,8 @@ struct trait_node_holder<eq_dependency_tag<Owner>, T> {
     static constexpr bool ready = [] {
         if constexpr (!in_cycle || equality_argument<Owner, T>::value) {
             return trait_base<eq_operator_tag, T>::value;
+        } else if constexpr (!std::same_as<Owner, T> && needs_equality_check<T>) {
+            return std::equality_comparable<T>;
         } else {
             return true;
         }
