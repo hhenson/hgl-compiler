@@ -1118,7 +1118,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_a_recorded_wrapper_can_lose_its_generated_header() {
-        use super::super::build::{CORE_WRAPPER, core_wrapper_text};
+        use super::super::build::{CORE_WRAPPER, Workspace, core_wrapper_text};
 
         let project = tempdir().unwrap();
         let root = project.path().join("native/hgraph");
@@ -1126,7 +1126,7 @@ mod tests {
         std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
         let workspace = project.path().join("workspace");
         fs::create_dir_all(workspace.join("modules")).unwrap();
-        fs::write(workspace.join(LOCK), "").unwrap();
+        let build = Workspace::open(Some(&workspace), &[], project.path(), false).unwrap();
         let wrapper = workspace.join(CORE_WRAPPER);
         fs::write(&wrapper, "// edited wrapper\n").unwrap();
         let scan = || Files::read(BTreeSet::from([root.clone()])).unwrap();
@@ -1145,6 +1145,18 @@ mod tests {
         record(digest.to_hex().as_str());
         let files = scan();
         assert_eq!(files.input_paths().count(), 0);
+        // A newer stamp may lack the wrapper. Both the initial scan and
+        // the scan after withdrawal must still recognize the earlier one.
+        fs::rename(
+            workspace.join(".hgl-built.json"),
+            workspace.join(".hgl-previous-build.json"),
+        )
+        .unwrap();
+        record("unrelated");
+        files.validate().unwrap();
+        let previous = PreviousBuild::read(&build).unwrap();
+        PreviousBuild::invalidate(&build, Some(&previous)).unwrap();
+        files.validate().unwrap();
         fs::write(&wrapper, core_wrapper_text()).unwrap();
         files.validate().unwrap();
 
