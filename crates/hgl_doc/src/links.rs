@@ -7,8 +7,27 @@ use hgl_diagnostics::Location;
 
 use crate::LinkContext;
 
-/// Returns the location of the name or member a documentation span denotes.
+/// SDOC-8: a comment sees the declaration's parameters.
 pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -> Option<Location> {
+    lookup_site(program, context, name, true)
+}
+
+/// SDOC-4: the analyser already classified the name in its written scope.
+pub(crate) fn signature(
+    program: &Program,
+    context: LinkContext<'_>,
+    name: &str,
+) -> Option<Location> {
+    crate::probe::resolved();
+    lookup_site(program, context, name, false)
+}
+
+fn lookup_site(
+    program: &Program,
+    context: LinkContext<'_>,
+    name: &str,
+    comment: bool,
+) -> Option<Location> {
     let module = program
         .modules
         .iter()
@@ -29,9 +48,13 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
                 && context.at.span.end <= declaration.span().end
         });
     let head = name.split(['.', ':']).next()?;
-    if enclosing
-        .and_then(|(index, _)| module.details.get(index))
-        .is_some_and(|detail| parameter_name(detail, head))
+    // UNIT-10: a formal can hide an alias in the comment, but the
+    // signature's types see the enclosing scope. Keep generic and
+    // parameter shadowing for unqualified names.
+    if (comment || !name.contains("::"))
+        && enclosing
+            .and_then(|(index, _)| module.details.get(index))
+            .is_some_and(|detail| parameter_name(detail, head))
     {
         return None;
     }
@@ -72,21 +95,24 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
         };
         let target_module = &program.modules[target];
         let same = target_module.path == module.path;
-        if same
+        let visible = same
             || Some(target) == program.core()
             || file
                 .imports
                 .iter()
-                .any(|import| import.module == Some(target))
-        {
-            let subject = &name[dot + 1..];
-            return subject_location(subject, |name| {
-                if same {
-                    local(module, name, in_test).map(|item| (module, item))
-                } else {
-                    public(target_module, name).map(|item| (target_module, item))
-                }
-            });
+                .any(|import| import.module == Some(target));
+        if !visible {
+            continue;
+        }
+        let subject = &name[dot + 1..];
+        if let Some(location) = subject_location(subject, |name| {
+            if same {
+                local(module, name, in_test).map(|item| (module, item))
+            } else {
+                public(target_module, name).map(|item| (target_module, item))
+            }
+        }) {
+            return Some(location);
         }
     }
     None

@@ -1147,3 +1147,40 @@ fn services_are_documented_under_their_kinds() {
         "The count."
     );
 }
+
+/// SDOC-7, SDOC-9: authored headings remove their margin for shown
+/// examples. Only the Examples fence takes a position.
+#[test]
+fn authored_heading_fences_preserve_example_order() {
+    let root = scratch("documentation-authored-fences");
+    let source = write(
+        &root,
+        "sample.hgl",
+        r#"module sample
+
+/** Summary.
+
+Notes for display:
+
+    ~~~hgl
+    assert true
+    ~~~
+
+Examples:
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const x: i64 = 1
+"#,
+    );
+    let model: Value = serde_json::from_slice(&document(&[&source])).unwrap();
+    let comment = &declaration(module(&model, "sample"), "x")["documentation"];
+    assert_eq!(
+        comment["examples"],
+        json!([
+            {"code":"assert true\n","position":null,"runnable":false},
+            {"code":"assert true\n","position":1,"runnable":true}
+        ])
+    );
+}
