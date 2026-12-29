@@ -1,7 +1,6 @@
 //! SVC-2, TST-1 and UNIT-14 diagnostics at the parser–analyser boundary.
 
-#[path = "analyser/common/mod.rs"]
-mod common;
+use crate::common;
 
 use common::check;
 

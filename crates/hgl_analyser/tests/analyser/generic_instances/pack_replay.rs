@@ -1084,8 +1084,9 @@ fn partial_pack_reads_a_field_as_an_argument() {
         // ERR-2: so does it say what an `ok` or an `err` is.
         ("ok(1)", "1", "type/result.context_type"),
         ("err(1)", "1", "type/result.context_type"),
-        // EXPR-9: brackets and braces that do not write the decided type.
+        // EXPR-9, ERR-9: the incompatible collection is reported once.
         ("[1: .buy]", "{(1, Side.buy),}", MISMATCH),
+        ("{1: .buy}", "{(1, Side.buy),}", MISMATCH),
         ("{.buy,}", "[Side.buy]", EMPTY),
         ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
     ] {
