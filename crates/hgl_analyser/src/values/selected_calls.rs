@@ -691,6 +691,12 @@ impl<'a> Typer<'a> {
         input: Expr,
         ty: &Type,
     ) -> Expr {
+        // TST-16: use the same publication list as candidate admission.
+        let input = if candidate.value {
+            super::held::publications(input)
+        } else {
+            input
+        };
         let parameter = &candidate.signature.parameters[index];
         let place = format!("the parameter `{}`", parameter.name);
         if matches!(input.kind, ExprKind::StaticCallable(_)) {

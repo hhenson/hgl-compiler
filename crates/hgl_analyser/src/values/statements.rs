@@ -866,7 +866,7 @@ impl<'a> Typer<'a> {
                 })
             });
             match &annotation {
-                Some(annotation) => self.fit(value, annotation, "the type written for it"),
+                Some(annotation) => self.fit_local_annotation(value, annotation),
                 None => value,
             }
         });
@@ -963,6 +963,15 @@ impl<'a> Typer<'a> {
         Stmt::Declare { local, value }
     }
 
+    /// An annotated local stores ordinary data (TST-3, EXPR-3).
+    fn fit_local_annotation(&mut self, value: Expr, annotation: &Type) -> Expr {
+        if matches!(value.ty, Type::Trace { .. }) {
+            self.trace_storage(value.at);
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
+        self.fit(value, annotation, "the type written for it")
+    }
+
     /// EXPR-3: "Initialization fixes a binding's value/connection
     /// category".
     fn settle_local_category(&mut self, local: LocalId, value: Option<&Expr>) {
@@ -976,10 +985,9 @@ impl<'a> Typer<'a> {
         self.flow.settle_category(local, category);
     }
 
-    /// TST-3: a trace is bound with `let`, even if another statement in
-    /// its initializer reported a field escape. Until #2394 diagnoses
-    /// trace elements and entries, check collections here too. A struct's
-    /// type arguments can still name a trace after its field was rejected.
+    /// TST-3: a trace is bound with `let`, even when another statement in
+    /// its initializer reported a field escape. Check an inferred type
+    /// containing a trace when its initializer has no escape diagnostic.
     fn check_trace_variable(&mut self, ty: &Type, at: Location, reports_before: usize) {
         let rejects = match ty {
             Type::Trace { .. } => true,

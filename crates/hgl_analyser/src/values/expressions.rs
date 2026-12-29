@@ -20,7 +20,6 @@ use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
-use crate::values::traces::TraceSource;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
 use std::borrow::Cow;
@@ -571,6 +570,32 @@ impl<'a> Typer<'a> {
                 return (value, source);
             }
             _ => (ExprKind::Unread, Type::Unknown),
+        };
+        // TST-3: a collection cannot store a trace, even in an `any` entry.
+        let mut escaped = false;
+        let mut check_entry = |entry: &Expr| {
+            if matches!(entry.ty, Type::Trace { .. }) {
+                self.trace_storage(entry.at);
+                escaped = true;
+            }
+        };
+        match &kind {
+            ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => {
+                entries.iter().for_each(&mut check_entry);
+            }
+            ExprKind::Pairs(entries) => {
+                for (key, value) in entries {
+                    check_entry(key);
+                    check_entry(value);
+                }
+            }
+            ExprKind::ListComprehension { entry, .. } => check_entry(entry),
+            _ => {}
+        }
+        let (kind, ty) = if escaped {
+            (ExprKind::Unread, Type::Unknown)
+        } else {
+            (kind, ty)
         };
         let kind = if self.in_composition() {
             self.cast_presence(kind)
@@ -1784,6 +1809,11 @@ impl<'a> Typer<'a> {
     }
 
     fn check_inferred_key(&mut self, ty: &Type, node: &SourceUse) {
+        // TST-3 reports a trace at the entry before its key type matters.
+        if matches!(ty, Type::Set(key) | Type::Dict { key, .. } if matches!(**key, Type::Trace { .. }))
+        {
+            return;
+        }
         if crate::key_types::check_inferred_key(
             self.env.program,
             ty,
@@ -1803,6 +1833,10 @@ impl<'a> Typer<'a> {
         place: &str,
         fit: ExpressionFit,
     ) -> Expr {
+        if matches!(value.ty, Type::Trace { .. }) {
+            self.trace_storage(value.at);
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         let pattern_type = fit.input_type(&value, expected);
         self.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
     }
@@ -1999,24 +2033,12 @@ impl<'a> Typer<'a> {
         // traces; outside them a sequence is ordinary data and a
         // placeholder is not a value." Where what is expected is not
         // known, it may be a trace, and nothing is reported (ERR-9).
-        let mut holes = Vec::new();
-        for item in &items {
-            if item.direct() && item.view().pair() {
-                holes.extend(
-                    item.view()
-                        .entries()
-                        .map(Written::retain)
-                        .filter(SourceUse::hole),
-                );
-            } else if item.hole() {
-                holes.push(item.clone());
-            }
-        }
+        let holes = node.view().sequence_holes();
         if !holes.is_empty() {
-            if !expected.is_some_and(open) {
-                for hole in &holes {
+            if !matches!(expected, Some(Type::Unknown)) {
+                for hole in holes {
                     self.placeholder(
-                        hole,
+                        &hole.retain(),
                         "`_` is no value: it stands for no publication, in a trace of a test",
                         "EXPR-8",
                     );
@@ -2095,10 +2117,10 @@ impl<'a> Typer<'a> {
         // Where what the place expects is not known, what an entry is
         // expected to be is not known either: the `[]` of `[[]]` is
         // then not reported.
-        let of_entry = if unexpected {
-            None
-        } else {
-            Some(&Type::Unknown)
+        let of_entry = match expected {
+            None => None,
+            Some(any @ Type::Scalar(Scalar::Any)) => Some(any),
+            Some(_) => Some(&Type::Unknown),
         };
         // A block among the entries may assign what another reads
         // (CTRL-10), and an entry that takes its type from its place is
@@ -2139,6 +2161,21 @@ impl<'a> Typer<'a> {
                 .collect();
             self.signal_entries(&elements, "an entry of a list", "EXPR-9");
             return (ExprKind::Sequence(elements), unjudged);
+        }
+        if read
+            .iter()
+            .flatten()
+            .any(|entry| matches!(entry.ty, Type::Trace { .. }))
+        {
+            let elements = items
+                .iter()
+                .enumerate()
+                .map(|(position, item)| match read[position].take() {
+                    Some(entry) if !ordered => entry,
+                    _ => self.expression(item, Some(&Type::Unknown)),
+                })
+                .collect();
+            return (ExprKind::Sequence(elements), Type::Unknown);
         }
         let known: Vec<&Type> = read.iter().flatten().map(|entry| &entry.ty).collect();
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
