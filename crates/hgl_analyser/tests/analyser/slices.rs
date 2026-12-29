@@ -415,6 +415,36 @@ const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:]
     );
 }
 
+/// GEN-38: a wrapper's list owns the brackets and slices.
+#[test]
+fn candidates_for_a_wrapped_list_are_rejected() {
+    // The pinned core has no setitem_ identity. Supply it in its own core part.
+    let identity = "module core part test_index_write\n\
+                    export operator setitem_<C, K, V>(var container: C, key: K, value: V)\n";
+    for ty in [
+        "list<i64>?",
+        "atomic<list<i64>>",
+        "atomic<list<i64>?>",
+        "atomic<result<list<i64>, error>>",
+    ] {
+        let source = format!(
+            r#"module m
+impl fn slice{{closed: ClosedEnds = .begin}}(sequence: {ty}, begin: i64? = null, end: i64? = null, step: i64 = 1) -> list<i64> {{ when {{ return [] }} }} #! operator/impl.index GEN-38
+impl const fn getitem_(container: {ty}, key: i64?) -> i64 => 0 #! operator/impl.index GEN-38
+impl const fn setitem_(var container: {ty}, key: i64?, value: i64?) {{ container = container }} #! operator/impl.index GEN-38
+"#,
+        );
+        let mut files = vec![("m.hgl", source.as_str()), ("test_index_write.hgl", identity)];
+        files.extend(hgl_analyser::CORE_FILES);
+        let checked = marked(&files);
+        assert!(
+            checked.report.contains("the slices of `list<i64>` are core's own"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// EXPR-35, UNIT-2: in the step `a::b` is a name of the module `a`, and an
 /// alias that no import declares is reported as anywhere (#3212).
 #[test]
