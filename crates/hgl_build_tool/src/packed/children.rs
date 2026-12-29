@@ -220,7 +220,10 @@ mod tests {
         let first = Pid::from_raw(101).unwrap();
         let second = Pid::from_raw(102).unwrap();
         let groups = Groups {
-            active: vec![(first, Escalation::Launcher), (second, Escalation::Launcher)],
+            active: vec![
+                (first, Escalation::Launcher),
+                (second, Escalation::Launcher),
+            ],
             ..Groups::default()
         };
         for (signal, name) in [(Signal::TERM, "TERM"), (Signal::KILL, "KILL")] {
