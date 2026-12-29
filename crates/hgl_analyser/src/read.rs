@@ -33,7 +33,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::Binder;
@@ -428,6 +428,7 @@ impl Position {
     /// type is made of is checked here.
     const OPEN: Position = Position {
         value: None,
+        struct_argument: false,
         signal: true,
         omissible: true,
         pack: true,
