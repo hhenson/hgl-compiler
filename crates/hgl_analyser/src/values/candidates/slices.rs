@@ -53,8 +53,7 @@ impl Typer<'_> {
         self.projection_operator(CoreName::Slice, (operator.module, &[operator.declaration]))
             .is_some()
             && (given.iter()).any(|given| {
-                given.key.public_parameter(public) == sequence(public)
-                    && owns_slice(given.ty())
+                given.key.public_parameter(public) == sequence(public) && owns_slice(given.ty())
             })
     }
 
