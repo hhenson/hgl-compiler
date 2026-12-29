@@ -1294,21 +1294,12 @@ impl<'a> Typer<'a> {
         // TYPE-10, TYPE-11, SVC-42: the sizes and the keys the callee's
         // parameters and result have with what was resolved.
         let type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
-        let before_parts = self.results.diagnostics.len();
         self.instance_parts(
             (at, name.text.as_ref()),
             (module, declaration),
             (&own, &resolved, &type_packs),
             &arguments,
         );
-        let rejected_key = self.results.diagnostics.as_slice()[before_parts..]
-            .iter()
-            .any(|report| {
-                matches!(
-                    report.code.as_str(),
-                    codes::KEY_UNSTABLE | codes::NULLABLE_KEY
-                )
-            });
         self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
         // GEN-2b, GEN-13a: a written constant that still awaits its
@@ -1343,14 +1334,13 @@ impl<'a> Typer<'a> {
             (judgement, read.reported),
         );
         // ERR-9: a rejection already reported here must not be diagnosed
-        // again. A known invalid key rejects even when another input
-        // still waits for the graph, just as a rejected pack does.
-        if rejected_key && self.modes.graph()
-            || (packs.pending || !type_packs.is_empty())
-                && (read.faulty
-                    || self.results.diagnostics.as_slice()[read.reported..]
-                        .iter()
-                        .any(|report| report.severity == hgl_diagnostics::Severity::Error))
+        // again, by the graph when its pack settles or by the instance of
+        // a callback and the inputs a pack keeps for it.
+        if (packs.pending || !type_packs.is_empty())
+            && (read.faulty
+                || self.results.diagnostics.as_slice()[read.reported..]
+                    .iter()
+                    .any(|report| report.severity == hgl_diagnostics::Severity::Error))
         {
             return (unread_call_kind(arguments), ty);
         }

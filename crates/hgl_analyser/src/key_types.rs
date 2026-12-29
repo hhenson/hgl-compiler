@@ -604,6 +604,28 @@ pub(crate) fn call_keys(
     }
 }
 
+/// ERR-9, GEN-7: an instance's call check can find a key fault that the
+/// source reading already reported inside that call.
+pub(crate) fn call_key_already_reported(report: &Diagnostic, diagnostics: &Diagnostics) -> bool {
+    if !matches!(
+        report.code.as_str(),
+        codes::KEY_UNSTABLE | codes::NULLABLE_KEY
+    ) || !report.message.starts_with("this call of ")
+    {
+        return false;
+    }
+    diagnostics.as_slice().iter().any(|previous| {
+        previous.code == report.code
+            && previous.primary.file == report.primary.file
+            && report.primary.span.start <= previous.primary.span.start
+            && previous.primary.span.end <= report.primary.span.end
+            && report
+                .message
+                .strip_suffix(&previous.message)
+                .is_some_and(|prefix| prefix.ends_with(": "))
+    })
+}
+
 /// Generic declarations whose body (or forwarded signature) forms a `set` or
 /// `dict` key depending on generic parameters or packs, and the services
 /// whose key or request each instance tests (SVC-42).
