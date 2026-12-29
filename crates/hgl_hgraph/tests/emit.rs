@@ -17,6 +17,7 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
@@ -2100,17 +2101,25 @@ fn windows_are_written() {
     }
 }
 
+/// The two arrival-delta checks inspect the same emitted program.
+fn window_trace() -> &'static Emitted {
+    static EMITTED: LazyLock<Emitted> = LazyLock::new(|| {
+        emit_with(
+            &[(
+                "demo.window_trace.hgl",
+                include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
+            )],
+            &hgl_hgraph::runtime::provides,
+        )
+    });
+    &EMITTED
+}
+
 /// TST-16, TYPE-11, TYPE-16, CEVAL-4: the store, eval and value helper
 /// agree on the arrival type even though a window holds a list.
 #[test]
 fn a_dictionary_trace_keeps_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted
@@ -2136,13 +2145,7 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
 /// their eval, their written traces and each written cell (#2072).
 #[test]
 fn list_and_tuple_traces_keep_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted
@@ -3805,9 +3808,8 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_list_field_is_reported() {
 
 /// TYPE-9: thirty-one distinct schemas, with two paths to each child.
 /// Expanding every path would make over a billion visits (#2821).
-#[test]
-fn a_temporal_struct_reuses_the_schema_of_a_shared_child() {
-    let mut source = String::from("module m\nstruct S0 { x: i64 }\n");
+fn shared_structs(leaf: &str) -> String {
+    let mut source = format!("module m\nstruct S0 {{ x: {leaf} }}\n");
     for level in 1..=30 {
         let prev = level - 1;
         source.push_str(&format!(
@@ -3815,10 +3817,79 @@ fn a_temporal_struct_reuses_the_schema_of_a_shared_child() {
         ));
     }
     source.push_str("export feed rows() -> S30\nfn same() -> S30 => rows()\n");
-    let unit = module(&source);
+    source
+}
+
+/// TYPE-9: a required scalar leaf permits native bundles at every level.
+#[test]
+fn a_temporal_struct_reuses_the_schema_of_a_shared_child() {
+    let unit = module(&shared_structs("i64"));
     assert!(
         unit.contains("::hgraph::NativeTSB<::hgl::m_hgl::m_::S30_hgl>"),
         "{unit}"
+    );
+}
+
+/// TYPE-9: an optional leaf makes every level nominal. The header must
+/// name large children once, with definitions before their uses (#2821).
+#[test]
+fn a_shared_nominal_schema_has_bounded_output() {
+    let mut source = shared_structs("i64?");
+    source.push_str("fn copies(all: list<S30>) -> list<S30> => all\n");
+    let emitted = emit(&[("m.hgl", &source)]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::header_path("m"))
+        .unwrap()
+        .text;
+    assert!(header.len() < 100_000, "header length {}", header.len());
+    assert!(header.contains("using schema_"));
+    assert!(header.contains("::hgraph::NominalTSB<"));
+    assert!(header.contains("::hgraph::TS<::hgraph::Optional<::hgraph::Int>>"));
+    for line in header
+        .lines()
+        .filter(|line| line.starts_with("using schema_"))
+    {
+        let (alias, _) = line.split_once(" = ").unwrap();
+        assert_eq!(header.matches(alias).count(), 1);
+        let name = alias.strip_prefix("using ").unwrap();
+        let first_use = header.find(&format!("::{name}")).expect("alias is used");
+        assert!(header.find(alias).unwrap() < first_use);
+    }
+}
+
+/// TYPE-3, TYPE-9: the refused declaration first asks for Wrap's schema.
+/// Only the surviving consumer can supply the concrete leaf registration.
+#[test]
+fn a_cached_schema_registers_the_leaf_after_its_first_consumer_is_pruned() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Base<T> { value: T }\n",
+            "struct Leaf<T> : Base<T> { id: i64 }\n",
+            "struct Wrap { part: Base<i64> }\n",
+            "fn warm(one: Wrap, bad: tuple<list<i64>, i64>?) -> i64 { when { return 1 } }\n",
+            "fn keep(one: Wrap) -> i64 { when { return 1 } }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported.len(), 1, "{:?}", emitted.reported);
+    assert!(emitted.reported[0].contains("tuple<list<i64>, i64>?"));
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::header_path("m"))
+        .unwrap()
+        .text;
+    assert!(!header.contains("warm_hgl"));
+    assert!(header.contains("keep_hgl"), "{header}");
+    assert!(
+        header.contains("Leaf_hgl<::hgraph::Int>>::value_meta()"),
+        "{header}"
     );
 }
 

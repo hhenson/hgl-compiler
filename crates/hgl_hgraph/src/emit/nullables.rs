@@ -146,9 +146,14 @@ fn nullable_struct_fields_cached(
     // its C++ type, which a struct given an atomic does not have.
     let supported = !changes_whole(ty)
         && fields_of(program, ty).is_some_and(|fields| {
-            fields
-                .iter()
-                .all(|(_, field)| nullable_struct_field(program, field, checked, expansions, limit))
+            fields.iter().all(|(_, field)| {
+                // CSVC-6, TYPE-9, TYPE-14: required service IDs and the
+                // ordered key are fields of the held struct. The library
+                // applies the key's delta position by position.
+                id(program, field)
+                    || request_key(program, field)
+                    || nullable_struct_field(program, field, checked, expansions, limit)
+            })
         });
     checked.push((ty.clone(), supported));
     supported
@@ -169,13 +174,7 @@ fn nullable_struct_field(
             kind: NamedKind::Struct,
             ..
         } => nullable_struct_fields_cached(program, ty, checked, expansions, limit),
-        // CSVC-6, TYPE-9, TYPE-14: the held struct has required ID fields
-        // or the ordered pair of IDs. The library applies the pair's delta
-        // position by position, as for a tuple held whole.
-        Type::Named { .. } => {
-            id(program, ty) || structs_enumeration(program, ty) || is_native_value(program, ty)
-        }
-        Type::Tuple(_) => request_key(program, ty),
+        Type::Named { .. } => structs_enumeration(program, ty) || is_native_value(program, ty),
         Type::Nullable(inner) => {
             matches!(**inner, Type::Scalar(scalar) if !matches!(scalar, Scalar::Any))
                 || structs_enumeration(program, inner)

@@ -377,6 +377,18 @@ pub(crate) fn output(
             ));
         }
         let namespace = module_namespace(path);
+        // TYPE-9: declare each surviving schema once before its first use.
+        let aliases: BTreeMap<_, _> = consumers()
+            .flat_map(|piece| &piece.schema_aliases)
+            .collect();
+        if !aliases.is_empty() {
+            let declared = namespace.trim_start_matches("::");
+            header.push_str(&format!("\nnamespace {declared}\n{{\n"));
+            for (index, schema) in aliases {
+                header.push_str(&format!("using schema_{index}_ = {schema};\n"));
+            }
+            header.push_str(&format!("}}  // namespace {declared}\n"));
+        }
         if !leaves.is_empty() {
             let declared = namespace.trim_start_matches("::");
             header.push_str(&format!("\nnamespace {declared}\n{{\n"));

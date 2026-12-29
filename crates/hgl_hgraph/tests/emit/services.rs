@@ -885,3 +885,35 @@ fn a_nullable_struct_holds_a_required_service_key_or_id() {
         );
     }
 }
+
+/// TYPE-14, CSVC-6: admitting the required field of a nullable struct
+/// leaves the positions of a standalone nullable tuple restricted.
+#[test]
+fn a_nullable_tuple_of_service_ids_is_reported() {
+    let emitted =
+        emit("fn seen(one: tuple<request_id, requestor_id>?) -> i64 { when { return 1 } }\n");
+    assert_eq!(emitted.reported.len(), 1);
+    assert!(emitted.reported[0].contains("temporal value of `tuple<request_id, requestor_id>?`"));
+}
+
+/// CSVC-6, TYPE-14, TYPE-16: the SDK fixture routes a live reply through
+/// a nullable request built from a delta of its key and destination.
+#[test]
+fn a_nullable_request_key_round_trip_is_emitted() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/services/demo.service_keys.hgl");
+    let emitted = emit_with(
+        &[("demo.service_keys.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::unit_path("demo.service_keys"))
+        .unwrap()
+        .text;
+    assert!(unit.contains("::hglrt::publish_nullable("), "{unit}");
+    assert!(unit.contains("::hglrt::nullable_payload("), "{unit}");
+}
