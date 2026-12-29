@@ -531,7 +531,7 @@
   spare#2: i64 Input
   input #0 active valid
   input #1 switched valid
-  input #2 valid
+  input #2 paused valid
   when @0:349..442 selects Named([0]) valid [0, 1, 2] conditions [0]
 --- m node `total` @0:541..546 line 19
   x#0: i64 Input

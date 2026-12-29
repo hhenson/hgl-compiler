@@ -156,6 +156,7 @@ impl Printer<'_> {
                 (input.reference, " ref"),
                 (input.active, " active"),
                 (input.switched, " switched"),
+                (input.paused, " paused"),
                 (input.required == Demand::Valid, " valid"),
             ] {
                 if set {
