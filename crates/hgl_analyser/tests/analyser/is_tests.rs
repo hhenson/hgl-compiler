@@ -464,8 +464,9 @@ fn deferred_callbacks_and_named_domains_keep_their_types() {
     );
 }
 
-const CONFIGURED_PROOFS: &str =
-    include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl");
+const CONFIGURED_PROOFS: &str = include_str!(
+    "../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl"
+);
 
 /// EXPR-6, ERR-12, CTRL-6: use the path to the right operand and type
 /// each switch label in the scope that supplies its locals (TYPE-18).
