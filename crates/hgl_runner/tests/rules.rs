@@ -533,6 +533,9 @@ fn an_unfinished_item_owns_its_wrong_token_and_skipped_tail() {
     for item in [
         "fn f(x: i64) -> 5 => x",
         "const A: i64 = )",
+        "const A: i64 = }",
+        "fn f(x: i64) -> } => x",
+        "fn f(x: i64) }",
         "const A: 5 = 1",
         "fn f(x: i64) i64 => x",
         "struct S ( a: i64 )",

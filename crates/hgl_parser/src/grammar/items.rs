@@ -193,7 +193,7 @@ impl Parser<'_> {
     /// before the item.
     fn end_of_item(&mut self, errors: usize, in_test: bool) {
         if self.errors != errors {
-            self.recover_item_tail();
+            self.recover_item_tail(in_test);
         } else if !(self.at(Eof) || self.at_line_start() || (in_test && self.at(RBrace))) {
             // LEX-5: a line break separates declarations.
             self.expected_rule("a line break", "LEX-5");

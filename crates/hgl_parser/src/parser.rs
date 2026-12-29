@@ -1423,7 +1423,7 @@ impl<'a> Parser<'a> {
 
     /// TST-13: keep an unexpected token after an incomplete item and
     /// the text skipped with it inside the item that owns the error.
-    pub(crate) fn recover_item_tail(&mut self) {
+    pub(crate) fn recover_item_tail(&mut self, in_test: bool) {
         let at_unexpected_token = self.reports.last().is_some_and(|report| {
             report.at == self.position && !report.diagnostic.primary.span.is_empty()
         });
@@ -1431,10 +1431,10 @@ impl<'a> Parser<'a> {
             // The item parser just closed its node. Move that closing
             // event after the skipped text to retain the item's extent.
             self.events.pop();
-            self.skip_line(false);
+            self.skip_line_in_scope(false, in_test);
             self.finish();
         } else {
-            self.skip_line(false);
+            self.skip_line_in_scope(false, in_test);
         }
     }
 
@@ -1445,12 +1445,19 @@ impl<'a> Parser<'a> {
     /// With `at_least_one` the cursor's token is taken even when it is the
     /// first of its line, so that the caller is certain to move on.
     pub(crate) fn skip_line(&mut self, at_least_one: bool) {
+        self.skip_line_in_scope(at_least_one, true);
+    }
+
+    /// Line recovery for a scope that may have an enclosing brace.
+    fn skip_line_in_scope(&mut self, at_least_one: bool, stop_at_enclosing_brace: bool) {
         let mut depth = 0usize;
         let mut braces = Vec::new();
         let mut open = false;
         loop {
             let kind = self.current();
-            if kind == SyntaxKind::Eof || (braces.is_empty() && kind == SyntaxKind::RBrace) {
+            if kind == SyntaxKind::Eof
+                || (stop_at_enclosing_brace && braces.is_empty() && kind == SyntaxKind::RBrace)
+            {
                 break;
             }
             let forced = at_least_one && !open;
@@ -1464,7 +1471,11 @@ impl<'a> Parser<'a> {
                     braces.push(depth);
                     depth += 1;
                 }
-                SyntaxKind::RBrace => depth = braces.pop().expect("an inner brace"),
+                SyntaxKind::RBrace => {
+                    if let Some(outer) = braces.pop() {
+                        depth = outer;
+                    }
+                }
                 SyntaxKind::LParen | SyntaxKind::LBracket => depth += 1,
                 SyntaxKind::RParen | SyntaxKind::RBracket
                     if depth > braces.last().map_or(0, |outer| outer + 1) =>
