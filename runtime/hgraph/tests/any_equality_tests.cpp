@@ -161,16 +161,20 @@ struct Inner<bool> {
     bool operator==(int) const { return false; }
 };
 
+struct InnerBase {
+    virtual ~InnerBase() = default;
+};
+
 // TYPE-6: deliberately non-final, but deriving a lookup helper is ill-formed.
 #ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfinal-dtor-non-final-class"
 #endif
 template <>
-struct Inner<str> {
+struct Inner<str> : InnerBase {
     hglrt::recursive<Outer<str>> back;
 
-    virtual ~Inner() final = default;
+    ~Inner() final = default;
 };
 #ifdef __clang__
 #pragma clang diagnostic pop
