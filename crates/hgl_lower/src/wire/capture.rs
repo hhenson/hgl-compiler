@@ -69,7 +69,6 @@ impl Builder<'_, '_> {
         named: Location,
         restart: Option<&Expr>,
     ) -> Result<Operand, Unwritten> {
-        let restart = restart.map(|option| self.ordinary(option));
         let unknown = || Unwritten::new(value.at, &reasons::CAPTURE_FORM);
         let ExprKind::Call {
             callee, arguments, ..
@@ -134,6 +133,15 @@ impl Builder<'_, '_> {
             return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
         }
         let mut order = Order::default();
+        // ERR-8, EXPR-2: restart runs once, before any written argument.
+        let restart = restart.map(|option| {
+            let changing = order.include(option);
+            let operand = self.ordinary(option);
+            if changing {
+                bind_expression(&mut self.bound, option);
+            }
+            operand
+        });
         let mut inputs = Vec::new();
         let mut given = Vec::new();
         let mut raw = Vec::new();
