@@ -39,7 +39,9 @@ mod type_tests;
 mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
-use applied::{applied_packs, arguments_by_slot, open_parameters, packed_struct};
+use applied::{
+    applied_packs, arguments_by_slot, open_parameters, packed_struct, struct_applications,
+};
 pub(super) use branch_types::{branches_left_out, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
@@ -125,8 +127,7 @@ use crate::program::{
 };
 use crate::type_facts::plain_value_type;
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
-    Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -4836,68 +4837,6 @@ pub(super) fn untold_with_reason(
         Location::new(declared_in.files[declared.file].file, condition.span()),
         "the condition that is not told",
     )
-}
-
-/// Struct identity, flat arguments and inferred pack boundaries.
-type StructApplication = (
-    (usize, usize),
-    Vec<Argument>,
-    Option<crate::types::StructWidths>,
-);
-
-/// Every struct a type applies, including those within its arguments.
-fn struct_applications(ty: &Type, found: &mut Vec<StructApplication>) {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            arguments,
-            widths,
-            kind,
-            ..
-        } => {
-            if *kind == NamedKind::Struct {
-                found.push(((*module, *declaration), arguments.clone(), widths.clone()));
-            }
-            for argument in arguments {
-                if let Argument::Type(argument) = argument {
-                    struct_applications(argument, found);
-                }
-            }
-        }
-        Type::Tuple(elements) => elements
-            .iter()
-            .for_each(|element| struct_applications(element, found)),
-        Type::List { element, .. } => struct_applications(element, found),
-        Type::Set(inner)
-        | Type::Endpoint(inner)
-        | Type::Atomic(inner)
-        | Type::Delta(inner)
-        | Type::Trace { cell: inner, .. }
-        | Type::Nullable(inner)
-        | Type::StripNull(inner)
-        | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
-        Type::Dict { key, value } => {
-            struct_applications(key, found);
-            struct_applications(value, found);
-        }
-        Type::RollingWindow { value, .. } => struct_applications(value, found),
-        Type::Result { value, error } => {
-            struct_applications(value, found);
-            struct_applications(error, found);
-        }
-        Type::Function(function) => function
-            .types()
-            .for_each(|ty| struct_applications(ty, found)),
-        Type::TypeValue
-        | Type::Scalar(_)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Signal
-        | Type::Error
-        | Type::ErrorContext
-        | Type::Unknown => {}
-    }
 }
 
 /// Whether a candidate's condition holds at a call. `None` when it

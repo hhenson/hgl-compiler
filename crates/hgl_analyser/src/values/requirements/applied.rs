@@ -10,7 +10,7 @@ use crate::hir::TypePackArgument;
 use crate::key_types::type_pack_argument;
 use crate::pack_types::type_pack_bounds;
 use crate::program::Program;
-use crate::types::{Argument, Detail, GenericKind, GenericParameter, StructType, Type};
+use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, StructType, Type};
 
 /// The struct `callee` is, where it has a type pack.
 pub(super) fn packed_struct(
@@ -202,4 +202,66 @@ pub(super) fn arguments_by_slot<'g>(
         given.collect(),
         packs.map_or(Cow::Borrowed(type_packs), Cow::Owned),
     )
+}
+
+/// Struct identity, flat arguments and inferred pack boundaries.
+type StructApplication = (
+    (usize, usize),
+    Vec<Argument>,
+    Option<crate::types::StructWidths>,
+);
+
+/// Every struct a type applies, including those within its arguments.
+pub(super) fn struct_applications(ty: &Type, found: &mut Vec<StructApplication>) {
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            arguments,
+            widths,
+            kind,
+            ..
+        } => {
+            if *kind == NamedKind::Struct {
+                found.push(((*module, *declaration), arguments.clone(), widths.clone()));
+            }
+            for argument in arguments {
+                if let Argument::Type(argument) = argument {
+                    struct_applications(argument, found);
+                }
+            }
+        }
+        Type::Tuple(elements) => elements
+            .iter()
+            .for_each(|element| struct_applications(element, found)),
+        Type::List { element, .. } => struct_applications(element, found),
+        Type::Set(inner)
+        | Type::Endpoint(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Trace { cell: inner, .. }
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
+        Type::Dict { key, value } => {
+            struct_applications(key, found);
+            struct_applications(value, found);
+        }
+        Type::RollingWindow { value, .. } => struct_applications(value, found),
+        Type::Result { value, error } => {
+            struct_applications(value, found);
+            struct_applications(error, found);
+        }
+        Type::Function(function) => function
+            .types()
+            .for_each(|ty| struct_applications(ty, found)),
+        Type::TypeValue
+        | Type::Scalar(_)
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => {}
+    }
 }
