@@ -161,10 +161,11 @@ std::optional<GivenSource> replaced_given_child(const GivenSource& own, std::siz
 /// that stands for none too.
 GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const SchemaMeta* declared);
 
-/// `own`, which stands for none and is declared as `declared`, as a connection
-/// of the struct of `silent`, one of it that never ticks: what was written to a
-/// field of `own` is that field of it.
-hgraph::WiringPortRef none_as(const GivenSource& own, hgraph::WiringPortRef silent, const SchemaMeta* declared);
+/// `own`, which stands for none, as a connection of the struct of `silent`, one
+/// of it that never ticks. What was written to a field of `own` is that field of
+/// it, where the two have the field from one struct, whichever type `own` was
+/// declared as when it was written.
+hgraph::WiringPortRef none_as(const hgraph::WiringPortRef& own, const hgraph::WiringPortRef& silent);
 
 /// `own`, a connection of the wiring around, in the child graph `child`, whose
 /// input `boundary` is that connection as `declared`.

@@ -113,7 +113,8 @@ struct WholeStruct {
 };
 
 /// The node of `held_back_port`: whether the struct `S` is valid and has no whole
-/// value for a lifted call (FN-11). It ticks as that changes.
+/// value for a lifted call (FN-11). It ticks as that changes. A plain abstract
+/// `S` has no whole value.
 template <class S>
 struct HeldBack {
     static constexpr auto name = "hgl.held_back";
@@ -121,21 +122,6 @@ struct HeldBack {
     static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
                      hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
         const bool held = fn_valid(fields) && !detail::admits_whole(fields);
-        if (held != (out.valid() && out.value().template checked_as<hgraph::Bool>())) {
-            out.set(held);
-        }
-    }
-};
-
-/// [`HeldBack`] of a connection that stands for none, of which a field was
-/// written: it has no whole value.
-template <class S>
-struct HeldPart {
-    static constexpr auto name = "hgl.held_part";
-
-    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
-                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
-        const bool held = fn_valid(fields);
         if (held != (out.valid() && out.value().template checked_as<hgraph::Bool>())) {
             out.set(held);
         }
@@ -209,7 +195,7 @@ hgraph::Port<hgraph::TS<hgraph::Bool>> held_back_port(hgraph::Wiring& wiring, co
                                                       std::source_location where = std::source_location::current()) {
     if (port.stands_for_none()) {
         return detail::stands_for_none(port.own()) ? never<hgraph::TS<hgraph::Bool>>(wiring)
-                                                   : hgraph::wire<HeldPart<S>>(wiring, port);
+                                                   : hgraph::wire<HeldBack<S>>(wiring, port);
     }
     const auto& own = detail::whole_source(port, where);
     return hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, detail::struct_wiring(own.schema).held_back(wiring, own)};

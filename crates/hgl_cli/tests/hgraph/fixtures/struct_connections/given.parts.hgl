@@ -7,6 +7,10 @@ use given.shapes::{Shape, Flat, Round, Square, Tile, radius}
 
 struct Frame { inner: Shape }
 
+struct Slab : Flat { depth: f64 }
+
+struct Block : Shape { sides: i64 }
+
 fn asked(shape: Shape) -> str {
     if shape is Round { return "round" }
     if shape is Tile { return "tile" }
@@ -147,6 +151,36 @@ fn written_branch(const flag: bool, side: bool, name: str, round: Round, square:
     return "other"
 }
 
+# a field of a type between the declared one and the struct
+fn written_widened(const flag: bool, side: bool, n: i64, tile: Tile) -> i64 {
+    var f: Flat = if flag { tile }
+    f.sides = n
+    let s: Shape = f
+    let chosen: Shape = if side { s } else { tile }
+    if chosen is Tile { return chosen.sides }
+    return 0
+}
+
+fn written_sibling(const flag: bool, side: bool, n: i64, tile: Tile, slab: Slab) -> i64 {
+    let none = if flag { tile }
+    var f: Flat = none
+    f.sides = n
+    let s: Shape = f
+    let chosen: Shape = if side { s } else { slab }
+    if chosen is Slab { return chosen.sides }
+    return 0
+}
+
+# `Block` has a `sides` of its own, which is not the one of `Flat`
+fn written_other(const flag: bool, side: bool, n: i64, tile: Tile, block: Block) -> i64 {
+    var f: Flat = if flag { tile }
+    f.sides = n
+    let s: Shape = f
+    let chosen: Shape = if side { s } else { block }
+    if chosen is Block { return chosen.sides }
+    return 0
+}
+
 fn written_inner(const flag: bool, inner: Round, tile: Tile) -> str {
     var frame: Frame = if flag { Frame(inner: tile) }
     frame.inner = inner
@@ -177,6 +211,13 @@ test written {
     assert eval written_branch(
         flag: false, side: [true, false], name: ["n"], round: [round], square: [square]
     ) == ["n", "s"]
+    assert eval written_widened(flag: false, side: [true, false], n: [7], tile: [tile]) == [7, 4]
+    assert eval written_sibling(
+        flag: false, side: [true, false], n: [7], tile: [tile], slab: [Slab(name: "l", sides: 6, depth: 1.0)]
+    ) == [7, 6]
+    assert eval written_other(
+        flag: false, side: [false, true], n: [7], tile: [tile], block: [Block(name: "b", sides: 8)]
+    ) == [8, _]
     assert eval written_inner(flag: false, inner: [round], tile: [tile]) == ["round"]
     assert eval unwritten_call(flag: false, n: [1], round: [round]) == ["none"]
     assert eval written_call(flag: false, n: [1, 2], name: [_, "n"], round: [round]) == ["none", _]

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -70,16 +71,38 @@ bool is_other_struct(const SchemaMeta* schema, const SchemaMeta* declared) {
            schema->value_schema != declared->value_schema && inherits_from(schema, declared);
 }
 
+/// Where the struct of `schema` has the field `name`.
+std::optional<std::size_t> field_place(const SchemaMeta* schema, std::string_view name) {
+    for (std::size_t at = 0; at < schema->field_count(); ++at) {
+        if (name == schema->fields()[at].name) {
+            return at;
+        }
+    }
+    return std::nullopt;
+}
+
 /// Where the struct of `schema` has the field at `at` of `declared`, its parent:
 /// each field of a parent has a place of its own in it (TYPE-3).
 std::size_t place_in(const SchemaMeta* schema, std::size_t at, const SchemaMeta* declared) {
-    const std::string_view name{declared->fields()[at].name};
-    for (std::size_t from = 0; from < schema->field_count(); ++from) {
-        if (name == schema->fields()[from].name) {
-            return from;
-        }
+    if (const auto place = field_place(schema, declared->fields()[at].name)) {
+        return *place;
     }
     throw std::logic_error("hglrt: a struct has no field of its parent's");
+}
+
+/// Whether the struct of `schema` has its field `name` from a struct that the
+/// one of `other` inherits from too, or is. Two that only have a field of one
+/// name do not share it.
+bool shares_field(const SchemaMeta* schema, const SchemaMeta* other, std::string_view name) {
+    const auto& registry = hgraph::TypeRegistry::instance();
+    const auto gives = [&](const hgraph::ValueTypeMetaData* from) {
+        return registry.value_is_a(other->value_schema, from) &&
+               std::ranges::any_of(std::span{from->fields, from->field_count},
+                                   [&](const auto& field) { return name == field.name; });
+    };
+    return gives(schema->value_schema) ||
+           std::ranges::any_of(schema->value_schema->bundle_hierarchy->ancestors,
+                               [&](const auto& ancestor) { return gives(ancestor.first); });
 }
 
 bool same_shape(const SchemaMeta* schema, const SchemaMeta* declared) {
@@ -228,14 +251,17 @@ GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const Sch
     return made;
 }
 
-WiringPortRef none_as(const GivenSource& own, WiringPortRef silent, const SchemaMeta* declared) {
-    GivenSource made{std::move(silent), nullptr};
-    for (std::size_t at = 0; at < child_count(declared); ++at) {
-        if (auto next = replaced_given_child(made, at, given_child(own, at, declared), declared)) {
-            made = std::move(*next);
-        }
+WiringPortRef none_as(const WiringPortRef& own, const WiringPortRef& silent) {
+    const auto* schema = silent.schema;
+    std::vector<WiringPortRef> children;
+    children.reserve(child_count(schema));
+    for (std::size_t at = 0; at < child_count(schema); ++at) {
+        const std::string_view name{schema->fields()[at].name};
+        const auto place = field_place(own.schema, name);
+        children.push_back(place && shares_field(own.schema, schema, name) ? child_of(own, *place)
+                                                                           : child_of(silent, at));
     }
-    return declared_view(made.source, made.source.schema);
+    return declared_view(WiringPortRef::structural_source(schema, std::move(children)), schema);
 }
 
 GivenFactsRef facts_of(const WiringPortRef& source) {

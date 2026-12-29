@@ -481,7 +481,14 @@ struct shared_held : std::shared_ptr<const Interface> {
                       ? std::static_pointer_cast<const Interface>(other->copy_())
                       : static_cast<const pointer&>(other)) {}
     shared_held(shared_held&&) noexcept = default;
-    shared_held& operator=(const shared_held&) = default;
+    shared_held& operator=(const shared_held& other) {
+        if (other != nullptr && detail::constant_kept()) {
+            *this = shared_held{other};
+        } else {
+            pointer::operator=(other);
+        }
+        return *this;
+    }
     shared_held& operator=(shared_held&&) noexcept = default;
     ~shared_held() = default;
 };
