@@ -1529,24 +1529,40 @@ const fn both() -> tuple<f64, bool> => pair<f64, bool>(1)
 
 /// GEN-2, GEN-7, CTRL-10, UNIT-8: the first tuple position has a closed
 /// destination even though the enclosing operator awaits specialization.
+/// A helper's result can keep its shape around the open type, so that no
+/// candidate takes the symbolic operand (#1855).
 #[test]
 fn mixed_operator_default() {
     use hgl_analyser::{
         Scalar::{F64, I64},
         Type,
     };
+    type Shape = fn(Type) -> Type;
     let float = Type::Scalar(F64);
+    let plain: Shape = |value| value;
+    let nullable: Shape = |value| Type::Nullable(Box::new(value));
+    let fallible: Shape = |value| Type::Result {
+        value: Box::new(value),
+        error: Box::new(Type::Error),
+    };
+    let listed: Shape = |value| Type::List {
+        element: Box::new(value),
+        size: None,
+    };
     let wrap = "const fn wrap<T>(x: T) -> T => x\n";
-    for (helper, second, nested, nullable) in [
-        ("", "2", 0, false),
-        ("", "seed(2)", 1, false),
-        ("", "2", 0, true),
-        ("", "if true { 2 } else { 3 }", 0, false),
-        ("", "if true { seed(2) } else { seed(3) }", 2, false),
-        (wrap, "wrap(2)", 0, false),
-        (wrap, "wrap(seed(2))", 1, false),
+    let tagged = "const fn tagged<T>(x: T) -> result<T, error> => ok(x)\n";
+    let one = "const fn one<T>(x: T) -> list<T> => [x]\n";
+    for (helper, second, nested, slot, shape) in [
+        ("", "2", 0, "T", plain),
+        ("", "seed(2)", 1, "T", plain),
+        ("", "2", 0, "T?", nullable),
+        ("", "if true { 2 } else { 3 }", 0, "T", plain),
+        ("", "if true { seed(2) } else { seed(3) }", 2, "T", plain),
+        (wrap, "wrap(2)", 0, "T", plain),
+        (wrap, "wrap(seed(2))", 1, "T", plain),
+        (tagged, "tagged(seed(2))", 1, "result<T, error>", fallible),
+        (one, "one(seed(2))", 1, "list<T>", listed),
     ] {
-        let slot = if nullable { "T?" } else { "T" };
         let field = format!("value: tuple<f64, {slot}> = relay((seed(1), {second}))");
         let text = format!(
             r#"module m
@@ -1573,89 +1589,24 @@ impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
             "{field}"
         );
         assert_eq!(selected(seed).result.given.as_ref(), Some(&float));
-        for argument in [I64, F64] {
-            let mut second = Type::Scalar(argument);
-            if nullable {
-                second = Type::Nullable(Box::new(second));
-            }
-            let outer = Type::Tuple(vec![float.clone(), second]);
+        let [ints, floats] = [I64, F64].map(|argument| {
+            let open = Type::Scalar(argument);
+            let outer = Type::Tuple(vec![float.clone(), shape(open.clone())]);
             let mut outputs = vec![outer, float.clone()];
-            for _ in 0..nested {
-                outputs.push(Type::Scalar(argument));
-            }
+            outputs.extend(std::iter::repeat_n(open, nested));
             let sites = specialized_box_results(&program, argument, &outputs);
             assert_eq!(
                 (seed.call, selected(seed).candidate.identity.at),
                 sites[1],
                 "{field}"
             );
+            sites
+        });
+        // Each omitted site is one whose candidate the instances decide.
+        for (int, float) in ints[2..].iter().zip(&floats[2..]) {
+            assert_eq!(int.0, float.0, "{field}");
+            assert_ne!(int.1, float.1, "{field}");
         }
-    }
-}
-
-/// GEN-2, GEN-7, UNIT-8: a helper's result keeps its shape around the open
-/// type, so no candidate takes the symbolic operand (#1855). The closed
-/// tuple position still has its own request, and the open one no record.
-#[test]
-fn mixed_operator_default_through_an_aggregate_result() {
-    use hgl_analyser::{
-        Scalar::{F64, I64},
-        Type,
-    };
-    type Shape = fn(Type) -> Type;
-    let float = Type::Scalar(F64);
-    let fallible: Shape = |value| Type::Result {
-        value: Box::new(value),
-        error: Box::new(Type::Error),
-    };
-    let listed: Shape = |value| Type::List {
-        element: Box::new(value),
-        size: None,
-    };
-    let cases = [
-        ("result<T, error>", "ok(x)", fallible),
-        ("list<T>", "[x]", listed),
-    ];
-    for (slot, body, shape) in cases {
-        let text = format!(
-            r#"module m
-operator seed<A, R>(x: A) -> R
-impl const fn seed(x: i64) -> i64 => x
-impl const fn seed(x: f64) -> f64 => x
-const fn shaped<T>(x: T) -> {slot} => {body}
-operator relay<A, B>(x: tuple<A, B>) -> tuple<A, B>
-impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
-struct Box<T> {{
- marker: T
- value: tuple<f64, {slot}> = relay((seed(1), shaped(seed(2))))
-}}
-"#
-        );
-        let (program, calls) = checked_program(&text, &[]);
-        assert_eq!(written_calls(&text, &calls), ["seed(1)"], "{slot}");
-        let seed = &calls[0];
-        assert_eq!(
-            seed.requested,
-            Some(Requested {
-                ty: float.clone(),
-                written: false
-            }),
-            "{slot}"
-        );
-        assert_eq!(selected(seed).result.given.as_ref(), Some(&float));
-        let mut open = Vec::new();
-        for argument in [I64, F64] {
-            let second = Type::Scalar(argument);
-            let outer = Type::Tuple(vec![float.clone(), shape(second.clone())]);
-            let outputs = [outer, float.clone(), second];
-            let sites = specialized_box_results(&program, argument, &outputs);
-            let closed = (seed.call, selected(seed).candidate.identity.at);
-            assert_eq!(closed, sites[1], "{slot}");
-            open.push(sites[2]);
-        }
-        // The omitted site is the one whose candidate the instances decide.
-        assert_eq!(open[0].0, open[1].0, "{slot}");
-        assert_ne!(open[0].1, open[1].1, "{slot}");
     }
 }
 
