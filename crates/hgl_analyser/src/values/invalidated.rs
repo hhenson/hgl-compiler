@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
+use crate::declared::{same_type, substitute_within};
 use crate::hir::{
     self, Argument, BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, Local, LocalId, Stmt,
     UnaryOperator, Value, walk_statements,
@@ -141,6 +142,8 @@ pub(super) struct Node<'t> {
     pub(super) reference: bool,
     /// Temporal inputs with a common declared type, including homogeneous packs.
     pub(super) inputs: &'t HashMap<LocalId, Type>,
+    /// The instance's types, used only to compare an endpoint with its destination.
+    pub(super) type_arguments: &'t [(Location, &'t crate::types::Argument)],
     /// The types of a struct's fields, in order; none of any other type.
     pub(super) fields: &'t dyn Fn(&Type) -> Option<Vec<Type>>,
     /// The declared type of the temporal input that a read of an entry of
@@ -1157,7 +1160,6 @@ impl Handler<'_> {
         let Some(input) = self.endpoint(value) else {
             return false;
         };
-        let open = |ty: &Type| ty.any_part(&unsettled, &|_| false);
         let relayed = matches!(
             not_null(&input),
             Type::Named {
@@ -1169,12 +1171,21 @@ impl Handler<'_> {
                 | Type::Set(_)
                 | Type::RollingWindow { .. }
         );
-        unsettled(not_null(&input))
-            || (relayed
-                && (input == *place
-                    || matches!(place, Type::Nullable(payload) if **payload == input)
-                    || open(&input)
-                    || open(place)))
+        // GEN-7q.5: decide eligibility before substituting T. An input
+        // declared as T may pass on even when this instance gives it i64.
+        if !relayed && !unsettled(not_null(&input)) {
+            return false;
+        }
+        let input = if self.node.type_arguments.is_empty() {
+            input
+        } else {
+            substitute_within(&input, self.node.type_arguments)
+        };
+        // TIME-7: an unresolved element may still match, but it cannot
+        // turn a list into an atomic list. Only identity and the nullable
+        // of the input can pass the endpoint on.
+        let may_match = |ty: &Type| same_type(&input, ty) != Some(false);
+        may_match(place) || matches!(place, Type::Nullable(payload) if may_match(payload))
     }
 }
 

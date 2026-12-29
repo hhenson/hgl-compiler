@@ -31,7 +31,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{Injectable, LocalKind};
-use crate::types::{Detail, Scalar, Type};
+use crate::types::{Argument, Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
 impl<'a> Typer<'a> {
@@ -111,7 +111,15 @@ impl<'a> Typer<'a> {
         self.plain_cycle_reads(&statements);
         // TIME-7, END-4: an instance may settle which positions overlap.
         if let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result) {
-            let inputs = self.invalidation_inputs();
+            // Keep type arguments until the pass has identified the
+            // declared endpoint. Value arguments already fix its shape.
+            let (values, types): (Vec<_>, Vec<_>) = self
+                .env
+                .instance()
+                .iter()
+                .map(|(at, arg)| (*at, arg))
+                .partition(|(_, arg)| matches!(arg, Argument::Constant(_)));
+            let inputs = self.invalidation_inputs(&values);
             let node = invalidated::Node {
                 fields: &|ty| self.env.program.field_types(ty),
                 locals: self.flow.locals(),
@@ -120,6 +128,7 @@ impl<'a> Typer<'a> {
                 result,
                 reference: self.env.signature.reference,
                 inputs: &inputs,
+                type_arguments: &types,
                 entry: &|read| {
                     self.pack_endpoint_selection(read)
                         .and_then(|entry| inputs.get(&entry.pack).cloned())
@@ -148,11 +157,12 @@ impl<'a> Typer<'a> {
     }
 
     /// TIME-7, GEN-7q.5: keep ordinary type parameters symbolic throughout
-    /// an input, including its children and nullable payload. Expand type
-    /// packs alone so a tuple's positions are known (GEN-10, EXPR-7).
+    /// an input, including its children and nullable payload. Substitute
+    /// value arguments and expand packs so list sizes and tuple positions
+    /// agree with the instance's result (TYPE-10, GEN-10, EXPR-7).
     /// A heterogeneous argument pack has no common type here. Its selected
     /// entry supplies the type instead (FN-19).
-    fn invalidation_inputs(&self) -> HashMap<LocalId, Type> {
+    fn invalidation_inputs(&self, values: &[(Location, &Argument)]) -> HashMap<LocalId, Type> {
         let declared = self.env.inputs.arguments.as_ref().and_then(|_| {
             match self.env.module.details.get(self.env.declaration_index()?)? {
                 Detail::Callable(signature) => Some(signature),
@@ -173,8 +183,11 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 let ty = match self.env.inputs.type_packs {
-                    Some(packs) if !packs.bindings().is_empty() => {
-                        packs.project(&parameter.ty, &[]).unwrap_or(Type::Unknown)
+                    Some(packs) if !packs.bindings().is_empty() => packs
+                        .project(&parameter.ty, values)
+                        .unwrap_or(Type::Unknown),
+                    _ if !values.is_empty() => {
+                        crate::declared::substitute_within(&parameter.ty, values)
                     }
                     _ => parameter.ty.clone(),
                 };

@@ -219,6 +219,34 @@ fn a_generic_relay_keeps_its_declared_input_type() {
     }
 }
 
+/// TIME-7, TYPE-10: the size on both sides of a relay is the same
+/// instance argument, even when the body is read again for a constant.
+#[test]
+fn a_generic_list_relay_uses_the_instance_size() {
+    assert_eq!(
+        rejected(
+            "fn relay<const N: i64>(xs: list<i64, N>, const k: i64) -> list<i64, N> {\n\
+             inject out\n when all_valid(xs) {\n invalidate(out)\n return xs\n }\n}\n\
+             fn used(x: list<i64, 2>) -> list<i64, 2> => relay<2>(x, 1)\n"
+        ),
+        [0; 0]
+    );
+}
+
+/// TIME-7, TYPE-9: an atomic result takes a whole list whatever the
+/// element type. The declaration already shows the write.
+#[test]
+fn a_generic_list_written_to_an_atomic_result_rejects() {
+    assert_eq!(
+        rejected(
+            "fn wrap<T>(xs: list<T, 2>, const k: i64) -> atomic<list<T, 2>> {\n\
+             inject out\n when all_valid(xs) {\n invalidate(out)\n return xs\n }\n}\n\
+             fn used(x: list<i64, 2>) -> atomic<list<i64, 2>> => wrap<i64>(x, 1)\n"
+        ),
+        [6]
+    );
+}
+
 /// GEN-7q.1,5, TIME-7: rereading for a constant argument keeps the
 /// declared type parameter inside a nullable input.
 #[test]
