@@ -203,9 +203,12 @@ test value_code {
     assert "\u{e9}" == "é"
     let kind: Type = type(42)
     assert kind == type(7) && format("{}", kind) == "i64"
+    # TYPE-8, OPS-2: a box keeps its exact type. HGraph refuses boxing
+    # values containing a struct with program-defined equality.
     let boxed: any = 3
     let other: any = "3"
-    assert boxed != other
+    let pair: any = (3, "3")
+    assert boxed != other && pair != boxed
     assert (2 <=> 3) == CmpResult.less
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3

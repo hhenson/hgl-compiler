@@ -20,19 +20,36 @@ struct Grade {
 }
 impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
 struct Plain { rank: i64 }
+impl const fn eq_(lhs: Plain, rhs: Plain, forced: bool) -> bool => forced
+struct Box<T> { item: T }
+impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool => false
+struct NativeGrade { rank: i64 }
+native impl const fn eq_(lhs: NativeGrade, rhs: NativeGrade) -> bool
 const fn box_plain(x: Plain) -> any => x
 const fn box_grade(x: Grade) -> any => x
 const fn box_optional(x: Grade) -> any? => x
 const fn box_whole_nullable(x: Grade?) -> any => x
 const fn compare_boxed(x: any, y: Grade) -> bool => x == y
 const fn box_nested(x: list<Grade>) -> any => x
+const fn box_set(x: set<Grade>) -> any => x
+const fn box_dict(x: dict<Grade, i64>) -> any => x
+const fn box_generic(x: Box<i64>) -> any => x
+const fn box_native(x: NativeGrade) -> any => x
 "#,
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert_eq!(emitted.reported.len(), 5, "{:?}", emitted.reported);
-    for (ty, count) in [("Grade", 3), ("Grade?", 1), ("list<Grade>", 1)] {
-        let message = format!("boxing `{ty}` into `any` with a declared `eq_` for `Grade`");
+    assert_eq!(emitted.reported.len(), 9, "{:?}", emitted.reported);
+    for (ty, part, count) in [
+        ("Grade", "Grade", 3),
+        ("Grade?", "Grade", 1),
+        ("list<Grade>", "Grade", 1),
+        ("set<Grade>", "Grade", 1),
+        ("dict<Grade, i64>", "Grade", 1),
+        ("Box<i64>", "Box<i64>", 1),
+        ("NativeGrade", "NativeGrade", 1),
+    ] {
+        let message = format!("boxing `{ty}` into `any` with declared equality for `{part}`");
         assert_eq!(
             emitted
                 .reported

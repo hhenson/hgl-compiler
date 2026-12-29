@@ -284,8 +284,8 @@ hgraph: partial
   boxed `Type` values work with `any::text()`.
 - `by_value` excludes `any`; `configuration::direct` excludes `any`;
   `nodes::holds_f64` treats `any` as potentially holding `f64`.
-- Boxing refuses a struct with a concrete declared `eq_` for both
-  operands, including through structural equality parts (OPS-2, #2083).
+- Boxing refuses a struct whose equality of two operands selects a program
+  candidate, including through collection keys and members (OPS-2, #2083).
 - Left: dispatch to custom `eq_` inside boxed structs, `format` of `any`, and temporal
   `any` / `any?` / `atomic<any>` / `rolling_window<any>` / keyed `any`.
 

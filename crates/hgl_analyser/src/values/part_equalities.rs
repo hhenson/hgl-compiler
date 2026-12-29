@@ -29,7 +29,7 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use crate::program::Equality;
-use crate::types::{Argument, Detail, Type};
+use crate::types::{Argument, Detail, Signature, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
@@ -38,6 +38,38 @@ use super::{Env, Typer};
 /// The equality of each part of a value.
 #[ext(PartEqualities)]
 impl Program {
+    /// OPS-2, OPS-12: whether equality of two values of `ty` selects
+    /// a program candidate, directly or through core's `compare_` default.
+    /// Boxing does not itself record an equality selection.
+    pub fn has_declared_equality(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+        let Some((module, declaration)) = complement(self) else {
+            return false;
+        };
+        let unit = &self.modules[module];
+        let (annotations, applications) = super::tables(unit);
+        let selecting = std::cell::RefCell::new(Vec::new());
+        let tables = super::Tables {
+            annotations: &annotations,
+            applications: &applications,
+            selecting: &selecting,
+        };
+        let empty = Signature {
+            generics: Vec::new(),
+            parameters: Vec::new(),
+            result: None,
+            reference: false,
+        };
+        let env = Env::new(self, unit, &unit.declarations[declaration], &empty, tables)
+            .with_test_candidates(scope);
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let mut typer = Typer::from_env(env, &selecting, &mut diagnostics);
+        matches!(
+            typer.equality_answer((module, declaration), ty),
+            Answer::Candidate { module, requirements, .. }
+                if !of_core(self, module, &requirements)
+        )
+    }
+
     /// How `==` compares two values of the part's type `ty`, with the
     /// candidates of `test_candidates` in view (OPS-2, TST-1): see
     /// [`PartEquality`].
@@ -185,13 +217,7 @@ impl Typer<'_> {
             });
         }
         let failures = crate::declared::size_failures();
-        let answer = self.independent_selection(|typer| {
-            typer
-                .answers(complement.0, complement.1, &[Argument::Type(ty.clone())])
-                .into_iter()
-                .next()
-                .unwrap_or(Answer::Unread)
-        });
+        let answer = self.equality_answer(complement, &ty);
         if let Some(equality) = program
             .equalities
             .borrow_mut()
@@ -201,6 +227,17 @@ impl Typer<'_> {
             equality.answer = answer;
             equality.past_size = crate::declared::size_failures() > failures;
         }
+    }
+
+    /// Answer core's equality requirement for two values of one type.
+    fn equality_answer(&mut self, (module, declaration): (usize, usize), ty: &Type) -> Answer {
+        self.independent_selection(|typer| {
+            typer
+                .answers(module, declaration, &[Argument::Type(ty.clone())])
+                .into_iter()
+                .next()
+                .unwrap_or(Answer::Unread)
+        })
     }
 
     /// OPS-2, GEN-7: reports the errors of the one failed callback trial
