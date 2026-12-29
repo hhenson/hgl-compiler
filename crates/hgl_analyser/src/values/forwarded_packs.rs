@@ -504,7 +504,7 @@ impl<'a> Typer<'a> {
     fn check_pack_conditions(&mut self, mut entry: SourceUse) {
         while entry.conditional() {
             if let Some(condition) = entry.guard()
-                && self.reads_runtime_binding(&condition)
+                && self.reads_runtime_binding(&condition, None)
             {
                 self.results.diagnostics.emit(error(
                     Category::Type,

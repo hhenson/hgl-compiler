@@ -137,7 +137,11 @@ impl<'a> Typer<'a> {
 
     /// Follow value operands, including fields, indices and call arguments.
     /// Type inputs and the symbolic key of a pack pass can stay unresolved.
-    pub(super) fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
+    pub(super) fn reads_runtime_binding(
+        &self,
+        expression: &SourceUse,
+        key: Option<(Location, &Argument)>,
+    ) -> bool {
         let expression = expression.ungrouped();
         if expression.type_input() || self.is_pack_member_type_argument(&expression) {
             return false;
@@ -150,36 +154,41 @@ impl<'a> Typer<'a> {
             } => [Operand::Left, Operand::Right].into_iter().any(|slot| {
                 expression
                     .operand(slot)
-                    .is_some_and(|operand| self.reads_runtime_binding(&operand))
+                    .is_some_and(|operand| self.reads_runtime_binding(&operand, key))
             }),
             Term::Apply {
                 head: Head::Identity(CoreName::Unary(_)),
                 ..
             } => expression
                 .operand(Operand::Sole)
-                .is_some_and(|operand| self.reads_runtime_binding(&operand)),
+                .is_some_and(|operand| self.reads_runtime_binding(&operand, key)),
             Term::Apply {
                 head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
                 ..
             } => expression
                 .parts()
-                .any(|part| self.reads_runtime_binding(&part)),
+                .any(|part| self.reads_runtime_binding(&part, key)),
             Term::Apply {
                 head: Head::Callable(_),
                 ..
             } => expression
                 .view()
                 .arguments()
-                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain())),
-            Term::Select { .. } if expression.conditional() => expression
-                .guard()
-                .into_iter()
-                .chain(expression.branch(true))
-                .chain(expression.branch(false))
-                .any(|part| self.reads_runtime_binding(&part)),
+                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain(), key)),
+            Term::Select { .. } if expression.conditional() => {
+                let Some(guard) = expression.guard() else {
+                    return false;
+                };
+                match self.read_pack_condition(&guard, key) {
+                    Ok(selected) => expression
+                        .branch(selected)
+                        .is_some_and(|arm| self.reads_runtime_binding(&arm, key)),
+                    Err(_) => self.reads_runtime_binding(&guard, key),
+                }
+            }
             Term::Region { .. } if expression.block() => expression
                 .tail()
-                .is_some_and(|tail| self.reads_runtime_binding(&tail)),
+                .is_some_and(|tail| self.reads_runtime_binding(&tail, key)),
             // In particular, a cold type query reads no value (TYPE-18).
             _ => false,
         }
@@ -282,7 +291,9 @@ impl<'a> Typer<'a> {
             };
             match self.selected_pack_entry(entry.ungrouped(), (binding, &argument)) {
                 Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
-                Err((condition, Fault::NotConstant)) => self.reads_runtime_binding(&condition),
+                Err((condition, Fault::NotConstant)) => {
+                    self.reads_runtime_binding(&condition, Some((binding, &argument)))
+                }
                 Err(_) => false,
             }
         })
@@ -327,9 +338,26 @@ impl<'a> Typer<'a> {
         key: Option<(Location, &Argument)>,
     ) -> Result<bool, Fault> {
         let expected = Type::Scalar(Scalar::Bool);
-        match self.pack_pass_constant(condition, &expected, key)? {
-            ConstantValue::Bool(value) => Ok(value),
-            _ => Err(Fault::NotConstant),
+        match self.pack_pass_constant(condition, &expected, key) {
+            Ok(ConstantValue::Bool(value)) => Ok(value),
+            Err(Fault::NotConstant) => {
+                // CTRL-16: evaluate only the selected arm of a nested
+                // conditional. The generic constant reader handles the
+                // special case with opposite boolean literals.
+                let condition = condition.ungrouped();
+                let guard = condition.guard().ok_or(Fault::NotConstant)?;
+                let selected = self.read_pack_condition(&guard, key)?;
+                let arm = condition.branch(selected).ok_or(Fault::NotConstant)?;
+                if arm.conditional() {
+                    return self.read_pack_condition(&arm, key);
+                }
+                if !matches!(arm.term(), Term::Region { steps, .. } if steps.is_empty()) {
+                    return Err(Fault::NotConstant);
+                }
+                self.read_pack_condition(&arm.tail().ok_or(Fault::NotConstant)?, key)
+            }
+            Ok(_) => Err(Fault::NotConstant),
+            Err(fault) => Err(fault),
         }
     }
 

@@ -431,10 +431,6 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
             "const fn",
             "{ let p = {for k in arg_keys(Ts): if xs[k] > 0 { 1 }}\n return one(...p) }",
         ),
-        (
-            "const fn",
-            "one(...{for k in arg_keys(Ts): if (if k == \"a\" { c > 0 } else { false }) { 1 }})",
-        ),
         ("fn", "one(...{for k in arg_keys(Ts): if xs[k] > 0 { 1 }})"),
     ];
     let cases = cases
@@ -478,5 +474,34 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
             stderr.contains(&format!("error[{code}]")) && stderr.contains(message),
             "{entry}\n{stderr}",
         );
+    }
+}
+
+/// CTRL-16 and FN-19: a concrete key selects the nested guard's arm.
+#[test]
+fn a_computed_pack_checks_only_the_selected_arm_of_a_nested_guard() {
+    for (key, valid) in [("a", false), ("b", true)] {
+        let root = scratch(&format!("computed-pack-nested-guard-{key}"));
+        let file = write(
+            &root,
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 const fn one(b: i64 = 7) -> i64 => b\n\
+                 const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                     one(...{{for k in arg_keys(Ts): if (if k == \"a\" {{ c > 0 }} else {{ true }}) {{ 1 }}}})\n\
+                 const fn use_g(c: i64) -> i64 => g(c, {key}: 1)\n"
+            ),
+        );
+        let checked = hgl_in(&["check", &file], &[], &[]);
+        let stderr = text(&checked.stderr);
+        assert_eq!(checked.status.code(), Some(i32::from(!valid)), "{stderr}");
+        if !valid {
+            assert!(
+                stderr.contains("error[type/type.mismatch]")
+                    && stderr.contains("a pack loop condition must be a constant bool"),
+                "{stderr}",
+            );
+        }
     }
 }
