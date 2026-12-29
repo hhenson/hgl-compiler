@@ -71,6 +71,15 @@ check 'the previous bottle stanza is gone' bash -c '! grep -Eq "bottle do|0\.2\.
 render "$scratch/hgl.rb" "$scratch/hgl.again.rb"
 check 'rendering a rendered formula changes nothing' cmp "$scratch/hgl.rb" "$scratch/hgl.again.rb"
 
+awk '/^  license / { print; print "  revision 1"; next } { print }' \
+  "$fixtures/hgl.rb" > "$scratch/revised.rb"
+render "$scratch/revised.rb" "$scratch/revised-next.rb"
+check 'a new release resets the formula revision' cmp "$scratch/hgl.rb" "$scratch/revised-next.rb"
+awk '/^  license / { print; print "  revision 1"; next } { print }' \
+  "$scratch/hgl.rb" > "$scratch/revised.rb"
+render "$scratch/revised.rb" "$scratch/revised-again.rb"
+check 'rendering the same release keeps its revision' cmp "$scratch/revised.rb" "$scratch/revised-again.rb"
+
 # Only URLs, checksums and the stanza differ from the original.
 check 'the rendered formula keeps every other line' bash -c '
   ! diff "$1" "$2" | grep "^[<>]" | grep -Ev "url \"|sha256 |root_url|bottle do|^[<>]   end$|^[<>] *$"' \
@@ -118,7 +127,7 @@ bottle_sha=$(fake_digest bottle)
 calls=$scratch/calls
 scenario=none
 asset_ids='{}'
-# True while the bottle run of the `late` scenario has not published its bottle.
+# True while the publishing run has yet to upload its bottle.
 late=false
 release_json() {
   jq -nc --arg v "$VERSION" --arg b "$bottle_sha" --argjson late "$late" '
@@ -135,7 +144,9 @@ release_json() {
 gh() {
   local args="$*" stdin=''
   late=false
-  if [[ $scenario == late && ! -e $scratch/dispatched ]]; then late=true; fi
+  case $scenario in
+    late|running) [[ -e $scratch/published ]] || late=true ;;
+  esac
   [[ $args != *'--input -'* ]] || stdin=$(cat)
   printf '%s | %s\n' "$args" "$stdin" >> "$calls"
   case $args in
@@ -152,27 +163,41 @@ gh() {
       f=${args##*Formula/}; f=${f%%.rb*}
       if [[ $f == hgl && $scenario == bottled ]]; then cat "$scratch/bottled.rb"; else cat "$scratch/$f.rb"; fi ;;
     "api repos/$TAP_REPO/pulls?head=hhenson:codex/hgl-$VERSION"*)
-      if [[ $scenario == none ]]; then echo '[]'
-      else jq -nc --arg h "$head_sha" '[{number: 7, state: "open", merged_at: null, head: {sha: $h}, merge_commit_sha: null}]'; fi ;;
+      case $scenario in
+        none|patch-fails|branch-read-fails) echo '[]' ;;
+        *) jq -nc --arg h "$head_sha" '[{number: 7, state: "open", merged_at: null, head: {sha: $h}, merge_commit_sha: null}]' ;;
+      esac ;;
     "api -X POST repos/$TAP_REPO/git/blobs"*) printf 'blob%s\n' "$RANDOM" ;;
     "api repos/$TAP_REPO/git/commits/$main_sha --jq .tree.sha") echo tree0 ;;
     "api -X POST repos/$TAP_REPO/git/trees"*) echo tree1 ;;
     "api -X POST repos/$TAP_REPO/git/commits"*) echo "$head_sha" ;;
-    "api repos/$TAP_REPO/git/ref/heads/codex/hgl-$VERSION") return 1 ;;
-    "api -X POST repos/$TAP_REPO/git/refs"*) ;;
+    "api repos/$TAP_REPO/git/ref/heads/codex/hgl-$VERSION") [[ $scenario == patch-fails ]] ;;
+    "api -X PATCH repos/$TAP_REPO/git/refs/heads/"*) return 1 ;;
+    "api -X POST repos/$TAP_REPO/git/refs"*) [[ $scenario != branch-read-fails ]] ;;
     "api -X POST repos/$TAP_REPO/pulls"*) echo 7 ;;
     "workflow run homebrew-bottle.yml"*) touch "$scratch/dispatched" ;;
-    "api repos/$GITHUB_REPOSITORY/actions/runs/99 --jq"*) echo 'completed success' ;;
-    "api repos/$GITHUB_REPOSITORY/actions/workflows/homebrew-bottle.yml/runs"*)
-      if [[ $scenario == late ]]; then
-        if [[ -e $scratch/dispatched ]]; then
-          jq -nc --arg t "Homebrew bottle $VERSION $head_sha" \
-            '{workflow_runs: [{id: 99, display_title: $t, created_at: "2099-01-01T00:00:00Z"}]}'
-        else echo '{"workflow_runs": []}'; fi
-        return
+    "api repos/$GITHUB_REPOSITORY/actions/runs/99 --jq"*)
+      if [[ $scenario == running && ! -e $scratch/status-failed ]]; then
+        touch "$scratch/status-failed"
+        return 1
       fi
-      jq -nc --arg t "Homebrew bottle $VERSION $head_sha" \
-        '{workflow_runs: [{id: 99, display_title: $t, conclusion: "success", created_at: "2026-12-06T00:00:00Z"}]}' ;;
+      touch "$scratch/published"
+      echo 'completed success' ;;
+    "api repos/$GITHUB_REPOSITORY/actions/workflows/homebrew-bottle.yml/runs"*)
+      local publishing=success
+      case $scenario in
+        late) [[ -e $scratch/dispatched ]] || publishing=absent ;;
+        running) publishing=running ;;
+      esac
+      jq -nc --arg t "Homebrew bottle $VERSION $head_sha" --arg p "$publishing" '
+        {workflow_runs: (
+          [{id: 100, display_title: ($t + " read-only"), status: "completed",
+            conclusion: "success", created_at: "2099-01-02T00:00:00Z"}] +
+          if $p == "absent" then [] else
+            [{id: 99, display_title: ($t + " publish"), created_at: "2099-01-01T00:00:00Z"} +
+              if $p == "running" then {status: "in_progress", conclusion: null}
+              else {status: "completed", conclusion: "success"} end]
+          end)}' ;;
     "api repos/$GITHUB_REPOSITORY/actions/runs/99/artifacts")
       jq -nc --arg v "$VERSION" '{artifacts: [{id: 55, expired: false, created_at: "2026-12-06T00:00:00Z",
         name: "hgl-\($v)-arm64-tahoe-bottle-1"}]}' ;;
@@ -184,7 +209,8 @@ gh() {
 }
 
 in_flow() { # a fresh step output and call log, then the command
-  : > "$GITHUB_OUTPUT"; : > "$calls"; rm -rf "$scratch"/tap.* "$scratch/dispatched"
+  : > "$GITHUB_OUTPUT"; : > "$calls"
+  rm -rf "$scratch"/tap.* "$scratch/dispatched" "$scratch/published" "$scratch/status-failed"
   "$@"
 }
 
@@ -197,6 +223,13 @@ check 'open: it records the pull request and its head' \
 check 'open: both rendered formulas are committed' \
   [ "$(grep -c "git/blobs" "$calls")" = 2 ]
 check 'open: no pull request is merged' bash -c '! grep -q "merge" "$1"' _ "$calls"
+
+scenario=patch-fails
+rejects 'open: a failed update of a leftover branch stops the step' in_flow open_pr
+check 'open: a failed update opens no pull request' bash -c '! grep -q "POST.*pulls" "$1"' _ "$calls"
+scenario=branch-read-fails
+rejects 'open: a failed branch lookup followed by failed creation stops the step' in_flow open_pr
+check 'open: failed branch creation opens no pull request' bash -c '! grep -q "POST.*pulls" "$1"' _ "$calls"
 
 # The head of the opened pull request, then its bottle step.
 cp "$scratch/hgl.rb" "$scratch/hgl.rb.keep"
@@ -215,15 +248,24 @@ in_flow add_bottle > /dev/null
 check 'bottle: the stanza is added to the pull request branch' \
   grep -q "^api -X PUT repos/$TAP_REPO/contents/Formula/hgl.rb -f message=hgl $VERSION bottle" "$calls"
 check 'bottle: the update is of the reviewed head blob' grep -q -- '-f sha=blob-head' "$calls"
-check 'bottle: nothing is dispatched when a successful run exists' bash -c '! grep -q "workflow run" "$1"' _ "$calls"
+check 'bottle: a successful publishing run is reused despite a newer read-only success' \
+  bash -c '! grep -q "workflow run" "$1" && grep -q "/runs/99/artifacts" "$1"' _ "$calls"
 
-# The first tag run: no bottle run yet, so the bottle is not on the release when
-# the step starts; the run it dispatches publishes it.
+# Only a read-only run exists when the step starts.
 scenario=late
 in_flow add_bottle > /dev/null
-check 'bottle: it dispatches the run and checks the release as the run left it' \
+check 'bottle: a read-only success does not prevent a publishing dispatch' \
   grep -q '^workflow run homebrew-bottle.yml ' "$calls"
 check 'bottle: and then adds the stanza' grep -q "^api -X PUT repos/$TAP_REPO/contents/Formula/hgl.rb" "$calls"
+
+sleep() { :; }
+scenario=running
+in_flow add_bottle > /dev/null
+check 'bottle: an in-progress publishing run prevents another dispatch' \
+  bash -c '! grep -q "workflow run" "$1"' _ "$calls"
+check 'bottle: a failed status read is retried' \
+  [ "$(grep -c '/runs/99 --jq' "$calls")" = 2 ]
+check 'bottle: the resumed run adds the stanza' grep -q "^api -X PUT repos/$TAP_REPO/contents/Formula/hgl.rb" "$calls"
 
 scenario=bottled
 in_flow add_bottle > /dev/null

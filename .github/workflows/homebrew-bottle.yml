@@ -1,7 +1,7 @@
 name: Homebrew bottle
 
 # scripts/release-tap.sh finds its dispatched run by this title.
-run-name: Homebrew bottle ${{ inputs.release_tag || 'rehearsal' }} ${{ inputs.tap_sha }}
+run-name: Homebrew bottle ${{ inputs.release_tag || 'rehearsal' }} ${{ inputs.tap_sha }} ${{ inputs.publish && 'publish' || 'read-only' }}
 
 on:
   pull_request:
