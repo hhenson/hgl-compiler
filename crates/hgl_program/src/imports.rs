@@ -638,7 +638,8 @@ mod tests {
         let store = build(&files);
         let mut program = crate::assemble::assemble(&store, &[], &mut diagnostics);
         for module in &mut program.modules {
-            crate::declare::declare(module, &store, &[], &mut diagnostics);
+            // No file leaves anything out (TST-13).
+            crate::declare::declare(module, &store, &[&[]; 4], &mut diagnostics);
         }
         find_modules(&mut program, &mut diagnostics);
         let paths: Vec<&str> = program.modules.iter().map(|unit| &*unit.path).collect();
