@@ -100,6 +100,41 @@ pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool
     ExitCode::from(EXIT_REJECTED)
 }
 
+/// TST-14, TST-15: after prepare_all validated the selectors, a selection
+/// with no executable needs only the rejection outcomes already computed.
+/// Leave the complete inventory intact when a target still needs it.
+pub fn checked_selection(
+    sources: &SourceMap,
+    report: &mut Report,
+    selection: &hgl_runner::Selection,
+    json: Option<&Path>,
+) -> Option<ExitCode> {
+    if report.prevented() {
+        return Some(print_report(sources, report, None));
+    }
+    let selected = |case: &hgl_runner::Case| {
+        selection.selects_case(
+            &case.identity,
+            case.kind,
+            case.selection,
+            &case.site.place.file,
+        )
+    };
+    if report
+        .cases
+        .iter()
+        .any(|case| case.kind == CaseKind::Executable && selected(case))
+    {
+        return None;
+    }
+    report.cases.retain(selected);
+    Some(if report.cases.is_empty() {
+        print_empty_test_selection(selection.source_files.is_some(), json)
+    } else {
+        print_report(sources, report, json)
+    })
+}
+
 /// Prints the outcome of a checked test selection.
 pub fn print_report(sources: &SourceMap, report: &Report, json: Option<&Path>) -> ExitCode {
     if report.prevented() {
@@ -228,6 +263,43 @@ mod tests {
     use hgl_runner::{NO_TARGET, Outcome};
 
     use super::*;
+
+    /// TST-14, TST-15: only a selection without executable work can
+    /// finish from checked outcomes. Its JSON contains only selected rows.
+    #[test]
+    fn checked_rejections_can_finish_before_lowering() {
+        use hgl_runner::{Case, CaseSelection, CaseSite, Selection};
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "module m").unwrap();
+        let case = |kind| Case {
+            identity: "m::t".into(),
+            site: CaseSite::default(),
+            file,
+            kind,
+            selection: CaseSelection::Named { integration: false },
+            outcome: Outcome::Passed,
+            expected: Vec::new(),
+        };
+        let mut report = Report {
+            cases: vec![case(CaseKind::Rejection), case(CaseKind::Executable)],
+            ..Report::default()
+        };
+        let mut selection = Selection::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        assert!(checked_selection(&sources, &mut report, &selection, Some(&path)).is_none());
+        assert_eq!(report.cases.len(), 2);
+        assert!(!path.exists());
+        selection.rejections_only = true;
+        assert_eq!(
+            checked_selection(&sources, &mut report, &selection, Some(&path)),
+            Some(ExitCode::SUCCESS)
+        );
+        let rows: Vec<crate::case_results::CaseResult> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, CaseKind::Rejection);
+    }
 
     /// TST-14 and TST-15: mixed outcomes keep the reason with each case.
     #[test]

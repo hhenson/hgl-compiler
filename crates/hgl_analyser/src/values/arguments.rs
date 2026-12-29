@@ -90,7 +90,9 @@ pub(super) fn tuple_named_parameter(
     supplied: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let parameters = &signature.parameters;
-    let slot = parameters.iter().position(|p| p.pack == Some(Pack::Named))?;
+    let slot = parameters
+        .iter()
+        .position(|p| p.pack == Some(Pack::Named))?;
     let generic = parameters[slot].type_pack(&signature.generics)?;
     let inputs = parameters
         .iter()
@@ -215,9 +217,11 @@ impl<'a> Typer<'a> {
             }
         }
         if !tuple
-            || signature.parameters.iter().enumerate().any(|(i, p)| {
-                !filled[i] && p.pack.is_none() && super::slots::must_be_given(p)
-            })
+            || signature
+                .parameters
+                .iter()
+                .enumerate()
+                .any(|(i, p)| !filled[i] && p.pack.is_none() && super::slots::must_be_given(p))
             || super::dependent_packs::names_pack(signature.parameters.iter().map(|p| &p.ty), at)
                 .is_some()
         {

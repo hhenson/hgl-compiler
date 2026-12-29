@@ -244,31 +244,32 @@ impl<'a> Typer<'a> {
             crate::selections::Form::Named,
             expected,
         );
-        let (result, named_tuple) = match &self.env.program.modules[operator.module].details
-            [operator.declaration]
+        let (result, named_tuple) =
+            match &self.env.program.modules[operator.module].details[operator.declaration] {
+                Detail::Callable(signature) => (
+                    signature.result.as_ref(),
+                    generics.is_none() && self.named_tuple_spread(list, signature).is_some(),
+                ),
+                _ => (None, false),
+            };
+        if let Some(call) =
+            self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
+                typer
+                    .call_operator_with(
+                        name,
+                        list,
+                        operator,
+                        expected,
+                        generics,
+                        if named_tuple {
+                            OperatorRead::Source
+                        } else {
+                            OperatorRead::BeforeSpread
+                        },
+                    )
+                    .0
+            })
         {
-            Detail::Callable(signature) => (
-                signature.result.as_ref(),
-                generics.is_none() && self.named_tuple_spread(list, signature).is_some(),
-            ),
-            _ => (None, false),
-        };
-        if let Some(call) = self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
-            typer
-                .call_operator_with(
-                    name,
-                    list,
-                    operator,
-                    expected,
-                    generics,
-                    if named_tuple {
-                        OperatorRead::Source
-                    } else {
-                        OperatorRead::BeforeSpread
-                    },
-                )
-                .0
-        }) {
             self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }
@@ -1022,30 +1023,25 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: a known public collection selects which reading of the
-    /// literal the candidate can take. Keep the ordinary contextual
-    /// operand: the candidate's fixed input sizes still apply (TYPE-10).
+    /// literal the candidate can take. GEN-8 fixes the element types only
+    /// where a written argument determines the collection.
     fn type_written_sequences(
         &mut self,
         public: &Signature,
         explicit: &[Option<Argument>],
         given: &mut [Given],
     ) {
-        let public_bindings: Vec<_> = public
-            .generics
-            .iter()
-            .zip(explicit)
-            .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
-            .collect();
+        let public_bindings = written_bindings(public, explicit);
+        let places: Vec<_> = public_bindings.iter().map(|(at, _)| *at).collect();
         for argument in given {
-            self.type_written_literal(public, &public_bindings, argument);
-            if !argument.by_place || argument.explicit.is_some() {
-                continue;
-            }
-            let Some(slot) = argument.key.public_parameter(public) else {
+            let Some(parameter) = written_input_parameter(public, &argument.key) else {
                 continue;
             };
-            let parameter = &public.parameters[slot];
-            if parameter.pack.is_some() {
+            let fixed = !places.is_empty() && mentions(&parameter.ty, &places);
+            if fixed {
+                self.type_written_literal(parameter, &public_bindings, argument);
+            }
+            if !argument.by_place || argument.explicit.is_some() {
                 continue;
             }
             let pattern = substitute_within(&parameter.ty, &public_bindings);
@@ -1057,21 +1053,18 @@ impl<'a> Typer<'a> {
                     super::fit::not_null(Some(&pattern)),
                     Some(Type::Result { .. })
                 );
-            if !tagged && !contains_sequence(argument.source().view()) {
+            let tuple = fixed && written_tuple_tail(&pattern, argument.source());
+            if !tagged && !tuple && !contains_sequence(argument.source().view()) {
                 continue;
             }
-            if matches!(
-                super::fit::not_null(Some(&pattern)),
-                Some(
-                    Type::List { .. }
-                        | Type::Set(_)
-                        | Type::Tuple(_)
-                        | Type::Dict { .. }
-                        | Type::Result { .. }
-                )
-            ) && whole(&pattern)
-                && !names_parameter(&pattern)
-            {
+            if known_collection(&pattern) {
+                // GEN-5g: an `any` slot leaves its literals to the candidate.
+                // Keep the public pattern for checking the other slots.
+                // GEN-5h: a fully fixed input keeps its written element types
+                // even when a wider candidate takes the whole value.
+                if fixed && !tagged && !has_any_slot(&pattern) {
+                    argument.by_place = false;
+                }
                 argument.explicit =
                     Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
             }
@@ -2298,11 +2291,11 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    let mut given = self.give_in(key, node.clone(), Some(schema));
-                    if probing_callback {
-                        // TYPE-5, FN-17: a schema makes the shorthand readable.
-                        // It does not make neighboring literals explicit evidence.
-                        given.explicit = None;
+                    let mut given = self.give_in(key, node, Some(schema));
+                    // TYPE-5, FN-17: during a callback probe the schema makes
+                    // shorthand readable without fixing neighboring literals.
+                    if !probing_callback {
+                        given.explicit = Some(schema.clone());
                     }
                     given
                 } else if dependent_positions.contains(&position)
@@ -2326,7 +2319,8 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else {
-                    self.give(key, node.clone())
+                    let hint = written_branch_collection(public, said, &key, &node);
+                    self.give_in(key, node, hint.as_ref())
                 }
             })
             .collect()
@@ -2584,18 +2578,20 @@ impl<'a> Typer<'a> {
             })
     }
 
-    fn give_in(&mut self, key: Key, node: SourceUse, schema: Option<&Type>) -> Given {
-        if schema.is_none()
+    /// A first reading with an optional hint. The caller decides which
+    /// parts of that hint constrain candidate selection.
+    fn give_in(&mut self, key: Key, node: SourceUse, hint: Option<&Type>) -> Given {
+        if hint.is_none()
             && let Some(given) = self.sliced_operand(&key, &node)
         {
             return given;
         }
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
-        let value = match schema {
-            Some(schema) => self.read_source_with_fit(
+        let value = match hint {
+            Some(ty) => self.read_source_with_fit(
                 &node,
-                Some(schema),
+                Some(ty),
                 super::expressions::ExpressionFit::InputPattern,
             ),
             None => self.read_source(&node, Some(&Type::Unknown)),
@@ -2604,7 +2600,7 @@ impl<'a> Typer<'a> {
         // says, and which reported nothing, is read as the type the
         // candidate's input fixes, as a literal is.
         if !by_place
-            && schema.is_none()
+            && hint.is_none()
             && self.results.diagnostics.len() == mark.results.diagnostics
             && matches!(value.ty, Type::Unknown)
             && matches!(value.kind, ExprKind::Call { .. })
@@ -2631,7 +2627,7 @@ impl<'a> Typer<'a> {
             gives_on: None,
             dependent_callback: None,
             value,
-            explicit: schema.cloned(),
+            explicit: None,
             spelled: None,
             retried,
             node: Some(node.clone()),
@@ -2700,7 +2696,14 @@ impl<'a> Typer<'a> {
             if !whole(&ty) || open(&ty) {
                 continue;
             }
-            if whole(argument.ty()) && agree(&ty, argument.ty()) {
+            // GEN-8: the explicit pattern alone does not prove that the
+            // literal's entries fit. Check the first reading before skipping.
+            let actual = if argument.retried {
+                &argument.value.ty
+            } else {
+                argument.ty()
+            };
+            if whole(actual) && agree(&ty, actual) {
                 continue;
             }
             if argument.retried && !self.may_reread() {
@@ -2765,19 +2768,12 @@ impl<'a> Typer<'a> {
     /// the ordinary contextual literal readings.
     fn type_written_literal(
         &mut self,
-        public: &Signature,
+        parameter: &crate::types::Parameter,
         written: &[(Location, &Argument)],
         argument: &mut Given,
     ) {
         let read_later = argument.by_function || argument.dependent_callback.is_some();
-        if written.is_empty() || argument.explicit.is_some() || read_later {
-            return;
-        }
-        let Some(parameter) = written_input_parameter(public, &argument.key) else {
-            return;
-        };
-        let places: Vec<_> = written.iter().map(|(at, _)| *at).collect();
-        if !mentions(&parameter.ty, &places) {
+        if argument.explicit.is_some() || read_later {
             return;
         }
         let expected = substitute_within(&parameter.ty, written);
@@ -3465,6 +3461,76 @@ fn with_operator_packs(
         *operator_type_packs = packs;
     }
     (kind, ty)
+}
+
+/// GEN-8: only the arguments written at the call fix literal readings.
+fn written_bindings<'a>(
+    public: &Signature,
+    said: &'a [Option<Argument>],
+) -> Vec<(Location, &'a Argument)> {
+    public
+        .generics
+        .iter()
+        .zip(said)
+        .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
+        .collect()
+}
+
+/// EXPR-9, GEN-8: a collection pattern ready to guide its literal entries.
+fn known_collection(pattern: &Type) -> bool {
+    matches!(
+        super::fit::not_null(Some(pattern)),
+        Some(
+            Type::List { .. }
+                | Type::Set(_)
+                | Type::Tuple(_)
+                | Type::Dict { .. }
+                | Type::Result { .. }
+        )
+    ) && whole(pattern)
+        && !names_parameter(pattern)
+}
+
+fn has_any_slot(pattern: &Type) -> bool {
+    let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
+    pattern.any_part(&any, &|_| false)
+}
+
+/// GEN-8, EXPR-5: tuples can contain literals without brackets.
+fn written_tuple_tail(pattern: &Type, node: &SourceUse) -> bool {
+    matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
+        && super::operands::branch_has_tail(node, |tail| {
+            tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
+        })
+}
+
+/// CTRL-10, GEN-8: the first read joins the arms before candidate selection.
+/// Give their literals the written element types already, or a mismatch
+/// such as `[7]` beside a `list<f64>?` prevents the contextual reread.
+fn written_branch_collection(
+    public: &Signature,
+    said: &[Option<Argument>],
+    key: &Key,
+    node: &SourceUse,
+) -> Option<Type> {
+    if !said.iter().any(Option::is_some) {
+        return None;
+    }
+    let node = node.ungrouped();
+    if !(node.conditional() || node.block()) {
+        return None;
+    }
+    let parameter = written_input_parameter(public, key)?;
+    let bindings = written_bindings(public, said);
+    let places: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
+    if !mentions(&parameter.ty, &places) {
+        return None;
+    }
+    let pattern = substitute_within(&parameter.ty, &bindings);
+    if !contains_sequence(node.view()) && !written_tuple_tail(&pattern, &node) {
+        return None;
+    }
+    (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)
 }
 
 /// The public place fixed by a written generic, including each entry of a

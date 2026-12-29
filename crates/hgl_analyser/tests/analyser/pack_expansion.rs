@@ -509,7 +509,9 @@ test named {{
         declared.replace("\"side\"", "0")
     ));
     rejects_with(
-        &format!("{declared}const fn bad<...Us{{1}}>(xs: tuple<...Us>) -> bool => op_defaults(xs, other: xs[0])"),
+        &format!(
+            "{declared}const fn bad<...Us{{1}}>(xs: tuple<...Us>) -> bool => op_defaults(xs, other: xs[0])"
+        ),
         "operator/operator.no_candidate",
     );
 }

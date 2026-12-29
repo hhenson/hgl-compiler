@@ -1836,6 +1836,9 @@ pub enum Callee {
     DeferredValue,
     /// An opaque direct anonymous call whose checked result needs a live input.
     UnreadWithConnection,
+    /// An opaque direct anonymous call whose checked body gives no result
+    /// (FN-7, FN-17c): it is no value.
+    UnreadWithoutResult,
     /// No callee: a name left for the prelude, a function that is
     /// itself an expression, or an operator of which no candidate is
     /// selected, by its name or by a symbol.
@@ -1973,6 +1976,9 @@ impl Callee {
         if let Self::Anonymous(function) = self {
             return Some(function.template.result.is_some());
         }
+        if matches!(self, Self::UnreadWithoutResult) {
+            return Some(false);
+        }
         let (module, declaration) = self.declaration()?;
         let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
             return None;
@@ -2004,6 +2010,7 @@ impl Callee {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => None,
         }
     }
@@ -2021,6 +2028,7 @@ impl Callee {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => &[],
         }
     }
@@ -2049,6 +2057,7 @@ impl Callee {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => &[],
         }
     }

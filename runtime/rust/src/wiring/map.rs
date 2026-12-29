@@ -510,7 +510,10 @@ impl Wiring {
             .enumerate()
             .map(|(nth, port)| {
                 let node = &self.graph.nodes[port.node as usize];
-                keep((port.lead)(nth, around, &mut self.kinds, node), port.explicit)
+                keep(
+                    (port.lead)(nth, around, &mut self.kinds, node),
+                    port.explicit,
+                )
             })
             .collect()
     }
