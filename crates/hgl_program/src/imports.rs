@@ -15,8 +15,21 @@ use crate::{RESULT_FORMS, codes, error};
 /// Resolves the imports of every module and reports what is wrong with
 /// them, then finds the operator of each `impl fn`.
 pub fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
+    resolve_except(program, diagnostics, None);
+}
+
+/// Rebuild the import graph for the whole program. An installed core
+/// scope has no imports and already binds its own operators (GEN-4).
+pub fn resolve_except(
+    program: &mut Program,
+    diagnostics: &mut Diagnostics,
+    resolved: Option<usize>,
+) {
     find_modules(program, diagnostics);
     for index in 0..program.modules.len() {
+        if Some(index) == resolved {
+            continue;
+        }
         check_imported_names(program, index, diagnostics);
         check_names_in_files(&program.modules[index], diagnostics);
         check_declarations_against_imports(&program.modules[index], diagnostics);

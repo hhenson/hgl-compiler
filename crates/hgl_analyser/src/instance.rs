@@ -1308,7 +1308,7 @@ impl Program {
 
 /// TYPE-12, TYPE-14: true where the `?` of a `ty?` can only mark omission,
 /// as `ty` is no ordinary value type.
-fn never_nullable(program: &Program, ty: &Type) -> bool {
+pub(crate) fn never_nullable(program: &Program, ty: &Type) -> bool {
     let optional = Type::Nullable(Box::new(ty.clone()));
     *crate::values::omission_removed(program, &optional) != optional
 }

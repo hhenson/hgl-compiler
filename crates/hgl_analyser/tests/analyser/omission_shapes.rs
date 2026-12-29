@@ -271,3 +271,52 @@ fn f{index}(xs: list<atomic<Saved<i64>>, 2>?) -> bool => need{index}(xs) #! type
     }
     marked(&[("m.hgl", &source)]);
 }
+
+/// GEN-5l, TYPE-16g.3: a `delta<V>` is widened to a candidate's `delta<T?>`
+/// whatever V is, so a candidate that takes it as it is comes first. Where V is
+/// no ordinary value the `?` is no part of the delta (TYPE-16a), and the
+/// candidate for a nullable's delta has no `value` to read.
+#[test]
+fn a_delta_that_drops_the_mark_ranks_as_a_widening() {
+    let shared = r#"module m
+operator text<T>(value: T) -> str
+impl const fn text<T>(value: delta<T?>) -> str
+    requires text(delta<T>) -> str => if value.value != null { "value" } else { "null" }
+impl const fn text<T>(value: T) -> str => "whole"
+const fn each<K, V>(values: dict<K, V>) -> str requires text(V) -> str {
+    for key, value in values { return text(value) }
+    return ""
+}
+"#;
+    let mut source = shared.to_string();
+    for (index, ty) in [
+        "list<atomic<list<i64>>>",
+        "list<rolling_window<i64, 2>>",
+        "dict<i64, atomic<list<i64>>>",
+        "tuple<i64, rolling_window<i64, 2>>",
+        "list<i64>",
+        "list<i64>?",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.push_str(&format!(
+            "const fn direct{index}(x: delta<{ty}>) -> str => text(x)\n\
+             const fn nested{index}(x: dict<i64, delta<{ty}>>) -> str => each(x)\n"
+        ));
+    }
+    marked(&[("m.hgl", &source)]);
+
+    // Alone, the candidate still takes both, and GEN-7 judges its instance.
+    let alone = r#"module m
+operator held<T>(value: T) -> bool
+impl const fn held<T>(value: delta<T?>) -> bool => value.value != null
+const fn ordinary(x: delta<list<i64>>) -> bool => held(x)
+const fn live(x: delta<list<atomic<list<i64>>>>) -> bool => held(x) #! name/member.unknown TYPE-16
+const fn body<T>(c: delta<T?>) -> bool => c.value != null
+const fn plain(x: delta<list<i64>?>) -> bool => body(x)
+const fn nested(x: delta<dict<i64, rolling_window<i64, 2>>>) -> bool => body(x) #! name/member.unknown TYPE-16
+const fn drops(x: delta<list<atomic<list<i64>>>>) -> bool => body<list<atomic<list<i64>>>>(x) #! name/member.unknown TYPE-16
+"#;
+    marked(&[("m.hgl", alone)]);
+}

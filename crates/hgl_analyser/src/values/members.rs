@@ -4,6 +4,7 @@
 //! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
 use crate::declared::MemberTypes;
+use crate::obligations::Need;
 use crate::values::deltas::DeltaProperties;
 use crate::values::written::OperandUses;
 use std::collections::HashSet;
@@ -524,6 +525,7 @@ impl<'a> Typer<'a> {
                     name: name.to_owned(),
                     instance_name: None,
                     expected: expected.cloned().map(Box::new),
+                    lifted_call: self.modes.lifted_call(),
                     writing,
                     at,
                     variant_proven,
@@ -603,6 +605,7 @@ impl<'a> Typer<'a> {
         at: Location,
         mut variant_proven: bool,
         request: (Option<&Type>, bool),
+        lifted_call: Option<Location>,
     ) -> Option<(ExprKind, Type)> {
         if !whole(&base.ty) {
             return None;
@@ -625,7 +628,9 @@ impl<'a> Typer<'a> {
         let origin = self
             .retained_operand(Read::Member, at)
             .map(|source| (source.owner, source.used));
-        let resolved = self.member_value(base.clone(), name, at, variant_proven, origin, request);
+        let resolved = self.with_position(Modes::LIFTED_CALL, lifted_call, |typer| {
+            typer.member_value(base.clone(), name, at, variant_proven, origin, request)
+        });
         // A type parameter is whole but may still need a fitted instance.
         (!matches!(resolved.0, ExprKind::DeferredMember { .. })).then_some(resolved)
     }
@@ -660,18 +665,31 @@ impl<'a> Typer<'a> {
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
         at: Location,
     ) {
-        // A bare T is left to the shape of the input it is read from
-        // (`node_endpoint_reads`).
-        if let Type::Nullable(payload) = of
-            && !matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. })
-            && crate::declared::names_parameter(payload)
-        {
+        let Type::Nullable(payload) = of else { return };
+        if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) {
+            // In a hook a bare T is left to the shape of the input it is read
+            // from (`node_endpoint_reads`).
+            if self.modes.hook().is_none() {
+                self.defer_member_where(Need::Omission, origin, at);
+            }
+        } else if crate::declared::names_parameter(payload) {
             self.defer_member(origin, at);
         }
     }
 
     /// Leaves the member written at `at` to the instances of the declaration.
     fn defer_member(&self, origin: Option<(crate::body::OwnerId, crate::body::Use)>, at: Location) {
+        self.defer_member_where(Need::Always, origin, at);
+    }
+
+    /// [`Typer::defer_member`], to the instances that `need` names: every one,
+    /// or those where a `?` marks omission.
+    fn defer_member_where(
+        &self,
+        need: Need,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) {
         if self.env.signature.generics.is_empty()
             || !self.env.instance().is_empty()
             || self.modes.reading_default()
@@ -689,6 +707,15 @@ impl<'a> Typer<'a> {
                     at,
                 );
             }
+            return;
+        }
+        if need == Need::Omission {
+            self.env.program.defer_omission_to_instances(
+                declaration,
+                origin.map_or((declaration, None), |(owner, used)| (owner, Some(used))),
+                crate::obligations::Entry::ResultUse,
+                at,
+            );
             return;
         }
         match origin {
@@ -806,6 +833,7 @@ impl<'a> Typer<'a> {
                         name: name.to_owned(),
                         instance_name: None,
                         expected: expected.cloned().map(Box::new),
+                        lifted_call: self.modes.lifted_call(),
                         writing,
                         at,
                         variant_proven,
@@ -956,14 +984,14 @@ impl<'a> Typer<'a> {
             if let (Some(base), Some(key)) =
                 (source.operand(Operand::Base), source.operand(Operand::Key))
             {
-                return Some((base, key));
+                return Some((base, key, source.at()));
             }
             let named = [operator.declaration];
             let found = (operator.module, named.as_slice());
             let (_, base, key) = self.projection_operands(source, CoreName::GetAttr, found)?;
-            Some((base, key))
+            Some((base, key, source.at()))
         });
-        let Some((value_source, name_source)) = operands else {
+        let Some((value_source, name_source, projection_at)) = operands else {
             self.results.diagnostics.emit(report);
             return unread;
         };
@@ -982,7 +1010,12 @@ impl<'a> Typer<'a> {
             Given::read(0, value_source.retain(), base),
             Given::read(1, name_source.retain(), name),
         ];
-        self.call_member(operator, given, at, expected)
+        // GEN-5c: lifting marks the whole projection, while selection
+        // diagnoses it at the member's name.
+        let lifted = self.modes.lifts_call(projection_at).then_some(at);
+        self.with_position(Modes::LIFTED_CALL, lifted, |typer| {
+            typer.call_member(operator, given, at, expected)
+        })
     }
 
     /// True when reading a field of `base` reads an ordinary struct value

@@ -40,7 +40,7 @@ use hgl_diagnostics::Location;
 
 use crate::Program;
 use crate::body::{OwnerId, Slot};
-use crate::instance::InstanceInputs;
+use crate::instance::{InstanceInputs, never_nullable};
 use crate::types::{Argument, Signature};
 
 pub use crate::program_tables::{Entry, Need, Obligation};
@@ -75,6 +75,14 @@ impl Obligation {
             Need::Functions => given.functions,
             Need::NoResult => given.generics.contains(&Argument::NoResult),
             Need::Signal => crate::signals::binds_signal(given.generics, given.inputs.type_packs),
+            Need::Omission => given.generics.iter().any(
+                |argument| matches!(argument, Argument::Type(ty) if never_nullable(program, ty)),
+            ) || given
+                .inputs
+                .type_packs
+                .iter()
+                .flat_map(|pack| &pack.types)
+                .any(|ty| never_nullable(program, ty)),
             Need::PackEntries => given.pack_entries,
             Need::Constants => !given.inputs.constants.is_empty(),
             Need::Generics => !given.generics.is_empty(),

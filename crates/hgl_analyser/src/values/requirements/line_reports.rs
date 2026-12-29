@@ -2,9 +2,9 @@
 //! report of an instance at the calls that make it (GEN-7p): each call
 //! between the outside call and the instance named, and what a generic
 //! graph's or node's `expect` lines report told as a value function's
-//! is (FN-20).
+//! is (FN-20). One application that several paths reach is told once.
 
-use hgl_diagnostics::{Diagnostic, Diagnostics};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use super::MakingCall;
 
@@ -22,6 +22,52 @@ pub(super) fn with_making_calls(mut report: Diagnostic, paths: &[Vec<MakingCall>
         }
     }
     report
+}
+
+/// Tells `report`, which rejects a struct applied at `made` in an instance,
+/// at its outside call. `path` is the calls from that instance out, which
+/// the report names from the outside in, and `applied` says what is applied.
+///
+/// ERR-9: one application of one instance is one fault. Where the outside
+/// call is told of it already, by this walk or by the reading of a graph's
+/// body, the calls of this path that it does not name are added to that
+/// report (GEN-7p). Another application, or the same one in another
+/// instance, is a fault of its own. A type and the construction that writes
+/// it start together, and are one application.
+pub(super) fn tell_application(
+    report: Diagnostic,
+    (made, applied): (Location, String),
+    mut path: Vec<MakingCall>,
+    diagnostics: &mut Diagnostics,
+) {
+    let start = |at: Location| (at.file, at.span.start);
+    let names = |told: &Diagnostic, call: &MakingCall| {
+        let label = format!("this call makes the instance `{}`", call.instance);
+        // The outside call's own instance can be told as a note.
+        start(call.at) == start(told.primary) && told.notes.contains(&label)
+            || (told.related.iter())
+                .any(|part| part.message == label && start(part.location) == start(call.at))
+    };
+    let condition = report.related.first().map(|part| part.location);
+    let told = diagnostics.as_slice().iter().position(|told| {
+        let places = || told.related.iter().map(|part| part.location);
+        told.code == report.code
+            && start(told.primary) == start(report.primary)
+            && places().any(|at| start(at) == start(made))
+            && condition.is_none_or(|condition| places().any(|at| at == condition))
+            && path.first().is_none_or(|call| names(told, call))
+    });
+    path.reverse();
+    let Some(index) = told else {
+        let report = with_making_calls(report, &[path]);
+        diagnostics.emit(report.with_related(made, applied));
+        return;
+    };
+    path.retain(|call| !names(&diagnostics.as_slice()[index], call));
+    if !path.is_empty() {
+        let told = diagnostics.remove(index);
+        diagnostics.emit(with_making_calls(told, &[path]));
+    }
 }
 
 /// FN-20, GEN-7p: what the `expect` lines of an instance of
