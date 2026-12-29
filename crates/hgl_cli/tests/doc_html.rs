@@ -309,6 +309,14 @@ Notes:
     Genuine later **Markdown** section.
 */
 export const custom_opening: i64 = 2
+
+/** Modes for display.
+- modes:
+    - fast
+
+    - slow
+*/
+export const listed_opening: i64 = 3
 "#,
     )
     .unwrap();
@@ -322,6 +330,10 @@ export const custom_opening: i64 = 2
     assert!(opening_page.contains("<p>Custom phrase:\nOpening summary.</p>"));
     assert!(opening_page.contains("<h4>Notes</h4>"));
     assert!(opening_page.contains("<strong>Markdown</strong>"));
+    // SDOC-7: both items belong to the same inner list after the summary.
+    let (_, list) = opening_page.split_once("fast").unwrap();
+    let (items, _) = list.split_once("</ul>").unwrap();
+    assert!(items.contains("slow"), "{opening_page}");
 }
 
 /// SDOC-3 and SDOC-7: generated titles and Markdown use the containing

@@ -152,12 +152,7 @@ fn prose_sections(text: &str, sections: &mut Vec<Section>, summary: Option<(&mut
     let heading_at = |at| headings[at];
     let mut at = 0;
     if let Some((summary, _)) = summary {
-        if opening_summary {
-            while at < lines.len() && !blank(lines[at]) && !literal[at] && heading_at(at).is_none()
-            {
-                at += 1;
-            }
-        } else if headings.first().is_some_and(Option::is_none)
+        if headings.first().is_some_and(Option::is_none)
             && let Some((Event::Start(Tag::Paragraph), range)) =
                 Parser::new_ext(text, Options::ENABLE_TABLES)
                     .into_offset_iter()

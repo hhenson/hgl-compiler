@@ -357,25 +357,23 @@ pub(crate) fn inferred_generics(
     let name = call
         .children()
         .find(|node| node.kind() == SyntaxKind::NameExpr)?;
-    let written: Vec<String> = entry
+    let alias = |module, name: &str| {
+        if imports.iter().any(|import| {
+            import.module == Some(module)
+                && import.kind == ImportKind::Selective
+                && import.name == name
+        }) {
+            return None;
+        }
+        imports
+            .iter()
+            .find(|import| import.module == Some(module) && import.kind == ImportKind::Alias)
+            .map(|import| import.name.as_str())
+    };
+    let written: Vec<_> = entry
         .generics
         .iter()
-        .map(|given| {
-            let mut written = given.to_string();
-            if let GenericArgument::Type(Type::Named { name, module, .. }) = given
-                && !imports.iter().any(|import| {
-                    import.module == Some(*module)
-                        && import.kind == ImportKind::Selective
-                        && import.name == *name
-                })
-                && let Some(alias) = imports.iter().find(|import| {
-                    import.module == Some(*module) && import.kind == ImportKind::Alias
-                })
-            {
-                written.insert_str(0, &format!("{}::", alias.name));
-            }
-            written
-        })
+        .map(|given| given.display_with_aliases(&alias).to_string())
         .collect();
     Some((
         u32::from(name.text_range().end()),

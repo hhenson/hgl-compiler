@@ -19,14 +19,12 @@ mod tests;
 mod workspace;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use hgl_driver::outln;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
 use hgl_diagnostics::{Category, Diagnostics, Severity};
-use hgl_driver::EXIT_FAILED;
 use hgl_driver::case_outcome::{CaseOutcome, place};
 use hgl_driver::cases::{Action, NativeTest, TestCase};
 use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
@@ -38,6 +36,7 @@ use hgl_driver::report::{
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
 use hgl_driver::tree::{SourcePath, SourceTrees};
+use hgl_driver::{EXIT_FAILED, outln};
 use hgl_lower::Lowered;
 use hgl_runner::{Case, CaseKind, Report, Selection};
 use hgl_rust::{CALLABLE_LIMITS, Output, RETURNING_PASSES, TARGET};

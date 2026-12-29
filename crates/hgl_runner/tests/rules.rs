@@ -820,7 +820,8 @@ fn an_error_in_the_surviving_source_stops_the_run() {
     assert!(ran.report.prevented());
 }
 
-/// ERR-1 and TST-14: warnings are reported and cases remain available.
+/// ERR-1 and TST-14: warnings stay in the runner report and cases remain
+/// available. UNIT-12 supplies the shadowing warning.
 #[test]
 fn a_warning_in_the_surviving_source_leaves_cases_available() {
     let ran = run_cases(concat!(

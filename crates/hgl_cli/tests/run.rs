@@ -298,6 +298,28 @@ fn a_type_of_the_same_name_is_another_type() {
     }
 }
 
+/// RUN-2 and TYPE-7: an alias also supplies a contextual enum type inside
+/// a generic argument such as list<market::Side>.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn an_enum_in_an_inferred_list_uses_the_module_alias() {
+    let root = scratch("replacement_nested_enum");
+    write(&root, "sides.hgl", SIDES);
+    write(
+        &root,
+        "app.hgl",
+        "application demo.nested\nuse demo.sides::{echo}\nuse demo.sides as market\neval echo([market::Side.buy])\n",
+    );
+    let missing = argument(&root.join("no-such-sdk"));
+    let output = hgl_with(
+        &["run", &argument(&root), "--arg", "value=[.sell]"],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    );
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("was not run"), "{stderr}");
+}
+
 /// An application that needs a form the target does not write yet is
 /// not run, and says what it needs and where: status 2. The target is
 /// hgraph, the one there is, where none is named.
