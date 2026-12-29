@@ -268,8 +268,12 @@ impl Checked {
         let errors: Vec<_> = self
             .findings
             .iter()
-            .filter(|finding| !finding.code.starts_with("warning/"))
             .map(|finding| finding.code.as_str())
+            .filter(|code| {
+                // A code of the compiler alone is written `local:warning/...`.
+                let code = code.strip_prefix("local:").unwrap_or(code);
+                !code.starts_with("warning/")
+            })
             .collect();
         assert_eq!(
             errors,
