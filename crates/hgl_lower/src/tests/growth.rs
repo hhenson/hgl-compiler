@@ -3,14 +3,16 @@
 //! as large. The larger may do at most twice as much: work that compares each
 //! part with each other part does four times.
 
-use std::fmt::Write;
-
+use hgl_analyser::hir::{ExprKind, walk_statements};
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
 use super::service_plans::{LIMITS, UNMADE, failures};
 use super::{PASSES, program};
-use crate::runs::Given;
+use crate::reasons;
+use crate::runs::{Given, RunPlan, wired};
+use crate::selection::{Site, Step};
+use crate::wire::{Input, Operand, Wire, Wired, readers::Collector};
 use crate::work::{Work, counted};
 
 /// `line` for each of `0..count`, joined with `between`.
@@ -54,9 +56,28 @@ fn the_replays_of_an_eval_are_found_in_one_pass() {
     });
 }
 
+/// Each input of the call of `plan`, a held one or a lifted one, by the
+/// parameter it is for and the place of what it takes among `plan.given`.
+fn inputs(plan: &RunPlan) -> Vec<(usize, usize)> {
+    let run = plan.call.as_ref().expect("a call");
+    let Some(Step::Wire(Wire { what, .. })) = run.steps.last() else {
+        panic!("the call last: {run:?}")
+    };
+    let inputs: &[Input] = match what {
+        Wired::Call { call } => &call.inputs,
+        Wired::Lifted { lifted } => &lifted.call.inputs,
+        other => panic!("a call: {other:?}"),
+    };
+    let taken = inputs.iter().map(|input| match input.from {
+        Ok(Operand::Input { index }) => (input.parameter, index),
+        _ => panic!("an input of the run: {input:?}"),
+    });
+    taken.collect()
+}
+
 /// EXPR-2, CEVAL-1, TST-5: traces written by name out of the order declared,
-/// with a held constant between them, are replayed as written. The checker
-/// holds the call to its inputs.
+/// with a held constant between them, are replayed as written, and each
+/// parameter takes its own. A trace that no input is wired for is refused.
 #[test]
 fn replays_follow_the_arguments_written() {
     let source = "module m
@@ -74,13 +95,17 @@ test t {
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let given: Vec<Vec<Option<Type>>> = lowered
+    let plans: Vec<&RunPlan> = lowered
         .runs
         .tests()
         .flat_map(|(_, plans)| plans)
-        .map(|(_, plan)| {
-            let given = plan.as_ref().expect("a plan").given.iter();
-            given
+        .map(|(_, plan)| plan.as_ref().expect("a plan"))
+        .collect();
+    let given: Vec<Vec<Option<Type>>> = plans
+        .iter()
+        .map(|plan| {
+            plan.given
+                .iter()
                 .map(|given| match given {
                     Given::Replayed(replayed) => Some(replayed.ty.clone()),
                     Given::Held { .. } => None,
@@ -89,11 +114,52 @@ test t {
         })
         .collect();
     let [bool, int] = [Scalar::Bool, Scalar::I64].map(|scalar| Some(Type::Scalar(scalar)));
-    assert_eq!(given.len(), 2);
-    // The constant is held only where the run is sequenced.
-    let replayed: Vec<_> = given[0].iter().filter(|ty| ty.is_some()).cloned().collect();
-    assert_eq!(replayed, [bool.clone(), int.clone()]);
-    assert_eq!(given[1], [bool, int.clone(), int]);
+    assert_eq!(
+        given,
+        [
+            vec![bool.clone(), None, int.clone()],
+            vec![bool, int.clone(), int]
+        ]
+    );
+    // `a`, `b` and `k` in turn, each with where it is written.
+    assert_eq!(inputs(plans[0]), [(0, 2), (1, 0), (2, 1)]);
+    assert_eq!(inputs(plans[1]), [(0, 1), (1, 0), (2, 2)]);
+
+    let module = program.module_index("m").expect("module m");
+    let body = program.modules[module].test_bodies[0]
+        .as_ref()
+        .expect("the test");
+    let instances = super::typed(&program, LIMITS);
+    let site = Site {
+        program: &program,
+        instances: &instances,
+        locals: &body.locals,
+        statements: &body.statements,
+        hoisted: &[],
+        bound: &[],
+        is_connection: &|_| false,
+        readers: &Collector::default(),
+        unrolled: false,
+        result: None,
+        passes: PASSES,
+    };
+    let mut refused = 0;
+    walk_statements(&body.statements, &mut |value| {
+        let ExprKind::Eval { call, .. } = &value.kind else {
+            return;
+        };
+        let ExprKind::Call { arguments, .. } = &call.kind else {
+            panic!("a call")
+        };
+        // Without the input of `a`, after the first trace and the constant.
+        let mut wiring = crate::instances::run_wiring(&program, call, &value.ty).expect("a wiring");
+        let gone = wiring.inputs.remove(1).0;
+        let error = wired(&site, value, wiring).expect_err("a trace with no input");
+        assert_eq!(error.reason.name, reasons::EVAL_TRACE.name);
+        assert_eq!(error.at, arguments[gone].value.at);
+        refused += 1;
+    });
+    assert_eq!(refused, 2);
 }
 
 /// UNIT-8, EXPR-2: each default that a run holds is read once for the
@@ -149,6 +215,30 @@ fn pick(route: i64, {inputs}) -> i64 {{
     switch route {{
 {arms}
         default: return x{last}
+    }}
+}}
+"
+        )
+    });
+}
+
+/// CTRL-7, ERR-5: so do those that wait to be selected, as what they compose
+/// may fail.
+#[test]
+fn the_cases_that_wait_share_their_inputs() {
+    linear(Work::BoundInput, true, |cases| {
+        let inputs = each(cases, ", ", |index| format!("x{index}: i64"));
+        let arms = each(cases - 1, "\n", |index| {
+            format!("        case {index}: return held(x{index}, 6 // k)")
+        });
+        let last = cases - 1;
+        format!(
+            "module m
+fn held(x: i64, const by: i64) -> i64 {{ when {{ return x + by }} }}
+fn pick(route: i64, const k: i64, {inputs}) -> i64 {{
+    switch route {{
+{arms}
+        default: return held(x{last}, 6 // k)
     }}
 }}
 "
@@ -325,13 +415,17 @@ fn unmade_at(failed: &[String], at: &str) {
     );
 }
 
-/// UNIT-13: why a call has no instance is asked once, though both the call and
-/// what it is given are read for it.
+/// UNIT-13: the pass is asked once for the instance of a call, which it gives
+/// or says why there is none, though both the call and what it is given are
+/// read for it.
 #[test]
-fn why_a_call_has_no_instance_is_asked_once() {
-    let asked = |entry: &str| searched(Work::Missing, "", entry);
-    let (none, before) = asked("    return plain<2>(s)");
+fn the_instance_of_a_call_is_asked_for_once() {
+    let asked = |entry: &str| searched(Work::Resolved, "", entry);
+    let (none, before) = asked("    return quotes(s)");
     assert!(none.is_empty(), "{none:#?}");
+    let (made, after) = asked("    return plain<2>(s)");
+    assert!(made.is_empty(), "{made:#?}");
+    assert_eq!(after, before + 1);
     let (passed, after) = asked("    return often<N + 1>(quotes, s)");
     assert!(passed.is_empty(), "{passed:#?}");
     assert_eq!(after, before + 1);
@@ -385,13 +479,13 @@ fn the_candidates_of_an_operator_are_found_once() {
     assert_eq!(scans(32), scans(64));
 }
 
-/// SVC-11 item 7: the first call of a service ends the search.
+/// SVC-11 item 7: the first call of a service ends the search, and every call
+/// before it is looked at.
 #[test]
 fn a_service_found_ends_the_search() {
-    let read = |first: &str, others: usize| {
-        let entries = each(others, "", |_| format!(", {first}"));
+    let read = |entries: String| {
         let declared = format!(
-            "fn listed<const K: i64>(s: str) -> f64 {{\n    let both = [quotes(s){entries}]\n    \
+            "fn listed<const K: i64>(s: str) -> f64 {{\n    let both = [{entries}]\n    \
              return both[0] * K\n}}"
         );
         let entry = "    return listed<N + 1>(s)";
@@ -399,25 +493,66 @@ fn a_service_found_ends_the_search() {
         unmade_at(&failed, "listed<N + 1>(s)");
         calls
     };
-    assert_eq!(read("quotes(s)", 31), read("quotes(s)", 63));
+    let first = |count| read(each(count, ", ", |_| "quotes(s)".to_string()));
+    assert_eq!(first(32), first(64));
+    let last = |count| {
+        let others = each(count - 1, ", ", |_| "plain<K>(s)".to_string());
+        read(format!("{others}, quotes(s)"))
+    };
+    assert_eq!(last(32), first(32) + 31);
+    assert_eq!(last(64), first(64) + 63);
 }
 
-/// EXPR-7: a constant that many indices name is read once.
+/// UNIT-11: core is looked for once in a search, however many graphs it reads.
 #[test]
-fn a_constant_index_is_read_once() {
-    let source = |first: &str, count: usize| {
-        let mut constants = format!("const K0: i64 = {first}\n");
-        for index in 1..count {
-            writeln!(constants, "const K{index}: i64 = K{}", index - 1).unwrap();
-        }
+fn core_is_found_once_in_a_search() {
+    let failed = |count: usize, leaf: &str| {
+        let graphs = each(count - 1, "\n", |index| {
+            let next = index + 1;
+            format!("fn g{index}<const K: i64>(s: str) -> f64 => g{next}<K>(s)")
+        });
         let last = count - 1;
-        let entries = each(count, ", ", |index| format!("p[{}][K{last}]", index % 2));
-        format!(
-            "module m\n{constants}fn read(p: tuple<list<i64>, list<i64>>) -> list<i64, {count}> => \
-             [{entries}]\n"
-        )
+        let source = format!(
+            "module m
+const fn two(on: bool) -> i64 {{
+    if on {{ return 2 }}
+    return 3
+}}
+const N: i64 = two(true)
+subscribe quotes(symbol: str) -> f64
+fn all(keys: set<str>) -> dict<str, f64> {{ when {{ }} }}
+adaptor fix serves quotes {{ quotes = all(quotes.keys) }}
+{graphs}
+fn g{last}<const K: i64>(s: str) -> f64 => {leaf} * K
+fn entry(s: str) -> f64 => g0<N + 1>(s)
+test t {{
+    bind fix
+    let seen = eval entry([\"x\"])
+}}
+"
+        );
+        let others: Vec<(String, String)> = (0..count)
+            .map(|index| {
+                let name = format!("a{index:02}");
+                (
+                    format!("{name}.hgl"),
+                    format!("module {name}\nconst A: i64 = 1\n"),
+                )
+            })
+            .collect();
+        let mut files: Vec<(&str, &str)> = others
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        files.push(("m.hgl", &source));
+        counted(Work::CoreLookup, || failures(&files))
     };
-    for first in ["0", "-1"] {
-        linear(Work::IndexConstant, false, |count| source(first, count));
+    for count in [32, 64] {
+        // The modules before core, and core.
+        let (none, looked) = failed(count, "1.0");
+        assert!(none.is_empty(), "{none:#?}");
+        assert!((1..=count + 1).contains(&looked), "{looked} for {count}");
+        let (refused, _) = failed(count, "quotes(s)");
+        unmade_at(&refused, "g0<N + 1>(s)");
     }
 }

@@ -43,15 +43,15 @@ pub(crate) enum Work {
     NamedCall,
     /// A statement is read for what an adaptor assigns.
     AssignmentRead,
-    /// The pass is asked why a call has no instance.
-    Missing,
+    /// The pass is asked for the instance of a call.
+    Resolved,
     /// A statement is met in the search for a call of a service.
     SearchedStatement,
     /// A call is met in that search.
     SearchedCall,
     /// Every declaration is read for the candidates of an operator.
     OperatorScan,
-    /// Core's module is looked for.
+    /// A module is looked at to find core's.
     CoreLookup,
     /// A slot of a map from the locals of a loop's body to those of a pass
     /// is filled.
@@ -62,8 +62,6 @@ pub(crate) enum Work {
     BoundInput,
     /// A field is looked for among those a constructor writes.
     FieldLookup,
-    /// A leading declaration of a comprehension's pass is copied.
-    CopiedLeading,
     /// Two input variants of one node are compared.
     VariantCompared,
     /// An expression in an argument is copied, to stand beside what the

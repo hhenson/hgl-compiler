@@ -2282,6 +2282,17 @@ fn a_run_with_a_cycle_is_not_ordered() {
         matches!(&found[..], [one] if one.starts_with(CYCLE)),
         "{found:#?}"
     );
+    // Nor for one whose cycle is there only where a child is one node.
+    let child = source(
+        "    if on(y) { return ask(y).request + echo_sent() }
+    return 0",
+    );
+    let (found, tried) = counted(Work::OrderCandidate, || reports(&[("m.hgl", &child)]));
+    assert_eq!(tried, 0);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with("services.child_cycle")),
+        "{found:#?}"
+    );
     let open = source("    return ask(y).request + echo_sent()");
     let (_, order) = timing(&[("m.hgl", &open)]);
     let still: Vec<&String> = order
@@ -2290,6 +2301,41 @@ fn a_run_with_a_cycle_is_not_ordered() {
         .collect();
     let bound: Vec<String> = (0..32).map(|index| format!("still{index}")).collect();
     assert_eq!(still, bound.iter().collect::<Vec<_>>());
+}
+
+/// SVC-39: the run of each plan is looked for once. Each is refused, and what
+/// they all fail on is said once.
+#[test]
+fn a_refused_run_is_looked_for_once() {
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+
+    for count in [32, 64] {
+        let tests: String = (0..count)
+            .map(|index| {
+                format!("test t{index} {{\n    bind own\n    assert eval one() == [1]\n}}\n")
+            })
+            .collect();
+        let source = format!("{SHARED}adaptor own serves a {{ a = a() + 1 }}\n{tests}");
+        let program = super::program(&[("m.hgl", &source)]);
+        let mut diagnostics = Diagnostics::new();
+        let (lowered, looked) = counted(Work::RunLookup, || {
+            crate::lower(&program, LIMITS, PASSES, &mut diagnostics)
+        });
+        assert_eq!(looked, count);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(lowered.services.plans().next().is_none());
+        let module = program.module_index("m").expect("module m");
+        let mut refused = 0;
+        for body in program.modules[module].test_bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if matches!(value.kind, ExprKind::Eval { .. }) {
+                    assert!(lowered.services.refused(value.at).is_some());
+                    refused += 1;
+                }
+            });
+        }
+        assert_eq!(refused, count);
+    }
 }
 
 /// CTRL-1, UNIT-12: what a branch of an ordinary `if` declares ends with it,

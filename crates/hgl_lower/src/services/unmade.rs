@@ -27,7 +27,7 @@ use hgl_analyser::{Phase, Program};
 use hgl_diagnostics::Location;
 
 use super::bodies::{Bodies, Id};
-use crate::work::{Work, note};
+use crate::work::{Work, note, note_all};
 
 /// A call of a graph, or the `bind` of an adaptor, that has no instance and
 /// whose body may call a service.
@@ -74,29 +74,24 @@ pub(super) enum Use<'e> {
     Given,
 }
 
-impl Bodies<'_> {
-    /// The call or the `bind` at `at` of `callee`, for which
-    /// [`Bodies::called`] has no body, where that is because it has no
-    /// instance. `None` where it is written once, has no body of HGL, or is
-    /// one the pass was never asked for: the child of a native `map` or
-    /// `reduce` that the pass does not read, and what that calls.
-    pub(super) fn unmade(self, callee: &Callee, used: Use<'_>, at: Location) -> Option<Unmade> {
-        let declaration = callee.declaration()?;
-        let unit = &self.program.modules[declaration.0];
-        unit.bodies.get(declaration.1)?.as_ref()?;
-        if !self.made.instanced_call(self.program, callee) {
-            return None;
-        }
-        note(Work::Missing);
-        let missing = match used {
-            Use::Call(arguments) => self.made.missing(self.program, callee, arguments),
-            Use::Given => self.made.missing_given(self.program, callee),
-        }?;
+impl Unmade {
+    /// The call or the `bind` at `at` of `callee`, which has no instance for
+    /// `missing`.
+    pub(super) fn of(callee: &Callee, missing: Missing, at: Location) -> Option<Unmade> {
         Some(Unmade {
             at,
-            declaration,
+            declaration: callee.declaration()?,
             why: missing.into(),
         })
+    }
+}
+
+impl Bodies<'_> {
+    /// The call or the `bind` at `at` of `callee`, where it has no instance
+    /// ([`Bodies::resolved`]).
+    pub(super) fn unmade(self, callee: &Callee, used: Use<'_>, at: Location) -> Option<Unmade> {
+        let missing = self.resolved(callee, used).err().flatten()?;
+        Unmade::of(callee, missing, at)
     }
 
     /// True where the declared body of `declaration`, or of a graph it
@@ -106,10 +101,13 @@ impl Bodies<'_> {
         if let Some(&known) = searched.0.get(&declaration) {
             return known;
         }
-        note(Work::CoreLookup);
+        let core = self.program.core();
+        // Each module is looked at up to core's.
+        let modules = self.program.modules.len();
+        note_all(Work::CoreLookup, core.map_or(modules, |core| core + 1));
         let mut search = Search {
             program: self.program,
-            core: self.program.core(),
+            core,
             searched,
             seen: BTreeSet::new(),
             operators: BTreeSet::new(),

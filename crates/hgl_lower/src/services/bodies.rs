@@ -21,7 +21,7 @@ use hgl_analyser::hir::{
     Argument, Body, Callee, Expr, ExprKind, Node, ReceivingForm, ServiceMember, Stmt,
     TypePackArgument, walk_block_nodes_if,
 };
-use hgl_analyser::monomorphise::{Chosen, Monomorphised};
+use hgl_analyser::monomorphise::{Chosen, Missing, Monomorphised};
 use hgl_analyser::{
     Argument as GenericArgument, CHANNEL_RESET, DeclarationKind, Detail, INTERFACE_PATH,
     InstanceInputs, InstanceKey, InterfaceKind, Phase, Program,
@@ -535,19 +535,43 @@ impl<'a> Bodies<'a> {
     /// The body that a call of `callee` composes. `None` where it is no
     /// graph, or has no instance ([`Bodies::unmade`]).
     pub(super) fn called(self, callee: &Callee, arguments: &[Argument]) -> Option<BodyId> {
-        let (module, declaration) = callee.declaration()?;
-        let unit = &self.program.modules[module];
-        if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
-            return None;
+        self.resolved(callee, Use::Call(arguments)).ok()
+    }
+
+    /// The body that `callee`, used as `used`, composes, or why it has no
+    /// instance. The error is `None` where it is written once and is no graph,
+    /// has no body of HGL, or is one the pass was never asked for: the child
+    /// of a native `map` or `reduce` that the pass does not read, and what
+    /// that calls.
+    pub(super) fn resolved(
+        self,
+        callee: &Callee,
+        used: Use<'_>,
+    ) -> Result<BodyId, Option<Missing>> {
+        let id = callee.declaration().ok_or(None)?;
+        let bodies = &self.program.modules[id.0].bodies;
+        let written = bodies.get(id.1).is_some_and(Option::is_some);
+        let graph = self.graph(id);
+        if !self.made.instanced_call(self.program, callee) {
+            let once = graph && written;
+            return once.then_some(BodyId::Declared(id)).ok_or(None);
         }
-        if self.made.instanced_call(self.program, callee) {
-            let found = self.made.find_call(self.program, callee, arguments)?;
-            return Some(BodyId::Instance(found));
-        }
-        unit.bodies
-            .get(declaration)?
-            .as_ref()
-            .map(|_| BodyId::Declared((module, declaration)))
+        note(Work::Resolved);
+        let arguments = match used {
+            Use::Call(arguments) => arguments,
+            Use::Given => &[],
+        };
+        let missing = match self.made.resolve_call(self.program, callee, arguments) {
+            Ok(found) if graph => return Ok(BodyId::Instance(found)),
+            Ok(_) => None,
+            Err(missing) => missing,
+        };
+        // The call that would ask for it is not known.
+        let missing = match used {
+            Use::Call(_) => missing,
+            Use::Given => self.made.missing_given(self.program, callee),
+        };
+        Err(missing.filter(|_| written))
     }
 
     /// The declared or specialized body identified by `body`.
@@ -1016,23 +1040,27 @@ impl<'a, 't> Walk<'a, 't> {
             return Composes::Recorded;
         }
         let asked = self.chosen(callee, arguments, at);
-        let Some(body) = self.bodies.called(callee, arguments) else {
-            let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
-            self.sites.calls_unmade |= unmade.is_some();
-            if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
-                && !self.unmade.contains(&unmade)
-                && self
-                    .bodies
-                    .may_call_a_service(&mut self.table.searched, declaration)
-            {
-                self.unmade.insert(unmade);
-                self.sites.unmade.push(unmade);
+        let body = match self.bodies.resolved(callee, used) {
+            Ok(body) => body,
+            Err(missing) => {
+                let unmade = missing.and_then(|missing| Unmade::of(callee, missing, at));
+                let unmade = unmade.or(self.given_to);
+                self.sites.calls_unmade |= unmade.is_some();
+                if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
+                    && !self.unmade.contains(&unmade)
+                    && self
+                        .bodies
+                        .may_call_a_service(&mut self.table.searched, declaration)
+                {
+                    self.unmade.insert(unmade);
+                    self.sites.unmade.push(unmade);
+                }
+                return if asked {
+                    Composes::Recorded
+                } else {
+                    Composes::Nothing(unmade)
+                };
             }
-            return if asked {
-                Composes::Recorded
-            } else {
-                Composes::Nothing(unmade)
-            };
         };
         let call = GraphCall {
             at,

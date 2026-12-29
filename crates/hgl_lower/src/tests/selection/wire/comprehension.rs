@@ -506,14 +506,12 @@ fn a_choice_and_a_block_are_steps_of_a_run() {
             if matches!(call.inputs[0].from, Ok(Operand::Temp { name: Temp(0) }))));
 }
 
-/// EXPR-17: the leading statements of a pass are lowered where they stand, so
-/// a comprehension in one is not copied for each around it.
+/// EXPR-17: the leading statements of a pass are lowered from the blocks they
+/// are written in, one after another, at any depth.
 #[test]
-fn nested_comprehensions_copy_no_declaration() {
-    use crate::work::{Work, counted};
-
+fn nested_blocks_are_one_pass() {
     for depth in [8, 16] {
-        let mut entry = String::from("{\n let saved = item\n saved\n}");
+        let mut entry = String::from("{\n let other = item\n {\n let saved = other\n saved\n }\n}");
         for level in 0..depth - 1 {
             let item = if level == 0 {
                 "item".to_string()
@@ -521,27 +519,70 @@ fn nested_comprehensions_copy_no_declaration() {
                 format!("item{level}")
             };
             entry = format!(
-                "{{\n let inner{level} = [for {item} in xs: {entry}]\n inner{level}[0]\n}}"
+                "{{\n let other{level} = {item}\n {{\n let inner{level} = [for {item} in xs: \
+                 {entry}]\n inner{level}[0]\n }}\n}}"
             );
         }
         let source = format!(
             "module m\nfn nest(xs: list<i64, 1>) -> list<i64, 1> => [for outer in xs: {entry}]\n"
         );
         let program = program(&[("m.hgl", &source)]);
-        let (run, copied) = counted(Work::CopiedLeading, || steps(&program, "nest"));
-        assert_eq!(copied, 0);
+        let run = steps(&program, "nest");
         let mut passes = 0;
         let mut inner = run.as_slice();
         while let Some(each) = inner.iter().find_map(|step| match step {
             Step::Each(each) => Some(each),
             _ => None,
         }) {
-            let [declared, _] = each.pass.as_slice() else {
-                panic!("a declaration and the entry: {:?}", each.pass)
+            let [_, declared, _] = each.pass.as_slice() else {
+                panic!("two declarations and the entry: {:?}", each.pass)
             };
             passes += 1;
             inner = &declared.steps;
         }
         assert_eq!(passes, depth);
+    }
+}
+
+/// UNIT-12, EXPR-17: a binding of a temporal case escapes it into a block that
+/// follows in the entry, and into the value of that block, as it does into
+/// what follows in its own.
+#[test]
+fn a_case_binding_cannot_escape_into_a_later_block() {
+    for (copied, tail) in [("saved", "copy"), ("item", "saved")] {
+        for (constant, passes) in [("", false), ("const ", true)] {
+            let source = format!(
+                "module m
+fn choose(xs: list<i64, 2>, {constant}route: i64) -> list<i64, 2> =>
+    [for item in xs: {{
+        switch route {{ default: let saved = item + 1 }}
+        {{
+            let copy = {copied}
+            {tail}
+        }}
+    }}]
+"
+            );
+            let program = program(&[("m.hgl", &source)]);
+            let run = steps(&program, "choose");
+            let [Step::Each(each)] = run.as_slice() else {
+                panic!("expected a comprehension")
+            };
+            if passes {
+                assert_eq!(each.pass.len(), 3, "{copied}, {tail}");
+                continue;
+            }
+            let [switched, last] = each.pass.as_slice() else {
+                panic!(
+                    "expected the refused switch and the entry slot: {:?}",
+                    each.pass
+                )
+            };
+            let [Step::Refused { error, .. }] = switched.steps.as_slice() else {
+                panic!("expected the switch to refuse an escaping case binding")
+            };
+            assert_eq!(error.reason, &reasons::CASE_BINDING);
+            assert!(last.silent(&each.entry.as_ref().unwrap().from));
+        }
     }
 }

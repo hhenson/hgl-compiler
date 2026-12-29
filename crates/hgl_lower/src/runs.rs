@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use hgl_analyser::hir::{
     Body, Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
+use hgl_analyser::monomorphise::Wiring;
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
     Type,
@@ -826,6 +827,17 @@ pub enum Mode {
 
 /// The plan of `value`, an `eval target(...)` of a test at `site`.
 fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
+    let ExprKind::Eval { call, .. } = &value.kind else {
+        return Err(refused(value.at, &reasons::EVAL_TARGET, None));
+    };
+    let Some(wiring) = run_wiring(site.program, call, &value.ty) else {
+        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
+    };
+    wired(site, value, wiring)
+}
+
+/// [`eval`], wired with `wiring`.
+pub(crate) fn wired(site: &Site, value: &Expr, wiring: Wiring) -> Result<RunPlan, Unwritten> {
     let ExprKind::Eval {
         call,
         config,
@@ -834,9 +846,6 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
     } = &value.kind
     else {
         return Err(refused(value.at, &reasons::EVAL_TARGET, None));
-    };
-    let Some(wiring) = run_wiring(site.program, call, &value.ty) else {
-        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
     };
     planned(
         site,

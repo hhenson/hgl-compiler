@@ -122,11 +122,14 @@ impl<'a> Timing<'a, '_> {
         if !reports.is_empty() {
             return reports;
         }
-        plan.order = order(plan.graphs.len(), &calls, |call| self.ranks(call));
         let summaries = self.summaries(module, plan, Children::Whole);
         let called = self.whole.entry(entry);
         let connections = self.connections(plan, &self.whole);
-        connections.unwritten(&connections.steps(&called, &summaries))
+        let reports = connections.unwritten(&connections.steps(&called, &summaries));
+        if reports.is_empty() {
+            plan.order = order(plan.graphs.len(), &calls, |call| self.ranks(call));
+        }
+        reports
     }
 
     /// The connections of `plan`, whose summaries are of `flows`.

@@ -83,6 +83,7 @@ pub mod graphs;
 pub mod instances;
 pub mod meshes;
 pub mod nodes;
+mod numbered;
 pub mod operations;
 pub mod optimise;
 mod packs;

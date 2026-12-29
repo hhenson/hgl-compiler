@@ -206,6 +206,46 @@ pub(crate) fn run_with_tail<'s>(
     run_with_case_reads(site, statements, Some(&|local| reads(0, local)), in_value)
 }
 
+/// [`run_with_tail`] of the statements of `segments`, one list after another:
+/// those of blocks that stand each in the value of the one before. None is
+/// copied, and none returns from the graph (EXPR-17).
+pub(crate) fn run_segments<'s>(
+    site: &Site<'s>,
+    segments: &[&[Stmt]],
+    tail: Option<&Expr>,
+    in_value: bool,
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
+    let mut reads: Vec<_> = segments
+        .iter()
+        .map(|statements| selection::case_binding_reads(statements, None))
+        .collect();
+    reads.push(selection::case_binding_reads(&[], tail));
+    let mut bound = Cow::Borrowed(site.bound);
+    let mut lowered = Vec::new();
+    for (index, statements) in segments.iter().enumerate() {
+        let here = Site {
+            bound: &bound,
+            ..*site
+        };
+        let later = |local| reads[index + 1..].iter().any(|reads| reads(0, local));
+        let (run, after) = run_with_case_reads(&here, statements, Some(&later), in_value);
+        let ends = run.last().is_some_and(|last| last.ends);
+        lowered.extend(run);
+        // What it borrows is what was bound before it.
+        let after = match after {
+            Cow::Owned(after) => Some(after),
+            Cow::Borrowed(_) => None,
+        };
+        if let Some(after) = after {
+            bound = Cow::Owned(after);
+        }
+        if ends {
+            break;
+        }
+    }
+    (lowered, bound)
+}
+
 /// Keeps a case-binding refusal and its labels before a synthetic result
 /// slot. The caller supplies a silent connection in place of the skipped result.
 pub(crate) fn result_after_case_refusal(body: &mut [Statement]) -> bool {

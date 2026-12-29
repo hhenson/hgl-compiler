@@ -1278,9 +1278,16 @@ fn selection(
         configured,
         stores,
     });
-    // What every child has a value for as it starts.
-    let given = [captures.inputs.as_slice(), &captures.configured].concat();
+    // What every child has a value for as it starts, and after it the stores.
+    // CAP-6: a store is bound anew only in a child that waits to be selected.
+    let given = [
+        captures.inputs.as_slice(),
+        &captures.configured,
+        &captures.stores,
+    ]
+    .concat();
     note_all(Work::BoundInput, given.len());
+    let started = given.len() - captures.stores.len();
     let branches = branches
         .into_iter()
         .zip(branch_writes)
@@ -1317,13 +1324,12 @@ fn selection(
                         .filter(|&var| locals[var].kind == hgl_analyser::LocalKind::Var),
                 );
             }
-            // CAP-6: a store is bound anew as the child starts.
-            let mut bound = Cow::Borrowed(given.as_slice());
-            if built.on_activation() {
-                note_all(Work::BoundInput, given.len());
-                bound.to_mut().extend(&captures.stores);
-            }
-            let (body, sources) = child(site, &bound, &branch, &gives, at);
+            let bound = if built.on_activation() {
+                &given[..]
+            } else {
+                &given[..started]
+            };
+            let (body, sources) = child(site, bound, &branch, &gives, at);
             Branch {
                 key: branch.key,
                 declares,

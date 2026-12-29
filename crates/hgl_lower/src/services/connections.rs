@@ -349,3 +349,19 @@ pub(super) fn cycles(edges: &[(usize, usize)], through: impl Fn(usize) -> bool) 
     found.sort();
     found
 }
+
+#[cfg(test)]
+mod tests {
+    use super::cycles;
+
+    /// SVC-39: independent cycles are given in the order of their first edges,
+    /// whatever the numbers of their vertices are.
+    #[test]
+    fn independent_cycles_keep_the_order_of_their_edges() {
+        let apart = [(2, 3), (3, 2), (0, 1), (1, 0)];
+        assert_eq!(cycles(&apart, |_| true), [[0, 1], [2, 3]]);
+        // Sparse vertices, and a step before either that is on no cycle.
+        let sparse = [(40, 9), (9, 7), (7, 9), (90, 2), (2, 90)];
+        assert_eq!(cycles(&sparse, |_| true), [[1, 2], [3, 4]]);
+    }
+}
