@@ -464,14 +464,32 @@ fn deferred_callbacks_and_named_domains_keep_their_types() {
     );
 }
 
+const CONFIGURED_PROOFS: &str =
+    include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl");
+
 /// EXPR-6, ERR-12, CTRL-6: use the path to the right operand and type
 /// each switch label in the scope that supplies its locals (TYPE-18).
 #[test]
 fn right_operands_and_switch_labels_restore_local_proofs() {
-    as_annotated(
-        "is_tests.operand_proofs.hgl",
-        include_str!("fixtures/is_tests.operand_proofs.hgl"),
+    let (header, _) = CONFIGURED_PROOFS
+        .split_once("\nimpl const fn and_")
+        .expect("configured overload");
+    let (_, cases) = CONFIGURED_PROOFS
+        .split_once("# Shared scalar cases\n")
+        .expect("shared scalar cases");
+    let (cases, _) = cases
+        .split_once("# Configured graph controls\n")
+        .expect("configured graph controls");
+
+    // EXPR-6: plain links narrow the right operand, so both<Round> is rejected.
+    let header = header.replace("is_tests.configured_proofs", "is_tests.operand_proofs");
+    let cases = cases.replace("&&{strict: true}", "&&").replace(
+        "instantiate both<Round>",
+        "# expect-error(type, \"key.unstable\")\ninstantiate both<Round>",
     );
+    let remaining = include_str!("fixtures/is_tests.operand_proofs.hgl");
+    let plain = format!("{header}\n{cases}{remaining}");
+    as_annotated("is_tests.operand_proofs.hgl", &plain);
 }
 
 /// TIME-1, TYPE-9/18, GEN-8: a hook reads the input payload and an
@@ -516,12 +534,7 @@ fn a_plain_link_proves_its_left_operand_in_its_right_one() {
 /// neither.
 #[test]
 fn a_configured_link_proves_nothing_in_its_right_operand() {
-    as_annotated(
-        "is_tests.configured_proofs.hgl",
-        include_str!(
-            "../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl"
-        ),
-    );
+    as_annotated("is_tests.configured_proofs.hgl", CONFIGURED_PROOFS);
 }
 
 /// EXPR-20, ERR-3, EXPR-34, TIME-4: a configured link proves no result
