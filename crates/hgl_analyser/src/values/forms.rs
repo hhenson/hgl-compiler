@@ -472,6 +472,27 @@ pub(super) fn indexed_payload(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// GEN-21h: a connection of an atomic carries its entire payload.
+    /// Only a hook can read a null or failure inside that payload.
+    pub(super) fn atomic_slice_ready(&mut self, base: &Expr) -> bool {
+        let ty = indexed_payload(&base.ty);
+        if matches!(ty.omission_removed(), Type::Atomic(_))
+            && owns_slice(ty)
+            && !is_row(ty)
+            && self.composes(base)
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                base.at,
+                format!("a slice of `{ty}` needs its row payload: read it in a node"),
+                "GEN-21",
+            ));
+            return false;
+        }
+        true
+    }
+
     /// Read a bracket base through the same wrappers as indexed_payload.
     pub(super) fn index_receiver(&mut self, mut base: Expr) -> Expr {
         while let Some((read, inner)) = index_read(&base.ty) {

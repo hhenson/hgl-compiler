@@ -718,27 +718,6 @@ impl<'a> Typer<'a> {
         self.check_connection_read(base, Projection::Children)
     }
 
-    /// GEN-21h: a connection of an atomic carries its entire payload.
-    /// Only a hook can read a null or failure inside that payload.
-    pub(super) fn atomic_slice_ready(&mut self, base: &Expr) -> bool {
-        let ty = indexed_payload(&base.ty);
-        if matches!(ty.omission_removed(), Type::Atomic(_))
-            && owns_slice(ty)
-            && !is_row(ty)
-            && self.composes(base)
-        {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TYPE_MISMATCH,
-                base.at,
-                format!("a slice of `{ty}` needs its row payload: read it in a node"),
-                "GEN-21",
-            ));
-            return false;
-        }
-        true
-    }
-
     /// GEN-7e, GEN-7g: the type may already be known while the operator giving
     /// this row or part can still select a value or a temporal candidate. The
     /// instance reads the brackets again (GEN-21h, condition 4).
