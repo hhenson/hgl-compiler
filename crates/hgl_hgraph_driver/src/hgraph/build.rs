@@ -940,6 +940,11 @@ impl Workspace {
         } else if counted {
             hgl_driver::progress::begin(Phase::Compiling);
         }
+        let timing = super::timing::Timing::start().map(|clock| {
+            let path = self.directory.join(".ninja_log");
+            let before = fs::read(&path).unwrap_or_default();
+            (clock, path, before)
+        });
         let finished = match &mut steps {
             Some(steps) => interrupt
                 .output_lines(command.env(progress::STATUS, progress::FORMAT), |line| {
@@ -950,6 +955,9 @@ impl Workspace {
                 unread: Vec::new(),
             }),
         };
+        if let Some((clock, path, before)) = timing {
+            clock.ninja(&path, &before, false);
+        }
         match steps {
             Some(steps) => steps.finish(),
             None => hgl_driver::progress::end(),
