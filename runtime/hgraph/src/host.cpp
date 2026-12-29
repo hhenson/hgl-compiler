@@ -163,19 +163,28 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
     struct Shared {
         std::mutex mutex;
         std::condition_variable changed;
-        std::optional<Clock::time_point> started;
+        std::optional<Clock::time_point> deadline;
+        detail::DeadlineStatement statement;
         std::optional<Clock::time_point> finished;
         std::exception_ptr failure;
     };
     const auto shared = std::make_shared<Shared>();
     detail::running_line = 0;
     detail::runs_watched(true);
-    TestThread test([shared, body] {
+    TestThread test([shared, body, limit] {
         std::exception_ptr failure;
         {
             const std::lock_guard lock(shared->mutex);
-            shared->started = Clock::now();
+            const auto started = Clock::now();
+            // A limit too long for the steady clock to count cannot pass.
+            const auto room =
+                std::chrono::floor<std::chrono::microseconds>(Clock::time_point::max() - started);
+            shared->deadline = limit >= room
+                                   ? Clock::time_point::max()
+                                   : started + std::chrono::duration_cast<Clock::duration>(limit);
+            shared->statement.deadline = *shared->deadline;
         }
+        detail::deadline_statement = &shared->statement;
         shared->changed.notify_one();
         try {
             body();
@@ -183,6 +192,7 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
             failure = std::current_exception();
         }
         const auto finished = Clock::now();
+        detail::deadline_statement = nullptr;
         {
             const std::lock_guard lock(shared->mutex);
             shared->failure = failure;
@@ -191,27 +201,20 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
         shared->changed.notify_one();
     });
     std::unique_lock lock(shared->mutex);
-    shared->changed.wait(lock, [&] { return shared->started.has_value(); });
-    const auto started = *shared->started;
+    shared->changed.wait(lock, [&] { return shared->deadline.has_value(); });
+    const auto deadline = *shared->deadline;
     const auto done = [&] { return shared->finished.has_value(); };
-    // A limit too long for the steady clock to count cannot pass.
-    const auto room =
-        std::chrono::floor<std::chrono::microseconds>(Clock::time_point::max() - started);
-    const auto deadline = limit >= room
-                              ? Clock::time_point::max()
-                              : started + std::chrono::duration_cast<Clock::duration>(limit);
     if (deadline == Clock::time_point::max()) {
         shared->changed.wait(lock, done);
     } else {
         shared->changed.wait_until(lock, deadline, done);
     }
-    // Save the line before asking the run to stop.
-    const std::uint_least32_t line = detail::running_line.load();
     const auto timed_out = [&](bool given_up) {
+        const std::lock_guard marker_lock(shared->statement.mutex);
         // Write the duration as the language does (LEX-11).
         const std::string said =
             "timed out: it was still running after its limit of " + hglrt::detail::scalar_text(limit);
-        return Outcome{std::pair{line, said}, given_up};
+        return Outcome{std::pair{shared->statement.line, said}, given_up};
     };
     if (!done()) {
         lock.unlock();

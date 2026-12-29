@@ -7,10 +7,12 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
 #include <exception>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -20,6 +22,16 @@ namespace hglrt::testing::detail {
 /// 0 before the first. Tests run one at a time; the host reads it from
 /// another thread where the test is held to a time limit.
 extern std::atomic<std::uint_least32_t> running_line;
+
+/// The last statement entered before a bounded test's deadline (TST-17).
+struct DeadlineStatement {
+    std::chrono::steady_clock::time_point deadline;
+    std::mutex mutex;
+    std::uint_least32_t line = 0;
+};
+
+/// The bounded test thread's marker, null on other threads.
+extern thread_local DeadlineStatement* deadline_statement;
 
 /// Has each run made from here on watched, so that `stop_runs` stops it
 /// even as it starts, or not: the host watches the runs of a test held to a

@@ -248,7 +248,7 @@ TEST_CASE("completion at or after the deadline fails a test (TST-17)") {
     const auto [status, lines] = hosted({"host.cases::passes@0", "host.cases::passes"}, 2'000);
     CHECK(status == 0);
     REQUIRE(lines.size() == 4);
-    CHECK(lines[1].starts_with("failed 0 "));
+    CHECK(lines[1].starts_with("failed 0 0 "));
     CHECK(lines[1].find("timed out") != std::string::npos);
     CHECK(lines[3] == "passed 1");
 }

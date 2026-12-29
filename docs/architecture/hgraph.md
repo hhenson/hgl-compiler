@@ -372,7 +372,8 @@ results are `start N`, `passed N`, `failed N LINE TEXT` and `unloaded N
 TEXT` (`hglrt/host.h`), read by `hgl_driver::results`, with LINE a line of
 the unit holding that test. The driver runs each time-limited test (TST-17)
 in its own process and passes `NAME@MICROSECONDS` to the host. The host
-times the test body and reports the statement running at timeout. The
+times the test body and reports the last statement entered before the
+deadline, when there is one. The
 driver has a backstop at the limit plus ten seconds, allowing for the
 host's five-second grace period and process startup and reporting.
 
