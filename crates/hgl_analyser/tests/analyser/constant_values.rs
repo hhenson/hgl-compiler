@@ -2661,6 +2661,8 @@ fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
     let inferred = concat!(
         "members(x, S: {1, \"a\"}) + lists(x, L: [{1,}])",
         " + members(y, S: {NONE_I,})",
+        // Brackets by name are read as before: #4064 has them.
+        " + members(y, S: [1]) + open(y, D: [\"a\": 1]) + lists(y, L: [{1,}, [2]])",
     );
     expect(
         &format!(
@@ -2687,6 +2689,7 @@ fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
         "open(x, D: {\"a\": BOX})",
         "members(x, S: {NONE_I,})",
         "lists(x, L: [{NONE_I,}])",
+        "lists(x, L: [[1], {NONE_I,}])",
     ] {
         let checked = module(&format!("{shared}const fn a(x: any) -> i64 => {call}\n"));
         assert_eq!(

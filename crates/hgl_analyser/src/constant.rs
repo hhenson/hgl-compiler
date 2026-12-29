@@ -4087,6 +4087,22 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
+/// Whether braces in `untyped`, alone or in a list or a tuple, are not worked
+/// out in `typed`, the same constant read in the type of its place. Brackets
+/// for a set or a dictionary are no braces (#4064).
+pub(crate) fn braces_lost(untyped: &ConstantValue, typed: &ConstantValue) -> bool {
+    match (untyped, typed) {
+        (ConstantValue::Set(..) | ConstantValue::Dict(..), typed) => {
+            !worked_out(typed) && !has_deferred_type_query(typed)
+        }
+        (ConstantValue::List(untyped), ConstantValue::List(typed))
+        | (ConstantValue::Tuple(untyped), ConstantValue::Tuple(typed)) => {
+            (untyped.iter().zip(typed)).any(|(untyped, typed)| braces_lost(untyped, typed))
+        }
+        _ => false,
+    }
+}
+
 /// Whether a constant is an unknown placeholder or holds one in a list or tuple.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
     match value {

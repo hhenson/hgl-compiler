@@ -717,14 +717,14 @@ impl<'a> Typer<'a> {
                     )
                 } else {
                     let read = self.source_constant(node, Some(&expected));
-                    // GEN-8, TYPE-8: what was a constant before its place had
-                    // a type can be none in it: braces of `T` hold boxes once
-                    // the call gives `any` for `T`.
+                    // GEN-8, TYPE-8: braces that were a constant before their
+                    // place had a type can be none in it: those of a `set<T>`
+                    // hold boxes once the call gives `any` for `T`.
                     if self.results.diagnostics.len() == reported
-                        && (read.as_ref())
-                            .is_ok_and(|value| !crate::constant::has_deferred_type_query(value))
-                        && matches!(&found[*index], Some(Argument::Constant(constant))
-                            if crate::constant::worked_out(&constant.value))
+                        && let (Some(Argument::Constant(untyped)), Ok(typed)) =
+                            (&found[*index], &read)
+                        && crate::constant::worked_out(&untyped.value)
+                        && crate::constant::braces_lost(&untyped.value, typed)
                         && let Some(why) = self.not_constant(&read, node.view(), Some(&expected))
                     {
                         let name = format!("`{}`", generics[*index].name);
