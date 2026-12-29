@@ -9,7 +9,7 @@ mod placing;
 
 use self::packs::pack_bindings;
 use super::unification::{
-    bare_parameter, expanded_pack, infer, infer_callback_parts, infer_whole_packs,
+    bare_parameter, binding_pattern, expanded_pack, infer, infer_callback_parts, infer_whole_packs,
     tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
@@ -856,7 +856,7 @@ impl<'a> Typer<'a> {
                     .find_map(|(pattern, actual)| match (pattern, actual) {
                         (Argument::Type(pattern), Argument::Type(actual)) => part(pattern, actual),
                         (Argument::Constant(named), Argument::Constant(_))
-                            if matches!(named.value, ConstantValue::Parameter { at: named, .. } if named == at) =>
+                            if matches!(binding_pattern(&named.value), ConstantValue::Parameter { at: named, .. } if *named == at) =>
                         {
                             read.generics.iter().find_map(|generic| match &generic.kind {
                                 GenericKind::Value(ty)

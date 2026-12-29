@@ -607,3 +607,26 @@ fn nested_boxes_keep_declared_keys() {
         assert!(key.contains("any<i64?>(m::CALLED)"), "{key}");
     }
 }
+
+/// TYPE-8, GEN-2, GEN-5k: lifting a known box preserves the declaration
+/// key. A required read in a parameter pattern still admits inference.
+#[test]
+fn present_boxes_survive_optional_round_trips() {
+    expect(
+        concat!(
+            "struct Tag<const N: any> { v: i64 }\n",
+            "const fn make_box() -> any => 3\n",
+            "const fn missing() -> i64? => null\n",
+            "const BOX: any = make_box()\n",
+            "const AGAIN: any? = BOX\n",
+            "const NONE: i64? = missing()\n",
+            "const WHOLE: any = NONE\n",
+            "const LIFTED: any? = WHOLE\n",
+            "const fn direct(x: Tag<AGAIN>) -> Tag<BOX> => x\n",
+            "const fn whole(x: Tag<LIFTED>) -> Tag<WHOLE> => x\n",
+            "const fn unpack<const X: any?>(x: Tag<X>) -> any? => X\n",
+            "const fn inferred() -> any? => unpack(Tag<1>(v: 0))\n",
+        ),
+        &[],
+    );
+}

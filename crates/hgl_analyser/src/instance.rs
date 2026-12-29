@@ -1258,6 +1258,7 @@ impl Program {
                 module,
                 declaration,
                 offset_left_out: false,
+                ..
             } => {
                 let Detail::Constant(ty) = self.modules.get(*module)?.details.get(*declaration)?
                 else {

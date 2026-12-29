@@ -821,8 +821,11 @@ fn type_tag(
     value: &ConstantValue,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
-    if matches!(value, ConstantValue::Boxed(..) | ConstantValue::BoxRead(..))
-        && let Some(tag) = value_tag(program, value)
+    // GEN-5k: a projected read of a present box can reduce to its name.
+    if matches!(
+        value,
+        ConstantValue::Boxed(..) | ConstantValue::BoxRead(..) | ConstantValue::Named { .. }
+    ) && let Some(tag) = value_tag(program, value)
     {
         return Some(tag);
     }

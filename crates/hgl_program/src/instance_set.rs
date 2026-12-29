@@ -488,6 +488,7 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             module,
             declaration,
             offset_left_out: false,
+            ..
         } => {
             let owner = &program.modules[*module];
             let declared = &owner.declarations[*declaration];

@@ -340,6 +340,28 @@ const fn make_optional_box() -> any? => 4
 const CALLED_BOX: any = make_box()
 const CALLED_OPTIONAL_BOX: any? = make_optional_box()
 
+# GEN-2, GEN-5k: lifting a present box preserves the argument and
+# the optional parameter can be inferred through a required read.
+const fn missing_box() -> any? => null
+const MISSING_BOX: any? = missing_box()
+const AGAIN: any? = CALLED_BOX
+const WHOLE_AGAIN: any? = WHOLE_I
+struct OptionalHolder<const X: any?> { t: Tag<X> }
+const fn unpack<const X: any?>(x: Tag<X>) -> any? => X
+
+test present_box_identity {
+    let direct = Tag<CALLED_BOX>(v: 1)
+    let whole = Tag<WHOLE_I>(v: 1)
+    assert type(direct) == type(Tag<AGAIN>(v: 1))
+    assert type(whole) == type(Tag<WHOLE_AGAIN>(v: 1))
+    assert unpack(Tag<1>(v: 0)) == 1
+    let holder = OptionalHolder<AGAIN>(t: direct)
+    assert unpack(holder.t) == CALLED_BOX
+    assert unpack(whole) == WHOLE_I
+    assert optional_value<MISSING_BOX>() == null
+    assert raises("value.null") { relay_value<MISSING_BOX>() }
+}
+
 test boxed_layout_arguments {
     let holder = TagHolder<1>(t: Tag<1>(v: 2))
     let called = Tag<CALLED>(v: 3)

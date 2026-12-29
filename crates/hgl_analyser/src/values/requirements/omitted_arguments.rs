@@ -140,17 +140,6 @@ impl Typer<'_> {
         // GEN-2d: infer_value binds a parameter at a value position,
         // including inside lists and tuples. An expression such as N * 2
         // only reads N, so it cannot postpone the default.
-        fn binds(value: &ConstantValue, at: Location) -> bool {
-            match value {
-                ConstantValue::Boxed(_, value) => binds(value, at),
-                ConstantValue::Parameter { at: named, .. } => *named == at,
-                ConstantValue::Tuple(items) | ConstantValue::List(items) => {
-                    items.iter().any(|item| binds(item, at))
-                }
-                _ => false,
-            }
-        }
-
         let mut late = HashSet::new();
         let mut defaults = vec![None; generics.len()];
         for (index, generic) in generics.iter().enumerate() {
@@ -162,7 +151,7 @@ impl Typer<'_> {
                 !whole(actual)
                     && pattern.any_part_within(
                         &|part| matches!(part, Type::Parameter {at: named, ..} if *named == at),
-                        &|constant| binds(&constant.value, at),
+                        &|constant| crate::values::unification::binds_value(&constant.value, at),
                         &|part| !matches!(part, Type::PackMember { .. }),
                     )
             }) {

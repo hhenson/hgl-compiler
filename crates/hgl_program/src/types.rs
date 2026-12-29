@@ -936,6 +936,9 @@ pub enum ConstantValue {
         /// written without its offset. LEX-12: it is then no compile-time
         /// constant, though a part of it may be one.
         offset_left_out: bool,
+        /// TYPE-14: whether a lift can observe absence. Substitution
+        /// may need this fact without access to the declaration.
+        nullable: bool,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once

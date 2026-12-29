@@ -1812,6 +1812,7 @@ fn constant_expression(
                 module,
                 declaration,
                 offset_left_out,
+                nullable: matches!(ty, Some(Type::Nullable(_))),
             },
             ty,
         )
@@ -3238,7 +3239,29 @@ pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
     if required && matches!(value, ConstantValue::Null) {
         return ConstantValue::Unevaluated;
     }
-    if needs_evaluation(&value) && (required || !matches!(value, ConstantValue::Boxed(..))) {
+    // TYPE-8, GEN-5k: lifting a present box and reading it back is
+    // identity, even when the payload itself still needs evaluation.
+    // A whole nullable is boxed as T?, whereas a lift from T? to any?
+    // stores T and must still check the source's presence.
+    let present = match &value {
+        ConstantValue::Named { nullable, .. } => !nullable,
+        ConstantValue::Boxed(payload, source) => {
+            matches!(**payload, Type::Nullable(_))
+                || matches!(
+                    **source,
+                    ConstantValue::Named {
+                        nullable: false,
+                        ..
+                    } | ConstantValue::List(_)
+                        | ConstantValue::Tuple(_)
+                )
+        }
+        _ => false,
+    };
+    if !present
+        && needs_evaluation(&value)
+        && (required || !matches!(value, ConstantValue::Boxed(..)))
+    {
         ConstantValue::BoxRead(required, Box::new(value))
     } else {
         value

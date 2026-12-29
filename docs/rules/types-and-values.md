@@ -242,6 +242,8 @@ analyser: partial
   List and tuple entries retain their boxes across projection (EXPR-7).
   Generic constant arguments include the contained type in instance
   identity and reconstruct that type when read (GEN-5k, GEN-8).
+  Lifting a present box to `any?` and reading it back preserves its
+  instance identity, including when the box holds a nullable value.
   Deferred comparisons keep each operand's required or optional read,
   including a call's fields and entries. Forwarding an absent optional
   box through a required parameter still raises `value.null` when read,
