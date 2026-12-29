@@ -1899,7 +1899,7 @@ fn named_ordinary_types_keep_delta_and_field_atomic_boundaries() {
         "struct Saved<T> { levels: delta<dict<i64, rolling_window<T, 2>>> }\n",
         "const fn a(x: Tree, y: Holder, z: Kid) -> bool => true\n",
         "const fn b(x: Saved<i64>, y: Outer<atomic<list<i64>>>) -> bool => true\n",
-        "native fn c(q: Quote?, saved: atomic<TimedValue<Quote>>) -> Quote\n",
+        "native fn c(saved: atomic<TimedValue<Quote>>, q: Quote?) -> Quote\n",
     ));
     assert!(checked.summary().is_empty(), "{:?}", checked.summary());
 }
