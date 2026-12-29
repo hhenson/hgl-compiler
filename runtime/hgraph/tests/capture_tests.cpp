@@ -786,6 +786,22 @@ TEST_CASE("an error and a result are named, written and hashed as their equality
     CHECK(hglrt::testing::text_of(hglrt::result<i64>{std::unexpect, plain}) == R"(err(error(message: "m")))");
     // ERR-4: "Equality excludes provenance", and so does the hash.
     CHECK(placed == coded);
+    // FN-3: a replay keeps the original context even inside an atomic list.
+    const auto same_recording = [&](const hglrt::error& other) {
+        using Items = hglrt::list<std::tuple<hglrt::datetime, hglrt::error>>;
+        return hglrt::detail::identical(Items{{start, placed}}, Items{{start, other}});
+    };
+    CHECK(same_recording(placed));
+    CHECK_FALSE(same_recording(coded));
+    auto changed = placed;
+    changed.context->node = "test::node@2";
+    CHECK_FALSE(same_recording(changed));
+    changed = placed;
+    changed.context->phase = "stop";
+    CHECK_FALSE(same_recording(changed));
+    changed = placed;
+    changed.context->evaluation_time = start + 1us;
+    CHECK_FALSE(same_recording(changed));
     CHECK(hglrt::hash_of(placed) == hglrt::hash_of(coded));
     CHECK(hglrt::hash_of(hglrt::result<i64>{std::unexpect, placed}) ==
           hglrt::hash_of(hglrt::result<i64>{std::unexpect, coded}));

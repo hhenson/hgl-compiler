@@ -5,8 +5,8 @@
 //! FN-1: "a `const` parameter takes what is fixed when the graph is
 //! built. In composition that is any ordinary value." hgraph holds a
 //! node's configuration as `hgraph::Scalar<"name", T>`, and needs a scalar
-//! of its type registry for T, with `std::hash` and `==`, which its
-//! interning of identical nodes asks of it. It has one for its own
+//! of its type registry for T, with `std::hash` and `==` for atomic
+//! storage. It has one for its own
 //! scalars, `error` (`hgraph::CanonicalError`), and any struct hgraph holds
 //! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`) that
 //! holds no `result`, which has no `std::hash` (`bundle`); the
@@ -32,13 +32,9 @@
 //! not hold as a bundle or cannot hash, an empty tuple or fixed list and one with an
 //! unsupported part among them, is held as `::hglrt::configured<T>`
 //! (`values.h`): the value whole, an atomic of hgraph's under the name of its
-//! C++ type, with the hash and the
-//! equality of the value. So two nodes whose configurations differ stay two,
-//! and two whose configurations are equal are one, as for any other
-//! configuration. hgraph compares native Float zero signs when interning
-//! nodes, directly and inside nominal bundles, tuples, fixed lists and their
-//! nullables. The compiler uses `nodes::unique` when an opaque HGL
-//! configuration may hide an `f64` from that comparison (NUM-2).
+//! C++ type. These wrappers and their hashes serve SDK transport. FN-3
+//! sharing compares typed arguments in libhglrt before SDK conversion,
+//! including error context, signed zero and NaNs at every depth.
 //!
 //! This is the boundary for configuration only. What the run's store holds
 //! natively is decided by the runtime library (`store_as_container`,

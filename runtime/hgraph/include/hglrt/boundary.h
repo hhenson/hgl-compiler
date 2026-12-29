@@ -144,6 +144,7 @@ ShapedChild compile_shaped_child(hgraph::Wiring& wiring, const Args&... args) {
             }(),
             ...);
     }(std::index_sequence_for<Args...>{});
+    Calls scope(Calls::inputs(inputs));
     hgraph::CompiledSubGraph graph =
         hgraph::subgraph_wiring_detail::compile_subgraph_impl<typename detail::sourced<G>::type>(
             &wiring, shapes, std::tuple_cat(detail::scalar_part(args)...));

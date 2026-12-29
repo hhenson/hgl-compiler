@@ -4,6 +4,7 @@
 #include "list_growth.h"
 #include "nested.h"
 
+#include <hglrt/calls.h>
 #include <hglrt/control.h>
 #include <hglrt/run_pools.h>
 #include <hglrt/testing.h>
@@ -463,7 +464,10 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
     hgraph::GraphExecutorValue executor = [&] {
         try {
             hgraph::Wiring wiring;
-            entry(wiring, start);
+            {
+                Calls calls;
+                entry(wiring, start);
+            }
             hgraph::GraphExecutorBuilder builder;
             builder.graph_builder(std::move(wiring).finish())
                 .mode(mode == Mode::simulation ? hgraph::GraphExecutorMode::Simulation

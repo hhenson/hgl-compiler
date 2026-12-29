@@ -18,6 +18,9 @@ pub(crate) use returns::expand_returning_loops;
 /// A graph loop composed one pass at a time (CTRL-15, EXPR-17).
 #[derive(Debug, Clone)]
 pub struct Each {
+    /// MAP-7: the pass composes one fixed map position. Ordinary passes
+    /// share the enclosing graph's calls, including loops in the callback.
+    pub map_position: bool,
     /// The location of the loop.
     pub at: Location,
     /// The source of the pass bindings.
@@ -111,6 +114,7 @@ pub(crate) fn lower(
     let (pass, _) = statement::run(&pass, body, in_value);
     builder.steps.push(Step::Each(Each {
         at,
+        map_position: false,
         over,
         names: names.to_vec(),
         entry: None,
@@ -136,6 +140,7 @@ pub(crate) fn repeated(
     };
     Each {
         at,
+        map_position: false,
         over: Over::While(statement::ordinary(site, condition)),
         names: Vec::new(),
         entry: None,

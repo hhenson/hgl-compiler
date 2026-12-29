@@ -57,7 +57,7 @@ namespace w_
 // write_members(step: i64) -> set<i64> (node), module demo.keyed, line 12
 ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> write_members_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::write_members_hgl::impl_>(wiring_, step_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::write_members_hgl::impl_>(wiring_, step_hgl);
 }
 }  // namespace w_
 
@@ -115,7 +115,7 @@ namespace w_
 // members_valid(members: set<i64>) -> bool (node), module demo.keyed, line 28
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> members_valid_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> members_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::members_valid_hgl::impl_>(wiring_, members_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::members_valid_hgl::impl_>(wiring_, members_hgl);
 }
 }  // namespace w_
 
@@ -169,7 +169,7 @@ namespace w_
 // read_delta(members: set<i64>) -> set<i64> (node), module demo.keyed, line 34
 ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> read_delta_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> members_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::read_delta_hgl::impl_>(wiring_, members_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::read_delta_hgl::impl_>(wiring_, members_hgl);
 }
 }  // namespace w_
 
@@ -220,6 +220,7 @@ struct impl_
     // The call of `sum_members` on line 46, lifted (FN-6).
     struct lifted_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.keyed:sum_members";
         static void eval([[maybe_unused]] ::hgraph::In<"members", ::hgraph::TSS<::hgraph::Int>> members_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
@@ -238,7 +239,7 @@ struct impl_
     {
         ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl);
-        return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
+        return ::hglrt::shared_node<lifted_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::total_of_members_hgl
@@ -273,7 +274,7 @@ namespace w_
 // relay_members(members: set<i64>) -> set<i64> (node), module demo.keyed, line 64
 ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> relay_members_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> members_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_members_hgl::impl_>(wiring_, members_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_members_hgl::impl_>(wiring_, members_hgl);
 }
 }  // namespace w_
 
@@ -299,7 +300,7 @@ namespace w_
 // relay_texts(values: set<str>) -> set<str> (node), module demo.keyed, line 79
 ::hgraph::Port<::hgraph::TSS<::hgraph::Str>> relay_texts_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSS<::hgraph::Str>> values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_texts_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_texts_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -356,7 +357,7 @@ namespace w_
 // write_book(step: i64) -> dict<str, i64> (node), module demo.keyed, line 90
 ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> write_book_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::write_book_hgl::impl_>(wiring_, step_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::write_book_hgl::impl_>(wiring_, step_hgl);
 }
 }  // namespace w_
 
@@ -414,7 +415,7 @@ namespace w_
 // book_valid(book: dict<str, i64>) -> bool (node), module demo.keyed, line 103
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> book_valid_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::book_valid_hgl::impl_>(wiring_, book_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::book_valid_hgl::impl_>(wiring_, book_hgl);
 }
 }  // namespace w_
 
@@ -465,6 +466,7 @@ struct impl_
     // The call of `price_of_a` on line 115, lifted (FN-6).
     struct lifted_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.keyed:price_of_a";
         static void eval([[maybe_unused]] ::hgraph::In<"book", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
@@ -483,7 +485,7 @@ struct impl_
     {
         ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, step_hgl);
-        return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
+        return ::hglrt::shared_node<lifted_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::priced_hgl
@@ -519,7 +521,7 @@ namespace w_
 // relay_book(book: dict<str, i64>) -> dict<str, i64> (node), module demo.keyed, line 137
 ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> relay_book_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_book_hgl::impl_>(wiring_, book_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_book_hgl::impl_>(wiring_, book_hgl);
 }
 }  // namespace w_
 
@@ -545,7 +547,7 @@ namespace w_
 // book_changes(book: dict<str, i64>) -> dict<str, i64> (node), module demo.keyed, line 141
 ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_changes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::book_changes_hgl::impl_>(wiring_, book_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::book_changes_hgl::impl_>(wiring_, book_hgl);
 }
 }  // namespace w_
 
@@ -571,7 +573,7 @@ namespace w_
 // relay_groups(groups: dict<str, set<i64>>) -> dict<str, set<i64>> (node), module demo.keyed, line 155
 ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TSS<::hgraph::Int>>> relay_groups_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TSS<::hgraph::Int>>> groups_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_groups_hgl::impl_>(wiring_, groups_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::relay_groups_hgl::impl_>(wiring_, groups_hgl);
 }
 }  // namespace w_
 
@@ -600,7 +602,7 @@ namespace w_
 // entry_a(book: dict<str, i64>) -> i64 (node), module demo.keyed, line 169
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> entry_a_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_a_hgl::impl_>(wiring_, book_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_a_hgl::impl_>(wiring_, book_hgl);
 }
 }  // namespace w_
 
@@ -626,7 +628,7 @@ namespace w_
 // entry_at(book: dict<str, i64>, key: str) -> i64 (node), module demo.keyed, line 173
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> entry_at_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_at_hgl::impl_>(wiring_, book_hgl, key_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_at_hgl::impl_>(wiring_, book_hgl, key_hgl);
 }
 }  // namespace w_
 
@@ -664,7 +666,7 @@ namespace w_
 // entry_or_code(book: dict<str, i64>, key: str) -> str (node), module demo.keyed, line 177
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> entry_or_code_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_or_code_hgl::impl_>(wiring_, book_hgl, key_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_or_code_hgl::impl_>(wiring_, book_hgl, key_hgl);
 }
 }  // namespace w_
 
@@ -694,7 +696,7 @@ namespace w_
 // entry_delta(book: dict<str, i64>) -> i64 (node), module demo.keyed, line 187
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> entry_delta_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_delta_hgl::impl_>(wiring_, book_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::keyed_hgl::m_::n_::entry_delta_hgl::impl_>(wiring_, book_hgl);
 }
 }  // namespace w_
 

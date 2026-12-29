@@ -1,8 +1,11 @@
 // The bound on the graph calls wired one inside another (composing.h).
+#include <hglrt/calls.h>
 #include <hglrt/composing.h>
+#include <hgraph/types/graph_wiring.h>
 #include <hglrt/failure.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -12,6 +15,14 @@
 #include <utility>
 
 namespace hglrt {
+
+// The shared library and the generated units enter the same wiring scope.
+thread_local Calls* Calls::current_ = nullptr;
+
+std::size_t detail::producer_id() {
+    static std::atomic_size_t next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 namespace {
 
@@ -138,6 +149,17 @@ void check_graph_body(std::source_location where) {
 }
 
 namespace detail {
+
+hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, hgraph::NodeBuilder builder,
+                                 std::span<const hgraph::WiringPortRef> inputs, hgraph::Value scalars) {
+    // SVC-51, EXPR-9: build the input endpoint from the sources as `wire` does,
+    // so a structural port (e.g. a struct literal at a `publish` call) wires
+    // each field's source rather than assuming one peered output.
+    const auto* node = builder.type().schema();
+    builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(
+        node != nullptr ? node->input_schema : nullptr, inputs));
+    return wiring.add_unique_node(type, std::move(builder), inputs, std::move(scalars));
+}
 
 std::vector<std::string_view> graphs_being_wired() {
     return wiring_graphs;

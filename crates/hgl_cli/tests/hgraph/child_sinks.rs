@@ -250,6 +250,48 @@ test switched_case {
 test reduced_case {
     assert eval reduced(xs: [[1, 2]]) == [[1, 2]]
 }
+
+# FN-3, FN-9. Count the hooks too, including an eval with no input tick.
+fn report(x: i64, const config: dict<i64, f64>) {
+    start { debug_print("open") }
+    when modified(x) { debug_print("read {}", x) }
+    stop { debug_print("close") }
+}
+fn reports(x: i64, const zero: f64) {
+    report(x, {1: 0.5, 2: 0.0})
+    report(x, {2: zero, 1: 0.5})
+}
+test same_reports {
+    eval reports([7, _, 8], 0.0)
+    eval reports([], 0.0)
+}
+test different_reports { eval reports([7, _, 8], -0.0) }
+
+# FN-6, DBG-3. The lifted writer is a sink too.
+fn messages(x: i64) {
+    debug_print("tick {}", x)
+    debug_print("tick {}", x)
+}
+test shared_writer { eval messages([7, 9]) }
+
+# MAP-7, EXPR-17. A helper used as a callback and in an ordinary loop.
+fn counted(x: i64) -> i64 {
+    start { debug_print("open") }
+    when modified(x) { return x }
+    stop { debug_print("close") }
+}
+fn pair(item: i64, x: i64) -> i64 {
+    let reads = [for j in 0..<2: counted(x)]
+    return reads[0] + reads[1]
+}
+fn mixed_calls(xs: list<i64, 2>, x: i64) -> i64 {
+    let a = map(pair, xs, x)
+    let b = [for i in 0..<2: pair(xs[i], x)]
+    return a[0] + a[1] + b[0] + b[1]
+}
+test map_and_loop {
+    assert eval mixed_calls([[5, 6]], [1, 2]) == [8, 16]
+}
 "#;
 
 /// Checks that `printed` has two cycles, each printing `paid n` and `charge n`
@@ -291,7 +333,7 @@ fn child_sinks_run_on_the_sdk() {
     let stderr = text(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(
-        stdout.contains("executable cases: 19 passed, 0 failed, 0 not run\n"),
+        stdout.contains("executable cases: 23 passed, 0 failed, 0 not run\n"),
         "{stdout}{stderr}"
     );
 
@@ -301,6 +343,16 @@ fn child_sinks_run_on_the_sdk() {
         assert!(out.status.success(), "{case}: {}", text(&out.stderr));
         text(&out.stdout)
     };
+
+    // FN-3: neither an unused configuration nor an empty recording
+    // changes the number of readers. Each eval starts a fresh graph.
+    assert_eq!(run("same_reports"), "open\nread 7\nread 8\nclose\nopen\nclose\n");
+    assert_eq!(
+        run("different_reports"),
+        "open\nopen\nread 7\nread 7\nread 8\nread 8\nclose\nclose\n"
+    );
+    assert_eq!(run("shared_writer"), "tick 7\ntick 9\n");
+    assert_eq!(run("map_and_loop"), "open\nopen\nopen\nclose\nclose\nclose\n");
 
     // Five graphs from #3016.
     assert_eq!(run("plain_case"), "paid 1\npaid 2\n");

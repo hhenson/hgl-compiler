@@ -1,6 +1,8 @@
 // Core's RED-5 ordered reduction of a growing list.
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/endpoints.h>
 
 #include <hgraph/types/generated.h>
@@ -72,6 +74,7 @@ struct EnteredCombiner {
         hgraph::Wiring& wiring, hgraph::Port<Accumulator> accumulator, hgraph::Port<Member> member,
         hgraph::Scalar<"captures", Captures>... captures
     ) {
+        Calls calls;
         return Combiner::compose(wiring, accumulator, member,
                                  hgraph::Scalar<"captures", Captures>{entered(wiring, captures.value())}...);
     }

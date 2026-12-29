@@ -10,7 +10,7 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hgraph::wire<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
+//! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hglrt::shared_node<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
 //! | An input that must be valid (FN-11) | `hgraph::In<"value", S>`, which hgraph evaluates the node only once valid, and read checked (TIME-1) |
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
 //! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
@@ -324,8 +324,13 @@ impl Emitter<'_> {
         let mut roles = Vec::new();
         let mut parameters: Vec<String> = Vec::new();
         let mut wired: Vec<String> = vec![WIRING.to_string()];
-        let mut labels = Vec::new();
         let order = lifted.call.evaluation_order();
+        // FN-3, EXPR-2: keep evaluation and SDK signature order. Only the
+        // lookup views these saved arguments in bound parameter order.
+        let mut slots = vec![0; order.len()];
+        for (written, (slot, _)) in order.iter().enumerate() {
+            slots[*slot] = written;
+        }
         let observes_failures = order
             .iter()
             .any(|(_, input)| watches_failure(&input.reads).is_some());
@@ -338,7 +343,6 @@ impl Emitter<'_> {
         // still holds the call back could fail a call FN-11 does not make.
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
-        let mut unique = false;
         let mut held_back = Vec::new();
         // UNIT-12: `eval` names and labels its parameters as the body it
         // holds reads them, two that share a name apart (FN-14, #3053).
@@ -441,7 +445,6 @@ impl Emitter<'_> {
                             ));
                         }
                     }
-                    labels.push(None);
                     let mut port = printer.supply(self, scope, &input.from);
                     if given.get(id) == Some(&Given::Whole) && admit.fallback.is_some() {
                         port = Printer::hold(self, scope, "whole", "auto", port);
@@ -462,8 +465,6 @@ impl Emitter<'_> {
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
                     let configured = self.input_value(input, configured)?;
-                    unique |= super::nodes::opaque_float_configuration(program, ty);
-                    labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
                         program,
                         ty,
@@ -480,17 +481,13 @@ impl Emitter<'_> {
         }
         for held in held_back {
             parameters.push(held.parameter);
+            slots.push(slots.len());
             wired.push(held.port);
-            labels.push(None);
         }
-        let schema = match result {
-            Some(result) => {
-                let schema = self.temporal_schema(result, at)?;
-                parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));
-                Some(schema)
-            }
-            None => None,
-        };
+        if let Some(result) = result {
+            let schema = self.temporal_schema(result, at)?;
+            parameters.push(format!("::hgraph::Out<{schema}> {OUT}"));
+        }
         let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
@@ -518,9 +515,21 @@ impl Emitter<'_> {
         });
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
+        let specialization = self.lift_identity(lifted);
+        let permutation = if slots.iter().copied().eq(0..slots.len()) {
+            String::new()
+        } else {
+            let indices = slots.iter().map(usize::to_string).collect::<Vec<_>>();
+            format!(
+                "{INDENT}static constexpr ::std::array<::std::size_t, {}> slots{{{}}};\n",
+                slots.len(),
+                indices.join(", ")
+            )
+        };
         let text = format!(
             "// The call of `{callee_name}` on line {line}, lifted (FN-6).\n\
              struct {name}\n{{\n\
+             {INDENT}static constexpr auto specialization = {specialization};\n{permutation}\
              {INDENT}static constexpr auto name = {};\n\
              {INDENT}static void eval({})\n{INDENT}{{\n{statements}{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:{callee_name}")),
@@ -533,12 +542,47 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        if unique {
-            let arguments: Vec<(Option<String>, String)> =
-                labels.into_iter().zip(wired.into_iter().skip(1)).collect();
-            return Some(super::nodes::unique(&name, schema.as_deref(), &arguments));
+        Some(format!("::hglrt::shared_node<{name}>({})", wired.join(", ")))
+    }
+
+    /// FN-3, FN-6, FN-17: the selected body, including static functions and
+    /// ordered packs. Lowering positions and analyser IDs are different.
+    fn lift_identity(&self, lifted: &Lifted) -> String {
+        let call = &lifted.call;
+        let mut key = match call.instance.and_then(|index| self.instances.at(index)) {
+            Some(instance) => format!("instance {}", instance.id.index()),
+            None => match &call.callee {
+                hgl_analyser::hir::Callee::Anonymous(function) => {
+                    format!("anonymous {:?} {:?}", function.at, function.specialization)
+                }
+                callee => {
+                    let declaration = callee.declaration().expect("a named lift");
+                    hgl_analyser::instance_set::bounded_instance_key(
+                        declaration,
+                        callee.generics(),
+                        callee.type_packs(),
+                        callee.requirements(),
+                    )
+                    .unwrap_or_else(|| format!("{callee:?}"))
+                }
+            },
+        };
+        // GEN-21h: brackets and a named slice can have the same arguments
+        // but disagree on whether a missing end or step holds the call back.
+        let mut fallbacks = Vec::new();
+        for ((_, input), admit) in call.evaluation_order().iter().zip(&lifted.admits) {
+            if admit.as_ref().is_some_and(|a| a.fallback.is_some()) {
+                fallbacks.push(input.parameter);
+            }
         }
-        Some(format!("::hgraph::wire<{name}>({})", wired.join(", ")))
+        fallbacks.sort_unstable();
+        key.push_str(&format!(" fallback {fallbacks:?}"));
+        for input in &call.inputs {
+            for read in &input.reads {
+                key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
+            }
+        }
+        names::string(&key)
     }
 
     /// `capture(callable, args...)` of the call `call` (ERR-7: "In

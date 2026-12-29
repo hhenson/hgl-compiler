@@ -100,7 +100,7 @@ namespace w_
 // quotes() -> rolling_window<Quote, 3> (source), module demo.window_sources, line 11
 ::hgraph::Port<::hgraph::TSW<::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl, 3, 3>> quotes_hgl(::hgraph::Wiring& wiring_)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::window_sources_hgl::m_::n_::quotes_hgl::impl_>(wiring_);
+    return ::hglrt::shared_node<::hgl::demo_hgl::window_sources_hgl::m_::n_::quotes_hgl::impl_>(wiring_);
 }
 }  // namespace w_
 

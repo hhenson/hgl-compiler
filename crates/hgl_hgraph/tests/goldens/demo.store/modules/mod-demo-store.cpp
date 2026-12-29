@@ -28,7 +28,7 @@ namespace w_
 // quoted(value: i64) -> i64 (node), module demo.store, line 14
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> quoted_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::quoted_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::quoted_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -56,7 +56,7 @@ namespace w_
 // paired(value: i64) -> i64 (node), module demo.store, line 23
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> paired_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::paired_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::paired_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -92,7 +92,7 @@ namespace w_
 // booked(value: i64) -> i64 (node), module demo.store, line 31
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> booked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::booked_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::booked_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -127,7 +127,7 @@ namespace w_
 // counted_members(value: i64) -> i64 (node), module demo.store, line 43
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_members_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::counted_members_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::counted_members_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -161,7 +161,7 @@ namespace w_
 // changed(value: i64) -> i64 (node), module demo.store, line 54
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> changed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::changed_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::changed_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -187,7 +187,7 @@ namespace w_
 // bid_plus(x: i64, const extra: i64) -> i64 (node), module demo.store, line 65
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid_plus_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::hgraph::Int extra_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::bid_plus_hgl::impl_>(wiring_, x_hgl, extra_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::bid_plus_hgl::impl_>(wiring_, x_hgl, extra_hgl);
 }
 }  // namespace w_
 
@@ -345,7 +345,7 @@ namespace w_
 // ticks(const values: list<i64>) -> i64 (source), module demo.store, line 85
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::ticks_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::ticks_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -373,7 +373,7 @@ namespace w_
 // based(value: i64) -> Quote (node), module demo.store, line 91
 ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> based_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::store_hgl::m_::n_::based_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::store_hgl::m_::n_::based_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 

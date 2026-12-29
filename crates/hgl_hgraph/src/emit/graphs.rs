@@ -435,6 +435,11 @@ impl Emitter<'_> {
             None => "void".to_string(),
         };
         let mut statements = String::new();
+        if lowered.reduction {
+            statements.push_str(&format!(
+                "{INDENT}{INDENT}::hglrt::Calls reduction_calls_{{::hglrt::Calls::Position{{}}}};\n"
+            ));
+        }
         if let Some(expectations) = expectations.filter(|lines| !lines.lines.is_empty()) {
             let names = names::LocalNames::with_parameters(
                 &local_names,

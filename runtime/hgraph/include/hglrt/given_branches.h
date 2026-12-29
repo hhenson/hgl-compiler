@@ -101,6 +101,7 @@ class GivenBranches {
     template <class G, class... A>
     Open compose(bool takes_key, const A&... scalars) {
         using parameters = typename hgraph::StaticGraphSignature<G>::param_types;
+        Calls scope(Calls::inputs(inputs_, takes_key));
         Open made{std::make_unique<hgraph::Wiring>(wiring_.child_wiring()), {}, {}, {}, takes_key,
                   std::string{hgraph::static_node_detail::diagnostic_name<G>()}};
         const auto values = std::forward_as_tuple(scalars...);

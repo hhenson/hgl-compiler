@@ -22,7 +22,9 @@
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <expected>
@@ -77,6 +79,80 @@ template <class T>
 struct is_hgl_dict : std::false_type {};
 template <class K, class V>
 struct is_hgl_dict<dict<K, V>> : std::true_type {};
+
+// FN-3 compares the complete value independently of ordinary equality (ERR-4).
+template <class T>
+bool identical(const T& a, const T& b) {
+    if constexpr (std::is_floating_point_v<T>) {
+        return (std::isnan(a) && std::isnan(b)) || (a == b && std::signbit(a) == std::signbit(b));
+    } else if constexpr (std::same_as<T, error>) {
+        if (a.code != b.code || a.message != b.message || bool(a.context) != bool(b.context)) return false;
+        return !a.context || (a.context->node == b.context->node && a.context->phase == b.context->phase &&
+                              a.context->evaluation_time == b.context->evaluation_time);
+    } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
+        return a.has_value() == b.has_value() && (!a.has_value() || identical(*a, *b));
+    } else if constexpr (is_expected<T>::value) {
+        if (a.has_value() != b.has_value()) return false;
+        if (!a) return identical(a.error(), b.error());
+        if constexpr (std::is_void_v<typename T::value_type>) return true;
+        else return identical(*a, *b);
+    } else if constexpr (is_nullable_delta<T>::value) {
+        return identical(a.value, b.value);
+    } else if constexpr (is_tuple_delta<T>::value || is_list_delta<T>::value) {
+        if constexpr (is_list_delta<T>::value) {
+            if (a.size_modified != b.size_modified) return false;
+        }
+        return a.removed == b.removed && identical(a.updated, b.updated);
+    } else if constexpr (is_tuple<T>::value) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (identical(std::get<I>(a), std::get<I>(b)) && ...);
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (!identical<typename T::value_type>(a[i], b[i])) return false;
+        }
+        return true;
+    } else if constexpr (is_hgl_dict<T>::value || is_hgl_set<T>::value) {
+        // Ordinary key lookup cannot even find a NaN in its own set.
+        // Count each matching entry once, including repeated NaN keys.
+        if (a.size() != b.size()) return false;
+        const auto same = [](const auto& x, const auto& y) {
+            if constexpr (is_hgl_dict<T>::value) {
+                return identical(x.first, y.first) && identical(x.second, y.second);
+            } else {
+                return identical(x, y);
+            }
+        };
+        for (const auto& entry : a) {
+            const auto other = [&] {
+                if constexpr (is_hgl_dict<T>::value) return b.find(entry.first);
+                else return b.find(entry);
+            }();
+            if (other == b.end()) return std::is_permutation(a.begin(), a.end(), b.begin(), b.end(), same);
+            if (!same(entry, *other)) return false;
+        }
+        return true;
+    } else if constexpr (requires { typename T::mapped_type; }) {
+        // A list delta stores updates by integer position in an ordered map.
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& x, const auto& y) {
+            return x.first == y.first && identical(x.second, y.second);
+        });
+    } else if constexpr (requires { fields<T>::members; }) {
+        return std::apply([&](auto... member) { return (identical(a.*member, b.*member) && ...); },
+                          fields<T>::members);
+    } else if constexpr (requires { a.held_->identical_(*b.held_); }) {
+        return a.held_ && b.held_ ? a.held_->identical_(*b.held_) : !a.held_ && !b.held_;
+    } else if constexpr (std::same_as<T, any>) {
+        return a.identical_to(b);
+    } else if constexpr (requires { a.held; }) {
+        return identical(a.held, b.held);
+    } else if constexpr (requires { a == b; }) {
+        return a == b;
+    } else {
+        return false;
+    }
+}
 
 template <class T>
 consteval std::string_view trait_type_id() {
@@ -641,6 +717,12 @@ class any final {
     /// The text of the held value, or `"any()"` when empty.
     [[nodiscard]] std::string text() const { return held_ ? held_->text() : std::string{"any()"}; }
 
+    /// FN-3 keeps the exact type and configuration of a boxed value.
+    bool identical_to(const any& other) const {
+        if (!held_ || !other.held_) return !held_ && !other.held_;
+        return held_->identical_to(*other.held_);
+    }
+
     /// Equality: two empty boxes are equal; empty and populated boxes are
     /// distinct; different contained types are false (TYPE-8).
     friend bool operator==(const any& lhs, const any& rhs) {
@@ -658,6 +740,7 @@ class any final {
         virtual ~holder() = default;
 
         [[nodiscard]] virtual const std::type_info& type() const noexcept = 0;
+        virtual bool identical_to(const holder& other) const = 0;
         [[nodiscard]] virtual bool equals(const holder& other) const = 0;
         [[nodiscard]] virtual std::size_t hash() const = 0;
         [[nodiscard]] virtual std::string text() const = 0;
@@ -672,6 +755,13 @@ class any final {
         T value_;
 
         [[nodiscard]] const std::type_info& type() const noexcept override { return typeid(T); }
+
+        bool identical_to(const holder& other) const override {
+            if constexpr (detail::can_equal<T>::value) {
+                return type() == other.type() && detail::identical(value_, static_cast<const model<T>&>(other).value_);
+            }
+            return false;
+        }
 
         [[nodiscard]] bool equals(const holder& other) const override {
             if (type() != other.type()) {

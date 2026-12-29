@@ -99,7 +99,7 @@ namespace w_
 // ticks(const values: list<i64>, const every: duration = ...) -> i64 (source), module demo.apps, line 8
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::hgraph::TimeDelta every_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::apps_hgl::m_::n_::ticks_hgl::impl_>(wiring_, values_hgl, every_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::apps_hgl::m_::n_::ticks_hgl::impl_>(wiring_, values_hgl, every_hgl);
 }
 }  // namespace w_
 
@@ -129,7 +129,7 @@ namespace w_
 // limited(value: i64) -> i64 (node), module demo.apps, line 15
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> limited_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::apps_hgl::m_::n_::limited_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::apps_hgl::m_::n_::limited_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -214,7 +214,7 @@ namespace w_
 // kept(value: i64) (node), module demo.apps, line 37
 void kept_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    ::hgraph::wire<::hgl::demo_hgl::apps_hgl::m_::n_::kept_hgl::impl_>(wiring_, value_hgl);
+    ::hglrt::shared_node<::hgl::demo_hgl::apps_hgl::m_::n_::kept_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 

@@ -125,6 +125,7 @@ impl Builder<'_, '_> {
         let name = self.next();
         self.steps.push(Step::Each(Each {
             at: value.at,
+            map_position: false,
             over,
             names: names.to_vec(),
             pass,

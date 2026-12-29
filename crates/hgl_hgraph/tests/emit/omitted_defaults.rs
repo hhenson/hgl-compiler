@@ -157,7 +157,7 @@ fn a_lifted_calls_omitted_defaults_are_configuration() {
     // argument written, before the node is wired.
     assert!(
         twice.contains(
-            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::hgraph::Int>(4);\n        return ::hgraph::wire<lifted_04_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_);"
+            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::hgraph::Int>(4);\n        return ::hglrt::shared_node<lifted_04_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_);"
         ),
         "{twice}"
     );
@@ -273,13 +273,13 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
     // each given as the node's configuration.
     assert!(
         unit.contains(
-            "::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hglrt::result_or_null(::hgl::m_hgl::m_::attempt_hgl())))"
+            "::hglrt::shared_node<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hglrt::result_or_null(::hgl::m_hgl::m_::attempt_hgl())))"
         ),
         "{unit}"
     );
     assert!(
         unit.contains(
-            "::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hgl::m_hgl::m_::maybe_seven_hgl()))"
+            "::hglrt::shared_node<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hgl::m_hgl::m_::maybe_seven_hgl()))"
         ),
         "{unit}"
     );
@@ -304,12 +304,12 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
     assert!(evaluate < held, "{tests}");
     assert!(
         held < tests
-            .find("::hgraph::wire<lifted_00_")
+            .find("::hglrt::shared_node<lifted_00_")
             .expect("the node wired"),
         "{tests}"
     );
     assert!(
-        tests.contains("::hgraph::wire<lifted_00_")
+        tests.contains("::hglrt::shared_node<lifted_00_")
             && tests
                 .contains("input_02_, static_cast<::std::optional<::hgraph::Int>>(argument_03_)"),
         "{tests}"

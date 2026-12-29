@@ -8,6 +8,7 @@
 // `yield`, and drives it under the timing SOURCE-2 and SOURCE-3 give.
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
@@ -39,8 +40,8 @@ struct native_constant_impl : std::false_type {};
 /// (hgraph#2000) and that is made of leaves, of bundled structs hgraph packs
 /// whole (`store_as_bundle`, hgraph#1834), of such tuples and fixed lists and
 /// of nullables of those (nullables.h): a constant of it is configured as
-/// itself, and hgraph's interning reads the sign of every `f64` in it
-/// (NUM-2). An empty one stays opaque, as does one with a nullable of a
+/// itself. FN-3 sharing is independent of this choice. An empty one stays
+/// opaque, as does one with a nullable of a
 /// bundled struct, which is an atomic.
 template <class T>
 inline constexpr bool native_constant = native_constant_impl<T>::value;
@@ -85,32 +86,14 @@ struct Constant {
 
 /// FN-3: "An ordinary value of type T is accepted where composition expects
 /// a connection of T, and is wired as a constant, one publication when the
-/// graph starts." hgraph distinguishes native Float zero signs when it
-/// interns nodes, directly and inside native tuples and fixed lists, their
-/// bundled parts included (NUM-2, `detail::native_constant`). Other constants keep separate nodes because
-/// opaque values such as HGL lists can hide a signed zero from hgraph.
+/// graph starts."
 template <class T, class Schema = hgraph::TS<T>>
 hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
     using Node = Constant<T, Schema>;
-    if constexpr ((Node::atomic && std::is_same_v<T, hgraph::Float>) || detail::native_constant<T>) {
-        return hgraph::wire<Node>(wiring, value);
+    if constexpr (Node::direct) {
+        return shared_node<Node>(wiring, value);
     } else {
-        using Signature = hgraph::StaticNodeSignature<Node>;
-        hgraph::Value scalars{
-            hgraph::value_type_for_wiring(Signature::scalar_schema(), wiring.realization_options())};
-        {
-            auto fields = scalars.as_bundle().begin_mutation();
-            if constexpr (Node::atomic) {
-                fields["value"].set(value);
-            } else {
-                fields["value"].set(typename Node::Storage{value});
-            }
-        }
-        hgraph::NodeBuilder builder;
-        builder.implementation<Node>();
-        return hgraph::Port<Schema>{wiring, wiring.add_unique_node(typeid(Node), std::move(builder),
-                                                                   std::span<const hgraph::WiringPortRef>{},
-                                                                   std::move(scalars))};
+        return shared_node<Node>(wiring, configured<T>{value});
     }
 }
 

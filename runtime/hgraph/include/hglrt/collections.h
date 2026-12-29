@@ -399,6 +399,9 @@ struct held_value {
     held_value& operator=(const held_value&) = delete;
     virtual ~held_value() = default;
 
+    /// FN-3 compares the complete concrete value.
+    virtual bool identical_(const held_value& other) const = 0;
+
     /// `==` (OPS-2): "Two structs are equal when they are of one struct with
     /// the same generic arguments ... and each field is equal".
     [[nodiscard]] virtual bool equal_(const held_value& other) const = 0;
@@ -432,6 +435,10 @@ struct held_as : Interface {
     /// The struct held.
     S held_;
 
+    bool identical_(const held_value& other) const final {
+        const auto* of = dynamic_cast<const held_as*>(&other);
+        return of && detail::identical(held_, of->held_);
+    }
     [[nodiscard]] bool equal_(const held_value& other) const final {
         const auto* of = dynamic_cast<const held_as*>(&other);
         return of != nullptr && held_ == of->held_;

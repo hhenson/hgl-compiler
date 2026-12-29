@@ -334,9 +334,9 @@ fn graph_calls(scenario: &str) -> String {
 #[test]
 fn static_callbacks_preserve_argument_holding() {
     let code = graph_calls("graph_callbacks");
-    assert!(code.contains("const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, n_hgl,"));
-    assert!(code.contains("return ::hgraph::wire<lifted_02_>(wiring_, port_01_);"));
-    assert!(code.contains("const auto port_02_ = ::hgraph::wire<lifted_01_>(wiring_, n_hgl,"));
+    assert!(code.contains("const auto port_01_ = ::hglrt::shared_node<lifted_00_>(wiring_, n_hgl,"));
+    assert!(code.contains("return ::hglrt::shared_node<lifted_02_>(wiring_, port_01_);"));
+    assert!(code.contains("const auto port_02_ = ::hglrt::shared_node<lifted_01_>(wiring_, n_hgl,"));
     assert!(
         code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_02_);")
     );

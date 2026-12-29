@@ -90,10 +90,11 @@ fn store_binding(indent: &str, name: &str) -> String {
 pub(super) fn composer(
     graph: &str,
     identity: &str,
+    inputs: &str,
     scalars: impl Iterator<Item = String>,
     holds: &Holds,
 ) -> String {
-    let mut captures = Vec::new();
+    let mut captures = vec![format!("origins_ = {inputs}")];
     let mut given = vec![identity.to_string(), "live_".to_string()];
     for (index, value) in scalars.enumerate() {
         let name = names::temporary("configuration", index);
@@ -108,7 +109,7 @@ pub(super) fn composer(
     let captures = captures.join(", ");
     let given = given.join(", ");
     format!(
-        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }}{})",
+        "{library}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ ::{ns}::Calls calls_(origins_); return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }}{})",
         holds.later()
     )
 }
@@ -811,12 +812,13 @@ impl Emitter<'_> {
                 continue;
             }
             let given = given_values;
+            let origins = format!("::hglrt::Calls::inputs(inputs_, {takes_key})");
             let graph_call = if deferred {
                 let signature = names::string(&format!(
                     "{}:{what} on line {line}:branch {position}",
                     program.modules[self.module].path
                 ));
-                let compose = composer(&graph, &signature, given, &holds);
+                let compose = composer(&graph, &signature, &origins, given, &holds);
                 // CTRL-13, FN-9: hgraph composes this branch once it is
                 // selected, so its boundary says before that its terminal may
                 // forward. A result the `switch_` owns could not follow it.
@@ -827,10 +829,10 @@ impl Emitter<'_> {
                 };
                 format!("{{}}, {takes_key}, {boundary}<{graph}>(), {compose}, {signature}")
             } else {
-                let mut arguments = vec![WIRING.to_string()];
+                let mut arguments = vec![WIRING.to_string(), origins];
                 arguments.extend(given);
                 format!(
-                    "::hgraph::compile_subgraph<{graph}>({})",
+                    "::hglrt::compile_child<{graph}>({})",
                     arguments.join(", ")
                 )
             };
@@ -914,9 +916,6 @@ impl Emitter<'_> {
             wiring.push_str(&format!(
                 "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
             ));
-            for graph in &compiled {
-                wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
-            }
             let mut erased: Vec<String> = inputs
                 .iter()
                 .zip(&ports)
@@ -938,6 +937,9 @@ impl Emitter<'_> {
                 erased.len(),
                 erased.join(", ")
             ));
+            for graph in &compiled {
+                wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
+            }
             let key = match selection.form {
                 Form::If => "key_.erased()",
                 Form::Switch => "key_",

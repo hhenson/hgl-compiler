@@ -676,6 +676,21 @@ fn own_files(output: &Output) -> Vec<&hgl_hgraph::File> {
         .collect()
 }
 
+/// FN-3: analyser IDs in the generated lift key are local to one program.
+/// Snapshot the declaration of the key. SDK tests check which keys coincide.
+fn snapshot(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| {
+            if let Some((indent, key)) = line.split_once("static constexpr auto specialization = ") {
+                assert!(key.starts_with('"') && key.ends_with("\";\n"));
+                format!("{indent}static constexpr auto specialization = \"<selection>\";\n")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect()
+}
+
 /// Compares every file `output` holds but core's with the goldens of
 /// `name`, file by file, and that no golden is left that the target no
 /// longer writes; or, with `HGL_UPDATE_GOLDENS` set, writes them.
@@ -695,7 +710,7 @@ fn assert_goldens(name: &str, output: &Output) {
         for file in &files {
             let path = directory.join(&file.path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, &file.text).unwrap();
+            fs::write(&path, snapshot(&file.text)).unwrap();
         }
         return;
     }
@@ -723,7 +738,8 @@ fn assert_goldens(name: &str, output: &Output) {
             .unwrap()
             .replace("\r\n", "\n");
         assert_eq!(
-            file.text, golden,
+            snapshot(&file.text),
+            golden,
             "{} differs from its golden (HGL_UPDATE_GOLDENS=1 writes it again)",
             file.path
         );
@@ -1113,7 +1129,7 @@ fn configurations_are_written() {
         "::hgraph::Scalar<\"by\", ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>> by_hgl",
         "::hgraph::Scalar<\"by\", ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>> by_hgl",
         "::hgraph::Scalar<\"by\", ::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>>> by_hgl",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_)",
+        "::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_>",
         "::hgraph::Scalar<\"by\", ::std::optional<::hgraph::Int>> by_hgl",
         "(!by_hgl.value().has_value())",
         "(*by_hgl.value())",
@@ -1125,18 +1141,17 @@ fn configurations_are_written() {
         "::hgraph::Scalar<\"q\", ::hgl::demo_hgl::configurations_hgl::m_::Noted_hgl> q_hgl",
         "::hgraph::Scalar<\"s\", ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl> s_hgl",
         "::hgraph::Scalar<\"s\", ::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl> s_hgl",
-        "::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);",
-        "::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);",
+        "::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);",
+        "::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);",
         "::hgraph::Scalar<\"h\", ::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>> h_hgl",
         "::hgraph::Scalar<\"hs\", ::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>> hs_hgl",
         "::hgraph::Scalar<\"t\", ::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl> t_hgl",
         "::hgraph::Scalar<\"t\", ::std::optional<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> t_hgl",
         "::hgraph::Scalar<\"tagged\", ::hglrt::list<::hgl::demo_hgl::configurations_hgl::m_::Tagged_hgl>> tagged_hgl",
-        // Non-bundled structs stay `configured<T>`, and keep unique wiring
-        // when holding an `f64` (NUM-2).
+        // Non-bundled structs use the same FN-3 lookup through `configured<T>`.
         "::hgraph::Scalar<\"s\", ::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>> s_hgl",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_)",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
+        "::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_>",
+        "::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_>",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
         // `error` (`hgraph::CanonicalError`) is a direct hgraph scalar
         // (hgraph#1880), and so are `error?` and `list<error>`.
@@ -1154,13 +1169,6 @@ fn configurations_are_written() {
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Noted_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl>",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_)",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_)",
-        // No unique wiring for a native pair or fixed list (NUM-2, hgraph#2000).
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::pair_weight_hgl::impl_)",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::list_weight_hgl::impl_)",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nullable_weight_hgl::impl_)",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::nested_weight_hgl::impl_)",
     ] {
         assert!(!unit.contains(absent), "unexpected {absent} in\n{unit}");
     }
@@ -1198,20 +1206,15 @@ fn temporal_code_is_written() {
         .unwrap()
         .text;
     for instance in [
-        "::hgraph::wire<::hgl::core_hgl::m_::n_::i_::replay_hgl::of_i64_hgl::impl_>",
-        "::hgraph::wire<::hgl::core_hgl::m_::n_::i_::record_hgl::of_i64_hgl::impl_>",
-        "::hgraph::wire<::hgl::core_hgl::m_::n_::i_::record_hgl::of_datetime_hgl::impl_>",
+        "::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::replay_hgl::of_i64_hgl::impl_>",
+        "::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::record_hgl::of_i64_hgl::impl_>",
+        "::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::record_hgl::of_datetime_hgl::impl_>",
     ] {
         assert!(core.contains(instance), "{instance} in\n{core}");
     }
-    // `replay<f64>` takes an opaque list of timestamp/value tuples; its
-    // value's zero sign is hidden from hgraph's comparison (NUM-2).
-    assert!(core.contains(
-        "add_unique_node(typeid(::hgl::core_hgl::m_::n_::i_::replay_hgl::of_f64_hgl::impl_)"
-    ));
+    // FN-3, CEVAL-1: lookup also sees the complete floating-point recording.
     assert!(
-        !core
-            .contains("::hgraph::wire<::hgl::core_hgl::m_::n_::i_::replay_hgl::of_f64_hgl::impl_>")
+        core.contains("::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::replay_hgl::of_f64_hgl::impl_>")
     );
     // A temporal function's struct is `impl_`, in a namespace of the
     // function's name: one named as a member of it, `name` or `compose`,
@@ -4480,7 +4483,7 @@ fn an_instance_only_a_piece_left_out_asks_for_is_not_written() {
         .text;
     assert!(!core.contains("of_duration"), "{core}");
     assert!(
-        core.contains("::hgraph::wire<::hgl::core_hgl::m_::n_::i_::record_hgl::of_i64_hgl::impl_>"),
+        core.contains("::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::record_hgl::of_i64_hgl::impl_>"),
         "{core}"
     );
 }

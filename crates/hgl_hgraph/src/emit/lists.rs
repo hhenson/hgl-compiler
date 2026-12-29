@@ -331,6 +331,12 @@ impl Emitter<'_> {
                 self.body(scope, leading, 0, &mut body);
                 scope.before.push(body);
             }
+            // MAP-7: only the callback pass of core's fixed map is a child.
+            if each.map_position {
+                scope.before.push(
+                    "::hglrt::Calls position_calls_{::hglrt::Calls::Position{}};".to_string(),
+                );
+            }
             let entry = Printer::run(&last.steps, HeldInputs::default())
                 .operand(self, scope, &entry.from)
                 .unwrap_or_else(|| "0".into());

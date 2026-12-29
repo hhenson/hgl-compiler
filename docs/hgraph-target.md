@@ -577,15 +577,11 @@ failure from old results.
 
 ## What hgraph is asked for
 
-The SDK is hgraph 0.9.41. It compares native Float zero signs during
-interning, directly and inside nominal bundles
-([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)), native
-tuples, fixed lists and their nullables
-([hgraph 2000](https://github.com/hhenson/hgraph/issues/2000)).
-Opaque HGL configurations such as unsized lists, sets, dictionaries,
-nullable scalars, non-bundled structs and structs with a `result` can
-still hide their floats from that comparison, on their own or as a part of
-a tuple or fixed list, so their nodes use unique wiring.
+The SDK is hgraph 0.9.41. For FN-3, `libhglrt` compares typed bindings
+before handing them to the SDK. This keeps the sign of zero and the
+original context of an error even inside an opaque list. Equal calls
+share a node within a graph, including calls with no output. The SDK
+wires each new node and runs its hooks.
 
 | Issue | In hgraph | Here |
 | --- | --- | --- |

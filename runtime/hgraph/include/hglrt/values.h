@@ -4,13 +4,10 @@
 // name them as HGL does. `bytes` is this library's own (bytes.h). A list is `hglrt::list<T>`, which is a
 // `std::vector<T>` that hgraph can hash, and a tuple is a `std::tuple`.
 // hgraph holds a list as one opaque value (an atomic): it stores, copies
-// and compares it and never looks inside. A list it holds as configuration,
-// a source's items, takes part in hgraph's interning of identical nodes,
-// which hashes it; hgraph hashes a value through `std::hash`, which the
-// standard library gives no `std::vector`, and which no program may give
-// it for one. So a list is a type of this library until hgraph hashes a
-// value through a trait of its own.
-//
+// and compares it and never looks inside. The SDK needs a scalar hash
+// for registration. FN-3 call identity uses the complete typed value
+// separately (calls.h).
+
 // An enum is a C++ enumeration of its members (TYPE-7), and names itself
 // through `hgl_enum`, which the compiler writes beside it (`EnumNames`): the
 // library names it, prints its members and registers it with hgraph, an
