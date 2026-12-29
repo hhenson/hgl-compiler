@@ -47,7 +47,7 @@ fn listed_rejection_cases_stand_where_shown() {
     assert_none(every_document(shown_places));
 }
 
-/// TST-15: check the cheat sheet's expected diagnostics without a target.
+/// TST-13: check the cheat sheet's expected diagnostics without a target.
 #[test]
 fn the_cheat_sheets_rejection_cases_pass() {
     let output = hgl(&["check", &argument(&cheat_sheet().sources)]);
