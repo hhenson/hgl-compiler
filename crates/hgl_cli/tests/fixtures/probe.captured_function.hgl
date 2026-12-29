@@ -1,6 +1,6 @@
 module probe.captured_function
 
-# eval-run: compiler, 22 tests: capture lowering with the pinned Core and specification helpers
+# eval-run: compiler, 23 tests: capture lowering with the pinned Core and specification helpers
 # ERR-7, FN-17, FN-14: a captured callable fails on 0 and then succeeds.
 # Its value is silent on the failure cycle and its error ticks.
 
@@ -48,6 +48,44 @@ fn lifted(step: const fn(i64) -> i64, value: i64) -> i64? => capture(step, value
 fn a_value_function(value: i64) -> i64? => lifted(ordinary, value)
 
 test lifted_value { assert eval a_value_function([5, 0, 2]) == [2, _, 5] }
+
+# ERR-7, FN-6, GEN-7: nested operator operands feed the same value to
+# a temporal call with or without a capture boundary.
+operator twin<T>(x: T) -> T
+impl const fn twin(x: i64) -> i64 => x
+
+operator combine<T>(x: T, y: i64? = null) -> i64
+impl const fn combine(x: i64, y: i64? = null) -> i64 =>
+    x * 10 + (if y != null { y } else { 0 })
+
+operator combine_required(x: i64, y: i64?) -> i64
+impl const fn combine_required(x: i64, y: i64?) -> i64 =>
+    x * 10 + (if y != null { y } else { 0 })
+
+fn sink(v: i64) -> i64 { when { return v } }
+
+fn captured_operands<T>(a: T, flag: bool, x: i64) -> i64 requires twin(T) {
+    let p = twin(a)
+    return capture(sink, combine(p, if flag { x })).value
+}
+
+fn plain_operands<T>(a: T, flag: bool, x: i64) -> i64 requires twin(T) {
+    let p = twin(a)
+    return sink(combine(p, if flag { x }))
+}
+
+fn literal_operand(flag: bool, x: i64) -> i64 =>
+    capture(sink, combine(1, if flag { x })).value
+
+fn required_operand(a: i64, flag: bool, x: i64) -> i64 =>
+    capture(sink, combine_required(a, if flag { x })).value
+
+test nested_operator_operands {
+    assert eval captured_operands(a: [3], flag: [true], x: [7]) == [37]
+    assert eval plain_operands(a: [3], flag: [true], x: [7]) == [37]
+    assert eval literal_operand(flag: [true], x: [7]) == [17]
+    assert eval required_operand(a: [3], flag: [true], x: [7]) == [37]
+}
 
 # FN-14, FN-17: an anonymous function, and what it captures of the graph it
 # is written in: a connection, a configuration, or both.

@@ -1561,21 +1561,22 @@ fn nested_capture_recovery_preserves_rollback() {
     );
 }
 
-/// ERR-7 and GEN-7: an unresolved inner capture leaves the outer
-/// operator's callable in scope so its deferred call can replay.
+/// ERR-7, ERR-8 and GEN-7: an unresolved inner capture forces both
+/// operator calls to defer. Only the directly captured call omits a callable
+/// argument during replay.
 #[test]
 fn nested_capture_recovery_preserves_deferred_operator() {
     let checked = module(concat!(
         "operator route(side: i64, input: i64) -> i64\n",
         "impl fn route(side: i64, input: i64) -> i64 { when { return side } }\n",
         "fn composed(input: i64) -> i64 {\n",
-        "    let seen = capture(route, capture(missing, input), input)\n",
+        "    let seen = capture(route, route(input, capture(missing, input)), input)\n",
         "    seen.value\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:39 name/name.unknown UNIT-10"],
+        ["m.hgl:5:52 name/name.unknown UNIT-10"],
         "{}",
         checked.report
     );
@@ -1590,12 +1591,24 @@ fn nested_capture_recovery_preserves_deferred_operator() {
     };
     let ExprKind::Call {
         callee: Callee::DeferredOperator(deferred),
+        arguments,
         ..
     } = &op.kind
     else {
         panic!("the capture holds a deferred operator, got {:?}", op.kind);
     };
     assert!(deferred.captured, "replay must omit the callable argument");
+    let nested = &arguments[0].value;
+    let ExprKind::Call {
+        callee: Callee::DeferredOperator(deferred),
+        arguments,
+        ..
+    } = &nested.kind
+    else {
+        panic!("expected a nested deferred operator, got {:?}", nested.kind);
+    };
+    assert!(!deferred.captured, "replay must retain both operands");
+    assert_eq!(arguments.len(), 2);
 }
 
 /// ERR-7 and GEN-1: the instantiated result determines the capture's fields.

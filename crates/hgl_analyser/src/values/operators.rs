@@ -1045,7 +1045,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|given| given.by_place || given.by_function)
                 .collect(),
-            captured: self.modes.callable().is_some(),
+            captured: self.names_captured_call(list.view()),
             lifted: self.modes.lifts_call(list.at()),
         };
         let mut kind = self.unselected(given, Form::Named);
