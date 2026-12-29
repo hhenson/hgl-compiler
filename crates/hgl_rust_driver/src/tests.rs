@@ -185,6 +185,7 @@ fn build_and_run(
     let host = Host {
         directory: &workspace.directory,
         executable: &|_| built.executable.clone(),
+        enforces_time_limits: false,
         libraries: None,
         jobs: None,
         written: &|_| {},
