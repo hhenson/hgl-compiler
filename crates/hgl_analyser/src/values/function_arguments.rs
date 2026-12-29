@@ -6,7 +6,7 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, lifted_template, matches_template, missing_callback_configuration, open,
+    function_type, lifted_template, matches_template, missing_callback_configuration, no_context,
     operator_callback_type, plain_parameter, takes_input_count, whole,
 };
 use super::modes::Modes;
@@ -791,11 +791,12 @@ impl<'a> Typer<'a> {
             // FN-17: use the reference's known fixed input types to
             // select the callback. The dependent call binds its own
             // argument types separately (MAP-2 gives a list to a
-            // scalar callback input).
+            // scalar callback input). A public `any` supplies no payload
+            // context, so keep the forwarded argument's type (TYPE-8).
             for argument in given.iter_mut() {
                 if let Some(index) = argument.key.public_parameter(public) {
                     let input = request.parameters[index].ty();
-                    if !input.any_part(&open, &|_| false) {
+                    if !input.any_part(&no_context, &|_| false) {
                         argument.value.ty = input.clone();
                     }
                 }
