@@ -333,6 +333,7 @@ export enum Color { red, green }
 export operator shade<T>(value: T) -> i64
 impl const fn shade(value: list<Color?, 1>) -> i64 => 1
 export const fn explicit(flag: bool) -> i64 => shade([if flag { .red } else { null }])
+export const fn first(flag: bool) -> i64 => shade([if flag { null } else { .green }])
 export const fn implicit(flag: bool) -> i64 => shade([if flag { .red }])
 ",
         "use lib::{shade}
@@ -344,6 +345,12 @@ impl const fn shade(value: list<Light?, 1>) -> i64 => 2",
                 false,
                 Beside::Tie,
                 "null branch",
+            ),
+            case(
+                "shade([if flag { null } else { .green }])",
+                false,
+                Beside::Tie,
+                "null first",
             ),
             case("shade([if flag { .red }])", false, Beside::Tie, "no else"),
         ],
