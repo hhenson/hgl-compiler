@@ -450,13 +450,7 @@ pub(in crate::values) fn instances_hold(
             {
                 dependent_patterns.insert((index, position));
             }
-            let fields = module
-                .bodies
-                .get(position)
-                .and_then(Option::as_ref)
-                .filter(|_| program.generic_field_loops.contains(&(index, position)))
-                .map(fields::field_values)
-                .unwrap_or_default();
+            let fields = fields::field_values(program, (index, position));
             for (call_index, call) in made.into_iter().enumerate() {
                 // GEN-10h: only the concrete field passes make instances.
                 if call.passes_arguments(&fields) {

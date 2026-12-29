@@ -7,7 +7,6 @@ use super::{Categories, CategorySubject, category_facts};
 use crate::body::TokenSite;
 use crate::body::terms::CollectionMode;
 use crate::declared::MemberTypes;
-use crate::hir::{Body, Local};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer};
@@ -171,11 +170,16 @@ pub(in crate::values) fn tests_its_body(
 /// Where the loops of a body bind their names. A type parameter declared at
 /// one is the field value of a loop over an `S` (GEN-10h), which stands for
 /// a type of its own until an instance reads the loop.
-pub(super) fn field_values(body: &Body) -> Vec<Location> {
-    let bound = |local: &&Local| local.kind == LocalKind::Iteration;
+pub(super) fn field_values(program: &Program, owner: (usize, usize)) -> Vec<Location> {
+    if !program.generic_field_loops.contains(&owner) {
+        return Vec::new();
+    }
+    let Some(Some(body)) = program.modules[owner.0].bodies.get(owner.1) else {
+        return Vec::new();
+    };
     body.locals
         .iter()
-        .filter(bound)
+        .filter(|local| local.kind == LocalKind::Iteration)
         .map(|local| local.at)
         .collect()
 }

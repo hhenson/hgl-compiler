@@ -61,7 +61,7 @@ pub enum ValueKind {
     Proved(LocalId),
     /// TIME-9, END-7. None names all inputs, Some keeps written order.
     Ask(EndpointOperation, Option<Vec<LocalId>>),
-    /// EXPR-5, NUM-1. Widen to the type of this value.
+    /// EXPR-5, NUM-1, TYPE-8. Widen to the type of this value.
     Convert(Box<Value>),
     /// ERR-15. A failed result gives null.
     OrNull(Box<Value>),
