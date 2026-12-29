@@ -74,8 +74,8 @@ fn a_requirement_in_each_is_warned_of_without_removal_advice() {
             "    requires each U in types(Us) { allowed(U) -> bool } => whole(x)",
         ],
         &[
-            "m.hgl:9:36 warning/requires.unused GEN-16i",
-            "m.hgl:11:36 warning/requires.unused GEN-16i",
+            "m.hgl:10:36 warning/requires.unused GEN-16i",
+            "m.hgl:12:36 warning/requires.unused GEN-16i",
         ],
     );
     assert!(
