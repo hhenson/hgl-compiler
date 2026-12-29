@@ -933,7 +933,8 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        crate::constant::unvalued_when_given(&size.value, &given, known) == Some(true)
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known);
+        matches!(unvalued, Some(crate::constant::Unvalued::Fails))
     };
     let failure =
         |what: &str, size: &Constant| format!("evaluating {what}, `{}`, fails", size.text);
