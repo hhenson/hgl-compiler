@@ -231,8 +231,8 @@ mod tests {
                 vec![&all[used.1]]
             };
             let mut found = Found::new();
-            for link in 1..=links {
-                let result = blocked(look, &mut found, &all[link]).expect("a refusal");
+            for link in &all[1..=links] {
+                let result = blocked(look, &mut found, link).expect("a refusal");
                 assert_eq!(result.message, format!("piece {left_out}"));
             }
             assert!(looked.get() <= links + 1, "{}", looked.get());

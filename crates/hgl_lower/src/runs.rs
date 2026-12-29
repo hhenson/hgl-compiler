@@ -29,8 +29,8 @@ use hgl_analyser::hir::{
     Body, Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, Detail, INTERFACE_PATH, Injectable, LocalKind,
-    Program, Role, Type,
+    Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
+    Type,
 };
 use hgl_diagnostics::Location;
 
@@ -939,20 +939,19 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     });
     // TST-5, SVC-3 and SVC-3a: wire a service as a temporal call.
     // Ordinary service wiring resolves its instance, including the default path.
+    let kind = callee
+        .declaration()
+        .map(|(module, declaration)| program.modules[module].declarations[declaration].kind);
     let temporal = entry
-        || callee.declaration().is_some_and(|(module, declaration)| {
-            matches!(
-                program.modules[module].declarations[declaration].kind,
+        || matches!(
+            kind,
+            Some(
                 DeclarationKind::Function(Role::Temporal)
                     | DeclarationKind::Dispatch
                     | DeclarationKind::Interface(_)
                     | DeclarationKind::Mesh
             )
-        });
-    let instances_by_path = callee.declaration().is_some_and(|(module, declaration)| {
-        let kind = program.modules[module].declarations[declaration].kind;
-        kind.interface().is_some() || kind == DeclarationKind::Mesh
-    });
+        );
     // The defaults of the `const` parameters the call leaves out, which
     // are evaluated after the arguments written (EXPR-2); of a value
     // function, which is lifted, of every parameter it leaves out, which
@@ -965,6 +964,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 .enumerate()
                 .filter(|(index, parameter)| {
                     (parameter.constant || !temporal)
+                        && !crate::calls::names_instance(kind, parameter)
                         && !arguments
                             .iter()
                             .any(|argument| argument.parameter == Some(*index))
@@ -1014,16 +1014,13 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     for (position, argument) in runtime_arguments(arguments) {
         let at = argument.value.at;
         if !matches!(argument.value.ty, Type::Trace { .. }) {
-            let parameter = argument
+            let constant = argument
                 .parameter
-                .and_then(|index| signature?.parameters.get(index));
-            let constant = parameter.is_some_and(|parameter| parameter.constant);
-            // SVC-3, MESH-9: a `path` says which instance the call names, and
-            // is no input of it.
-            let path = instances_by_path
-                && parameter
-                    .is_some_and(|given| given.configuration && given.name == INTERFACE_PATH);
-            if sequenced && constant && !path {
+                .and_then(|index| signature?.parameters.get(index))
+                .is_some_and(|parameter| {
+                    parameter.constant && !crate::calls::names_instance(kind, parameter)
+                });
+            if sequenced && constant {
                 given.push(Given::Held {
                     value: Operand::Value {
                         value: held(&argument.value),
