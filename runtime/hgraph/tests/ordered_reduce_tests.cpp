@@ -571,6 +571,27 @@ TEST_CASE("RED-2, RED-5, FN-14: a captured divisor evaluates only while the step
           Recorded<i64>{{start + 0us, 6}, {start + 3us, 3}});
 }
 
+/// `fn(acc: i64, m: i64) => acc + m * scale + offset`, over two captures.
+struct FoldScaledNode {
+    static constexpr auto name = "test::fold_scaled";
+
+    static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"member", TS<i64>> member,
+                     hgraph::In<"scale", TS<i64>> scale, hgraph::In<"offset", TS<i64>> offset,
+                     hgraph::Out<TS<i64>> out) {
+        out.set(acc.value() + member.value() * scale.value() + offset.value());
+    }
+};
+
+struct FoldScaled {
+    using captures_type = hglrt::captures<Port<TS<i64>>, Port<TS<i64>>>;
+
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<TS<i64>> member,
+                                 hgraph::Scalar<"captures", captures_type> captures) {
+        return hgraph::wire<FoldScaledNode>(wiring, acc, member, std::get<0>(captures.value()),
+                                            std::get<1>(captures.value()));
+    }
+};
+
 // FN-3, FN-14, RED-5: slots 0 and 3 denote one connection in this
 // branch. Both registrations (step and present) must preserve that alias.
 struct AliasedFold {
@@ -605,27 +626,6 @@ TEST_CASE("RED-5, FN-3: ordered steps inherit the enclosing branch's aliases") {
     const std::array inputs{scale.erased(), items.erased(), seed.erased(), scale.erased()};
     (void)hglrt::compile_child<AliasedBranch>(wiring, hglrt::Calls::inputs(inputs));
 }
-
-/// `fn(acc: i64, m: i64) => acc + m * scale + offset`, over two captures.
-struct FoldScaledNode {
-    static constexpr auto name = "test::fold_scaled";
-
-    static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"member", TS<i64>> member,
-                     hgraph::In<"scale", TS<i64>> scale, hgraph::In<"offset", TS<i64>> offset,
-                     hgraph::Out<TS<i64>> out) {
-        out.set(acc.value() + member.value() * scale.value() + offset.value());
-    }
-};
-
-struct FoldScaled {
-    using captures_type = hglrt::captures<Port<TS<i64>>, Port<TS<i64>>>;
-
-    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<TS<i64>> member,
-                                 hgraph::Scalar<"captures", captures_type> captures) {
-        return hgraph::wire<FoldScaledNode>(wiring, acc, member, std::get<0>(captures.value()),
-                                            std::get<1>(captures.value()));
-    }
-};
 
 /// A branch whose own inputs, at indices 0 and 3, its fold captures.
 struct FoldBranch {
