@@ -573,6 +573,21 @@ const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
     accepts(&sibling.replace("const side:", "const mode:"));
 }
 
+/// FN-8, FN-18. After the callback, side belongs to its dependent pack.
+#[test]
+fn a_dependent_spread_can_name_an_operator_selector() {
+    let source = r#"operator route<const side: i64 = 0, ...Ps, ...As>(xs: tuple<...As>, f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool
+impl const fn route<...Ps, ...As>(xs: tuple<...As>, f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool => true
+const fn g(side: i64) -> bool => side == 7
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => route(xs, g, ...named)
+test t { assert relay((1,), side: 7) }
+"#;
+    accepts(source);
+    let candidate = "impl const fn route<const side: i64 = 0, ";
+    accepts(&source.replace("impl const fn route<", candidate));
+}
+
 /// GEN-10, GEN-17c, GEN-32. Two distinct keys settle a range of one
 /// to two entries for both function calls and operator admission.
 #[test]

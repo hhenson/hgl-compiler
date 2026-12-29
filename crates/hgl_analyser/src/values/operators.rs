@@ -325,7 +325,13 @@ impl<'a> Typer<'a> {
         let mut given = self.read_operator_operands(&mut request);
         // FN-19: the operator supplies context for written arguments. Its
         // candidate is selected once the spread supplies the remaining slots.
-        if call.before_spread {
+        // FN-8, FN-18. Reflecting a callback against the written prefix
+        // alone would bind its dependent pack as empty.
+        if call.before_spread
+            || (request.dependent.is_some()
+                && call.supposed.is_none()
+                && self.named_tuple_spread(list, public).is_some())
+        {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         self.constants_given(&given, public);
@@ -3238,9 +3244,11 @@ impl<'a> Typer<'a> {
                 && let Some(source) = self.named_tuple_spread(list, public)
             {
                 self.check_spread_bounds(list, &parameter.name, bounds, source);
-                // GEN-8. Expansion classifies names before choosing a candidate.
+                // FN-8, FN-18. Only ordinary spreads go through name_key.
+                // For those, GEN-8 includes selectors from every candidate.
                 let selectors = options.selecting.iter().copied();
-                if !options.selecting.is_empty()
+                if dependent.is_none()
+                    && !options.selecting.is_empty()
                     && let Some(name) = self.spread_selector(source, selectors)
                     && let Some(spread) = list.spreads().next()
                 {
