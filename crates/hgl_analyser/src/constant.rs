@@ -1996,6 +1996,14 @@ fn member_of(of: EnumOf, name: &str) -> ConstantValue {
     })
 }
 
+/// Every member of the enum `of`, as constants. `None` before they are read.
+pub(crate) fn enum_values(program: &Program, of: (usize, usize)) -> Option<Vec<ConstantValue>> {
+    let values = members(program, of)?
+        .iter()
+        .map(|member| member_of(enum_of(program, of), &member.name));
+    Some(values.collect())
+}
+
 /// The member of the enum `of` named `name` (TYPE-7).
 fn member_named(program: &Program, of: (usize, usize), name: &str) -> Result<ConstantValue, Fault> {
     match members(program, of) {
@@ -2631,7 +2639,32 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
             Some(boolean),
         ));
     }
+    // LEX-12, EXPR-6: what a literal with no offset gives a `bool` has no
+    // value, and a left operand not known yet may still skip it.
+    let guarded = skipping(operator).is_some()
+        && matches!(right.value, ConstantValue::Unevaluated)
+        && right.ty.as_ref() == Some(&boolean)
+        && !right.failed
+        && !right.invalid_operands
+        && !left.invalid_operands
+        && awaits_left(&left.value)
+        && scope
+            .constants
+            .reads_left_out(scope.program, (at.owner, right_node.used));
+    if guarded {
+        let value = ConstantValue::Binary(operator, Box::new(left.value), Box::new(right.value));
+        return Ok(Typed::of(value, Some(boolean)));
+    }
     Ok(fold_binary(operator, left, right))
+}
+
+/// EXPR-6: whether `left`, the left operand of an `&&` or `||`, may come to a
+/// value that skips the right one.
+fn awaits_left(left: &ConstantValue) -> bool {
+    !matches!(
+        left,
+        ConstantValue::Bool(_) | ConstantValue::Unevaluated | ConstantValue::Unknown
+    )
 }
 
 /// Fold two checked operands, retaining the literal widening options
@@ -3450,11 +3483,19 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     })
 }
 
-/// [`worked_out`], or not so only for a constant that reads a
-/// `zoned_datetime` with no offset (LEX-12). That one has a type all the
-/// same, so `&&` and `||` may skip it (EXPR-6).
+/// [`worked_out`], or not so only for what reads a `zoned_datetime` with no
+/// offset (LEX-12): a constant's name, or the right operand that [`joined`]
+/// keeps without a value. It has a type all the same, so `&&` and `||` may
+/// skip it (EXPR-6).
 fn worked_out_or_left_out(value: &ConstantValue) -> bool {
-    every_part(value, &|_| true)
+    match value {
+        ConstantValue::Unevaluated => true,
+        ConstantValue::Unary(_, operand) => worked_out_or_left_out(operand),
+        ConstantValue::Binary(_, left, right) => {
+            worked_out_or_left_out(left) && worked_out_or_left_out(right)
+        }
+        _ => every_part(value, &|_| true),
+    }
 }
 
 /// Whether no part of `value` is without a value here, nor one that `holds`
@@ -3851,6 +3892,7 @@ impl ConstantValue {
             ConstantValue::Binary(operator, left, right) => {
                 let left = part(left);
                 let mut waits = held;
+                let mut left_out = false;
                 // One not worked out may be of no type, and is not skipped.
                 if let Some(skips) = skipping(*operator)
                     && worked_out_or_left_out(right)
@@ -3858,12 +3900,17 @@ impl ConstantValue {
                     match left {
                         ConstantValue::Bool(value) if value == skips => return left,
                         ConstantValue::Bool(_) => {}
-                        _ => waits = true,
+                        _ => {
+                            waits = true;
+                            left_out = !worked_out(right);
+                        }
                     }
                 }
                 let right = right.placed(given, descriptor, waits);
                 let value = combined(*operator, &left, &right);
-                if held && unevaluated(&value) && fails(*operator, &left, &right) {
+                if unevaluated(&value)
+                    && (held && fails(*operator, &left, &right) || left_out && awaits_left(&left))
+                {
                     return ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
                 }
                 value

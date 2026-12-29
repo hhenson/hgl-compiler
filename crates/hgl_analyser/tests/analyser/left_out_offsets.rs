@@ -715,7 +715,11 @@ fn an_inherited_default_goes_by_what_the_operators_parameters_are_given() {
         )
     };
     for own in [", const flag: bool", ""] {
-        for guard in ["flag && hour == 9", "!(!flag || hour == 9)"] {
+        for guard in [
+            "flag && hour == 9",
+            "!(!flag || hour == 9)",
+            "flag && @2026-09-03T09:30[Europe/London] == @2026-09-03T09:30+01:00[Europe/London]",
+        ] {
             only_without_the_offset(
                 &skipped(guard, own, true),
                 &["m.hgl:7:29 type/generic.argument_constant GEN-8"],
@@ -727,13 +731,29 @@ fn an_inherited_default_goes_by_what_the_operators_parameters_are_given() {
 
 #[test]
 fn a_side_that_may_be_skipped_is_judged_in_the_instance() {
-    // EXPR-6: under another operator too, `flag` decides whether the literal
-    // is read, and an instance of `outer` decides `flag`.
-    for guard in [
+    // Under another operator too.
+    judged_in_the_instance(&[
         "flag || hour == 9",
         "!(flag || hour == 9)",
         "(flag || hour == 9) == true",
-    ] {
+    ]);
+}
+
+#[test]
+fn a_literal_that_may_be_skipped_is_judged_in_the_instance() {
+    // The literal has no name to hold the side by.
+    let at = "@2026-09-03T09:30[Europe/London] == @2026-09-03T09:30+01:00[Europe/London]";
+    judged_in_the_instance(&[
+        &format!("flag || ({at})"),
+        &format!("!(flag || {at})"),
+        &format!("flag || (!flag && {at})"),
+    ]);
+}
+
+/// EXPR-6: `flag`, where true, skips the literal that each of `guards` reads,
+/// and an instance of `outer` decides `flag`.
+fn judged_in_the_instance(guards: &[&str]) {
+    for guard in guards {
         let source = |body: &str, flag: bool| {
             format!(
                 concat!(
