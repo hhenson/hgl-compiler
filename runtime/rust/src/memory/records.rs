@@ -83,8 +83,8 @@ impl Room {
 /// Where the entry of a `T` begins and ends, after the first `used` bytes.
 fn next<T: Called>(used: u64, readers: usize) -> (u32, u64) {
     const { assert!(align_of::<Entry<T>>() <= super::BLOCK_ALIGN) }
-    let place = Entry::<T>::size(readers)
-        .and_then(|size| after(used, size, align_of::<Entry<T>>()));
+    let place =
+        Entry::<T>::size(readers).and_then(|size| after(used, size, align_of::<Entry<T>>()));
     place.expect("the records of a plan take less than 4 GiB")
 }
 
