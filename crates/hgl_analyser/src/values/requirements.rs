@@ -1789,7 +1789,8 @@ impl<'a> Typer<'a> {
             {
                 continue;
             }
-            if let Some((_, _, known)) = bounds.iter_mut().find(|(pack, _, _)| *pack == member.pack {
+            if let Some((_, _, known)) = bounds.iter_mut().find(|(pack, _, _)| *pack == member.pack)
+            {
                 known.retain(|ty| {
                     types
                         .iter()
