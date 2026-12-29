@@ -586,8 +586,13 @@ analyser: partial
 
 lowering: partial
 
-- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. A condition that asks a connection for its struct is a form of its own (`hgl_lower::wire::condition`).
-- Left: the hgraph target (#3967).
+- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. A test of a plain connection, or of a cast of one, is an entry of the value code it stands in (`Inside`), which wires what is asked (condition 8, #3967).
+
+hgraph: partial
+
+- Tests, casts and proved reads of a value, in a value function and a hook, a nullable and an unrelated abstract struct among them (#2779). Tests: `fixtures/struct_connections`, `examples.is_test`.
+- A lifted test and cast, and a test, a cast and a proof of a plain connection as the graph is built.
+- Left: a cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (#4055).
 
 hgl-rust: partial
 

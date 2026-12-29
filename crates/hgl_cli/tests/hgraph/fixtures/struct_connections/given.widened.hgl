@@ -1,0 +1,22 @@
+module given.widened
+
+# TIME-9a, condition 2: the only place that gives this program's `Round` for a
+# `Shape` is a cast.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+const fn title(shape: Shape) -> str => shape.name
+
+fn widened(round: Round) -> str {
+    let shape = round as Shape
+    if shape == null { return "none" }
+    return title(shape)
+}
+
+test t { assert eval widened(round: [Round(name: "r", radius: 2.0)]) == ["r"] }
+
+# eval-run: compiler, 1 test: Hgraph registration of a leaf that a graph's cast alone widens, so in a program of its own #3967
