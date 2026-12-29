@@ -126,6 +126,9 @@ hgraph: partial
 - Growth from a published empty list to vacant positions delivers the loss
   after a skipped evaluation. Growth of an unpublished list in a struct
   remains quiet (END-7, ERR-8, #2982).
+- An unrelated captured failure leaves an empty designation or a switch
+  away from a target publishing for the first time quiet (TIME-10, ERR-8,
+  #4360). Tests: `demo.wake_guard`.
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.

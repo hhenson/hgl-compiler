@@ -149,12 +149,13 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
     if (link != nullptr && link->structural_transition_active() && link->structural_transition_time() == now) {
         const auto before = link->previous_target_view();
         if (!before.valid()) {
-            return std::nullopt;
+            return false;
         }
         if (!holds_value(before)) {
             return had_value(before, now, empty);
         }
-        // One that published in this cycle may have had no value before it.
+        // A write to the departing target does not establish that the reader
+        // held it before the switch (TIME-3, TIME-10).
         return before.last_modified_time() == now ? std::nullopt : std::optional{true};
     }
     const auto& data = input.data_view();

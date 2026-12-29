@@ -124,10 +124,12 @@ class Failure : public hgraph::ExecutionFailure {
     std::source_location where_;
 };
 
-/// How many failures this thread, which runs one graph, has raised. A node
-/// that kept the number at its last evaluation tells by it that a pass may
-/// have ended before the node since (ERR-8).
+/// How many failures this thread has raised, including failures that were handled.
 [[nodiscard]] std::uint64_t failures_raised() noexcept;
+
+/// Failure count for detecting a potentially skipped evaluation (ERR-8).
+/// A failure contained by a capture is excluded once the boundary handles it.
+[[nodiscard]] std::uint64_t failures_interrupting_evaluation() noexcept;
 
 /// ERR-4, ERR-17: discard a locally handled raise without disturbing
 /// a failure already pending when the handled operation began.

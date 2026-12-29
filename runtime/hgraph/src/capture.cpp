@@ -114,6 +114,9 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
         if (run) {
             // The evaluation failure is caught. A stop failure now
             // starts a separate, escaping operation (ERR-17).
+            if (event) {
+                contain_evaluation_failure();
+            }
             run->pending.reset();
         }
         try {
