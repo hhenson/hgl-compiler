@@ -2254,6 +2254,7 @@ pub(crate) fn written_type(
                                 return None;
                             }
                             Some(Type::Named {
+                                widths: None,
                                 name: declared.name.clone(),
                                 module: *module,
                                 declaration,
@@ -2366,6 +2367,7 @@ fn one_given_type<'v>(
 /// The enum declared as `declaration` of `module`, as a type.
 pub(crate) fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
     Type::Named {
+        widths: None,
         name: program.modules[module].declarations[declaration]
             .name
             .clone(),
@@ -4089,10 +4091,11 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
 
 /// Whether braces in `untyped`, alone or in a list or a tuple, are not worked
 /// out in `typed`, the same constant read in the type of its place. Brackets
-/// for a set or a dictionary are no braces (#4064).
+/// for a set or a dictionary are no braces (#4064): with no type they read as
+/// a list, and braces of strings as a [`ConstantValue::StringSet`].
 pub(crate) fn braces_lost(untyped: &ConstantValue, typed: &ConstantValue) -> bool {
     match (untyped, typed) {
-        (ConstantValue::Set(..) | ConstantValue::Dict(..), typed) => {
+        (ConstantValue::Set(..) | ConstantValue::StringSet(_) | ConstantValue::Dict(..), typed) => {
             !worked_out(typed) && !has_deferred_type_query(typed)
         }
         (ConstantValue::List(untyped), ConstantValue::List(typed))

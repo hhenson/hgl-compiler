@@ -45,6 +45,14 @@ fn expect(text: &str, findings: &[&str]) {
     assert_eq!(found(&checked), findings, "{text}\n{}", checked.report);
 }
 
+/// [`expect`] of `text`, whose list has its size on `line`: `body`, what the
+/// function that gives the size is rejected for, and then that size.
+fn expect_size_rejected(text: &str, body: &[&str], line: usize) {
+    let size = format!("{line} list.size");
+    let findings: Vec<&str> = body.iter().copied().chain([size.as_str()]).collect();
+    expect(text, &findings);
+}
+
 /// The declarations the cases below share: line 2 to line 15.
 const SHARED: &str = concat!(
     "enum Mode { fast, slow }\n",
@@ -893,22 +901,26 @@ fn a_graph_locals_list_size_cannot_be_a_connection() {
     );
 }
 
-/// TYPE-10 and TIME-2: an immediate call used as a size also reads its
-/// lexical captures. A body that is only formed contributes no read.
+/// TYPE-10 and TIME-2: a local given an immediate call and named as a size
+/// also reads the call's lexical captures. A body that is only formed
+/// contributes no read.
 #[test]
 fn a_local_list_size_checks_immediate_anonymous_captures() {
     expect(
         concat!(
             "fn captured(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => input + x)(3)>\n",
+            "    let width = (fn(x: i64) => input + x)(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn passed(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => x + 3)(input)>\n",
+            "    let width = (fn(x: i64) => x + 3)(input)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn nested(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => (fn(y: i64) => input + y)(x))(3)>\n",
+            "    let width = (fn(x: i64) => (fn(y: i64) => input + y)(x))(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn local(input: i64) -> i64 {\n",
@@ -931,12 +943,12 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "}\n",
         ),
         &[
-            "3 list.size",
-            "7 list.size",
-            "11 list.size",
-            "16 list.size",
-            "21 list.size",
-            "29 list.size",
+            "4 list.size",
+            "9 list.size",
+            "14 list.size",
+            "19 list.size",
+            "24 list.size",
+            "32 list.size",
         ],
     );
     expect(
@@ -944,22 +956,26 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "fn ordinary(input: i64) -> i64 {\n",
             "    let ordinary_call = (fn(x: i64) => input + x)(3)\n",
             "    let count: i64 = 4\n",
-            "    var held: list<i64, (fn(x: i64) => count + x)(3)>\n",
+            "    let width = (fn(x: i64) => count + x)(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn unused(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) -> i64 {\n",
+            "    let width = (fn(x: i64) -> i64 {\n",
             "        let kept = fn(y: i64) => (fn(z: i64) => input + z)(y)\n",
             "        return x + 3\n",
-            "    })(3)>\n",
+            "    })(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn cold(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => if type((fn(y: i64) => input + y)(x)) == type(0) { 2 } else { 1 })(3)>\n",
+            "    let width = (fn(x: i64) => if type((fn(y: i64) => input + y)(x)) == type(0) { 2 } else { 1 })(3)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn cold_branch(input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => if false { input + x } else { 3 })(2)>\n",
+            "    let width = (fn(x: i64) => if false { input + x } else { 3 })(2)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn cold_return(input: i64) -> i64 {\n",
@@ -1005,20 +1021,34 @@ fn a_configured_link_in_an_immediate_call_reads_every_argument() {
             "impl const fn and_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
              impl const fn or_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
              fn measured(input: bool, live: i64) -> i64 {{\n\
-             var held: list<i64, (fn() -> i64 {{ {body} }})()>\n\
+             let width = (fn() -> i64 {{ {body} }})()\n\
+             var held: list<i64, width>\n\
              return live\n}}\n"
         )
     };
-    for body in [
-        "if false &&{flip: true} input { return 3 }\nreturn 4",
-        "if true ||{flip: false} input { return 3 }\nreturn 4",
-        "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
-        "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
-    ] {
-        expect(&inline(body), &["5 list.size"]);
+    // CTRL-14: `n` holds an ordinary value, so the write of `live` rejects.
+    let write: &[&str] = &["6 binding.category"];
+    let cases: [(&str, &[&str]); 4] = [
+        ("if false &&{flip: true} input { return 3 }\nreturn 4", &[]),
+        ("if true ||{flip: false} input { return 3 }\nreturn 4", &[]),
+        (
+            "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
+            write,
+        ),
+        (
+            "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
+            write,
+        ),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 5 + body.lines().count());
     }
-    expect(&inline("if false && input { return 3 }\nreturn 4"), &[]);
-    expect(&inline("if true || input { return 3 }\nreturn 4"), &[]);
+    for body in [
+        "if false && input { return 3 }\nreturn 4",
+        "if true || input { return 3 }\nreturn 4",
+    ] {
+        expect(&inline(body), &[]);
+    }
 }
 
 /// TYPE-10, EXPR-3 and FN-17: the immediate call preserves the category
@@ -1033,14 +1063,15 @@ fn a_local_list_size_checks_immediately_invoked_supplied_callbacks() {
             "    return input\n",
             "}\n",
             "fn cold(f: const fn(i64) -> i64, input: i64) -> i64 {\n",
-            "    var held: list<i64, (fn(x: i64) => if false { f(x) } else { 3 })(2)>\n",
+            "    let width = (fn(x: i64) => if false { f(x) } else { 3 })(2)\n",
+            "    var held: list<i64, width>\n",
             "    return input\n",
             "}\n",
             "fn live(n: i64) -> i64 => work(fn(x) => x + n, n)\n",
             "fn capture_free(n: i64) -> i64 => work(fn(x) => x + 1, n)\n",
             "fn unused(n: i64) -> i64 => cold(fn(x) => x + n, n)\n",
         ),
-        &["11 list.size"],
+        &["12 list.size"],
     );
 }
 
@@ -1052,19 +1083,27 @@ fn a_local_list_size_checks_the_reached_return_of_an_immediate_call() {
     let inline = |body| {
         format!(
             "fn measured(input: i64, const fixed: i64) -> i64 {{\n\
-             var held: list<i64, (fn(k: i64) -> i64 {{ {body} }})(2)>\n\
+             let width = (fn(k: i64) -> i64 {{ {body} }})(2)\n\
+             var held: list<i64, width>\n\
              return input\n}}\n"
         )
     };
-    for body in [
-        "switch input { case 0: return 3\ndefault: return 4 }",
-        "if input > 0 { return 3 }\nreturn 4",
-        "while input > 0 { return 3 }\nreturn 4",
-        "switch fixed { case 0: return 3\ndefault: return input }",
-        "for i in 0..<input { return 3 }\nreturn 4",
-        "for i in input..<4 { return 3 }\nreturn 4",
-    ] {
-        expect(&inline(body), &["3 list.size"]);
+    // CTRL-15, EXPR-16: a loop's condition and a range's bounds are no
+    // connection.
+    let bound: &[&str] = &["3 connection.as_constant"];
+    let cases: [(&str, &[&str]); 6] = [
+        ("switch input { case 0: return 3\ndefault: return 4 }", &[]),
+        ("if input > 0 { return 3 }\nreturn 4", &[]),
+        ("while input > 0 { return 3 }\nreturn 4", bound),
+        (
+            "switch fixed { case 0: return 3\ndefault: return input }",
+            &[],
+        ),
+        ("for i in 0..<input { return 3 }\nreturn 4", bound),
+        ("for i in input..<4 { return 3 }\nreturn 4", bound),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 3 + body.lines().count());
     }
     for body in [
         "switch fixed { case 0: return 3\ndefault: return 4 }",
@@ -1460,27 +1499,51 @@ fn a_local_list_size_checks_reached_writes_to_the_returned_binding() {
     let inline = |body| {
         format!(
             "fn measured(input: i64, const fixed: i64) -> i64 {{\n\
-             var held: list<i64, (fn() -> i64 {{ var n = 3\n{body} }})()>\n\
+             let width = (fn() -> i64 {{ var n = 3\n{body} }})()\n\
+             var held: list<i64, width>\n\
              return input\n}}\n"
         )
     };
-    for body in [
-        "n = input + 2\nreturn n",
-        "if input > 0 { n = 4 }\nreturn n",
-        "switch input { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-        "while input > n { n += 1 }\nreturn n",
-        "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = input\ni += 1 }\nreturn n",
-    ] {
-        expect(&inline(body), &["3 list.size"]);
+    // CTRL-14: `n` and `m` hold ordinary values, so a connection assigned to
+    // one rejects, and so does a value assigned in a branch that a
+    // connection selects. CTRL-15: a loop's condition is no connection.
+    let cases: [(&str, &[&str]); 5] = [
+        ("n = input + 2\nreturn n", &["4 binding.category"]),
+        ("if input > 0 { n = 4 }\nreturn n", &["4 binding.category"]),
+        (
+            "switch input { case 0: n = 4\ndefault: n = 5 }\nreturn n",
+            &["4 binding.category", "5 binding.category"],
+        ),
+        (
+            "while input > n { n += 1 }\nreturn n",
+            &["4 connection.as_constant"],
+        ),
+        (
+            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = input\ni += 1 }\nreturn n",
+            &["7 binding.category"],
+        ),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 4 + body.lines().count());
     }
-    for body in [
-        "n = fixed + 2\nreturn n",
-        "n = input\nreturn 3",
-        "switch fixed { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-        "while false { n = input }\nreturn n",
-        "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = fixed\ni += 1 }\nreturn n",
-    ] {
-        expect(&inline(body), &[]);
+    let cases: [(&str, &[&str]); 5] = [
+        ("n = fixed + 2\nreturn n", &[]),
+        ("n = input\nreturn 3", &["4 binding.category"]),
+        (
+            "switch fixed { case 0: n = 4\ndefault: n = 5 }\nreturn n",
+            &[],
+        ),
+        (
+            "while false { n = input }\nreturn n",
+            &["4 binding.category"],
+        ),
+        (
+            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = fixed\ni += 1 }\nreturn n",
+            &[],
+        ),
+    ];
+    for (body, findings) in cases {
+        expect(&inline(body), findings);
     }
 }
 
@@ -1584,7 +1647,8 @@ fn a_local_list_size_rechecks_static_callback_captures() {
         concat!(
             "const fn count(x: i64) -> i64 => x + 1\n",
             "fn relay(f: const fn(i64) -> i64, input: i64) -> i64 {\n",
-            "    var held: tuple<str, list<i64, f(2)>>\n",
+            "    let width = f(2)\n",
+            "    var held: tuple<str, list<i64, width>>\n",
             "    return input\n",
             "}\n",
             "fn forwarded(f: const fn(i64) -> i64, n: i64) -> i64 => relay(f, n)\n",
@@ -1593,7 +1657,7 @@ fn a_local_list_size_rechecks_static_callback_captures() {
             "fn named(n: i64) -> i64 => relay(count, n)\n",
             "fn capture_free(n: i64) -> i64 => relay(fn(x) => x + 1, n)\n",
         ),
-        &["8 list.size", "9 list.size"],
+        &["9 list.size", "10 list.size"],
     );
 }
 
@@ -1607,13 +1671,14 @@ fn a_local_list_size_rechecks_the_selected_operator_category() {
             "impl const fn length_of(x: i64) -> i64 => 2\n",
             "impl fn length_of(x: str) -> i64 { when modified(x) { return 3 } }\n",
             "fn relay<T>(const x: T, n: i64) -> i64 requires T in {i64, str} {\n",
-            "    var held: list<i64, length_of(x)>\n",
+            "    let width = length_of(x)\n",
+            "    var held: list<i64, width>\n",
             "    return n\n",
             "}\n",
             "fn dynamic(n: i64) -> i64 => relay(\"q\", n)\n",
             "fn ordinary(n: i64) -> i64 => relay(1, n)\n",
         ),
-        &["9 list.size"],
+        &["10 list.size"],
     );
 }
 
@@ -2651,6 +2716,7 @@ fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
         "const fn members<T, const S: set<T>>(x: T) -> i64 => 1\n",
         "const fn lists<T, const L: list<set<T>>>(x: T) -> i64 => 1\n",
         "const NAMED: set<any> = {NONE_I,}\n",
+        "const SOME_S: str? = \"a\"\n",
     );
     let told = concat!(
         "bag<{1, 1.0, \"a\", true, Side.buy}>() + bag<{ONE,}>() + bag<{[1], (1, \"a\")}>()",
@@ -2662,12 +2728,12 @@ fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
         "members(x, S: {1, \"a\"}) + lists(x, L: [{1,}])",
         " + members(y, S: {NONE_I,})",
         // Brackets by name are read as before: #4064 has them.
-        " + members(y, S: [1]) + open(y, D: [\"a\": 1]) + lists(y, L: [{1,}, [2]])",
+        " + members(y, S: [1]) + members(z, S: [\"a\"]) + members(z, S: {\"a\",}) + open(y, D: [\"a\": 1]) + lists(y, L: [{1,}, [2]])",
     );
     expect(
         &format!(
             "{shared}const fn a(x: any) -> i64 => {told}\n\
-             const fn e(x: any, y: i64) -> i64 => {inferred}\n\
+             const fn e(x: any, y: i64, z: str) -> i64 => {inferred}\n\
              const fn b<const N: i64>() -> i64 => bag<{{N, \"a\"}}>()\n\
              const fn c() -> i64 => b<3>()\n\
              const fn d(x: Held<{{1,}}>) -> Held<{{ONE,}}> => x\n"
@@ -2690,11 +2756,16 @@ fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
         "members(x, S: {NONE_I,})",
         "lists(x, L: [{NONE_I,}])",
         "lists(x, L: [[1], {NONE_I,}])",
+        "bag<{SOME_S,}>()",
+        "members(x, S: {SOME_S,})",
+        "members(x, S: {SOME_S, \"b\"})",
+        "lists(x, L: [{SOME_S,}])",
+        "open(x, D: {\"a\": SOME_S})",
     ] {
         let checked = module(&format!("{shared}const fn a(x: any) -> i64 => {call}\n"));
         assert_eq!(
             found(&checked),
-            ["18 generic.argument_constant"],
+            ["19 generic.argument_constant"],
             "{call}: {}",
             checked.report
         );
@@ -2702,7 +2773,7 @@ fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
     let checked = module(&format!(
         "{shared}const fn a(x: Held<{{NONE_I,}}>) -> i64 => 1\n"
     ));
-    assert_eq!(found(&checked), ["18 generic.argument_constant"]);
+    assert_eq!(found(&checked), ["19 generic.argument_constant"]);
 }
 
 /// GEN-7, D1: what the `requires` equates is one in braces too, as it is in

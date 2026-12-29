@@ -262,6 +262,41 @@ fn a_candidate_for_members_the_language_reads_is_rejected() {
     );
 }
 
+/// GEN-19 condition 6, GEN-19d condition 1: an atomic is read as what it
+/// holds, so no read selects a candidate for the `atomic` of a type whose
+/// members or brackets are the language's (GEN-37, GEN-38; #3212).
+#[test]
+fn a_candidate_for_an_atomic_the_language_reads_is_rejected() {
+    reports(
+        concat!(
+            "struct Row { price: i64 }\n",
+            "impl fn getitem_(container: atomic<list<i64>>, key: i64) -> i64 { when { return 0 } }\n",
+            "impl fn getitem_(container: atomic<tuple<i64, str>>, key: i64) -> i64 { when { return 0 } }\n",
+            "impl fn getitem_(container: atomic<dict<str, i64>>, key: str) -> i64 { when { return 0 } }\n",
+            "impl fn getattr_(value: atomic<Row>, const name: str) -> i64 { when { return 0 } }\n",
+        ),
+        &[
+            "m.hgl:3:29 operator/impl.index GEN-38",
+            "m.hgl:4:29 operator/impl.index GEN-38",
+            "m.hgl:5:29 operator/impl.index GEN-38",
+            "m.hgl:6:25 operator/impl.member GEN-37",
+        ],
+    );
+    // GEN-19e: the T of a `T?` that the atomic holds.
+    reports(
+        "impl fn getitem_(container: atomic<list<i64>?>, key: i64) -> i64 { when { return 0 } }\n",
+        &["m.hgl:2:29 operator/impl.index GEN-38"],
+    );
+    // A struct has no brackets of the language's.
+    reports(
+        concat!(
+            "struct Row { price: i64 }\n",
+            "impl fn getitem_(container: atomic<Row>, key: i64) -> i64 { when { return 0 } }\n",
+        ),
+        &NONE,
+    );
+}
+
 /// GEN-19c, GEN-19d: a struct has no brackets and an enum no members of the
 /// language's own, and a generic candidate names no such type: each may be
 /// declared.
