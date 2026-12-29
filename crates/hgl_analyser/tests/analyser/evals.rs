@@ -1964,6 +1964,21 @@ fn nested_boolean_blocks_do_not_need_trace_probes() {
         .unwrap();
 }
 
+/// EXPR-5, TST-4: aliases that meet again are followed once. Without
+/// that, the walk doubles at each of the 40 declarations.
+#[test]
+fn converging_aliases_do_not_multiply_the_trace_walk() {
+    let mut block = "let a0 = true\n".to_string();
+    for next in 1..=40 {
+        let last = next - 1;
+        block += &format!("let a{next} = if true {{ a{last} }} else {{ a{last} }}\n");
+    }
+    let checked = common::module(&format!(
+        "test converging {{ assert ({{ {block} a40 }}) == true }}\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// EXPR-10, TST-4: report a duplicate tolerance and still read its value.
 #[test]
 fn trace_comparison_rejects_duplicate_tolerances() {

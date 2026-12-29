@@ -19,6 +19,7 @@ use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_source::Span;
+use std::collections::HashSet;
 
 use super::call_terms::Wanted;
 use super::call_terms::options_of;
@@ -276,7 +277,9 @@ impl<'a> Typer<'a> {
                 if self.gives_trace(&tail) {
                     return true;
                 }
-                if !self.may_return_trace(node, &mut Vec::new()) || !self.may_reread() {
+                if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new())
+                    || !self.may_reread()
+                {
                     return false;
                 }
                 // The block may declare the local that its tail reads.
@@ -293,8 +296,15 @@ impl<'a> Typer<'a> {
     }
 
     /// TST-4, EXPR-5: follow block-local aliases to their initializers
-    /// before deciding whether a probe can find a trace.
-    fn may_return_trace(&self, node: &SourceUse, blocks: &mut Vec<SourceUse>) -> bool {
+    /// before deciding whether a probe can find a trace. The first trace
+    /// found ends the walk, so a declaration in `followed` gave none, and
+    /// aliases that meet again are followed once.
+    fn may_return_trace(
+        &self,
+        node: &SourceUse,
+        blocks: &mut Vec<SourceUse>,
+        followed: &mut HashSet<Location>,
+    ) -> bool {
         let node = ungrouped(node.clone());
         match node.term() {
             Term::Apply {
@@ -305,13 +315,13 @@ impl<'a> Typer<'a> {
                 blocks.push(node.clone());
                 let traced = node
                     .tail()
-                    .is_some_and(|tail| self.may_return_trace(&tail, blocks));
+                    .is_some_and(|tail| self.may_return_trace(&tail, blocks, followed));
                 blocks.pop();
                 traced
             }
             _ if node.conditional() => [true, false].into_iter().any(|yes| {
                 node.branch(yes)
-                    .is_some_and(|branch| self.may_return_trace(&branch, blocks))
+                    .is_some_and(|branch| self.may_return_trace(&branch, blocks, followed))
             }),
             _ if node.is_name() => {
                 if let Some(local) = self.source_local(&node) {
@@ -320,8 +330,11 @@ impl<'a> Typer<'a> {
                 let Some(Binding::Local { at, .. }) = self.binding(&node) else {
                     return false;
                 };
+                if !followed.insert(*at) {
+                    return false;
+                }
                 self.trace_initializer(*at, blocks)
-                    .is_some_and(|value| self.may_return_trace(&value, blocks))
+                    .is_some_and(|value| self.may_return_trace(&value, blocks, followed))
             }
             _ => false,
         }
@@ -555,7 +568,7 @@ impl<'a> Typer<'a> {
         let Some(config) = config else {
             return;
         };
-        let mut names = std::collections::HashSet::new();
+        let mut names = HashSet::new();
         for (name, value) in config.configuration() {
             let text = name.text.as_ref();
             if !matches!(text, "abs" | "rel") {
