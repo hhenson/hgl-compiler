@@ -1907,6 +1907,7 @@ analyser: partial
 - Core declares a native value candidate for `convert<str>(Type)`.
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
+- The implicit conversion tests value candidates in every formatting context. When a rejected conversion has a recorded repeat with a known candidate, the diagnostic names the candidate left out and the requirement chain, including when the module pattern is checked late (GEN-16).
 - Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set, dictionary and tuple delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
 - The formatter rechecks a selected unsized list converter using the ordinary fixed-list argument fit (TYPE-10), including for a fixed list nested in another list or held in a nullable.
 - A nullable field checks the text conversion of its payload type. The target writes that text when present and `null` when absent.

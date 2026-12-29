@@ -147,7 +147,7 @@ impl<'a> Typer<'a> {
     ) -> (T, Option<Unjudged>) {
         self.independent_selection(|typer| {
             typer.with_requirement_root(at, |typer| {
-                let step = typer.call_step(operator, given, wanted, at);
+                let step = typer.call_step(operator, given, wanted, at, None);
                 let frame = step.map(|step| typer.solver.push_test(step));
                 let earlier = typer.solver.replace_unjudged(None);
                 let result = read(typer, frame);
@@ -1296,7 +1296,8 @@ impl<'a> Typer<'a> {
     /// parameter order, a configuration parameter aside, and the output
     /// it asks for is read with its written generic values and its
     /// place taking part (GEN-8), keyed as [`Typer::answered`] keys a
-    /// requirement by. `None` where the call meets no candidate at
+    /// requirement by. An implied call supplies its own lookup request.
+    /// Returns `None` where the call meets no candidate at
     /// all, which no requirement repeats (GEN-5).
     fn call_step(
         &mut self,
@@ -1304,6 +1305,7 @@ impl<'a> Typer<'a> {
         given: &[Given],
         wanted: &Wanted,
         site: Location,
+        asking: Option<&Asking>,
     ) -> Option<Testing> {
         let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
@@ -1356,7 +1358,9 @@ impl<'a> Typer<'a> {
         // each operand with the node it is written as, to run the test
         // again both ways where it meets a repeat
         // ([`Typer::flip_check`]).
-        let asking = self.call_asking((operator, public), given);
+        let asking = asking
+            .cloned()
+            .unwrap_or_else(|| self.call_asking((operator, public), given));
         self.solver.remember_root(|| {
             let operands = supplied
                 .iter()
@@ -1800,13 +1804,14 @@ impl<'a> Typer<'a> {
         };
         // FMT-5's conversion is a call, as a named one is: its own test
         // is a step of the tests underway, so a requirement can come
-        // back to it (GEN-16).
+        // back to it (GEN-16). Record the same value-only lookup used
+        // for admission, even in a graph or test.
         let step = if testing_requirement {
             None
         } else {
             self.solver
                 .root()
-                .and_then(|site| self.call_step(operator, &given, &wanted, site))
+                .and_then(|site| self.call_step(operator, &given, &wanted, site, Some(asking)))
         };
         let earlier = self.solver.replace_unjudged(None);
         let admission = self.solver.begin_admission(key.as_ref(), step);
