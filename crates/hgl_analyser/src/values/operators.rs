@@ -969,8 +969,8 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: a known public collection selects which reading of the
-    /// literal the candidate can take. Keep the ordinary contextual
-    /// operand: the candidate's fixed input sizes still apply (TYPE-10).
+    /// literal the candidate can take. GEN-8 fixes the element types only
+    /// where a written argument determines the collection.
     fn type_written_sequences(
         &mut self,
         public: &Signature,
@@ -983,16 +983,16 @@ impl<'a> Typer<'a> {
             .zip(explicit)
             .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
             .collect();
+        let places: Vec<_> = public_bindings.iter().map(|(at, _)| *at).collect();
         for argument in given {
-            self.type_written_literal(public, &public_bindings, argument);
-            if !argument.by_place || argument.explicit.is_some() {
-                continue;
-            }
-            let Some(slot) = argument.key.public_parameter(public) else {
+            let Some(parameter) = written_input_parameter(public, &argument.key) else {
                 continue;
             };
-            let parameter = &public.parameters[slot];
-            if parameter.pack.is_some() {
+            let fixed = !places.is_empty() && mentions(&parameter.ty, &places);
+            if fixed {
+                self.type_written_literal(parameter, &public_bindings, argument);
+            }
+            if !argument.by_place || argument.explicit.is_some() {
                 continue;
             }
             let pattern = substitute_within(&parameter.ty, &public_bindings);
@@ -1004,7 +1004,13 @@ impl<'a> Typer<'a> {
                     super::fit::not_null(Some(&pattern)),
                     Some(Type::Result { .. })
                 );
-            if !tagged && !contains_sequence(argument.source().view()) {
+            // GEN-8, EXPR-5: tuples can contain literals without brackets.
+            let tuple = fixed
+                && matches!(super::fit::not_null(Some(&pattern)), Some(Type::Tuple(_)))
+                && super::operands::branch_has_tail(argument.source(), |node| {
+                    node.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
+                });
+            if !tagged && !tuple && !contains_sequence(argument.source().view()) {
                 continue;
             }
             if matches!(
@@ -1021,6 +1027,11 @@ impl<'a> Typer<'a> {
             {
                 argument.explicit =
                     Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
+                // GEN-5h: a wider candidate must still reread the literal
+                // with the element types fixed by the written arguments.
+                if fixed && !tagged {
+                    argument.by_place = false;
+                }
             }
         }
     }
@@ -2611,7 +2622,14 @@ impl<'a> Typer<'a> {
             if !whole(&ty) || open(&ty) {
                 continue;
             }
-            if whole(argument.ty()) && agree(&ty, argument.ty()) {
+            // GEN-8: the explicit pattern alone does not prove that the
+            // literal's entries fit. Check the first reading before skipping.
+            let actual = if argument.retried {
+                &argument.value.ty
+            } else {
+                argument.ty()
+            };
+            if whole(actual) && agree(&ty, actual) {
                 continue;
             }
             if argument.retried && !self.may_reread() {
@@ -2676,19 +2694,12 @@ impl<'a> Typer<'a> {
     /// the ordinary contextual literal readings.
     fn type_written_literal(
         &mut self,
-        public: &Signature,
+        parameter: &crate::types::Parameter,
         written: &[(Location, &Argument)],
         argument: &mut Given,
     ) {
         let read_later = argument.by_function || argument.dependent_callback.is_some();
-        if written.is_empty() || argument.explicit.is_some() || read_later {
-            return;
-        }
-        let Some(parameter) = written_input_parameter(public, &argument.key) else {
-            return;
-        };
-        let places: Vec<_> = written.iter().map(|(at, _)| *at).collect();
-        if !mentions(&parameter.ty, &places) {
+        if argument.explicit.is_some() || read_later {
             return;
         }
         let expected = substitute_within(&parameter.ty, written);

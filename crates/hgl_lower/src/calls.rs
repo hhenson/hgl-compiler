@@ -13,9 +13,18 @@ pub use hgl_analyser::call_inputs::*;
 use crate::optimise::{constant_with_bytes, reads_no_parameter};
 use crate::wire::{Operand, Wire, Wired};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Stmt};
-use hgl_analyser::{Detail, Program, Type};
+use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Parameter, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::BTreeSet;
+
+/// SVC-3: the path selects an instance during wiring and takes no run input.
+pub(crate) fn names_instance(kind: Option<DeclarationKind>, parameter: &Parameter) -> bool {
+    matches!(
+        kind,
+        Some(DeclarationKind::Interface(_) | DeclarationKind::Mesh)
+    ) && parameter.configuration
+        && parameter.name == INTERFACE_PATH
+}
 
 impl Wire {
     /// ERR-7, MAP-1, FN-1: positions the parent supplies to a callback's

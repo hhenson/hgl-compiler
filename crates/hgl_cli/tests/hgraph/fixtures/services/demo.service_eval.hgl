@@ -24,6 +24,9 @@ test a_feed {
     bind fees{amount: 9} at "other"
     assert eval fee() == [7]
     assert eval fee{path: "other"}() == [9]
+    # EXPR-2, SVC-3: two fallible bounds sequence the run without holding the path.
+    let bounds = [0s, 1s]
+    assert eval{start: bounds[0], length: bounds[1]} fee{path: "other"}() == [0s: 9]
 }
 
 publish audit(divisor: i64)

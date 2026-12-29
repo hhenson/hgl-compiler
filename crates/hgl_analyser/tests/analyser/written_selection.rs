@@ -225,6 +225,57 @@ const fn unwritten() -> i64 => pick(7)",
     assert_eq!(selected(&checked, "unwritten"), ["pick(i64)"]);
 }
 
+/// ERR-12, GEN-5k, GEN-8: when no candidate takes the nullable
+/// operand whole, its written type still permits a payload read.
+#[test]
+fn a_written_nullable_can_supply_its_payload() {
+    for (ty, literal) in [("f64", "2.0"), ("f64", "7"), ("i64", "7")] {
+        let checked = accepted(&format!(
+            "operator held<T>(x: T) -> i64
+impl const fn held(x: {ty}) -> i64 => 2
+const fn probe(q: bool, v: {ty}?) -> i64 =>
+    held<{ty}?>(if q {{ v }} else {{ {literal} }})"
+        ));
+        let ExprKind::Call { arguments, .. } = &returned(&checked, "probe").kind else {
+            panic!("expected a call");
+        };
+        assert!(matches!(arguments[0].value.kind, ExprKind::NullRead { .. }));
+    }
+}
+
+/// GEN-8, GEN-5h, FN-8: the written element type fixes each tuple or
+/// homogeneous pack entry before a candidate can widen its literals.
+#[test]
+fn written_elements_prevent_a_second_literal_reading() {
+    for (pattern, input) in [("tuple<T>", "(7,)"), ("...list<T>", "[7]")] {
+        let candidate = pattern.replace('T', "f64");
+        let source = format!(
+            "operator real<T>(x: {pattern}) -> i64
+impl const fn real(x: {candidate}) -> i64 => 1
+const fn probe() -> i64 => real<i64>({input})"
+        );
+        let checked = module(&source);
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["operator/operator.no_candidate"],
+            "{}",
+            checked.report
+        );
+        accepted(&source.replace("real<i64>", "real<f64>"));
+    }
+}
+
+/// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
+#[test]
+fn a_written_element_still_allows_a_fixed_extent() {
+    accepted(
+        "operator sized<T>(xs: list<T>) -> i64
+impl const fn sized(xs: list<f64, 2>) -> i64 => 1
+const fn probe() -> i64 => sized<f64>([1, 2])",
+    );
+}
+
 /// GEN-5h, GEN-6b.4: a written generic types no literal of a parameter that
 /// does not name it. The `any` takes the `i64` it is (R3).
 #[test]

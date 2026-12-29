@@ -5,8 +5,7 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
-    DeclarationKind, Detail, INTERFACE_PATH, InterfaceKind, Parameter, REQUEST_TIMEOUT, Type,
-    interface_signature,
+    DeclarationKind, Detail, InterfaceKind, Parameter, REQUEST_TIMEOUT, Type, interface_signature,
 };
 use hgl_diagnostics::Location;
 
@@ -183,12 +182,7 @@ impl Builder<'_, '_> {
             .declaration()
             .map(|(module, declaration)| program.modules[module].declarations[declaration].kind);
         let interface = kind.and_then(DeclarationKind::interface);
-        let takes_path = interface.is_some() || kind == Some(DeclarationKind::Mesh);
-        // SVC-3: a `path` says which instance the call names, and is known
-        // where the program is lowered. It is no input of the call.
-        let names_instance = |parameter: &Parameter| {
-            takes_path && parameter.configuration && parameter.name == INTERFACE_PATH
-        };
+        let names_instance = |parameter| crate::calls::names_instance(kind, parameter);
         let parameter_for = |arg: &Argument| {
             instance.map_or_else(
                 || arg.parameter.filter(|_| arg.pack.is_none()),
