@@ -193,7 +193,43 @@ void write_child(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
         follow_keys(target, source);
     }
 }
+
+/// TIME-9a.1: select one concrete field. A fixed pair lets hgraph infer
+/// the field schema even when only the graph builder knows the struct.
+/// A missing side has no value to copy.
+struct ChosenLeaf {
+    using Field = hgraph::TsVar<"Field">;
+    static constexpr auto name = "hgl.chosen_leaf";
+
+    static void start(hgraph::State<hgraph::Int> previous) { previous.set(-1); }
+
+    static void eval(hgraph::In<"choose", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> choose,
+                     hgraph::In<"fields", hgraph::TSL<Field, 2>, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::Scalar<"missing", hgraph::Int> missing, hgraph::State<hgraph::Int> previous,
+                     hgraph::Out<hgraph::TSL<Field, 1>> out) {
+        const i64 at = choose.valid() && choose.value() ? 1 : 0;
+        const auto target = out.base().indexed_child_at(0);
+        if (missing.value() == at) {
+            keyed_detail::withdraw_entry(target);
+        } else {
+            write_child(target, fields.base().indexed_child_at(static_cast<std::size_t>(at)), previous.get() != at);
+        }
+        previous.set(at);
+    }
+};
 } // namespace
+
+hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const hgraph::WiringPortRef& condition,
+                                 const hgraph::WiringPortRef* before, const hgraph::WiringPortRef* after) {
+    const auto& field = before ? *before : *after;
+    const auto* pair = hgraph::TypeRegistry::instance().tsl(field.schema, 2);
+    std::vector<hgraph::WiringPortRef> children{before ? *before : field, after ? *after : field};
+    const auto inputs = hgraph::WiringPortRef::structural_source(pair, std::move(children));
+    const i64 missing = !before ? 0 : !after ? 1 : -1;
+    const auto selected = hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition},
+                                                   hgraph::Port<void>{wiring, inputs}, missing);
+    return projected_child(selected.erased(), 0, field.schema, "hglrt: selected field is not bound");
+}
 
 void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& book,
                  const hgraph::ValueView& key, const hgraph::ValueView& previous,
@@ -201,17 +237,9 @@ void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
     const auto input = book.as_dict();
     const auto entries = target.as_dict();
     const auto now = target.evaluation_time();
-    // IDX-7: retire a key added by the last write only if the original
-    // still lacks it. Snapshot the keys before mutating the dictionary.
-    std::vector<hgraph::Value> gone;
-    for (const auto held : entries.keys()) {
-        if (!(key.valid() && held == key) && !input.contains(held)) {
-            gone.emplace_back(held);
-        }
-    }
-    for (const auto& held : gone) {
-        keyed_detail::drop_key(target, held.view());
-    }
+    // IDX-7: the original keeps even its silent keys. A new key exists
+    // only while the assignment supplies a valid child.
+    keyed_detail::drop_absent(target, input, part.valid() ? key : hgraph::ValueView{});
     bool some = false;
     const auto give = [&](const hgraph::ValueView& name, const hgraph::TSInputView& child, bool switched) {
         const auto entry = keyed_detail::hold_key(target, name);
@@ -228,7 +256,7 @@ void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
             give(name, child, book.delta_is_sampled_rebind() || (previous.valid() && name == previous));
         }
     }
-    if (key.valid()) {
+    if (key.valid() && (part.valid() || input.contains(key))) {
         give(key, part, !previous.valid() || !(key == previous));
     }
     if (!some) {
@@ -243,13 +271,17 @@ void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
     keyed_detail::pass_keys_on(target);
 }
 
+std::optional<i64> write_index(std::optional<i64> index, std::size_t count) {
+    if (index && *index < 0) {
+        return static_cast<i64>(list_position(*index, count, std::source_location::current()));
+    }
+    return index;
+}
+
 void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputView& list,
                     std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part) {
-    // IDX-7: resolve against the original, never the extension we published.
     const auto count = list.data_view().indexed_child_count();
-    if (index && *index < 0) {
-        index = static_cast<i64>(list_position(*index, count, std::source_location::current()));
-    }
+    index = write_index(index, count);
     const auto size = index && part.valid() ? std::max(count, static_cast<std::size_t>(*index) + 1) : count;
     const auto held = target.data_view().indexed_child_count();
     if (size < held) {

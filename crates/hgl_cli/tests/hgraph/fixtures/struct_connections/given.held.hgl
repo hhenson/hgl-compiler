@@ -103,6 +103,54 @@ fn moved_end(row: list<Shape>, round: Round, square: Square) -> f64 {
     return radius(xs[0])
 }
 
+# TIME-9a.1–3: a shared concrete struct carries its own fields through a
+# moving write, including inside a field or an entry of another collection.
+struct Box { shape: Shape }
+
+fn moved_radius(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return radius(book["x"])
+}
+
+fn moved_area(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return area(book["x"])
+}
+
+fn moved_box(key: str, first: Round, second: Round) -> f64 {
+    var boxes: dict<str, Box> = {"x": Box(shape: first)}
+    boxes[key] = Box(shape: second)
+    return radius(boxes["x"].shape)
+}
+
+fn new_box(key: str, first: Round, second: Round) -> f64 {
+    var boxes: dict<str, Box> = {"x": Box(shape: first)}
+    boxes[key] = Box(shape: second)
+    return radius(boxes["y"].shape)
+}
+
+fn moved_row(key: str, first: Round, second: Round) -> f64 {
+    let left: list<Shape> = [first]
+    let right: list<Shape> = [second]
+    var rows: dict<str, list<Shape>> = {"x": left}
+    rows[key] = right
+    return radius(rows["x"][0])
+}
+
+fn moved_position(index: i64, first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [first, second]
+    row[index] = second
+    return radius(row[0])
+}
+
+fn after_write(book: dict<str, Shape>, round: Round) -> i64 {
+    var next = book
+    next["x"] = round
+    return len(next)
+}
+
 fn fixed_key(round: Round, square: Square) -> f64 {
     var book: dict<str, Shape> = {"x": square}
     book["x"] = round
@@ -152,4 +200,19 @@ test shape_held {
     assert eval fixed_end(row: [[round]], square: [square]) == [0.0]
 }
 
-# eval-run: compiler, 1 test: TIME-9a's example including moving and fixed writes #3967 #4054
+test concrete_fields_after_writes {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval moved_radius(
+        key: ["x", _, "y", "x"], first: [a, delta<Round>(radius: 3.0)], second: [b],
+    ) == [5.0, _, 3.0, 5.0]
+    assert eval moved_area(key: ["y", "x"], first: [a], second: [b]) == [12.0, 75.0]
+    assert eval moved_box(key: ["x", "y"], first: [a], second: [b]) == [5.0, 2.0]
+    assert eval new_box(key: ["x", "y", "x", "y"], first: [a], second: [b]) == [_, 5.0, _, 5.0]
+    assert eval moved_row(key: ["x", "y"], first: [a], second: [b]) == [5.0, 2.0]
+    assert eval moved_position(index: [-1, -2, 1], first: [a], second: [b]) == [2.0, 5.0, 2.0]
+    let other: dict<str, Shape> = {"y": Square(name: "s", side: 1.0)}
+    assert eval after_write(book: [other], round: [a]) == [2]
+}
+
+# eval-run: compiler, 2 tests: TIME-9a's example including moving and fixed writes #3967 #4054

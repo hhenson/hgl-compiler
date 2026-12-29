@@ -110,6 +110,8 @@ pub enum Position {
     Indexed {
         /// The key or index evaluated before the right hand side.
         key: Box<Result<Operand, Unwritten>>,
+        /// Location of the selector, also used for the intermediate read.
+        at: Location,
         /// Which entries can receive the right hand side.
         source: IndexSource,
     },
@@ -599,6 +601,7 @@ impl Builder<'_, '_> {
                         }
                         Position::Indexed {
                             key: Box::new(key),
+                            at: index.at,
                             source,
                         }
                     }

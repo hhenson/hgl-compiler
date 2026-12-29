@@ -207,7 +207,7 @@ hgraph::Port<hgraph::TS<hgraph::Bool>> held_back_port(hgraph::Wiring& wiring, co
 template <class S>
 hgraph::Port<S> structure_port(hgraph::Wiring&, const hgraph::Port<S>& port,
                                std::source_location where = std::source_location::current()) {
-    if (detail::is_whole(port.own(), port.parts())) {
+    if (detail::is_whole(port.given())) {
         fail_uncoded("a lifted call over a collection of connections given as structs that inherit from its "
                      "element's is not written yet",
                      where);

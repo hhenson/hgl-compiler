@@ -177,4 +177,20 @@ test nested_entry {
     assert eval inserted(book: [["old": Point(x: 1, y: 2)]], key: ["new"], value: [7]) == [7]
 }
 
-# eval-run: compiler, 10 tests: EXPR-2, GEN-21e and IDX-7 graph wiring and indexed writes
+# IDX-7, SET-1: a missing key belongs to the result only while the
+# written field is valid. An original key survives the same withdrawal.
+fn written_keys(book: dict<str, Point>, value: i64) -> set<str> {
+    var next = book
+    next["b"].x = unless_zero(value)
+    return keys(next)
+}
+
+test membership_follows_the_written_field {
+    let point = Point(x: 1, y: 2)
+    assert eval written_keys(book: [["a": point]], value: [_, 7, 0, 8]) ==
+        [["a"], ["a", "b"], ["a"], ["a", "b"]]
+    assert eval written_keys(book: [["b": point]], value: [_, 7, 0]) == [["b"], _, _]
+    assert eval marked(book: [{:}], key: ["b"], value: [_, 7]) == [{:}, ["b": 7]]
+}
+
+# eval-run: compiler, 11 tests: EXPR-2, GEN-21e and IDX-7 graph wiring and indexed writes

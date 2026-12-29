@@ -653,7 +653,7 @@ lowering: partial
 
 hgraph: partial
 
-- A graph can replace a dictionary entry or a growing list position, including a nested structural write. The node restores the previous selection, follows a negative offset and withdraws temporary extensions (`hglrt::replaced_index`, `demo.rebind_place`).
+- A graph can replace a dictionary entry or a growing list position, including a nested structural write. A new dictionary key lasts only while its assigned child is valid (SET-1). The node restores the previous selection, follows a negative offset and withdraws temporary extensions (`hglrt::replaced_index`, `demo.rebind_place`).
 - Fixed lists support an ordinary index. Live fixed-list indices, compound writes through dynamic collections, nullable and atomic parents and the list-write option remain.
 
 ## IDX-8
@@ -1895,10 +1895,9 @@ hgraph: partial
 - The hgraph target gives primitive fields to pinned fmt with compiled specifiers. It emits checked chrono directives with fractional truncation on `%S`, `%T` and `%[S]`, duration totals and padding on the whole field.
 - Boolean width and alignment without the zero flag use the pinned fmt formatter.
 - A `str` at `{:?}` uses the same HGL literal writer as a string inside a collection (FMT-5).
-- Plain string fields measure width and precision in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
+- Plain string fields and temporal fields measure width (and string precision) in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
 - A width or a precision has at most ten digits, zeros before it among them, as fmt reads it; one with more rejects with `format.specifier`.
 - Left: the alternate `#` form of an `f64` with neither a letter nor a precision, and width or precision combined with `?`. Where an `f` precision asks for more than 767 digits, counted from the first that is not zero, the text has too few of them, and so with `#` and `g` for a number below 1: fmt 12.1 makes 767 at most.
-- Open: what the width of a temporal field counts where a wide character stands between its directives, as in `{:>5%H時}`. fmt pads that field and counts `時` as two, and `hgl_value_rules` counts it as one. FMT-4 says that a width counts characters for a `str` alone (hhenson/hgl_core#883).
 
 ## FMT-5
 

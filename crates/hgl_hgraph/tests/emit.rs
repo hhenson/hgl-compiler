@@ -62,6 +62,8 @@ mod expectations;
 mod file_order;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/formatting.rs"]
+mod formatting;
 #[path = "emit/input.rs"]
 mod input;
 #[path = "emit/keyed_fields.rs"]
@@ -2750,6 +2752,8 @@ fn a_field_assignment_rebinds_the_var() {
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
+    // GEN-21e.2: intermediate reads reuse the ordinary bracket reader.
+    assert!(unit.contains("::hglrt::indexed_child<selected_"));
     // GEN-21e.2–3: plain writeback reads after the selection. Compound
     // writeback must reuse the one path read before it (EXPR-18).
     let assignment = |name: &str| {
@@ -2794,6 +2798,10 @@ fn a_field_assignment_rebinds_the_var() {
         "other_field_ticks",
         "saved_parents",
         "written_order",
+        "moving_entry",
+        "growing_positions",
+        "nested_entry",
+        "membership_follows_the_written_field",
     ] {
         assert_eq!(emitted.blocked(test), None, "{test}");
     }
@@ -7450,6 +7458,35 @@ fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
                 "{bounds}\n{text}"
             );
         }
+    }
+}
+
+/// RUN-1, FN-1, FN-17a: an application's entry may take a function, named
+/// or anonymous, of either kind: the target writes its run.
+#[test]
+fn an_applications_entry_may_take_a_function() {
+    for call in [
+        "paced(square, 3)",
+        "paced(fn(n) => n + 1, 3)",
+        "composed(doubled, 3)",
+        "composed(fn(x) => doubled(x), 3)",
+    ] {
+        let source = format!(
+            "application m\n\
+             const fn square(n: i64) -> i64 => n * n\n\
+             fn doubled(x: i64) -> i64 {{ when {{ return x + x }} }}\n\
+             fn paced(g: const fn(i64) -> i64, const n: i64) -> i64 {{ yield 1s: g(n) }}\n\
+             fn composed(g: fn(i64) -> i64, const n: i64) -> i64 => g(paced(square, n))\n\
+             eval {call}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{call}");
+        let application = &emitted.output.applications[0];
+        assert!(
+            application.blocked.is_none(),
+            "{call}: {:?}",
+            application.blocked
+        );
     }
 }
 

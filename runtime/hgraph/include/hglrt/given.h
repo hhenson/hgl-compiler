@@ -213,9 +213,9 @@ class SelectedStruct {
 /// give (TIME-9a, condition 2).
 void check_whole(const hgraph::WiringPortRef& own, std::source_location where);
 
-/// Whether the graph has a whole value of `own` to give, `parts` what it was
-/// given for each key where it made it.
-bool is_whole(const hgraph::WiringPortRef& own, const std::vector<std::pair<hgraph::Value, GivenSource>>* parts);
+/// TIME-9a.3: a partial table of known parts cannot establish that every
+/// element has a whole value.
+bool is_whole(const GivenSource& given);
 
 /// What is wired for a struct known only as its graph is built.
 struct StructWiring {
@@ -256,10 +256,11 @@ struct GivenFacts {
     /// A source of `parts`, in the wiring of the connection. Empty where each is
     /// of that wiring already.
     Reach reach{};
-    /// A moving write requires a read of the result, even at a fixed key.
-    bool follows = false;
     /// Other parts may come from a collection of unknown contents.
     bool open_parts = false;
+    /// A fixed read after a moving write needs the concrete fields of the
+    /// current source. Wire them only for the keys the graph actually reads.
+    std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
 };
 
 /// `facts` of a connection in a child graph, which reaches a part by `reach` as
@@ -268,6 +269,19 @@ GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach);
 
 /// The connection given for one of the parts of `facts`.
 GivenSource given_part(const GivenFacts& facts, const GivenSource& part);
+
+/// TIME-9a.1: resolve a named part, including the result of earlier writes.
+std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFactsRef& facts,
+                                        const hgraph::ValueView& key);
+
+/// A missing alternative contributes no struct and supplies no value.
+/// Join the concrete sources of each field and nested collection separately.
+GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const hgraph::WiringPortRef& condition,
+                         const std::optional<GivenSource>& before, const std::optional<GivenSource>& after);
+
+/// Follow the selected producer of one leaf of a structural connection.
+hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const hgraph::WiringPortRef& condition,
+                                 const hgraph::WiringPortRef* before, const hgraph::WiringPortRef* after);
 
 /// `source` as a port of `S` keeps it.
 template <class S>

@@ -4,6 +4,7 @@
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
+use hgl_lower::statement::Ordinary;
 use hgl_lower::wire::shape::IndexSource;
 use hgl_lower::wire::{Follow, Member, Operand, Parts, Position, Selector, Unwritten, Wire};
 
@@ -17,18 +18,39 @@ pub(in crate::emit) enum Slot {
     /// The C++ of an index into a fixed list, evaluated once already.
     Element(String),
     /// GEN-21g: the saved key connection and its build-time source set.
-    Indexed(String),
+    Indexed {
+        /// The saved port, ordinary key pointer and source set.
+        args: String,
+        /// The parent schema for an intermediate bracket read.
+        collection: Box<Type>,
+        /// The selector's source location.
+        at: Location,
+    },
 }
 
 impl Slot {
     /// The part of the connection `parent` that this is.
-    fn read(&self, parent: &str) -> String {
+    fn read(&self, emitter: &mut Emitter, parent: &str) -> Option<String> {
         let ns = runtime::NAMESPACE;
-        match self {
+        Some(match self {
             Self::Field(index) => format!("::{ns}::field_port<{index}>({parent})"),
-            Self::Indexed(key) => format!("::{ns}::indexed_child({parent}, {key})"),
+            Self::Indexed {
+                args,
+                collection,
+                at,
+            } => {
+                // GEN-21e.2: descend with the same reader as a bracket expression.
+                let (node, _) = match collection.as_ref() {
+                    Type::Dict { key, .. } => emitter.selected_entry(*at, collection, (key, *at)),
+                    _ => {
+                        let index = Type::Scalar(Scalar::I64);
+                        emitter.selected_element(*at, collection, &index, *at)
+                    }
+                }?;
+                format!("::{ns}::indexed_child<{node}>({parent}, {args})")
+            }
             Self::Element(index) => format!("::{ns}::element_port({parent}, {index})"),
-        }
+        })
     }
 
     /// EXPR-15: the connection that is `parent` with this part from `part`.
@@ -36,7 +58,9 @@ impl Slot {
         let ns = runtime::NAMESPACE;
         match self {
             Self::Field(index) => format!("::{ns}::replaced_field<{index}>({parent}, {part})"),
-            Self::Indexed(key) => format!("::{ns}::replaced_index({parent}, {key}, {part})"),
+            Self::Indexed { args, .. } => {
+                format!("::{ns}::replaced_index({parent}, {args}, {part})")
+            }
             Self::Element(index) => {
                 format!("::{ns}::replaced_element({parent}, {index}, {part})")
             }
@@ -194,25 +218,34 @@ impl Printer<'_> {
         };
         let source = source_name(source);
         let ns = runtime::NAMESPACE;
-        let (ordinary, key) = match self.constant_value(key) {
-            Some((value, ty, at)) => {
-                let Some(written) = emitter.written_type(ty, at) else {
-                    return "0".into();
-                };
-                let value = emitter.ordinary(scope, value);
-                let held = Self::hold(emitter, scope, "key", &written, value);
-                let wired = emitter.temporal_constant(ty, &held, at);
-                (format!("&{held}"), wired)
-            }
-            None => {
-                let key = self.supply(emitter, scope, key);
-                let held = Self::hold(emitter, scope, "key", "auto", key);
-                ("nullptr".to_string(), held)
-            }
+        let constant = self.constant_value(key);
+        let Some((ordinary, key)) = self.selector(emitter, scope, key, constant) else {
+            return "0".into();
         };
         format!(
             "::{ns}::{native}({port}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
         )
+    }
+
+    /// FN-3, GEN-21e.2: keep the ordinary value for shape selection and
+    /// wire it once. A live selector has only its saved connection.
+    fn selector(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        key: &Result<Operand, Unwritten>,
+        constant: Option<(&Ordinary, &Type, Location)>,
+    ) -> Option<(String, String)> {
+        let (ordinary, port) = if let Some((value, ty, at)) = constant {
+            let written = emitter.written_type(ty, at)?;
+            let text = emitter.ordinary(scope, value);
+            let held = Self::hold(emitter, scope, "key", &written, text);
+            (format!("&{held}"), emitter.temporal_constant(ty, &held, at))
+        } else {
+            ("nullptr".into(), self.supply(emitter, scope, key))
+        };
+        let port = Self::hold(emitter, scope, "selector", "auto", port);
+        Some((ordinary, port))
     }
 
     /// EXPR-9, EXPR-15: each entry or changed member owns one producer.
@@ -253,28 +286,31 @@ impl Printer<'_> {
                 }) {
                     slots.push(match position {
                         Position::Member(index) => Slot::Field(*index),
-                        Position::Indexed { key, source } => {
+                        Position::Indexed {
+                            key,
+                            source,
+                            at: key_at,
+                        } => {
                             if fixed_list(parent) {
                                 return emitter.missing_reason(at, &WIRE_PLACE);
                             }
                             let ns = runtime::NAMESPACE;
                             let source = source_name(*source);
-                            let (port, ordinary) = match key.as_ref() {
+                            let constant = match key.as_ref() {
                                 Ok(Operand::Value { value, .. }) => {
-                                    let ty = &value.value.ty;
-                                    let Some(written) = emitter.written_type(ty, at) else {
-                                        return "0".into();
-                                    };
-                                    let text = emitter.ordinary(scope, value);
-                                    let held = Self::hold(emitter, scope, "key", &written, text);
-                                    (emitter.temporal_constant(ty, &held, at), format!("&{held}"))
+                                    Some((value.as_ref(), &value.value.ty, *key_at))
                                 }
-                                key => (self.supply(emitter, scope, key), "nullptr".into()),
+                                _ => None,
                             };
-                            let port = Self::hold(emitter, scope, "selector", "auto", port);
-                            Slot::Indexed(format!(
-                                "{port}, {ordinary}, ::{ns}::IndexSource::{source}"
-                            ))
+                            let selector = self.selector(emitter, scope, key, constant);
+                            let Some((ordinary, port)) = selector else {
+                                return "0".into();
+                            };
+                            Slot::Indexed {
+                                args: format!("{port}, {ordinary}, ::{ns}::IndexSource::{source}"),
+                                collection: Box::new(parent.clone()),
+                                at: *key_at,
+                            }
                         }
                         Position::At(index) => {
                             let index = emitter.ordinary(scope, index);
@@ -319,13 +355,8 @@ impl Printer<'_> {
                         slots,
                         part,
                         |parent, slot, _| {
-                            Some(Self::hold(
-                                emitter,
-                                scope,
-                                "parent",
-                                "auto",
-                                slot.read(parent),
-                            ))
+                            let child = slot.read(emitter, parent)?;
+                            Some(Self::hold(emitter, scope, "parent", "auto", child))
                         },
                         replace,
                     )

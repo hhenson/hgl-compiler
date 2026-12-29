@@ -1037,35 +1037,13 @@ struct FixedElement {
 };
 
 namespace detail {
-/// TIME-9a.1: a fixed write can name a sparse position. After a moving
-/// write the facts still describe that position, but its old port alone
-/// no longer supplies it. An unnamed source can reach any new position.
-template <class S, class K, class Select>
-std::optional<hgraph::Port<part_schema_t<S>>> given_at(const hgraph::Port<S>& whole, const K& key,
-                                                       const Select& select) {
-    using V = part_schema_t<S>;
-    const auto* parts = whole.parts();
-    if (parts == nullptr) {
-        return std::nullopt;
-    }
-    SelectedStruct added{hgraph::schema_descriptor<V>::ts_meta()};
-    for (const auto& [name, given] : *parts) {
-        if (!name.has_value()) {
-            added.take(given);
-        } else if (name.view().template checked_as<K>() == key) {
-            if (given.facts && given.facts->follows) {
-                hgraph::Port<V> child = select();
-                child.set_facts({.known = given.facts->known, .none = given.facts->none});
-                return child;
-            }
-            return whole.part(given);
-        }
-    }
-    if constexpr (plain_abstract<V>) {
-        if (!whole.facts()->open_parts && !added.none()) {
-            hgraph::Port<V> child = select();
-            child.set_facts({.known = added.common()});
-            return child;
+/// TIME-9a.1: a fixed write can name a sparse position. A moving write
+/// can contribute concrete fields even where the key is new.
+template <class S, class K>
+std::optional<hgraph::Port<part_schema_t<S>>> given_at(const hgraph::Port<S>& whole, const K& key) {
+    if (whole.parts() != nullptr) {
+        if (auto given = given_at_key(whole.checked_wiring(), whole.facts(), hgraph::Value{key}.view())) {
+            return given_port<part_schema_t<S>>(whole.wiring(), std::move(*given));
         }
     }
     return std::nullopt;
@@ -1076,7 +1054,7 @@ std::optional<hgraph::Port<part_schema_t<S>>> given_at(const hgraph::Port<S>& wh
 template <class C, auto N>
 std::optional<hgraph::Port<C>> given_position(const hgraph::Port<hgraph::TSL<C, N>>& values, std::size_t at) {
     if constexpr (list_schema<hgraph::TSL<C, N>>::growing) {
-        return given_at(values, static_cast<i64>(at), [&] { return hgraph::tsl_element(values, at); });
+        return given_at(values, static_cast<i64>(at));
     } else {
         const auto* declared = hgraph::schema_descriptor<hgraph::TSL<C, N>>::ts_meta();
         if (values.facts() != nullptr || is_given(values.own(), declared)) {

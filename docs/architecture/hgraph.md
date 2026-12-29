@@ -215,6 +215,10 @@ A dictionary or growing list write wires `hglrt::replaced_index` (GEN-21g).
 It remembers the previous selector so a move samples the original child
 at the old position even if that child was silent. The graph keeps the
 possible sources of each part for struct tests and casts (TIME-9a).
+At a fixed key, `given_at_key` resolves earlier writes and `choose_given`
+follows the fields of the common struct. Nested collections resolve their
+own keys on demand. A partially known collection still exposes its structure
+to a lifted length or key query.
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
 the graph's struct. Lowering supplies the ordinary body, the input
@@ -1041,7 +1045,8 @@ has still to correct is listed under `[differences]`, by core's issue, and
 can fail only by its trace. Any other assertion or source
 failure, a host that did not run a case, a new gap, or a listed case
 that passes, is rejected or disappears fails the check. `--write-list`
-writes the list from a run in place of checking it; read the difference
+rewrites unsupported executable entries only after every suite accounts for
+its full inventory and all other checks pass. Read the difference
 before it is committed. `--record DIR` keeps what each run of a test published,
 a file for each root ([the record of a run](runner.md#the-record-of-a-run)). `CoreTarget`
 (`crates/hgl_build_tool/src/core_target.rs`) gives each target’s word and

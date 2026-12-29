@@ -280,7 +280,7 @@ GivenFactsRef facts_of(const WiringPortRef& source) {
 }
 
 GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach) {
-    if (facts == nullptr || (facts->parts == nullptr && facts->children.empty())) {
+    if (!reach || facts == nullptr || (facts->parts == nullptr && facts->children.empty())) {
         return facts;
     }
     GivenFacts made = *facts;
@@ -298,6 +298,123 @@ GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach) {
 
 GivenSource given_part(const GivenFacts& facts, const GivenSource& part) {
     return facts.reach ? GivenSource{facts.reach(part.source), reached(part.facts, facts.reach)} : part;
+}
+
+std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFactsRef& facts,
+                                        const hgraph::ValueView& key) {
+    if (!facts || !facts->parts) {
+        return std::nullopt;
+    }
+    if (facts->lookup) {
+        return facts->lookup(wiring, key, facts->reach);
+    }
+    for (const auto& [name, given] : *facts->parts) {
+        if (name.has_value() && name.equals(key)) {
+            return given_part(*facts, given);
+        }
+    }
+    return std::nullopt;
+}
+
+GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const WiringPortRef& condition,
+                         const std::optional<GivenSource>& before, const std::optional<GivenSource>& after) {
+    SelectedStruct selected{declared};
+    if (before) {
+        selected.take(*before);
+    }
+    if (after) {
+        selected.take(*after);
+    }
+    const auto* common = selected.common();
+    // TIME-9a.1: none contributes no struct. Supply the concrete shape's
+    // silent fields while preserving any shared fields written to none.
+    if (common) {
+        const auto widen_none = [common, &wiring](const GivenSource& own) {
+            return GivenSource{none_as(own.source, struct_wiring(common).never(wiring)), own.facts};
+        };
+        if (before && before->facts && before->facts->none && before->source.schema != common) {
+            return choose_given(wiring, declared, condition, widen_none(*before), after);
+        }
+        if (after && after->facts && after->facts->none && after->source.schema != common) {
+            return choose_given(wiring, declared, condition, before, widen_none(*after));
+        }
+    }
+    // TIME-9a.1: only project the extra fields when both sources actually
+    // carry them. A selection with only a known name has no such fields.
+    const auto carries = [common](const std::optional<GivenSource>& source) {
+        return !source || source->source.schema == common;
+    };
+    const auto* schema = common && carries(before) && carries(after) ? common : declared;
+    GivenSource made;
+    if (const auto count = child_count(schema)) {
+        std::vector<GivenSource> children;
+        children.reserve(count);
+        for (std::size_t at = 0; at < count; ++at) {
+            const auto child = [&](const std::optional<GivenSource>& source) -> std::optional<GivenSource> {
+                if (!source) {
+                    return std::nullopt;
+                }
+                return given_child(*source, at, schema);
+            };
+            children.push_back(choose_given(wiring, child_schema(schema, at), condition, child(before), child(after)));
+        }
+        made = structural_given(schema, std::move(children));
+    } else {
+        made.source = chosen_leaf(wiring, condition, before ? &before->source : nullptr,
+                                  after ? &after->source : nullptr);
+    }
+
+    GivenFacts facts = made.facts ? *made.facts : GivenFacts{};
+    facts.none = selected.none();
+    facts.known = schema == declared ? common : nullptr;
+    if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
+        // A nested dictionary or list has its own key space. Defer the
+        // join until a read names a key, including one absent on one side.
+        GivenParts parts;
+        const auto include = [&](const std::optional<GivenSource>& source) {
+            if (!source || (source->facts && source->facts->none)) {
+                return;
+            }
+            if (!source->facts || !source->facts->parts) {
+                facts.open_parts = true;
+                return;
+            }
+            facts.open_parts = facts.open_parts || source->facts->open_parts;
+            for (const auto& [name, part] : *source->facts->parts) {
+                parts.emplace_back(name.has_value() ? hgraph::Value{name.view()} : hgraph::Value{},
+                                   given_part(*source->facts, part));
+            }
+        };
+        include(before);
+        include(after);
+        facts.parts = std::make_shared<const GivenParts>(std::move(parts));
+        facts.lookup = [condition, before, after, element = schema->element_ts()](
+                           hgraph::Wiring& here, const hgraph::ValueView& key,
+                           const Reach& reach) -> std::optional<GivenSource> {
+            bool unknown = false;
+            const auto read = [&](const std::optional<GivenSource>& source) -> std::optional<GivenSource> {
+                if (!source || (source->facts && source->facts->none)) {
+                    return std::nullopt;
+                }
+                const auto& held = source->facts;
+                auto part = given_at_key(here, reached(held, reach), key);
+                if (!part && (!held || !held->parts || held->open_parts)) {
+                    unknown = true;
+                }
+                return part;
+            };
+            auto left = read(before);
+            auto right = read(after);
+            if (unknown || (!left && !right)) {
+                return std::nullopt;
+            }
+            return choose_given(here, element, reach ? reach(condition) : condition, left, right);
+        };
+    }
+    if (facts.none || facts.known || facts.parts) {
+        made.facts = std::make_shared<const GivenFacts>(std::move(facts));
+    }
+    return made;
 }
 
 WiringPortRef within_child(hgraph::Wiring& child, const WiringPortRef& own, const WiringPortRef& boundary,
@@ -375,11 +492,12 @@ void check_whole(const WiringPortRef& own, std::source_location where) {
     }
 }
 
-bool is_whole(const WiringPortRef& own, const GivenParts* parts) {
-    if (parts == nullptr) {
-        return !open_source(own);
+bool is_whole(const GivenSource& given) {
+    if (!given.facts || !given.facts->parts) {
+        return !open_source(given.source);
     }
-    return std::ranges::none_of(*parts, [](const auto& part) { return open_source(part.second.source); });
+    return !given.facts->open_parts &&
+           std::ranges::all_of(*given.facts->parts, [](const auto& part) { return is_whole(part.second); });
 }
 
 void register_struct_wiring(const SchemaMeta* schema, StructWiring wiring) {
