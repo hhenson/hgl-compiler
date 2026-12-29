@@ -382,12 +382,24 @@ impl<'a> Typer<'a> {
                 let reported = self.results.diagnostics.len();
                 let context =
                     not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || no_context(ty));
-                let (kind, ty) = self.sequence(node, context, fit);
+                // EXPR-9: infer the member type only for an unresolved set.
+                // An explicit `set<any>` still gives its entries their type.
+                let read_as = match context {
+                    Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
+                    other => other,
+                };
+                let (kind, ty) = self.sequence(node, read_as, fit);
                 let ty = match ty {
                     Type::List { element, .. } => {
+                        let waiting = self.modes.graph()
+                            && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
                         let set = Type::Set(element);
                         self.check_collection_constants(node.view().entries(), &set);
-                        self.check_inferred_key(&set, node);
+                        // ERR-9, GEN-7: the application checks a contextual
+                        // key, and graph replay checks an unsettled one.
+                        if !matches!(context, Some(Type::Set(_))) && !waiting {
+                            self.check_inferred_key(&set, node);
+                        }
                         set
                     }
                     other => other,
@@ -574,7 +586,7 @@ impl<'a> Typer<'a> {
                 && (matches!(value.kind, ExprKind::Index { .. })
                     || self.member_call(node.view()).is_some())
         {
-            return (self.child_read(node.view(), value), node.used);
+            return (self.child_read(node.view(), value, fit), node.used);
         }
         (value, node.used)
     }
@@ -1280,6 +1292,7 @@ impl<'a> Typer<'a> {
                     category: ValueCategory::Unsettled,
                     widened: false,
                 },
+                ExpressionFit::Value,
             );
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
@@ -1667,7 +1680,12 @@ impl<'a> Typer<'a> {
                 of
             }
         });
-        if (key.is_none() || value.is_none()) && !expected.is_some_and(open) {
+        // ERR-9: an incompatible place reports the dictionary itself.
+        // An empty dictionary still requires a dictionary context (EXPR-9).
+        if (key.is_none() || value.is_none())
+            && !expected.is_some_and(open)
+            && (!misplaced || items.is_empty())
+        {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::SEQUENCE_CONTEXT,

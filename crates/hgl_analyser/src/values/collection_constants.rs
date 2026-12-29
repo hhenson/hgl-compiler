@@ -17,17 +17,9 @@ impl Typer<'_> {
         nodes: impl Iterator<Item = Written<'a>>,
         collection: &Type,
     ) {
-        let (ty, code, message) = match collection {
-            Type::Dict { key, .. } => (
-                key.as_ref(),
-                codes::DICT_DUPLICATE_KEY,
-                "this dictionary key is the same constant as an earlier key",
-            ),
-            Type::Set(element) => (
-                element.as_ref(),
-                codes::SET_DUPLICATE_MEMBER,
-                "this member of the set is the same constant as an earlier member",
-            ),
+        let (ty, set) = match collection {
+            Type::Dict { key, .. } => (key.as_ref(), false),
+            Type::Set(element) => (element.as_ref(), true),
             _ => return,
         };
         let mut known = HashMap::new();
@@ -71,10 +63,23 @@ impl Typer<'_> {
                 None
             };
             if let Some(first) = first {
-                self.results.diagnostics.emit(
-                    error(Category::Type, code, at, message.to_string(), "EXPR-9")
-                        .with_related(first, "first written here"),
-                );
+                let report = if set {
+                    crate::constant::duplicate_set_member(first, at)
+                } else {
+                    error(
+                        Category::Type,
+                        codes::DICT_DUPLICATE_KEY,
+                        at,
+                        "this dictionary key is the same constant as an earlier key".to_string(),
+                        "EXPR-9",
+                    )
+                    .with_related(first, "first written here")
+                };
+                // ERR-9: a required constant may already have reported
+                // this pair of occurrences before the expression read.
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.results.diagnostics.emit(report);
+                }
             }
         }
     }

@@ -7,8 +7,8 @@ use std::{fs, path::Path};
 use common::{argument, hgl, scratch, text, write};
 
 /// Without a named target, an accepted program is written for hgraph:
-/// a header and units for each module, core's among them, and an entry
-/// unit for its tests.
+/// a header and unit for the project and an entry unit for its tests.
+/// UNIT-11: nothing needs a definition from the prelude.
 #[test]
 fn an_accepted_program_is_written() {
     let directory = scratch("written");
@@ -27,15 +27,54 @@ fn an_accepted_program_is_written() {
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), common::emit_summary(&out));
+    assert_eq!(fs::read_dir(out.join("modules")).unwrap().count(), 2);
     for file in [
-        "modules/type-core.h",
-        "modules/mod-core.h",
-        "modules/mod-core.cpp",
         "modules/mod-demo-pass.h",
         "modules/mod-demo-pass.cpp",
         "tests/test-demo-pass.cpp",
     ] {
         assert!(out.join(file).is_file(), "{file}");
+    }
+}
+
+/// UNIT-11, TIME-5: an uncalled project node still has its hook, with
+/// no generated core header or translation unit.
+#[test]
+fn an_isolated_node_needs_no_core() {
+    let root = scratch("isolated-node");
+    let file = write(
+        &root,
+        "one.hgl",
+        "module one\nfn echo(x: i64) -> i64 {\n    when { return x } }\n",
+    );
+    let out = root.join("out");
+    let result = hgl(&["emit", &file, "--out", &argument(&out)]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let modules = out.join("modules");
+    assert_eq!(fs::read_dir(&modules).unwrap().count(), 2);
+    let unit = fs::read_to_string(modules.join("mod-one.cpp")).unwrap();
+    assert!(
+        unit.contains("echo_hgl") && unit.contains("eval("),
+        "{unit}"
+    );
+    assert!(!unit.contains("mod-core"));
+}
+
+/// UNIT-11: building Core as source must check and emit its unused code.
+#[test]
+fn explicit_core_keeps_uncalled_declarations() {
+    let root = scratch("explicit-core");
+    let file = write(
+        &root,
+        "core.hgl",
+        "module core\nconst fn uncalled() -> bool => true\n",
+    );
+    let out = root.join("out");
+    let result = hgl(&["emit", &file, "--out", &argument(&out)]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    for path in ["modules/mod-core.h", "modules/mod-core.cpp"] {
+        let source = fs::read_to_string(out.join(path)).unwrap();
+        assert!(source.contains("uncalled_hgl("), "{source}");
     }
 }
 
@@ -87,13 +126,10 @@ fn case_distinct_modules_have_distinct_files() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let modules = [
-        "mod-core.cpp",
-        "mod-core.h",
         "mod-tm-+pricing-+app.cpp",
         "mod-tm-+pricing-+app.h",
         "mod-tm-pricing-app.cpp",
         "mod-tm-pricing-app.h",
-        "type-core.h",
         "type-tm-+pricing-+app.h",
         "type-tm-pricing-app.h",
     ];
@@ -107,7 +143,6 @@ fn case_distinct_modules_have_distinct_files() {
                 entry.file_name().into_string().unwrap()
             })
             .collect();
-        found.retain(|name| !name.starts_with("mod-core.part-"));
         found.sort();
         assert_eq!(found, expected, "{directory}");
     }

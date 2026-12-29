@@ -415,7 +415,7 @@
             generics: [],
             answers: [],
             scope: None,
-            options: Some(OptionsKey { path: None, timeout: true }),
+            options: Some(OptionsKey { path: None, timeout: true, mesh: [] }),
           },
         ),
       ],

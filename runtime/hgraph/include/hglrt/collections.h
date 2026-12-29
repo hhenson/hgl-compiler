@@ -416,6 +416,10 @@ struct held_value {
     [[nodiscard]] virtual bool holds_unstable_any_() const = 0;
     /// The held concrete struct as the language writes it (TYPE-3, TST-4).
     [[nodiscard]] virtual std::string text_() const = 0;
+    /// True where the struct held inherits from the abstract struct `wanted`
+    /// (EXPR-34, condition 1). `made`, where given, is a `std::optional` of
+    /// that struct, and then holds the struct held as one.
+    [[nodiscard]] virtual bool parent_(const std::type_info& wanted, void* made) const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -447,6 +451,20 @@ struct held_as : Interface {
         } else {
             return detail::without_text("a value");
         }
+    }
+    [[nodiscard]] bool parent_(const std::type_info& wanted, void* made) const final {
+        const auto as = [&]<class P>(std::type_identity<P>) {
+            if (typeid(P) != wanted) {
+                return false;
+            }
+            if (made != nullptr) {
+                static_cast<std::optional<P>*>(made)->emplace(held_);
+            }
+            return true;
+        };
+        return [&]<class... P>(std::type_identity<std::tuple<P...>>) {
+            return (as(std::type_identity<P>{}) || ...);
+        }(std::type_identity<typename parents<S>::type>{});
     }
 };
 
