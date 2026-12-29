@@ -62,6 +62,12 @@ impl<T> Wire<T> {
     pub fn node(self) -> NodeId {
         self.node
     }
+
+    /// The wire of `node`, which the caller knows to give a `T`.
+    pub(crate) fn of_node(node: NodeId) -> Self {
+        let of = PhantomData;
+        Wire { node, of }
+    }
 }
 
 /// A node of one [`Wiring`], by its number in the order of the wiring.
@@ -612,6 +618,8 @@ pub struct Wiring {
     pub(crate) globals: Store,
     /// A slot is reserved while its clients are wired.
     pub(crate) services: Vec<Option<crate::services::Service>>,
+    /// The first failure of its construction (TIME-9a).
+    pub(crate) fault: Option<crate::Fault>,
 }
 
 impl Default for Wiring {
@@ -639,6 +647,7 @@ impl Wiring {
             outer: None,
             globals: Store::default(),
             services: Vec::new(),
+            fault: None,
         }
     }
 
@@ -793,7 +802,11 @@ impl Wiring {
 
     /// Ends the wiring. A node whose output reaches no sink and not the
     /// result is left out (FN-3): it has no record, no memory and no hook.
+    /// Panics if its construction failed ([`failure`](Self::failure)).
     pub fn plan(mut self) -> Plan {
+        if let Some(failure) = self.failure() {
+            panic!("a graph that failed has no plan: {failure}");
+        }
         // Release the sharing tables before allocating the plan.
         self.lifted = HashMap::new();
         self.written = HashMap::new();

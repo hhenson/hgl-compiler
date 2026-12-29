@@ -244,8 +244,8 @@ impl Program {
     }
 }
 
-/// GEN-39c: the implementation selected for a concrete struct. The
-/// dispatch's own declaration denotes its default block.
+/// GEN-39c, GEN-40: the implementation selected for a concrete struct or a
+/// mesh's key. The public declaration itself denotes its default block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DispatchTarget {
     /// Module and declaration of the implementation.
@@ -256,7 +256,9 @@ pub struct DispatchTarget {
     pub type_packs: Vec<crate::hir::TypePackArgument>,
 }
 
-/// GEN-39c/d: one choice table per program and dispatch application.
+/// GEN-39c/d, GEN-40: one choice table per program and application of a
+/// dispatch or a mesh. A struct takes its entry in `choices`, and anything
+/// else takes `default`.
 #[derive(Debug, Clone)]
 pub struct DispatchTable {
     /// The application or tested module and, for a test, its position.
@@ -265,7 +267,9 @@ pub struct DispatchTable {
     pub dispatch: DispatchTarget,
     /// Concrete descendants and their unique implementations.
     pub choices: Vec<(Type, DispatchTarget)>,
-    /// The block for an unknown struct, if the dispatch declares one.
+    /// The block for an unknown struct, if one is declared. Where a mesh's
+    /// key chooses nothing by its type, `choices` is empty and this is the
+    /// one implementation of every key: a candidate or the block (GEN-40).
     pub default: Option<DispatchTarget>,
     /// GEN-39g.4: calls on rounds need a switch even for a concrete selector.
     /// A single expression can be on a round in just one caller specialization.
@@ -275,7 +279,7 @@ pub struct DispatchTable {
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
-    /// GEN-39c/d: choices reached from application, test and adaptor roots.
+    /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: allowance for the current call's witness searches.
     /// Type-only callback probes also read the program by shared reference.
@@ -1313,8 +1317,13 @@ impl DeclarationKind {
     /// still gives a native candidate an operator as its target.
     pub fn takes_candidate(self, candidate: Self) -> bool {
         self == Self::Operator
-            || matches!(self, Self::Dispatch | Self::Mesh)
-                && matches!(candidate, Self::Implementation(..))
+            || self.chooses_per_program() && matches!(candidate, Self::Implementation(..))
+    }
+
+    /// GEN-39d, GEN-40: a call names the public declaration alone, and each
+    /// program has a table of the implementations that it can choose.
+    pub fn chooses_per_program(self) -> bool {
+        matches!(self, Self::Dispatch | Self::Mesh)
     }
 
     /// The kind of an interface (SVC-2), or `None` for what is none.
