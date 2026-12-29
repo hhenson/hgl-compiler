@@ -807,6 +807,6 @@ impl Emitter<'_> {
 
 /// The function `name` of a provider as it is called: in wiring, which can wire a
 /// statement again, it is called once (FN-3, `hglrt/continuation.h`).
-fn once(name: &str) -> String {
+pub(super) fn once(name: &str) -> String {
     format!("::{}::provided<&{name}>", runtime::NAMESPACE)
 }

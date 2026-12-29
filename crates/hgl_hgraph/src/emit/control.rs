@@ -792,7 +792,7 @@ impl Emitter<'_> {
         ));
         for call in &rehearsed {
             wiring.push_str(&format!(
-                "{deeper}continued_.rehearse([&] {{ static_cast<void>({call}); }});\n"
+                "{deeper}continued_.rehearse([&] {{ return {call}; }});\n"
             ));
         }
         for graph in &compiled {

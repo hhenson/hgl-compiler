@@ -1290,7 +1290,80 @@ fn printed(b: bool, c: bool, n: i64) -> i64 {
 }
 fn quiet(b: bool, c: bool, n: i64) -> i64 {
     if b { if c { return n } } else { let k = 6 // 2 }
+    return told(n, 3) + n
+}
+const d: i64 = 0
+fn branch_fails(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        let q = 6 // d
+        return n + q
+    }
+    debug_print("after")
+    return n
+}
+fn tail_fails(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        debug_print("second")
+        return n
+    }
+    let q = 6 // d
+    return n + q
+}
+fn both_can_fail(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } } else { let k = 6 // 2 }
     return told(n, 6 // 3) + n
+}
+fn unmatched(b: bool, n: i64, const mode: i64) -> i64 {
+    if b { let k = 1 } else {
+        switch mode { case 1: return n }
+        return n
+    }
+    debug_print("after")
+    return n
+}
+const fn noisy() -> i64 {
+    debug_print("default")
+    return 2
+}
+fn by_default(n: i64, const k: i64 = noisy()) -> i64 { when { return n * k } }
+fn omitted(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return by_default(n)
+}
+fn not_omitted(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return by_default(n, 3)
+}
+struct Scale { k: i64 = noisy() }
+fn scaled(n: i64, const by: Scale) -> i64 { when { return n * by.k } }
+fn omitted_field(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return scaled(n, Scale())
+}
+fn labelled(n: i64, const text: str) -> i64 { when { return n } }
+fn clocked(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return labelled(n, format("{wall_time}"))
+}
+native type Wire { side: i64 }
+fn property(b: bool, c: bool, n: i64, const wire: Wire) -> i64 {
+    if b { if c { return n } }
+    return told(n, wire.side)
+}
+fn doubled(n: i64) -> i64 => n * 2
+fn argument(b: bool, n: i64) -> i64 {
+    return doubled(if b { n } else {
+        debug_print("second")
+        return 1
+    })
+}
+fn argument_followed(b: bool, n: i64) -> i64 {
+    let from = doubled(if b { n } else {
+        debug_print("second")
+        return 1
+    })
+    debug_print("after")
+    return from
 }
 "#,
     )]);
@@ -1303,9 +1376,27 @@ fn quiet(b: bool, c: bool, n: i64) -> i64 {
         ("given", Some(true)),
         ("printed", Some(false)),
         ("quiet", None),
+        ("branch_fails", Some(true)),
+        ("tail_fails", Some(true)),
+        ("both_can_fail", Some(true)),
+        ("unmatched", Some(true)),
+        ("omitted", Some(false)),
+        ("not_omitted", None),
+        ("omitted_field", Some(false)),
+        ("clocked", Some(false)),
+        ("property", Some(false)),
+        ("argument", None),
+        ("argument_followed", Some(true)),
     ] {
         let at = At::new(&program, name, 0);
-        let (selection, ends) = selection(at.lower(0));
+        let mut walked = at.lower(0);
+        // An `if` given as an argument stands in a block.
+        while let [Step::Block(block)] = walked.steps.as_slice() {
+            let ends = walked.ends;
+            walked = block.body[0].clone();
+            assert_eq!(walked.ends, ends, "{name}");
+        }
+        let (selection, ends) = selection(walked);
         assert!(ends, "{name}");
         let shared = selection.shared;
         assert_eq!(shared.map(|shared| shared.rehearsed), wanted, "{name}");
@@ -1319,6 +1410,26 @@ fn quiet(b: bool, c: bool, n: i64) -> i64 {
         for mark in marks {
             assert_eq!(Some(mark), shared.map(|shared| shared.mark), "{name}");
         }
+    }
+}
+
+/// CTRL-5, FN-3: the work of a second branch that returns stands before the call
+/// around the `if`. Where both have work whose order can show, the `if` stays a value.
+#[test]
+fn an_argument_keeps_its_value_where_the_call_around_it_has_work() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\nfn told(n: i64, const k: i64) -> i64 { when { return n * k } }\n\
+         const fn noisy() -> i64 {\n debug_print(\"noisy\")\n return 2\n}\n\
+         fn both(b: bool, n: i64) -> i64 {\n\
+         return told(if b { n } else {\n debug_print(\"second\")\n return 1\n}, noisy())\n}\n\
+         fn only_failures(b: bool, n: i64) -> i64 {\n\
+         return told(if b { n } else { return told(n, 6 // 2) }, 6 // 3)\n}\n",
+    )]);
+    for (name, stands) in [("both", false), ("only_failures", true)] {
+        let at = At::new(&program, name, 0);
+        let found = crate::graphs::argument_arms(&program, &at.body.statements[0]);
+        assert_eq!(found.is_some(), stands, "{name}");
     }
 }
 

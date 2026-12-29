@@ -8,27 +8,34 @@
 // at a time, so the compiler writes
 //
 //     hglrt::SharedContinuation continued_{7};
-//     continued_.rehearse([&] { (void)hgraph::compile_subgraph<first>(wiring); });
-//     continued_.rehearse([&] { (void)hgraph::compile_subgraph<second>(wiring); });
+//     continued_.rehearse([&] { return hgraph::compile_subgraph<first>(wiring); });
+//     continued_.rehearse([&] { return hgraph::compile_subgraph<second>(wiring); });
 //     ... continued_.branch(0, [&] { return hgraph::compile_subgraph<first>(wiring); }) ...
 //     ... continued_.branch(1, [&] { return hgraph::compile_subgraph<second>(wiring); }) ...
 //
 // and in each branch, before the tail, `const hglrt::Continuation continuation_{7};`.
-// A rehearsal wires a branch up to its tail and drops the graph, so that every
-// branch's own calls are made, in order, before the tail's first one. The branch is
-// then wired again, and its calls give what the rehearsal's gave. The first tail
-// wired makes its calls, and each copy gives what those gave.
+// A rehearsal wires a branch up to its tail, so that all that the branches have of
+// their own is evaluated, in order, before the tail is: a call that shows is made
+// then, and what fails fails then. A branch with no tail is whole, and its graph is
+// kept. Another's graph is dropped and it is wired again, and its calls give what the
+// rehearsal's gave. The first tail wired makes its calls, and each copy gives what
+// those gave.
 //
-// Only a call that can be told from its absence is kept: of the store, of `write`,
-// and of a function of a provider. Any other ordinary value is the same each time.
-// The rehearsals are left out where no branch after the first that goes on has such
-// a call.
+// A branch that is wired again finds what the selections in it did the first time, so
+// they rehearse nothing again: however deep selections stand in branches, a graph is
+// wired at most once more for each selection it stands in.
+//
+// A call is kept where making it again shows or may give another value: of the
+// store, of `write`, of the wall clock, and of a function of a provider. Any other
+// ordinary value is the same each time. The rehearsals are left out where the order
+// cannot show.
 #pragma once
 
 #include <any>
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -38,7 +45,7 @@
 namespace hglrt {
 
 /// A call that wiring makes once.
-enum class WiredCall { has, get, put, write, provided };
+enum class WiredCall { has, get, put, write, clock, provided };
 
 namespace detail {
 
@@ -49,18 +56,29 @@ struct CallMade {
     std::any given;
 };
 
-/// The calls of a branch's own statements, or of a tail, in the order made.
+struct SelectionLog;
+
+/// The calls of a branch's own statements, or of a tail, in the order made, and the
+/// returning selections that stand in them. One's calls are in its own log.
 struct CallLog {
     std::vector<CallMade> calls{};
+    std::vector<std::shared_ptr<SelectionLog>> selections{};
     bool complete = false;
+};
+
+/// The calls of the branches of a returning selection, where they are rehearsed, and
+/// of what follows them.
+struct SelectionLog {
+    std::deque<CallLog> own{};
+    CallLog tail{};
 };
 
 /// The wiring of a branch or a tail whose calls `log` keeps, or already has.
 struct CallFrame {
     CallLog* log;
     bool repeats;
-    CallFrame* outer;
-    std::size_t next = 0;
+    std::size_t next_call = 0;
+    std::size_t next_selection = 0;
 };
 
 /// Whether a returning selection is being wired on this thread. False in a node's
@@ -129,13 +147,22 @@ class SharedContinuation {
     SharedContinuation(const SharedContinuation&) = delete;
     SharedContinuation& operator=(const SharedContinuation&) = delete;
 
-    /// Makes the calls of the next branch's own statements: `wire` wires it, and
-    /// is left where the tail begins.
-    void rehearse(const std::function<void()>& wire);
-
-    /// What `wire` gives, the graph of the branch `index`, of those rehearsed.
+    /// Evaluates the next branch's own statements: `wire` gives its graph, and is left
+    /// where the tail begins. Does nothing where the selection is wired again.
     template <class Wire>
-    auto branch(std::size_t index, Wire wire) {
+    void rehearse(Wire wire) {
+        if (!repeats_) {
+            whole_.push_back(rehearsed([&] { return std::any{wire()}; }));
+        }
+    }
+
+    /// The graph of the branch `index`, of those rehearsed, which `wire` gives where
+    /// the rehearsal did not wire it whole.
+    template <class Wire>
+    std::invoke_result_t<Wire> branch(std::size_t index, Wire wire) {
+        if (index < whole_.size() && whole_[index].has_value()) {
+            return std::any_cast<std::invoke_result_t<Wire>>(std::exchange(whole_[index], {}));
+        }
         const Own own(*this, index);
         return wire();
     }
@@ -156,12 +183,14 @@ class SharedContinuation {
         detail::CallFrame* before_;
     };
 
+    /// What `wire` gives, or nothing where it reaches the tail.
+    std::any rehearsed(const std::function<std::any()>& wire);
+
     std::size_t id_;
     SharedContinuation* outer_;
-    /// The branch or the tail that the selection itself is wired in.
-    detail::CallFrame* within_;
-    std::deque<detail::CallLog> own_{};
-    detail::CallLog tail_{};
+    std::shared_ptr<detail::SelectionLog> log_;
+    std::vector<std::any> whole_{};
+    bool repeats_ = false;
     bool rehearsing_ = false;
 };
 
@@ -177,6 +206,7 @@ class Continuation {
   private:
     detail::CallFrame frame_;
     detail::CallFrame* before_;
+    SharedContinuation* selection_;
 };
 
 } // namespace hglrt

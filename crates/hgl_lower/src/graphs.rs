@@ -6,7 +6,7 @@
 //! CTRL-14, CTRL-15).
 
 use crate::calls::may_fail;
-use crate::wired_calls::acts;
+use crate::wired_calls::{acts, matters};
 use hgl_analyser::hir::{
     Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
     ValueCategory, walk_block_nodes_if, walk_statement_nodes,
@@ -130,9 +130,10 @@ pub(crate) struct ArgumentReturn<'s> {
 ///   calls, can check a literal that can fail (LEX-12): its child graph is
 ///   built, and such a literal checked, even while the returning branch is
 ///   selected (CTRL-5);
-/// - the second branch returns and makes a call that wiring makes once
-///   ([`acts`]): it belongs after the first branch's value and before what else
-///   the statement evaluates (FN-3), which that branch has in one;
+/// - the second branch returns, and it and the statement around the `if` both do
+///   work whose order can show ([`matters`], and one of them [`acts`]): the
+///   branch belongs after the first one's value and before that statement
+///   (FN-3), which the first branch has in one;
 /// - a continuing branch can also return, or gives no value or an ordinary
 ///   one (CTRL-13, FN-6);
 /// - the `if` has no `else`, or is the statement's whole value, which the
@@ -183,9 +184,16 @@ pub(crate) fn argument_arms<'s>(
         return None;
     }
     // FN-3: the first branch holds its value within the statement that follows
-    // both, so a call of the second would come after that statement's.
-    if arms[0].1 && acts(program, &arms[1].0) {
-        return None;
+    // both, so the work of the second would come after that statement's.
+    if arms[0].1 && matters(program, &arms[1].0) {
+        let nothing = Expr {
+            kind: ExprKind::Literal(hgl_analyser::hir::Value::Bool(false)),
+            ..found.clone()
+        };
+        let around = [with_argument(statement, &path, nothing)];
+        if matters(program, &around) && (acts(program, &around) || acts(program, &arms[1].0)) {
+            return None;
+        }
     }
     // LEX-12: one pass over each continuing arm covers the arguments after
     // the `if`, every call around it and the branch itself.

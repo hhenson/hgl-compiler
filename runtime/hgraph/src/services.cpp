@@ -594,7 +594,7 @@ hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, h
 
 } // namespace detail
 
-detail::DroppedComposition::DroppedComposition() : set_(current) {
+detail::NotedComposition::NotedComposition() : set_(current) {
     if (!set_) {
         return;
     }
@@ -609,7 +609,7 @@ detail::DroppedComposition::DroppedComposition() : set_(current) {
     }
 }
 
-detail::DroppedComposition::~DroppedComposition() {
+void detail::NotedComposition::put_back() {
     if (!set_) {
         return;
     }

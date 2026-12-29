@@ -200,3 +200,102 @@ eval entry()
         .collect();
     assert_eq!(written, ["first", "second", "after"], "{said}");
 }
+
+/// The lines of `names` that a run of `source`, a graph's functions and its
+/// `entry`, writes, and whether it succeeds.
+fn lines_written(name: &str, source: &str, names: &[&str]) -> (Vec<String>, bool, String) {
+    let root = scratch(name);
+    write(
+        &root,
+        "audit.written_once.hgl",
+        &format!("application audit.written_once\n{source}eval entry()\n"),
+    );
+    let output = hgl_in(
+        &["run", &super::argument(&root), "--target", "hgraph"],
+        &[],
+        &[],
+    );
+    let said = text(&output.stdout) + &text(&output.stderr);
+    let written = said
+        .lines()
+        .filter(|line| names.contains(line))
+        .map(str::to_owned)
+        .collect();
+    (written, output.status.success(), said)
+}
+
+/// UNIT-7, UNIT-8, TYPE-5, FN-3 (#2429): the default of a parameter or a field
+/// that is left out is a value of the statement, whose lines are written once.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn wiring_evaluates_an_omitted_default_once_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let (written, succeeded, said) = lines_written(
+        "omitted-default",
+        r#"const fn told(line: str, k: i64) -> i64 {
+    debug_print("{}", line)
+    return k
+}
+struct Scale { k: i64 = told("field", 3) }
+fn times(n: i64, const k: i64 = told("parameter", 2)) -> i64 { when { return n * k } }
+fn scaled(n: i64, const by: Scale) -> i64 { when { return n * by.k } }
+fn opened(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return 100 } }
+    return times(n) + scaled(n, Scale())
+}
+fn off() -> bool { yield 1us: false }
+fn one() -> i64 { yield 1us: 1 }
+fn entry() -> i64 => opened(off(), off(), one())
+"#,
+        &["parameter", "field"],
+    );
+    assert!(succeeded, "{said}");
+    assert_eq!(written, ["parameter", "field"], "{said}");
+}
+
+/// FN-3, RUN-4 (#2429): what is written after a statement that fails in wiring
+/// does not show, and what is written before it does, whichever branch has it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_failure_in_wiring_comes_in_the_order_written_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let around = |second: &str, after: &str| {
+        format!(
+            "const d: i64 = 0\n\
+             fn opened(b: bool, n: i64) -> i64 {{\n\
+             if b {{ debug_print(\"first\") }} else {{\n{second}\n}}\n\
+             {after}\n}}\n\
+             fn off() -> bool {{ yield 1us: false }}\n\
+             fn one() -> i64 {{ yield 1us: 1 }}\n\
+             fn entry() -> i64 => opened(off(), one())\n"
+        )
+    };
+    for (name, source, wanted) in [
+        (
+            "branch-fails",
+            around(
+                "let q = 6 // d\nreturn n + q",
+                "debug_print(\"after\")\nreturn n",
+            ),
+            vec!["first"],
+        ),
+        (
+            "tail-fails",
+            around(
+                "debug_print(\"second\")\nreturn n",
+                "let q = 6 // d\nreturn n + q",
+            ),
+            vec!["first", "second"],
+        ),
+    ] {
+        let (written, succeeded, said) =
+            lines_written(name, &source, &["first", "second", "after"]);
+        assert!(!succeeded, "{said}");
+        assert!(said.contains("numeric.division_by_zero"), "{said}");
+        assert_eq!(written, wanted, "{name}: {said}");
+    }
+}

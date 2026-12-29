@@ -35,7 +35,7 @@ use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 
-use crate::wired_calls::acts;
+use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
@@ -577,6 +577,11 @@ pub(crate) fn statement(
                         widened: false,
                     })
                 };
+                // `returned` finds the mark, which `rest` has where the order
+                // of the branches and of `rest` can show.
+                let own = arms.each_ref().map(|arm| Some(arm.as_slice()));
+                let (_, marked) = shared(site.program, &own, rest, at);
+                let rest = marked.as_deref().unwrap_or(rest);
                 let [then, other] = arms.map(|arm| continue_block(site.program, arm, rest, at));
                 // A run of its own, so the `if` is lowered as a selection.
                 let selected = Stmt::Expr(Expr {
@@ -732,7 +737,7 @@ fn continue_block(
 /// has none, and `rest` is what follows. With it, `rest` as the one block that
 /// each branch that goes on has a copy of, marked, where it is not such a block
 /// already, of a selection around this one. `None` where nothing in `rest` can
-/// tell: see [`acts`].
+/// tell: see [`acts`] and [`matters`].
 fn shared(
     program: &Program,
     own: &[Option<&[Stmt]>],
@@ -744,16 +749,16 @@ fn shared(
         return (None, None);
     };
     let copies = own.iter().filter(|own| goes_on(own)).count();
-    if !acts(program, rest) {
-        return (None, None);
-    }
-    let rehearsed = own[first + 1..]
-        .iter()
-        .flatten()
-        .any(|own| acts(program, own));
+    // A failure of either keeps what is written after it from showing.
+    let rehearsed = matters(program, rest)
+        && own[first + 1..]
+            .iter()
+            .flatten()
+            .any(|own| matters(program, own));
     let marked = matches!(rest, [lone] if shared_block(lone).is_some());
     let mark = shared_mark(at);
-    let shared = (rehearsed || (copies > 1 && !marked)).then_some(Shared { mark, rehearsed });
+    let shared = (rehearsed || (copies > 1 && !marked && acts(program, rest)))
+        .then_some(Shared { mark, rehearsed });
     let block = shared
         .filter(|_| !marked)
         .map(|_| vec![statement_block(rest.to_vec(), mark)]);
@@ -939,7 +944,7 @@ std::thread_local! {
 fn returned(
     site: &Site,
     (key, form): (&Expr, Form),
-    branches: Vec<(Key, Vec<Stmt>)>,
+    mut branches: Vec<(Key, Vec<Stmt>)>,
     rest: &[Stmt],
     at: Location,
 ) -> Result<Vec<Step>, Unwritten> {
@@ -951,6 +956,16 @@ fn returned(
             reason: &reasons::UNROLLED_RETURN,
         });
     }
+    // An `if` that stood as an argument has what follows it in its branch already.
+    let mut followed = Vec::new();
+    if rest.is_empty() {
+        for (_, own) in &mut branches {
+            if own.last().is_some_and(|last| shared_block(last).is_some()) {
+                followed = own.split_off(own.len() - 1);
+            }
+        }
+    }
+    let rest = if rest.is_empty() { &followed } else { rest };
     let own: Vec<_> = branches
         .iter()
         .map(|(key, own)| (!matches!(key, Key::Unmatched)).then_some(own.as_slice()))

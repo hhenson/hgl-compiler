@@ -1,4 +1,4 @@
-// What the composition of a run's services keeps of a graph that is dropped
+// What the composition of a run's services notes of a graph that may be dropped
 // (services.cpp, continuation.cpp).
 #pragma once
 
@@ -10,15 +10,13 @@
 
 namespace hglrt::services::detail {
 
-/// While it lives, graphs are composed that are then dropped: puts back what the
-/// composition of the run notes of their clients and calls, which are composed
-/// again.
-class DroppedComposition {
+/// What the composition of the run has noted of clients and calls. The graphs composed
+/// after it is made may be dropped, and are then composed again.
+class NotedComposition {
   public:
-    DroppedComposition();
-    ~DroppedComposition();
-    DroppedComposition(const DroppedComposition&) = delete;
-    DroppedComposition& operator=(const DroppedComposition&) = delete;
+    NotedComposition();
+    /// Has the composition note no more than it had.
+    void put_back();
 
   private:
     std::shared_ptr<Set> set_;

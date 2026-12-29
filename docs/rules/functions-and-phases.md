@@ -227,7 +227,8 @@ analyser: partial
 - Function and operator calls bind leftover positional and named arguments to their corresponding packs and check the known element type. The HIR keeps each argument's pack slot and position or source name.
 - A value pack shared with a forwarding callback is checked against the reflected bounds (GEN-10, GEN-17). A short pack reports at the closing parenthesis and a long one at the first excess argument.
 - A native value declaration can borrow a homogeneous positional pack or capture heterogeneous positional and named endpoint packs. Reflected keys and types describe the original payloads (TIME-9).
-- A second positional pack or a second named pack in one declaration reports `pack.duplicate` at its parameter name. A declaration may have one of each kind.
+- A second positional pack or a second named pack in one declaration reports `pack.duplicate` at its parameter name. A pack declared for a function counts as both kinds.
+- Positional and named captures of the same type pack require a callback parameter reflecting that pack. Independent captures report local `pack.shared_capture` (GEN-1).
 - A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied. An argument that matches no parameter left, or a generic value rejected in the call's braces (an exclusion given twice), is reported at the call alone; no instance is made, so its body reports nothing that follows (#1628). A mistyped exclusion also leaves a callback's bounded reflected pack unchecked: its cardinality (GEN-10) is checked once the exclusion is known (#1745). A callback argument that fails to read suppresses its reflected pack's `pack.cardinality`; an empty reflection from a callback that reads is still checked (#1762). Left: a sibling parameter typed `Ps[key]` can still report a follow-on `pack.name` (#713).
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
 - An entry of the enclosing declaration's pack given on to another pack, `inner(n: args["n"])`, has its type in the instance, which resolves that pack (GEN-7, #686).
@@ -270,9 +271,10 @@ hgraph: partial
 - A child graph's calls act on the run's one store (`hglrt::run_store`), as hgraph
   gives the wiring of a child a store of its own. Captured aliases name it too (CRUN-7).
 - A node of a child that reads the store in `start` reads it at each start.
-- Each ordinary call that can be told from its absence, of the store, of `write` or of a
-  provider's function, is made once and in the order written, also where branches of a
-  temporal `if` or `switch` return: a branch's own come before those of what follows
+- Each ordinary call that can be told from its absence, of the store, of `write`, of a
+  provider's function or property, or one that reads the wall clock, is made once and in
+  the order written, also where branches of a temporal `if` or `switch` return: a
+  branch's own work, a failure too, comes before what follows
   (CTRL-5, DBG-2, `hglrt/continuation.h`, `demo.shared_continuation`, #4096).
 - Left: several split growing lists (#370).
 

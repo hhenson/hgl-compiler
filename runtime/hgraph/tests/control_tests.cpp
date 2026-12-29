@@ -3,6 +3,8 @@
 // `compiled::switch_`, as the compiler writes them.
 #include "core_nodes.h"
 
+#include <hglrt/formatting.h>
+
 #include <hgraph/types/subgraph_wiring.h>
 
 #include <doctest/doctest.h>
@@ -13,6 +15,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -447,8 +450,12 @@ TEST_CASE("each branch's own calls come before those of what follows, at any dep
                       mark(wiring, 4);
                       const hglrt::Continuation outer{1};
                       mark(wiring, 6);
+                      return 0;
                   };
-                  const auto returns = [&] { mark(wiring, 3); };
+                  const auto returns = [&] {
+                      mark(wiring, 3);
+                      return 0;
+                  };
                   continued.rehearse(goes_on);
                   continued.rehearse(returns);
                   continued.branch(0, goes_on);
@@ -458,11 +465,13 @@ TEST_CASE("each branch's own calls come before those of what follows, at any dep
               const auto first = [&] {
                   mark(wiring, 1);
                   inner();
+                  return 0;
               };
               const auto second = [&] {
                   mark(wiring, 5);
                   const hglrt::Continuation tail{1};
                   mark(wiring, 6);
+                  return 0;
               };
               continued.rehearse(first);
               continued.rehearse(second);
@@ -471,10 +480,57 @@ TEST_CASE("each branch's own calls come before those of what follows, at any dep
           }) == 123456);
 }
 
+TEST_CASE("what follows a selection reads the wall clock once (FMT-9, FN-3)") {
+    (void)visits_after([](hgraph::Wiring&) {
+        const hglrt::SharedContinuation shared{1};
+        std::vector<hglrt::datetime> read;
+        for (int copy = 0; copy < 2; ++copy) {
+            const hglrt::Continuation tail{1};
+            read.push_back(hglrt::format_wall_time());
+            std::this_thread::sleep_for(1ms);
+        }
+        CHECK(read[0] == read[1]);
+    });
+}
+
+TEST_CASE("a graph that calls itself in a branch is wired in no more than quadratic time (CTRL-5)") {
+    constexpr int depth = 20;
+    int wired = 0;
+    // `mark; if { deeper(level - 1) }  mark  else { return }`, or with the call in the
+    // branch that returns.
+    std::function<int(hgraph::Wiring&, int, bool)> deeper = [&](hgraph::Wiring& wiring, int level, bool returns) {
+        ++wired;
+        count_visit(wiring);
+        if (level == 0) {
+            return 0;
+        }
+        hglrt::SharedContinuation continued{1};
+        const auto goes_on = [&] {
+            const int given = returns ? 0 : deeper(wiring, level - 1, returns);
+            const hglrt::Continuation tail{1};
+            count_visit(wiring);
+            return given;
+        };
+        const auto last = [&] {
+            count_visit(wiring);
+            return returns ? deeper(wiring, level - 1, returns) : 0;
+        };
+        continued.rehearse(goes_on);
+        continued.rehearse(last);
+        continued.branch(0, goes_on);
+        return continued.branch(1, last);
+    };
+    CHECK(visits_after([&](hgraph::Wiring& wiring) { deeper(wiring, depth, true); }) == 3 * depth + 1);
+    CHECK(wired == depth + 1);
+    wired = 0;
+    CHECK(visits_after([&](hgraph::Wiring& wiring) { deeper(wiring, depth, false); }) == 3 * depth + 1);
+    CHECK(wired <= (depth + 1) * (depth + 2) / 2);
+}
+
 TEST_CASE("a failure of a rehearsal is let out, and ends it (RUN-4)") {
     CHECK_THROWS_WITH((void)visits_after([](hgraph::Wiring&) {
                           hglrt::SharedContinuation continued{1};
-                          continued.rehearse([] { hglrt::fail_uncoded("in a branch"); });
+                          continued.rehearse([]() -> int { hglrt::fail_uncoded("in a branch"); });
                       }),
                       doctest::Contains("in a branch"));
     CHECK_FALSE(hglrt::detail::wiring_continues);

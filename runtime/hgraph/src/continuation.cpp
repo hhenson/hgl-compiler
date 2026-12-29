@@ -14,14 +14,17 @@ namespace hglrt {
 
 namespace {
 
+constexpr const char* wired_otherwise = "a branch is wired twice and makes other calls the second time";
+
 /// Leaves the wiring of a branch in a rehearsal where its tail begins.
 struct TailBegins {};
 
-/// The innermost selection, and the innermost branch or tail, being wired.
+/// The innermost selection of which a branch is being wired, and no tail, and the
+/// innermost branch or tail being wired.
 thread_local SharedContinuation* selection = nullptr;
 thread_local detail::CallFrame* frame = nullptr;
 
-/// Whether the two calls can be told apart by their order.
+/// Whether the order of the two calls can show.
 bool order_shows(const detail::CallMade& made, WiredCall call, std::string_view key) {
     const auto of_store = [](WiredCall one) { return one <= WiredCall::put; };
     if (of_store(made.call) && of_store(call)) {
@@ -30,53 +33,50 @@ bool order_shows(const detail::CallMade& made, WiredCall call, std::string_view 
     return !of_store(made.call) && !of_store(call);
 }
 
-/// What a rehearsal notes outside the graph it drops, put back as it ends.
-class Dropped {
+/// Whether the order of a call and one that `log` has, at any depth, can show.
+bool order_shows(const detail::CallLog& log, WiredCall call, std::string_view key) {
+    return std::ranges::any_of(log.calls, [&](const auto& made) { return order_shows(made, call, key); }) ||
+           std::ranges::any_of(log.selections, [&](const auto& inner) {
+               return order_shows(inner->tail, call, key) ||
+                      std::ranges::any_of(inner->own, [&](const auto& own) { return order_shows(own, call, key); });
+           });
+}
+
+/// What the wiring of a graph notes outside it, put back where the graph is dropped.
+class Noted {
   public:
-    Dropped() {
+    Noted() {
         for (auto* scope = detail::CaptureWiring::current; scope; scope = scope->outer) {
             watches_.emplace_back(scope, scope->watches.size());
         }
     }
-    ~Dropped() {
+    void put_back() {
+        services_.put_back();
         for (const auto& [scope, count] : watches_) {
             scope->watches.resize(count);
         }
     }
-    Dropped(const Dropped&) = delete;
-    Dropped& operator=(const Dropped&) = delete;
 
   private:
-    services::detail::DroppedComposition services_{};
+    services::detail::NotedComposition services_{};
     std::vector<std::pair<detail::CaptureWiring*, std::size_t>> watches_{};
 };
 
 } // namespace
 
 const std::any* detail::call_made(WiredCall call, std::string_view key) {
-    CallFrame* source = frame;
-    while (source != nullptr && !source->repeats) {
-        source = source->outer;
-    }
-    if (source != nullptr) {
-        auto& calls = source->log->calls;
-        if (source->next == calls.size() || calls[source->next].call != call || calls[source->next].key != key) {
-            fail_uncoded("a branch is wired twice and makes other calls the second time");
+    if (frame != nullptr && frame->repeats) {
+        const auto& calls = frame->log->calls;
+        if (frame->next_call == calls.size() || calls[frame->next_call].call != call ||
+            calls[frame->next_call].key != key) {
+            fail_uncoded(wired_otherwise);
         }
-        const std::any& given = calls[source->next++].given;
-        for (CallFrame* inner = frame; inner != source; inner = inner->outer) {
-            inner->log->calls.push_back({call, std::string{key}, given});
-        }
-        return &given;
+        return &calls[frame->next_call++].given;
     }
     // The compiler has the branches rehearsed where this could be.
     for (const SharedContinuation* around = selection; around != nullptr; around = around->outer_) {
-        bool in_tail = false;
-        for (const CallFrame* inner = frame; inner != nullptr; inner = inner->outer) {
-            in_tail = in_tail || inner->log == &around->tail_;
-        }
-        if (!in_tail && around->tail_.complete &&
-            std::ranges::any_of(around->tail_.calls, [&](const CallMade& made) { return order_shows(made, call, key); })) {
+        const CallLog& tail = around->log_->tail;
+        if (tail.complete && order_shows(tail, call, key)) {
             fail_uncoded("a branch makes a call after what follows its `if` or `switch` has made one");
         }
     }
@@ -84,26 +84,37 @@ const std::any* detail::call_made(WiredCall call, std::string_view key) {
 }
 
 void detail::keep_call(WiredCall call, std::string_view key, const std::any& given) {
-    for (CallFrame* inner = frame; inner != nullptr; inner = inner->outer) {
-        inner->log->calls.push_back({call, std::string{key}, given});
+    if (frame != nullptr) {
+        frame->log->calls.push_back({call, std::string{key}, given});
     }
 }
 
-SharedContinuation::SharedContinuation(std::size_t id) : id_(id), outer_(selection), within_(frame) {
+SharedContinuation::SharedContinuation(std::size_t id) : id_(id), outer_(selection) {
+    // One that the first wiring did not come to, as its tail began before, is new.
+    if (frame != nullptr && frame->next_selection < frame->log->selections.size()) {
+        log_ = frame->log->selections[frame->next_selection++];
+        repeats_ = true;
+    } else {
+        log_ = std::make_shared<detail::SelectionLog>();
+        if (frame != nullptr) {
+            frame->log->selections.push_back(log_);
+            ++frame->next_selection;
+        }
+    }
     selection = this;
     detail::wiring_continues = true;
 }
 
 SharedContinuation::~SharedContinuation() {
     selection = outer_;
-    detail::wiring_continues = selection != nullptr;
+    detail::wiring_continues = selection != nullptr || frame != nullptr;
 }
 
-void SharedContinuation::rehearse(const std::function<void()>& wire) {
-    const Dropped dropped;
-    const std::size_t index = own_.size();
-    own_.emplace_back();
-    // Put back however the wiring is left.
+std::any SharedContinuation::rehearsed(const std::function<std::any()>& wire) {
+    Noted noted;
+    const std::size_t index = log_->own.size();
+    log_->own.emplace_back();
+    // Ends however the wiring is left.
     struct Rehearsing {
         bool& flag;
         ~Rehearsing() { flag = false; }
@@ -111,20 +122,30 @@ void SharedContinuation::rehearse(const std::function<void()>& wire) {
     rehearsing_ = true;
     const Own own(*this, index);
     try {
-        wire();
+        return wire();
     } catch (const TailBegins&) {
+        noted.put_back();
+        return {};
     }
 }
 
-SharedContinuation::Own::Own(SharedContinuation& of, std::size_t index)
-    : frame_{&of.own_.at(index), of.own_.at(index).complete, of.within_}, before_(std::exchange(frame, &frame_)) {}
+SharedContinuation::Own::Own(SharedContinuation& of, std::size_t index) : frame_{}, before_(frame) {
+    // The calls of a branch that is not rehearsed are those of where the selection stands.
+    if (index < of.log_->own.size()) {
+        detail::CallLog& log = of.log_->own[index];
+        frame_ = {&log, log.complete};
+        frame = &frame_;
+    }
+}
 
 SharedContinuation::Own::~Own() {
-    frame_.log->complete = true;
+    if (frame_.log != nullptr) {
+        frame_.log->complete = true;
+    }
     frame = before_;
 }
 
-Continuation::Continuation(std::size_t id) : frame_{}, before_(frame) {
+Continuation::Continuation(std::size_t id) : frame_{}, before_(frame), selection_(selection) {
     SharedContinuation* of = selection;
     bool rehearsing = false;
     for (; of != nullptr; of = of->outer_) {
@@ -140,13 +161,16 @@ Continuation::Continuation(std::size_t id) : frame_{}, before_(frame) {
         throw TailBegins{};
     }
     // The tail belongs where the selection stands, and to no branch of it.
-    frame_ = {&of->tail_, of->tail_.complete, of->within_};
+    detail::CallLog& tail = of->log_->tail;
+    frame_ = {&tail, tail.complete};
     frame = &frame_;
+    selection = of->outer_;
 }
 
 Continuation::~Continuation() {
     frame_.log->complete = true;
     frame = before_;
+    selection = selection_;
 }
 
 } // namespace hglrt

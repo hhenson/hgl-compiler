@@ -244,4 +244,90 @@ fn captured(b: bool, n: i64) -> i64 {
 test in_a_capture {
     assert eval captured([true, false], [1]) == [123, 100]
 }
-# eval-run: compiler, 15 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096
+
+# FMT-9: a clock that configures a node is read once, for all the copies.
+const fn clock_text() -> str => format("{wall_time}")
+fn stays(n: i64, const text: str) -> bool {
+    inject global_state
+    when modified(n) {
+        let before: str = if has(global_state, "continued_clock") {
+            get(global_state, "continued_clock")
+        } else { text }
+        put(global_state, "continued_clock", text)
+        return before == text
+    }
+}
+fn clocked(b: bool, c: bool, n: i64) -> bool {
+    if b { if c { return false } }
+    return stays(n, clock_text())
+}
+test one_clock_for_each_copy {
+    assert eval clocked([true, false, true], [false], [1, 2, 3]) == [true, true, true]
+}
+
+# An `if` given as an argument, whose second branch returns. The call around it has
+# nothing whose order shows; what follows has.
+fn doubled(n: i64) -> i64 => n * 2
+fn of_an_argument(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    let from = doubled(if b {
+        mark(global_state, 1)
+        n
+    } else {
+        mark(global_state, 2)
+        return 100
+    })
+    mark(global_state, 3)
+    return order_now(n) + from
+}
+test an_argument_in_order {
+    assert eval of_an_argument([true, false], [1]) == [125, 100]
+}
+fn given_whole(b: bool, n: i64) -> i64 {
+    return doubled(if b { n } else {
+        debug_print("second")
+        return 1
+    })
+}
+test an_argument_whose_call_has_no_work {
+    assert eval given_whole([true, false], [4]) == [8, 1]
+}
+
+# A graph that calls itself in a branch is wired a few times for each level, and not
+# twice as often at each. In the first the branch returns, in the second it goes on.
+const fn visit(store: GlobalState) {
+    let visits: i64 = get(store, "continued_visits")
+    put(store, "continued_visits", visits + 1)
+}
+fn deep_last(b: bool, n: i64, const depth: i64) -> i64 {
+    inject global_state
+    if depth == 0 { return n }
+    if b { visit(global_state) } else {
+        visit(global_state)
+        return deep_last(b, n, depth - 1) + 1
+    }
+    visit(global_state)
+    return n
+}
+fn deep_first(b: bool, n: i64, const depth: i64) -> i64 {
+    inject global_state
+    if depth == 0 { return n }
+    var from = n
+    if b { from = deep_first(b, n, depth - 1) } else {
+        visit(global_state)
+        return n
+    }
+    visit(global_state)
+    return from + 1
+}
+fn deep(b: bool, n: i64, const last: bool) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    return if last { deep_last(b, n, 24) } else { deep_first(b, n, 24) }
+}
+test at_a_depth {
+    assert eval deep(b: [false], n: [1], last: true) == [25]
+    assert eval deep(b: [true], n: [1], last: false) == [25]
+}
+# eval-run: compiler, 19 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096

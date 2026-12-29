@@ -186,7 +186,8 @@ lowering: partial
   included (UNIT-13, LEX-12), a continuing branch whose building as
   rewritten (its statements, later arguments and the calls around the `if`),
   through the graphs it calls, checks a zoned literal, a second branch that
-  returns and makes a call that wiring makes once (FN-3, `wired_calls`), an `if` with no
+  returns where it and the call around the `if` both have work whose order can show
+  (FN-3, `wired_calls`), an `if` with no
   `else`, a continuing branch that can also return or gives an ordinary
   value, and an `if` anywhere but an argument keep the value refusal.
 - Left: a temporal return in a loop over an ordinary collection or an unresolved
