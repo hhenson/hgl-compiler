@@ -895,19 +895,12 @@ pub(in crate::values) fn instances_hold(
                         "this destination in the generic graph is checked for this instance",
                     ),
                 ] {
-                    let elsewhere = rejected_calls.graph_reports(
+                    rejected_calls.graph_reports(
                         program,
                         &chain,
                         selecting,
-                        reports,
+                        (reports, message),
                         diagnostics,
-                    );
-                    lifting::report_instance_checks(
-                        &elsewhere,
-                        &from,
-                        diagnostics,
-                        message,
-                        told_at,
                     );
                 }
             }
@@ -1855,15 +1848,16 @@ struct InstanceCallRejections {
 
 impl InstanceCallRejections {
     /// GEN-7p: report graph faults that name the making instances and
-    /// leave the other checks at their graph destinations.
+    /// tell the other checks at the calls that make the instance, with
+    /// `message` at their graph destinations.
     fn graph_reports(
         &mut self,
         program: &Program,
         chain: &InstanceChain,
         selecting: &[values::candidates::Selecting],
-        reports: &Diagnostics,
+        (reports, message): (&Diagnostics, &str),
         diagnostics: &mut Diagnostics,
-    ) -> Diagnostics {
+    ) {
         let mut elsewhere = Diagnostics::new();
         for report in reports.as_slice() {
             if diagnostics.as_slice().contains(report) {
@@ -1893,7 +1887,8 @@ impl InstanceCallRejections {
                 elsewhere.emit(report.clone());
             }
         }
-        elsewhere
+        let from: Vec<_> = chain.from.iter().map(|root| root.at).collect();
+        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, told_at);
     }
 
     fn record(
