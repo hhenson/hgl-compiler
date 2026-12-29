@@ -717,10 +717,10 @@ fn constant_argument(
         }
         // TYPE-8: the structural tag includes the contained type.
         ConstantValue::Boxed(..) | ConstantValue::Str(_) | ConstantValue::Duration(_) => {
-            value_tag(value)
+            value_tag(program, value)
         }
         ConstantValue::Null if matches!(kind, GenericKind::Value(ty) if is_nullable_any(ty)) => {
-            value_tag(value)
+            value_tag(program, value)
         }
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
             Some(names::template_parameter(name))
@@ -839,9 +839,9 @@ fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<
     Some(query_parameter(index))
 }
 
-/// TYPE-3, TYPE-18, FMT-5: a `str` or `duration` argument has no C++
+/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str` or `duration` argument has no C++
 /// template parameter type of its own, so it is carried as the same
-/// structural tag a `Type` is: its identity, `ConstantValue::key`, which
+/// structural tag a `Type` is: its identity, `canonical_value`, which
 /// tells one value from another, and the text FMT-5 writes in a type's
 /// text, `Two<"x, y", "z">` and `Timed<5m>`.
 ///
@@ -849,8 +849,8 @@ fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<
 /// declined. A `str` is written with Rust's `Debug` escapes, as
 /// `ConstantValue::key` does, which differ from HGL's literal writer
 /// (U+0000 is `\0`; #1667).
-fn value_tag(value: &ConstantValue) -> Option<String> {
-    let identity = value.key()?;
+fn value_tag(program: &Program, value: &ConstantValue) -> Option<String> {
+    let identity = hgl_analyser::canonical::canonical_value(program, value)?;
     let spelling = value.canonical_spelling()?;
     Some(format!(
         "::{}::type_tag{{{}, {}}}",

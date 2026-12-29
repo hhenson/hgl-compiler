@@ -415,18 +415,24 @@ impl ConstantValue {
     /// of a generic declaration from another on a target. `None` for
     /// one not valued, or that names a generic parameter.
     pub fn key(&self) -> Option<String> {
+        self.key_with(&Type::identity)
+    }
+
+    /// TYPE-8: targets supply qualified names for boxed types in place
+    /// of compilation-local identities, including inside aggregates.
+    pub(crate) fn key_with(&self, payload: &dyn Fn(&Type) -> Option<String>) -> Option<String> {
         use ConstantValue as V;
         let all = |values: &[ConstantValue]| -> Option<String> {
             Some(
                 values
                     .iter()
-                    .map(ConstantValue::key)
+                    .map(|value| value.key_with(payload))
                     .collect::<Option<Vec<String>>>()?
                     .join(", "),
             )
         };
         Some(match self {
-            V::Boxed(ty, value) => format!("any<{}>({})", ty.identity()?, value.key()?),
+            V::Boxed(ty, value) => format!("any<{}>({})", payload(ty)?, value.key_with(payload)?),
             V::Type(ty) => format!("type({})", ty.identity()?),
             V::Int(value) => value.to_string(),
             // `0.0` and `-0.0` are one value (NUM-4); `{:?}` writes a

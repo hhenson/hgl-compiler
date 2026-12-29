@@ -452,7 +452,7 @@ fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
         }
         ConstantValue::Boxed(ty, value) => Some(format!(
             "any<{}>({})",
-            ty.identity()?,
+            canonical(program, ty)?,
             declared_text(program, value)?
         )),
         ConstantValue::Octets { read, .. } => declared_text(program, read),

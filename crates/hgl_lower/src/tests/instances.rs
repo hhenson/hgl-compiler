@@ -26,8 +26,8 @@ fn call(body: &hgl_analyser::hir::Body) -> (&Callee, &[Argument]) {
     (callee, arguments)
 }
 
-/// TST-1 and UNIT-13: enum constants from different tests identify
-/// different generic types, even when their enum and member names match.
+/// TST-1, TYPE-8 and UNIT-13: the box and its member both name the
+/// test-local enum, independently of the declaration's position.
 #[test]
 fn test_local_enum_constants_identify_distinct_instances() {
     let program = program(&[(
@@ -54,13 +54,23 @@ test second {
         .declared(module, keep)
         .iter()
         .map(|instance| {
-            crate::canonical::canonical(&program, &instance.signature.parameters[0].ty)
-                .expect("the concrete argument has a canonical type")
+            let ty = &instance.signature.parameters[0].ty;
+            let Type::Named { arguments, .. } = ty else {
+                panic!("expected Box<Mode.x>");
+            };
+            let tag = hgl_analyser::instance_set::GenericArg::of(&program, &arguments[0]);
+            let key = crate::canonical::canonical(&program, ty)
+                .expect("the concrete argument has a canonical type");
+            assert_eq!(key, format!("m::Box<{}>", tag.text().unwrap()));
+            key
         })
         .collect();
     assert_eq!(
         keys,
-        ["m::Box<m::first::Mode.x>", "m::Box<m::second::Mode.x>"]
+        [
+            "m::Box<any<m::first::Mode>(m::first::Mode.x)>",
+            "m::Box<any<m::second::Mode>(m::second::Mode.x)>",
+        ]
     );
 }
 
