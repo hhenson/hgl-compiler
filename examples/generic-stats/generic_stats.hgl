@@ -29,6 +29,10 @@ fn book_heading(book: str) -> result<str, error> => heading(book)
 /** A numbered batch has no candidate, so the block gives its heading. */
 fn batch_heading(number: i64) -> result<str, error> => heading(number)
 
+# MESH-8. An adaptor asks the mesh from outside the group.
+feed cover_title() -> result<str, error>
+adaptor cover serves cover_title { cover_title = book_heading("Trades") }
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
@@ -82,8 +86,8 @@ export const fn changed_fields<S>(before: S, after: S) -> str
     requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
 {
     var names = ""
-    for name, value in before {
-        if value != getattr_(after, name) {
+    for name in before {
+        if getattr_(before, name) != getattr_(after, name) {
             names += name + ";"
         }
     }

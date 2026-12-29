@@ -44,11 +44,12 @@ pub(crate) mod children {
     }
 }
 
-/// Which ignored SDK cases to run alongside Core.
+/// Which ignored SDK cases to run from the test pack.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Suite {
     Gate,
     Full,
+    Integration,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +71,7 @@ impl Job {
 
 fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
     let mut plan = Vec::new();
-    if !standalone {
+    if !standalone && !matches!(suite, Suite::Integration) {
         if report_enabled {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
@@ -86,6 +87,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         }
         Suite::Gate => plan.push(Job::Harness("--gate")),
         Suite::Full => plan.push(Job::Harness("--full")),
+        Suite::Integration => plan.push(Job::Harness("--integration")),
     }
     plan
 }
@@ -143,7 +145,9 @@ fn run_job(
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let threads = if cfg!(target_os = "macos") {
+            let threads = if mode == "--integration" {
+                1
+            } else if cfg!(target_os = "macos") {
                 jobs
             } else {
                 jobs.min(8)
@@ -204,7 +208,7 @@ fn run_job(
         // A failed command may leave no usable report. It still finished,
         // so allow the tester to retry just the documentation.
         let docs = || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
-        match docs().and_then(|results| report_docs(&results, &mut out)) {
+        match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
             Ok(ok) => passed &= ok,
             Err(error) => {
                 writeln!(out, "error: Core documentation: {error}")?;
@@ -244,6 +248,8 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     );
     assert_eq!(ids(Suite::Gate, true, false), ["sdk:gate"]);
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
+    assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
+    assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
 }
 
 #[test]
@@ -255,7 +261,16 @@ fn sdk_batches_keep_the_first_failure_code() {
 
 /// TST-15: preserve the individual outcomes and their full explanations
 /// as libtest JSON. The harness summary belongs only to the SDK cases.
-fn report_docs(cases: &[CaseResult], mut log: impl io::Write) -> Result<bool> {
+fn report_docs(directory: &Path, cases: &[CaseResult], mut log: impl io::Write) -> Result<bool> {
+    let passed = show_docs(cases, &mut log)?;
+    let problems = crate::core_gate::inventory_problems(directory, cases)?;
+    for problem in &problems {
+        writeln!(log, "error: Core documentation: {problem}")?;
+    }
+    Ok(passed && problems.is_empty())
+}
+
+fn show_docs(cases: &[CaseResult], mut log: impl io::Write) -> Result<bool> {
     writeln!(log, "\n     Running core-doc-examples")?;
     if cases.is_empty() {
         return Err("no Core documentation cases selected".into());
@@ -307,7 +322,7 @@ fn documentation_results_keep_the_cases_and_their_reasons() -> Result<()> {
     cases[0].site.name = "ordinary".into();
     cases[2].site.name = "other".into();
     let mut log = Vec::new();
-    assert!(!report_docs(&cases, &mut log)?);
+    assert!(!show_docs(&cases, &mut log)?);
     let log = String::from_utf8(log)?;
     let events = log
         .lines()
@@ -321,7 +336,48 @@ fn documentation_results_keep_the_cases_and_their_reasons() -> Result<()> {
         json!({"type":"test","event":"failed","name":"executable demo::Box#example-1","stdout": reason})
     );
     assert_eq!(events[2]["event"], "ignored");
-    assert!(report_docs(&cases[..1], io::sink())?);
-    assert!(report_docs(&[], io::sink()).is_err());
+    assert!(show_docs(&cases[..1], io::sink())?);
+    assert!(show_docs(&[], io::sink()).is_err());
+    Ok(())
+}
+
+/// SDOC-9, TST-15: a passing example cannot stand in for another example.
+#[test]
+fn documentation_reports_must_include_every_example() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("demo.hgl");
+    let example = "/** Value.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/";
+    fs::write(
+        &file,
+        format!(
+            "module demo\n{example}\nconst fn a() -> i64 => 1\n{example}\nconst fn b() -> i64 => 2\n"
+        ),
+    )?;
+    let parsed = hgl_driver::source::parse_program_as_written(
+        &[hgl_driver::tree::SourcePath::given(file)],
+        Default::default(),
+        true,
+    )
+    .unwrap();
+    let cases: Vec<_> =
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
+            .into_iter()
+            .map(|(kind, place)| CaseResult {
+                site: hgl_runner::CaseSite {
+                    module: "demo".into(),
+                    name: format!("example-{}", place.line),
+                    place,
+                },
+                kind,
+                outcome: Status::Passed,
+                reason: None,
+                cause: None,
+            })
+            .collect();
+    assert_eq!(cases.len(), 2);
+    assert!(report_docs(root.path(), &cases, io::sink())?);
+    let mut log = Vec::new();
+    assert!(!report_docs(root.path(), &cases[..1], &mut log)?);
+    assert!(String::from_utf8(log)?.contains(&format!("demo.hgl:{}:", cases[1].site.place.line)));
     Ok(())
 }

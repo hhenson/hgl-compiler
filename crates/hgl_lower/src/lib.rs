@@ -235,13 +235,13 @@ fn graph_plans(
 ) -> GraphPlans {
     let (made, mut services) = Services::of(program, limits, diagnostics);
     let meshes = Meshes::of(program, &made, &mut services);
-    meshes.warn(program, diagnostics);
     let instances = Instances::of(program, made);
     if checking {
-        admit_runs(program, &instances, &mut services, diagnostics);
+        admit_runs(program, &instances, &mut services, &meshes, diagnostics);
     } else {
-        services.time(program, &instances, diagnostics);
+        services.time(program, &instances, &meshes, diagnostics);
     }
+    meshes.warn(program, &services, diagnostics);
     let readers = Collector::default();
     let operations = operations::Operations::of(program);
     let mut runs = Runs::of(program, &instances, &operations, &readers, passes);
@@ -264,13 +264,15 @@ fn graph_plans(
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
-        Meshes::of(program, &made, &mut services).warn(program, diagnostics);
+        let meshes = Meshes::of(program, &made, &mut services);
         admit_runs(
             program,
             &Instances::of(program, made),
             &mut services,
+            &meshes,
             diagnostics,
         );
+        meshes.warn(program, &services, diagnostics);
     }
 }
 
@@ -278,10 +280,11 @@ fn admit_runs(
     program: &Program,
     instances: &Instances,
     services: &mut Services,
+    meshes: &Meshes,
     diagnostics: &mut Diagnostics,
 ) {
     let mut timed = Diagnostics::new();
-    services.time(program, instances, &mut timed);
+    services.time(program, instances, meshes, &mut timed);
     // A run that is only not written yet is admitted.
     for failure in timed
         .as_slice()

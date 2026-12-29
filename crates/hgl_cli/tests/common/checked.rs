@@ -42,9 +42,9 @@ use hgl_driver::tree::SourcePath;
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
+use super::common::workspace;
 use super::markdown::{markdown, markdown_in, read_text};
 use super::rules::{rule_parts, rule_shaped, rules_defined};
-use super::workspace;
 
 /// The sections of an example's README, in order: each a level-two
 /// heading.

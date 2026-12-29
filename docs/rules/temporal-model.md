@@ -53,14 +53,19 @@ analyser: partial
 - In a graph, `const` parameters, `switch` labels, `while` conditions, store calls, and a value function's declared configuration need their values during construction. A connection in any of those places rejects with `connection.as_constant` (FN-3, CTRL-15, FN-9, EXPR-14). An endpoint operation takes no input there (TIME-9).
 - A connection given as a written generic value argument rejects with `generic.argument_constant` (GEN-8).
 - A connection used as a fixed list size in a local annotation rejects with
-  `list.size` (TYPE-10). An immediately invoked anonymous function preserves
-  the connection category of its result, including through a local binding.
+  `list.size` (TYPE-10). A local given an immediately invoked anonymous
+  function and named as the size has the connection category of the result; a
+  call written in the size itself always rejects (UNIT-13).
   The result depends on reached captures, supplied callbacks, selectors and
   writes that determine the returned value (CTRL-13 to CTRL-15, EXPR-16).
   A nested direct call uses the enclosing bindings of the pass that reaches it.
   The check follows known fixed ranges in order. Comparisons and case labels
   use the bounds of iteration names and their immutable aliases. Reached
   initializers and loop bindings supply the category of later reads.
+
+lowering: partial
+
+- Items 3 and 4: service timing treats joined meshes as a single host with direct reads and sends. An outside key crosses a feedback (MESH-3, MESH-8). Execution of the host awaits #3905.
 
 hgraph: partial
 
@@ -90,6 +95,10 @@ analyser: partial
 - `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
 - A sequence that names inputs is no selector's form (`endpoint.argument`)
 
+driver: done
+
+- Build, run and test commands report the surviving program's warnings on standard error. Reused native builds replay the warnings stored with the build.
+
 lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
@@ -107,7 +116,9 @@ hgraph: partial
   switch between entries with no value. A node with an `expect` line that reads
   an input, or a handler with no `modified` selector, leaves such an evaluation
   before either runs, unless an input it subscribes to lost its value
-  (CTRL-2, FN-20, TIME-10, #2053, #2089).
+  (CTRL-2, FN-20, TIME-10, #2053, #2089). So does one whose `modified` selector
+  names an input a hook can passivate, or stands after another condition: a
+  passive publication is no wake, and the condition could fail (END-5, #2852).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
