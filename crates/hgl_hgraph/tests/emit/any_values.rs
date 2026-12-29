@@ -6,6 +6,46 @@ use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
 
 use super::{emit_with, module, read_bundled_program};
 
+/// TYPE-8, OPS-2 (#2083): boxing must not replace the contained struct's
+/// declared equality with C++ memberwise equality.
+#[test]
+fn boxing_a_struct_with_declared_equality_is_refused() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+struct Plain { rank: i64 }
+const fn box_plain(x: Plain) -> any => x
+const fn box_grade(x: Grade) -> any => x
+const fn box_optional(x: Grade) -> any? => x
+const fn box_whole_nullable(x: Grade?) -> any => x
+const fn compare_boxed(x: any, y: Grade) -> bool => x == y
+const fn box_nested(x: list<Grade>) -> any => x
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported.len(), 5, "{:?}", emitted.reported);
+    for (ty, count) in [("Grade", 3), ("Grade?", 1), ("list<Grade>", 1)] {
+        let message = format!("boxing `{ty}` into `any` with a declared `eq_` for `Grade`");
+        assert_eq!(
+            emitted
+                .reported
+                .iter()
+                .filter(|report| report.contains(&message))
+                .count(),
+            count,
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// What the target refuses of the module `text`, when the analyser has
 /// rejected nothing in it but a `null` given to an `any` (TYPE-14). A
 /// driver stops at that error; the target's own check is tested past it.

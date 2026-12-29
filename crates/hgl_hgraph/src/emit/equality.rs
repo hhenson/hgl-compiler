@@ -31,7 +31,7 @@
 use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Answer, Callee, ExprKind};
 use hgl_analyser::{
-    DeclarationKind, Detail, PartEquality, Program, Role, TestCandidateScope, Type,
+    DeclarationKind, Detail, NamedKind, PartEquality, Program, Role, TestCandidateScope, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -91,6 +91,26 @@ impl Comparison {
 }
 
 impl Emitter<'_> {
+    /// TYPE-8, OPS-2: a box's erased comparison uses C++ equality. Refuse
+    /// a struct with its own concrete `eq_`, including in a structural
+    /// value's parts. Boxing alone does not select an equality candidate.
+    pub(super) fn check_boxed_equality(&mut self, ty: &Type, at: Location) -> bool {
+        let mut pending = vec![ty.clone()];
+        let mut seen = Vec::new();
+        while let Some(part) = pending.pop() {
+            if seen.contains(&part) {
+                continue;
+            }
+            if declares_boxed_eq(self.program, &part) {
+                self.refuse(at, reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]));
+                return false;
+            }
+            pending.extend(self.program.equality_parts(&part));
+            seen.push(part);
+        }
+        true
+    }
+
     /// Core's structural `==` of two values of `ty`, where a part of
     /// `ty` at some depth has an equality the program declares
     /// (module docs), as a lambda of the two; `scope` is the test
@@ -398,6 +418,36 @@ impl Emitter<'_> {
         self.refuse(at, reasons::with(&reasons::PART_EQUALITY, &[name]));
         None
     }
+}
+
+/// Whether a value implementation of `eq_` explicitly takes this
+/// struct type for both operands (OPS-2).
+fn declares_boxed_eq(program: &Program, ty: &Type) -> bool {
+    if !matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    ) {
+        return false;
+    }
+    program.modules.iter().any(|module| {
+        module
+            .declarations
+            .iter()
+            .zip(&module.details)
+            .any(|(declaration, detail)| {
+                declaration.name == "eq_"
+                    && matches!(
+                        declaration.kind,
+                        DeclarationKind::Implementation(Role::Value, _)
+                    )
+                    && matches!(detail, Detail::Callable(signature)
+                        if matches!(signature.parameters.as_slice(),
+                            [left, right, ..] if &left.ty == ty && &right.ty == ty))
+            })
+    })
 }
 
 /// The comparisons `each`, all of which hold.
