@@ -239,7 +239,11 @@ void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& 
     const auto now = target.evaluation_time();
     // IDX-7: the original keeps even its silent keys. A new key exists
     // only while the assignment supplies a valid child.
-    keyed_detail::drop_absent(target, input, part.valid() ? key : hgraph::ValueView{});
+    if (part.valid()) {
+        keyed_detail::drop_absent(target, input, key);
+    } else {
+        keyed_detail::drop_absent(target, input);
+    }
     bool some = false;
     const auto give = [&](const hgraph::ValueView& name, const hgraph::TSInputView& child, bool switched) {
         const auto entry = keyed_detail::hold_key(target, name);
