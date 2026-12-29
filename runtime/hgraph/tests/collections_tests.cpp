@@ -1197,7 +1197,7 @@ TEST_CASE("a user function named hash_of does not shadow hglrt::hash_of via ADL"
     CHECK(points.size() == 2);
     CHECK(points.contains(Point{1, 2}));
     CHECK_FALSE(points.contains(Point{5, 6}));
-    const hglrt::dict<Point, i64> book{{Point{1, 2}, 10}, std::array{Point{3, 4}, 20}};
+    const hglrt::dict<Point, i64> book{{Point{1, 2}, 10}, {Point{3, 4}, 20}};
     CHECK(hglrt::get_dict_K__T__K(book, Point{1, 2}) == std::optional<i64>{10});
     CHECK(hglrt::get_dict_K__T__K(book, Point{5, 6}) == std::nullopt);
     const hglrt::set<std::tuple<Point, i64>> tuples{{Point{1, 2}, 7}};
