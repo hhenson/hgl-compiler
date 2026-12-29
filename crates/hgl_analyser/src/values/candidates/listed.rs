@@ -14,15 +14,17 @@ impl<'a> Typer<'a> {
     /// the arguments. It is all there is for a callback and a required call,
     /// which ask for a whole signature (FN-17, GEN-16). It is also the last
     /// one where the candidate's result is a type parameter alone, `bare`,
-    /// that a parameter names too: the place then says what an argument is
-    /// taken as, an integer literal as an `f64` (GEN-2b, condition 2).
+    /// and is tried only where the arguments refuse a listed type: the place
+    /// then says what they are taken as, an integer literal as an `f64`
+    /// (GEN-2b, condition 2).
     pub(super) fn requested_outputs<'r>(
         &self,
         reading: &AdmissionReading<'r, 'a>,
-        signature: &Signature,
+        tried: &BoundCandidate<'_, 'a>,
         bare: bool,
     ) -> Vec<Option<&'r Type>> {
         let wanted = reading.wanted;
+        let signature = tried.signature;
         let own: Vec<_> = signature.generics.iter().map(|one| one.at).collect();
         let asks = !wanted.explicit_result
             && wanted.callback.is_none()
@@ -47,11 +49,7 @@ impl<'a> Typer<'a> {
             return outputs;
         }
         let mut outputs: Vec<_> = among.iter().map(Some).collect();
-        let named = bare_result(signature).map(|index| own[index]);
-        if wanted.place.is_some()
-            && (signature.parameters.iter())
-                .any(|parameter| mentions(&parameter.ty, named.as_slice()))
-        {
+        if wanted.place.is_some() {
             outputs.push(None);
         }
         outputs
@@ -95,24 +93,100 @@ impl<'a> Typer<'a> {
         .is_none_or(|(_, held, _)| held == Some(true))
     }
 
-    /// Whether no later listed result is tried where this one did not admit
-    /// the candidate. `asked` holds the candidate's arguments where its
-    /// result is the listed one, and `decided` says that its arguments made
-    /// it another.
-    pub(super) fn output_settled(
+    /// Notes in `answer` what a listed result that did not admit the
+    /// candidate leaves to try.
+    pub(super) fn settle_output(
         &mut self,
+        reading: &AdmissionReading<'_, 'a>,
         tried: &BoundCandidate<'_, 'a>,
         bare: bool,
-        asked: &Option<(Vec<Argument>, Vec<hir::TypePackArgument>)>,
-        decided: bool,
-    ) -> bool {
-        match asked {
-            Some((generics, type_packs)) => {
-                !bare
-                    || self.requires_known((tried.module, tried.declaration), generics, type_packs)
-            }
-            None => decided,
+        answer: &mut Answer,
+    ) {
+        let made_another = std::mem::take(&mut answer.made_another);
+        answer.settled |= made_another;
+        answer.ruled_out |= made_another;
+        let Some((generics, type_packs, signature)) = answer.asked.take() else {
+            return;
+        };
+        if !bare {
+            answer.settled = true;
+            return;
         }
+        answer.settled |=
+            self.requires_known((tried.module, tried.declaration), &generics, &type_packs);
+        // The same candidate, asked for no result: do its arguments fit?
+        let wanted = Wanted {
+            place: None,
+            among: None,
+            explicit_result: false,
+            said: reading.wanted.said,
+            callback: None,
+        };
+        answer.ruled_out |= !self.fits_call(
+            (tried.module, tried.candidate, tried.signature, &signature),
+            (reading.operator_declaration, reading.public),
+            &type_packs,
+            (&tried.given, &tried.bound, &wanted),
+            (reading.widening, reading.converting(), false),
+        );
+    }
+}
+
+/// What the listed results tried so far say of those still to try.
+pub(super) struct Answer {
+    /// The candidate as last taken with the listed type for its result.
+    asked: Option<(Vec<Argument>, Vec<hir::TypePackArgument>, Signature)>,
+    /// Its arguments made its result another type than the listed one.
+    made_another: bool,
+    /// No later listed type is asked for.
+    settled: bool,
+    /// The arguments, and not the place alone, refuse a listed type. Only
+    /// then is the place asked what they are taken as (GEN-2b).
+    ruled_out: bool,
+}
+
+impl Answer {
+    /// Before the first of `outputs`. Where none is a listed type, nothing
+    /// stands before the reading that asks the place.
+    pub(super) fn before(outputs: &[Option<&Type>]) -> Self {
+        Answer {
+            asked: None,
+            made_another: false,
+            settled: false,
+            ruled_out: matches!(outputs, [None]),
+        }
+    }
+
+    /// Whether this output is not tried.
+    pub(super) fn passes_over(&self, listed: Option<&Type>) -> bool {
+        if listed.is_some() {
+            self.settled
+        } else {
+            !self.ruled_out
+        }
+    }
+
+    /// Notes the result of a candidate as `taken`. False where a result with
+    /// a structure of its own is not the listed type, which it cannot be.
+    pub(super) fn takes(
+        &mut self,
+        listed: Option<&Type>,
+        bare: bool,
+        taken: &TakenCandidate<'_>,
+    ) -> bool {
+        if listed.is_none() {
+            return true;
+        }
+        if taken.signature.result.as_ref() == listed {
+            self.asked = Some((
+                taken.generics.clone(),
+                taken.type_packs.clone(),
+                taken.signature.clone().into_owned(),
+            ));
+            return true;
+        }
+        self.made_another |= bare;
+        bare
     }
 }
 

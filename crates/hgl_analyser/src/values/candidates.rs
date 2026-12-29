@@ -1099,15 +1099,12 @@ impl<'a> Typer<'a> {
             let bare = listed::bare_result(candidate.2).is_some();
             let untold = admitted.untold;
             let mut trials = ReadingTrials::new(keeps_nullables);
-            let mut settled = false;
-            for listed in self.requested_outputs(&reading, candidate.2, bare) {
-                // Only the reading that asks the place first is left.
-                if settled && listed.is_some() {
+            let outputs = self.requested_outputs(&reading, &tried, bare);
+            let mut answer = listed::Answer::before(&outputs);
+            for listed in outputs {
+                if answer.passes_over(listed) {
                     continue;
                 }
-                // The candidate's arguments where its result is `listed`.
-                let mut asked = None;
-                let mut decided = false;
                 let earlier_untold = std::mem::take(&mut admitted.untold);
                 // The parameters whose read a tie refused: a reading that keeps
                 // one whole is tried too. GEN-5 A6, GEN-2: so is one that keeps
@@ -1140,14 +1137,8 @@ impl<'a> Typer<'a> {
                     ) else {
                         continue;
                     };
-                    if listed.is_some() && taken.signature.result.as_ref() == listed {
-                        asked = Some((taken.generics.clone(), taken.type_packs.clone()));
-                    } else if listed.is_some() {
-                        if !bare {
-                            // The result can never be this type itself.
-                            continue;
-                        }
-                        decided = true;
+                    if !answer.takes(listed, bare, &taken) {
+                        continue;
                     }
                     let Some(admits) = self.judge_trial(
                         &reading,
@@ -1168,7 +1159,7 @@ impl<'a> Typer<'a> {
                     break;
                 }
                 admitted.untold |= earlier_untold;
-                settled = self.output_settled(&tried, bare, &asked, decided);
+                self.settle_output(&reading, &tried, bare, &mut answer);
             }
             if let Some((fewest, possible)) = trials.possible
                 && trials

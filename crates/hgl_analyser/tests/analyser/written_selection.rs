@@ -637,6 +637,31 @@ fn a_place_chooses_no_later_listed_result() {
     }
 }
 
+/// GEN-5c, condition 5, GEN-6g: a parameter that names the result says
+/// nothing where the call leaves it out, or gives a `null`, so the
+/// place chooses no later listed type there either.
+#[test]
+fn an_argument_that_says_nothing_lets_no_place_choose() {
+    let declarations = concat!(
+        "operator read<T, V, O>(text: str, hint: V?) -> O requires O in {T, list<T>}\n",
+        "native const fn blank_of<E>(text: str) -> E\n",
+        "impl const fn read<E>(text: str, hint: E?) -> E => blank_of<E>(text)\n",
+    );
+    for call in ["read<i64>(text)", "read<i64>(text, null)"] {
+        accepted(&format!(
+            "{declarations}const fn placed(text: str) -> i64 => {call}\n"
+        ));
+        let later = format!("const fn placed(text: str) -> list<i64> => {call}\n");
+        assert_eq!(
+            codes(declarations, &later),
+            ["operator/operator.no_candidate"],
+            "{call}"
+        );
+    }
+    let given = "const fn placed(text: str) -> list<i64> => read<i64>(text, [1])\n";
+    accepted(&format!("{declarations}{given}"));
+}
+
 /// GEN-5c, condition 5: a listed result also says sizes alone, of a
 /// candidate whose window holds an `f64`.
 #[test]
