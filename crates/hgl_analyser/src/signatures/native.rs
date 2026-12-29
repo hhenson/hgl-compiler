@@ -4,11 +4,11 @@
 use hgl_diagnostics::{Category, Diagnostics};
 
 use crate::body::terms::{Head, Predicate, Primitive};
-use crate::body::walk::own;
+use crate::body::walk::ungrouped;
 use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
 use crate::declare::NativeCompletions;
 use crate::declared::{names_parameter, same_type, substitute_within};
-use crate::program::{Declaration, DeclarationKind, Module, Program, Served};
+use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 use crate::{codes, error};
 
@@ -70,17 +70,14 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     let [public, part] = [index, own].map(|each| module.served.get(each));
                     serves_another((contract, public?), (written, part?))
                 };
+                let constraints =
+                    same_constraints(store, program, (public, contract), (part, written));
                 let reason = difference(contract, written, false)
                     .or_else(served)
                     .or_else(|| {
-                        finite_constraints_differ(
-                            store,
-                            program,
-                            (public, contract),
-                            (part, written),
-                        )
-                        .then(|| {
-                            "this declaration and its implementation admit different types".into()
+                        (constraints == Some(false)).then(|| {
+                            "this declaration and its implementation have different constraints"
+                                .into()
                         })
                     });
                 if let Some(reason) = reason {
@@ -90,12 +87,7 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 compatible += 1;
                 if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_))
                     && ((difference(contract, written, true).is_none()
-                        && known_same_constraints(
-                            store,
-                            program,
-                            (public, contract),
-                            (part, written),
-                        ))
+                        && constraints == Some(true))
                         || repeats_signature(store, public, part))
                 {
                     confirmed = Some(index);
@@ -205,7 +197,8 @@ fn check_duplicate_candidate(
             (earlier.name == part.name
                 && earlier.kind == part.kind
                 && difference(contract, written, true).is_none()
-                && known_same_constraints(store, program, (earlier, contract), (part, written)))
+                && same_constraints(store, program, (earlier, contract), (part, written))
+                    == Some(true))
             .then_some(earlier.at)
         });
     if let Some(first) = first {
@@ -423,109 +416,121 @@ fn dependent_signature_part(ty: &Type) -> bool {
     }
 }
 
-/// NATIVE-2: duplicates must agree on their constraints as well as their
-/// types. Only finite memberships have an equivalence check here.
-fn known_same_constraints(
+/// NATIVE-2: a known mismatch excludes a candidate. Only a known match
+/// can establish a duplicate. Leave other constraint forms undecided.
+fn same_constraints(
     store: &BodyStore,
     program: &Program,
     public: (&Declaration, &Signature),
     part: (&Declaration, &Signature),
-) -> bool {
-    let known = |(declaration, signature): (&Declaration, &Signature)| {
-        let requires = declaration
-            .owner
-            .and_then(|owner| Some((owner, store.owner(owner).root(Slot::Requires)?)));
-        requires
-            .is_none_or(|requires| finite_membership(store, program, signature, requires).is_some())
-    };
-    known(public) && known(part) && !finite_constraints_differ(store, program, public, part)
-}
-
-/// NATIVE-2: compare finite type memberships by generic parameter position
-/// (GEN-8) and the types each set admits (GEN-3).
-fn finite_constraints_differ(
-    store: &BodyStore,
-    program: &Program,
-    public: (&Declaration, &Signature),
-    part: (&Declaration, &Signature),
-) -> bool {
-    // Each declaration's `requires` clause, by its owner and use.
-    let requires = |declaration: &Declaration| {
-        let owner = declaration.owner?;
-        Some((owner, store.owner(owner).root(Slot::Requires)?))
-    };
-    let public_requires = requires(public.0);
-    let part_requires = requires(part.0);
-    let public_bound =
-        public_requires.and_then(|requires| finite_membership(store, program, public.1, requires));
-    let part_bound =
-        part_requires.and_then(|requires| finite_membership(store, program, part.1, requires));
-    let excludes_a_type = |a: &[&Type], b: &[&Type]| {
-        a.iter()
-            .any(|ty| b.iter().all(|other| same_type(ty, other) == Some(false)))
-    };
-    match (public_bound, part_bound) {
-        (Some((public_slot, public_types)), Some((part_slot, part_types))) => {
-            public_slot != part_slot
-                || excludes_a_type(&public_types, &part_types)
-                || excludes_a_type(&part_types, &public_types)
+) -> Option<bool> {
+    let public = constraint(store, program, public)?;
+    let part = constraint(store, program, part)?;
+    Some(match (public, part) {
+        (Constraint::Unrestricted, Constraint::Unrestricted) => true,
+        (Constraint::Pair(a, b, equal), Constraint::Pair(c, d, other)) => {
+            (a, b, equal) == (c, d, other)
         }
-        (Some(_), None) => part_requires.is_none(),
-        (None, Some(_)) => public_requires.is_none(),
-        (None, None) => false,
-    }
+        (Constraint::Types(a, types, positive), Constraint::Types(b, other, included)) => {
+            // GEN-3: order and repeated members do not change the set.
+            let subset = |left: &[&Type], right: &[&Type]| {
+                left.iter()
+                    .all(|ty| right.iter().any(|other| same_type(ty, other) == Some(true)))
+            };
+            a == b && positive == included && subset(&types, &other) && subset(&other, &types)
+        }
+        _ => false,
+    })
 }
 
-/// Read the simplest finite constraint: one generic type parameter in a
-/// set of concrete types. Other constraint shapes stay with the general
-/// equivalence check.
-fn finite_membership<'a>(
+/// A single GEN-3 relation in generic parameter order (GEN-8).
+enum Constraint<'a> {
+    Unrestricted,
+    /// Two positions, with true for equality and false for inequality.
+    Pair(usize, usize, bool),
+    /// The types a position admits, or excludes when the flag is false.
+    Types(usize, Vec<&'a Type>, bool),
+}
+
+/// Read only relations whose operands are generic parameters or concrete
+/// types. A singleton membership has the same meaning as a type equality.
+fn constraint<'a>(
     store: &BodyStore,
     program: &'a Program,
-    signature: &Signature,
-    (owner, requires): (crate::body::OwnerId, Use),
-) -> Option<(usize, Vec<&'a Type>)> {
+    (declaration, signature): (&Declaration, &Signature),
+) -> Option<Constraint<'a>> {
+    let owner = declaration.owner?;
     let body = store.owner(owner);
-    // NATIVE-2, GEN-3: compare a written membership relation, ignoring
-    // what the parser could not place after it.
-    let relation = own(body, requires);
-    // Parentheses share the inner term but have their own use site.
-    // Leave grouped constraints to general NATIVE-2 equivalence (#517).
-    if relation.at != body.term_site(relation.term) {
-        return None;
-    }
+    let Some(requires) = body.root(Slot::Requires) else {
+        return Some(Constraint::Unrestricted);
+    };
+    let relation = ungrouped(body, requires);
     let Term::Apply {
-        head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
+        head: Head::Primitive(Primitive::Predicate(predicate)),
         inputs,
     } = body.term(relation.term)
     else {
         return None;
     };
-    let written_at = |operand: &Use| program.written_of(owner, *operand).map(|entry| &entry.ty);
-    let mut operands = inputs.iter().map(|input| input.value);
-    let Type::Parameter { at, .. } = written_at(&operands.next()?)? else {
+    let [left, right] = inputs.as_slice() else {
         return None;
     };
-    let slot = signature
-        .generics
-        .iter()
-        .position(|generic| generic.at == *at)?;
-    let set = operands.next()?;
-    // GEN-3: only an explicit set enumerates the admitted types here.
-    if body.origin(set.at).form != WrittenForm::ConstraintSet {
+    let left = ungrouped(body, left.value);
+    let right = ungrouped(body, right.value);
+    let slot = |operand: Use| {
+        if !matches!(body.term(operand.term), Term::Ref(_)) {
+            return None;
+        }
+        let Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        } = program.binding_of(owner, operand)?
+        else {
+            return None;
+        };
+        signature
+            .generics
+            .iter()
+            .position(|generic| generic.at == *at)
+    };
+    let concrete = |operand| {
+        let ty = &program.written_of(owner, operand)?.ty;
+        concrete_constraint_member(ty).then_some(ty)
+    };
+    if *predicate == Predicate::Membership {
+        let position = slot(left)?;
+        if body.origin(right.at).form != WrittenForm::ConstraintSet {
+            return None;
+        }
+        let Term::Apply { inputs, .. } = body.term(right.term) else {
+            return None;
+        };
+        let types = inputs
+            .iter()
+            .map(|member| concrete(ungrouped(body, member.value)))
+            .collect::<Option<Vec<_>>>()?;
+        return (!types.is_empty()).then_some(Constraint::Types(position, types, true));
+    }
+    let equal = match predicate {
+        Predicate::Equal => true,
+        Predicate::NotEqual => false,
+        _ => return None,
+    };
+    let (position, operand) = match (slot(left), slot(right)) {
+        (Some(a), Some(b)) => {
+            if equal && a == b {
+                return Some(Constraint::Unrestricted);
+            }
+            return Some(Constraint::Pair(a.min(b), a.max(b), equal));
+        }
+        (Some(a), None) => (a, right),
+        (None, Some(b)) => (b, left),
+        (None, None) => return None,
+    };
+    if matches!(signature.generics[position].kind, GenericKind::Value(_)) {
         return None;
     }
-    let Term::Apply { inputs, .. } = body.term(set.term) else {
-        return None;
-    };
-    let types = inputs
-        .iter()
-        .map(|member| {
-            let ty = written_at(&member.value)?;
-            concrete_constraint_member(ty).then_some(ty)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!types.is_empty()).then_some((slot, types))
+    Some(Constraint::Types(position, vec![concrete(operand)?], equal))
 }
 
 /// A member whose identity can be compared before specialization.

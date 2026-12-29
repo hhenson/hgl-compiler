@@ -843,6 +843,25 @@ test reads_a_fill_side_member {
 }
 ```
 
+### Checking a native spread
+
+The spread in ticks uses a bid and an ask of the same type. The declaration
+in [spread.hgl](spread.hgl) makes that restriction explicit ([GEN-3][generics]).
+
+```hgl
+export native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U
+```
+
+The [provider part](spread_provider.hgl) names the same two positions
+in reverse order in its equality ([NATIVE-2][natives], [GEN-8][generics]).
+
+```hgl
+native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}
+```
+
+The project check covers both files. Removing the part's `requires`
+gives `native.signature`. The executable tests use the statistics module.
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -889,7 +908,7 @@ uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 1 file in 1 module: no errors
+checked 3 files in 2 modules: no errors
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
@@ -912,6 +931,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md

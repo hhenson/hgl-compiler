@@ -20,9 +20,10 @@ analyser: partial
 
 - An implementation completes one declaration of its name and role; duplicates rejected. A signature that matches no native declaration of its name and role is `native.signature`; an implementation with no such declaration is `native.missing_declaration` only where the name is free, and `name.duplicate` where a function of its role, a struct, a constant or an import has it.
 - A native implementation's known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match one declaration of its name and role. For a native candidate, other candidates of that operator are alternatives.
-- A finite membership of a generic type parameter must be present on both the declaration and its implementation part and admit the same types. The parameter matches by position and membership order is irrelevant (GEN-3, GEN-8).
+- Agreed readings (#517). Public parameter names match. Generic parameters match by position (GEN-8). Defaults belong to the declaration and are outside the comparison. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- A single equality or inequality between generic parameters matches in either operand order, including inside parentheses. A finite type membership compares the admitted types without regard to order. Equality with a concrete type matches membership of that type alone (GEN-3, GEN-8). Omitting a restriction on either side or changing it reports `native.signature` where no other declaration matches.
 - Repeated candidate signatures with known equivalent constraints report `name.duplicate`. Once a body is confirmed to complete a unique candidate, a second body completing it in the same part reports the same code. Distinct parts may implement the same candidate.
-- Left: general equivalence of written constraints, unresolved type arguments, reflected pack types, and provider selection (#517).
+- Left: general equivalence of written constraints, including compound conditions, constant expressions and dependent type constructions, unresolved type arguments, reflected pack types, and provider selection (#517).
 
 ## NATIVE-3
 

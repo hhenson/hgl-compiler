@@ -1164,7 +1164,7 @@ fn native_parts_reject_a_different_public_signature() {
     );
 }
 
-/// Proposed reading of NATIVE-2 (#517): a type parameter is positional
+/// Agreed reading of NATIVE-2 (#517): a type parameter is positional
 /// (GEN-8), a reordered membership names the same set, and the default
 /// belongs to the public declaration.
 #[test]
@@ -1273,16 +1273,100 @@ fn native_parts_match_whether_a_finite_constraint_is_present() {
     );
 }
 
-/// NATIVE-2 (#517): grouped bounds on either side stay outside the
-/// direct finite membership check until general equivalence is implemented.
+/// NATIVE-2, GEN-3, GEN-8: equality relates positions, regardless of
+/// the names or the order in which the two operands are written.
 #[test]
-fn native_parts_defer_grouped_memberships() {
+fn native_parts_match_dependent_constraints() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module probe.native_dep_mismatch\n",
+                "export native const fn dep_probe<T, U>(a: T, b: U) -> i64 requires T == U\n",
+                "native const fn extra<T, U>(a: T, b: U) -> i64\n",
+                "native const fn reversed<T, U>(a: T, b: U) -> i64 requires T == U\n",
+                "native const fn opposite<T, U>(a: T, b: U) -> i64 requires T == U\n",
+                "native const fn changed<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U\n",
+                "native const fn fixed<T, U>(a: T, b: U) -> i64 requires T == U\n",
+                "native const fn singleton<T>(a: T) -> i64 requires T == i64\n",
+                "operator pick<T, U>(a: T, b: U) -> i64\n",
+                "native impl const fn pick<T, U>(a: T, b: U) -> i64 requires T == U\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module probe.native_dep_mismatch part provider\n",
+                "native const fn dep_probe<T, U>(a: T, b: U) -> i64 {}\n",
+                "native const fn extra<A, B>(a: A, b: B) -> i64 requires A == B {}\n",
+                "native const fn reversed<A, B>(a: A, b: B) -> i64 requires (B == A) {}\n",
+                "native const fn opposite<A, B>(a: A, b: B) -> i64 requires B != A {}\n",
+                "native const fn changed<A, B, C>(a: A, b: B, c: C) -> i64 requires C == A {}\n",
+                "native const fn fixed<A, B>(a: A, b: B) -> i64 requires A == i64 {}\n",
+                "native const fn singleton<A>(a: A) -> i64 requires A in {i64} {}\n",
+                "native impl const fn pick<A, B>(a: A, b: B) -> i64 requires A != B {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
+            "provider.hgl:9:22 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2: equivalent constraints identify the same candidate even
+/// when each implementation spells its generic parameters differently.
+#[test]
+fn native_candidate_completions_match_dependent_constraints() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "operator pick<T, U>(a: T, b: U) -> i64\n",
+                "native impl const fn pick<T, U>(a: T, b: U) -> i64 requires T == U\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native impl const fn pick<X, Y>(a: X, b: Y) -> i64 requires Y == X {}\n",
+                "native impl const fn pick<A, B>(a: A, b: B) -> i64 requires A == B {}\n",
+                "native impl const fn pick<A, B>(a: A, b: B) -> i64 {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:3:22 name/name.duplicate NATIVE-2",
+            "provider.hgl:4:22 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2: grouping a finite membership preserves its requirement.
+#[test]
+fn native_parts_match_grouped_memberships() {
     let checked = check(&[
         (
             "interface.hgl",
             concat!(
                 "module m\n",
                 "native const fn member<T>(value: T) -> T requires (T in {i64})\n",
+                "native const fn same<T>(value: T) -> T requires (T in {i64, f64})\n",
                 "operator pick<T>(value: T) -> T\n",
                 "native impl const fn pick<T>(value: T) -> T\n",
             ),
@@ -1292,11 +1376,18 @@ fn native_parts_defer_grouped_memberships() {
             concat!(
                 "module m part provider\n",
                 "native const fn member<U>(value: U) -> U {}\n",
+                "native const fn same<U>(value: U) -> U requires U in {f64, i64} {}\n",
                 "native impl const fn pick<U>(value: U) -> U requires ((U in {i64})) {}\n",
             ),
         ),
     ]);
-    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:22 name/native.signature NATIVE-2",
+        ]
+    );
 }
 
 /// NATIVE-2 compares known callback types. A symbolic size belongs to
@@ -1327,7 +1418,7 @@ fn native_parts_defer_symbolic_callback_sizes() {
     );
 }
 
-/// Proposed reading of NATIVE-2 (#517): the complete written result type
+/// Agreed reading of NATIVE-2 (#517): the complete written result type
 /// includes the failure type of `result<T, E>`.
 #[test]
 fn native_parts_match_the_complete_result_type() {
