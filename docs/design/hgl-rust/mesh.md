@@ -122,8 +122,10 @@ member lives, and the member has a value. For a price that is asked for at T, wi
 Run on the hgraph target, with a `subscribe` in place of the mesh and calls in one member for the chain. **A member that lives can still have no value.** Who asks for it
 then gets nothing at once, and the value in the cycle in which the member gets it (run).
 
-**What shows until then.** A price that needs all its parts has no value: `.alias`, `.carry`, `.option`. With `payoff` as a graph, a plain `fn`, an
-option below its strike would show 0.0 before it has a volatility, since only the other branch reads that (run). The basket above does not wait:
+**What shows until then.** A price that needs all its parts has no value: `.alias`, `.carry`, `.option`. In the earlier direct graph call to
+`payoff`, a spot of 90 and a strike of 100 gave 0.0 with volatility absent, since only the other branch read it (run). Changing only `payoff`
+to a plain `fn` in the code above would make `const fn option` call a graph (`call.role`, FN-3). As written, the lifted `option` waits for
+volatility (FN-11). The basket above does not wait:
 `summed` gets the dictionary without the entries that have no value (TIME-1, FN-12), so a new one shows sums of some legs. One that waits for all has this node in
 place of `summed`, with `keys(terms.legs)` for `wanted`:
 ```hgl
@@ -216,10 +218,13 @@ The table says when a reader reaches the member. A value is there only if the me
 | | `price(id)` | `quotes(id)` |
 | --- | --- | --- |
 | Who shares the members | Everybody in the run, at any depth | The same |
-| A key that another client holds | At once | At once (SVC-37) |
-| A key whose member lives for another member only | At once | One cycle later: it is not in `quotes.keys` yet |
+| A key that another `quotes` client holds | At once | At once (SVC-37) |
+| A live member whose key is absent from `quotes.keys` | At once | One cycle later (SVC-23, SVC-37) |
 | A key without a member | One cycle later | Two: the feedback of the service and that of the mesh (run, with a second `subscribe` in place of the mesh) |
 | Another adaptor in its place, for a test or for another process | No | Yes, by a `bind`. The adaptor for another process is not written (#3527) |
+
+If only a direct `price("VOD")` client holds VOD, the member lives and VOD is absent from `quotes.keys`. The first `quotes("VOD")`
+waits one cycle (SVC-23, SVC-37).
 
 An implementation of `price` asks by `price`, never by `quotes`: the adaptor calls `price`, so that would be a circle of calls (SVC-39, item 4).
 
@@ -252,7 +257,8 @@ The owner, 25 December: "There are always shared nodes in these computations and
 1. A shared member finishes at most once a cycle, however many read it and by however many paths, and only if it is new, an input of its
    own ticked, or something it reads ticked or lost its value.
 2. Its readers read its one result where it lies. None has a copy.
-3. While the edges stay as they are, no member pauses. The order alone gives rule 1.
+3. With steady edges outside circles, the order alone gives rule 1 and members do not pause. When a member on a circle is due,
+   section 3 sets the edges inside the circle aside. Members can pause while checking them again, even if the same edges return.
 4. It lives while somebody asks for it. A reader that leaves and one that comes in the same cycle do not rebuild it, where both reach the
    mesh in that cycle. A request does so one cycle later (below).
 
@@ -326,7 +332,8 @@ The owner, 27 December: two meshes may ask each other, in the same cycle.
 ### A member whose result is another member's result
 `case .alias: { return price(terms.near) }`. For a `map` the host is the resolver of such an entry (DESIGN.md 9 and 10). In a mesh the
 selection is one, inside the member, and the host needs nothing new (run):
-- The alias is a member like any other, with an edge to the one it names. So that one lies below it, and lives as long as it is named.
+- The alias has an edge to the member it names. An edge outside a circle keeps the named member below the alias and alive while named.
+  A and B can remain mutual aliases in a circle, with one rank and one `needed` count for the group (section 3).
 - A value of 16 B or less is copied into the alias's result. A larger one is read through, over any number of aliases, and never copied
   (both run).
 - **When the alias moves,** a reader sees one tick with the value of the new member, or a loss where that has none, and nothing where neither
@@ -463,7 +470,8 @@ on with that, all others carry on, and it mends when the data does.
   - It has none: the `err` goes and no value takes its place. A and B are aliases of each other, and A moves to C, whose terms are cold. C starts in this cycle and has no value
     yet, so neither have A and B. Their active readers wake once, without a tick (TIME-3, TIME-10, CTRL-13). They tick when C publishes.
   - What a node holds is such a value. `spread` is not called while an argument has none (FN-11), and its result stays. So where A is a `.carry` that moves in the same way, it
-    shows the `err` that it had made of B's, until C publishes.
+    shows the `err` that it had made of B's. A and its alias B tick once with that held value in the cycle the circle opens, even if it equals
+    the previous `err` (CTRL-13). They next tick when C publishes.
 - **The `err` is the standard `error`** (the owner), with a code of its own. Its text names the member's own mesh and no keys (proposed). So it is the same in each cycle,
   and does not tick as a circle grows, also into another mesh. The keys go to the log.
 - **No order is seen in it.** In 202,000 random plans, 176,000 with a circle, six orders each gave the same values and the same reads, and the `err` for exactly the
@@ -532,8 +540,9 @@ Passes 1 and 2 and the epilogue of a nested host run once a cycle, however often
 The walk tells the host whether it goes on, so there is no field for it in the frame. **What such a host needs after the pause
 lies in its frame, never in a local** (section 5, fault 1).
 
-**The first piece met after a pause is the one that waited.** All that a paused member has read lies below it and is done in this cycle, so
-no earlier piece of it becomes due again. Only this one piece goes on. Those behind it begin as in any cycle: a `map` behind a selection
+**The first piece met after a pause is the one that waited.** Earlier reads outside the member's circle, if any, come from lower ranks
+that are done in this cycle. An earlier read inside the circle can give a same-rank `err`. No earlier piece becomes due again, so only the
+piece that waited goes on. Those behind it begin as in any cycle: a `map` behind a selection
 that waited has not run its passes 1 and 2 yet, nor, in a new member, started anything (section 5, fault 6).
 
 ### Who holds whom
@@ -736,7 +745,8 @@ of section 5, and the random runs. These shapes must be among them:
   read the `err`; a reader outside that makes a value of the `err`, and is due before and after the circle; a tick of a member on it, which shows nothing and is in its
   state; mended at one read of several, to a valid value;
   A and B, aliases of each other and both asked for, where A moves to a cold C: in that cycle both lose the `err`, and active readers wake once without a tick; no tick until C
-  publishes, and then one; the same with a `.carry` for A, which shows the `err` that it had made until then; the last one outside lets go, and all of its members stop; none of its nodes runs twice in a cycle;
+  publishes, and then one; with a `.carry` for A and an alias for B, active readers of both see one tick with A's held `err` in the cycle the circle opens, even if
+  it equals the previous `err` (CTRL-13), then one tick when C publishes and none in between; the last one outside lets go, and all of its members stop; none of its nodes runs twice in a cycle;
 - the signature: a plain `f64` and another error type refused at the declaration; the warning where a mesh neither asks in line nor is asked, and none where it asks itself by way of
   a graph that it calls, where another mesh asks it, or where it asks another;
 - two meshes: one makes a member of the other in the same cycle; they ask each other; an alias, and a last reader that lets go, across both; a circle across both, and one that

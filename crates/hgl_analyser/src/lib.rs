@@ -166,7 +166,8 @@ pub use store_keys::StoreKeys;
 pub use substitution::substitute_within;
 pub use type_values::TypeValues;
 pub use values::dispatch::{
-    DispatchArm, DispatchChoice, DispatchRound, dispatch_choices, dispatch_round, dispatch_selector,
+    DispatchArm, DispatchChoice, DispatchRound, dispatch_caller, dispatch_choices, dispatch_round,
+    dispatch_selector,
 };
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,

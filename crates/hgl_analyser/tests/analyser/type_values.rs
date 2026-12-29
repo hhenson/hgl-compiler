@@ -123,6 +123,7 @@ fn graph(value: i64) -> bool => type(value) == type(1)
 #[test]
 fn type_equality_and_keys_use_one_identity() {
     let named = |name: &str, module| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: 0,
@@ -985,6 +986,7 @@ fn cached_storage_keeps_generic_only_type_fields() {
     assert_eq!(checked.summary(), Vec::<String>::new());
     let module = checked.program.module_index("m").unwrap();
     let named = |name: &str, arguments| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: checked.program.modules[module]
@@ -1755,6 +1757,7 @@ struct Tagged<const tag: i64, ...Ts{1}> { value: Ts[ZERO]
     );
     let module = checked.program.module_index("m").unwrap();
     let named = |name: &str, arguments| Type::Named {
+        widths: None,
         name: name.to_string(),
         module,
         declaration: checked.program.modules[module]
@@ -1931,6 +1934,7 @@ fn indexed_storage_reports_a_bound_instead_of_silently_dropping_a_dependency() {
     );
     let module = checked.program.module_index("m").unwrap();
     let ty = Type::Named {
+        widths: None,
         name: "Grow".to_string(),
         module,
         declaration: checked.program.modules[module]
