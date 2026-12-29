@@ -2047,3 +2047,60 @@ fn a_services_construct_owns_a_case() {
         ]
     );
 }
+
+// ---- FN-20: the code of a call an `expect` rejects ----
+
+/// TST-12: "with the category `constraint` it may also be any accepted code
+/// of the module (ERR-16), the code of a call that an `expect` rejects where
+/// it is compiled (FN-20)": one of its `errors` block, or an execution code.
+#[test]
+fn a_call_an_expect_rejects_is_a_case() {
+    let ran = run_cases(concat!(
+        "module examples.expected\n",
+        "errors { \"order.floor\" }\n",
+        "const fn floor(n: i64) -> i64\n",
+        "    expect n != 0 raises \"numeric.out_of_range\"\n",
+        "    expect n > 0 raises \"order.floor\"\n",
+        "=> n\n",
+        "# expect-error(constraint, \"order.floor\")\n",
+        "const fn below() -> i64 => floor(-1)\n",
+        "# expect-error(constraint, \"numeric.out_of_range\")\n",
+        "const fn zero() -> i64 => floor(0)\n",
+        "# expect-error(constraint, \"order.floor\")\n",
+        "const fn fine() -> i64 => floor(1)\n",
+        "test within {\n",
+        "    # expect-error(constraint, \"order.floor\")\n",
+        "    assert floor(-2) == 1\n",
+        "}\n",
+    ));
+    let outcomes: Vec<_> = ran
+        .report
+        .cases
+        .iter()
+        .map(|case| case.outcome == Outcome::Passed)
+        .collect();
+    assert_eq!(outcomes, [true, true, false, true], "{:?}", ran.report);
+}
+
+/// TST-12, TST-14: a code the module does not accept, or an accepted one
+/// under another category, is invalid metadata and stops the run.
+#[test]
+fn a_code_the_module_does_not_accept_is_invalid() {
+    for annotation in ["constraint, \"order.other\"", "type, \"order.floor\""] {
+        let ran = run_cases(&format!(
+            "module examples.expected\nerrors {{ \"order.floor\" }}\n\
+             # expect-error({annotation})\nconst fn one() -> i64 => 1\n"
+        ));
+        assert!(ran.report.cases.is_empty(), "{annotation}");
+        let [problem] = &ran.report.problems[..] else {
+            panic!("{annotation}: {:?}", ran.report.problems);
+        };
+        assert!(
+            problem
+                .message
+                .starts_with("invalid `expect-error` annotation"),
+            "{}",
+            problem.message
+        );
+    }
+}

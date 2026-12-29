@@ -1,0 +1,444 @@
+//! The analyser against FN-20 where a call is compiled: a call whose
+//! constants make an `expect` line false rejects, with the code the line
+//! lists. Each test cites its rule.
+
+use crate::common;
+
+use common::check;
+
+/// No findings.
+const NONE: [&str; 0] = [];
+
+/// The declarations of FN-20's accepted fragments, seventeen lines and more,
+/// so that a call in a test's own text is found by what it writes.
+const FRAGMENT: &str = r#"module m
+errors { "order.floor", "order.price", "order.lot" }
+const fn rounded{places: i64 = 2}(value: f64) -> f64
+    expect places >= 0 raises "numeric.out_of_range"
+    expect places <= 15 raises "numeric.out_of_range"
+{
+    return value
+}
+fn clipped(price: f64, floor: f64, const scale: f64 = 1.0) -> f64
+    expect scale > 0.0 raises "numeric.out_of_range"
+    expect floor >= 0.0 raises "order.floor"
+    expect price >= 0.0 raises "order.price"
+{
+    when modified(price) {
+        if price < floor { return floor * scale }
+        return price * scale
+    }
+}
+fn floored(price: f64, floor: f64?) -> f64
+    expect floor != null raises "order.floor"
+{
+    when modified(price) && valid(price) { return price }
+}
+const fn stepped(step: i64) -> result<i64, error>
+    expect step > 0 raises "numeric.out_of_range"
+{
+    return ok(step)
+}
+native const fn allowed(lot: i64) -> bool
+const fn sized(lot: i64) -> i64
+    expect lot > 0 raises "numeric.out_of_range"
+    expect allowed(lot) raises "order.lot"
+{
+    return lot
+}
+"#;
+
+/// What is found in FN-20's fragment with `rest` after it: for each finding
+/// the line it is at, counted from the first of `rest`, its code, and the
+/// source it underlines.
+fn found(rest: &str) -> Vec<String> {
+    let checked = check(&[("m.hgl", &format!("{FRAGMENT}{rest}"))]);
+    let before = FRAGMENT.lines().count();
+    checked
+        .findings
+        .iter()
+        .map(|finding| {
+            let line: usize = finding.at.split(':').nth(1).unwrap().parse().unwrap();
+            let at = line as isize - before as isize;
+            format!("{at} {} {}", finding.code, finding.primary)
+        })
+        .collect()
+}
+
+/// FN-20's table: each row whose observation is a rejection where the call
+/// is compiled, in one graph or function each.
+#[test]
+fn each_row_that_rejects_where_compiled() {
+    for (call, code) in [
+        (
+            "fn f(x: f64) -> f64 => rounded{places: -1}(x)",
+            "numeric.out_of_range",
+        ),
+        (
+            "fn f(x: f64) -> f64 => rounded{places: 16}(x)",
+            "numeric.out_of_range",
+        ),
+        (
+            "const fn f(x: f64) -> f64 => rounded{places: 16}(x)",
+            "numeric.out_of_range",
+        ),
+        (
+            "fn f(price: f64, floor: f64) -> f64 => clipped(price, floor, scale: 0.0)",
+            "numeric.out_of_range",
+        ),
+        (
+            "fn f(price: f64) -> f64 => clipped(price, -1.0)",
+            "order.floor",
+        ),
+        (
+            "fn f(price: f64) -> f64 => floored(price, null)",
+            "order.floor",
+        ),
+        (
+            "const fn f() -> result<i64, error> => stepped(0)",
+            "numeric.out_of_range",
+        ),
+        ("const fn f() -> i64 => sized(0)", "numeric.out_of_range"),
+    ] {
+        let written = call.split_once("=> ").unwrap().1;
+        assert_eq!(
+            found(&format!("{call}\n")),
+            [format!("1 constraint/{code} {written}")],
+            "{call}"
+        );
+    }
+}
+
+/// FN-20's table: each row that compiles, and the calls beside them whose
+/// constants meet each line.
+#[test]
+fn each_row_that_compiles() {
+    for call in [
+        "const fn f(x: f64, n: i64) -> f64 => rounded{places: n}(x)",
+        "fn f(x: f64, const n: i64) -> f64 => rounded{places: n}(x)",
+        "fn f(x: f64) -> f64 => rounded(x)",
+        "fn f(x: f64) -> f64 => rounded{places: 15}(x)",
+        "fn f(price: f64, floor: f64, const n: f64) -> f64 => clipped(price, floor, scale: n)",
+        "fn f(price: f64, floor: f64) -> f64 => clipped(price, floor)",
+        "fn f(price: f64) -> f64 => floored(price)",
+        "fn f(price: f64) -> f64 => floored(price, 1.0)",
+        "const fn f(n: i64) -> result<i64, error> => stepped(n)",
+        "const fn f() -> i64 => sized(5)",
+    ] {
+        assert_eq!(found(&format!("{call}\n")), NONE, "{call}");
+    }
+}
+
+/// FN-20: the "report gives the condition as written and names the line of
+/// the declaration that states it, which tells two lines of one code apart".
+#[test]
+fn the_report_tells_two_lines_of_one_code_apart() {
+    for (places, condition, line) in [("-1", "places >= 0", 4), ("16", "places <= 15", 5)] {
+        let text = format!("{FRAGMENT}fn f(x: f64) -> f64 => rounded{{places: {places}}}(x)\n");
+        let checked = check(&[("m.hgl", &text)]);
+        assert!(
+            checked.findings[0].message.contains(condition),
+            "{}",
+            checked.report
+        );
+        let place = format!("{line} │     expect {condition} raises");
+        assert!(checked.report.contains(&place), "{}", checked.report);
+    }
+}
+
+/// FN-20: a constant is GEN-8's: a module constant, one worked out of
+/// others, a conditional, and what a value function gives. A local is none.
+#[test]
+fn a_constant_is_a_compile_time_constant() {
+    let constants = "const LOW: i64 = 3\nconst fn less(n: i64) -> i64 => n - 4\n";
+    for (step, rejects) in [
+        ("LOW - 3", true),
+        ("LOW", false),
+        ("less(LOW)", true),
+        ("if LOW > 2 { 0 } else { 1 }", true),
+    ] {
+        let source = format!("{constants}const fn f() -> result<i64, error> => stepped({step})\n");
+        assert_eq!(!found(&source).is_empty(), rejects, "{step}");
+    }
+    let local = "const fn f() -> result<i64, error> {\n    let n = 0\n    return stepped(n)\n}\n";
+    assert_eq!(found(local), NONE);
+}
+
+/// FN-20: "the first line, in the order written, whose condition is false",
+/// one rejection for one call.
+#[test]
+fn the_first_false_line_rejects() {
+    let source = concat!(
+        "const fn pair(a: i64, b: i64) -> i64\n",
+        "    expect a > 0 raises \"order.lot\"\n",
+        "    expect b > 0 raises \"order.price\"\n",
+        "=> a + b\n",
+        "const fn f(n: i64) -> i64 => pair(0, 0) + pair(n, 0)\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "5 constraint/order.lot pair(0, 0)",
+            "5 constraint/order.price pair(n, 0)",
+        ]
+    );
+}
+
+/// UNIT-13, FN-20: the condition is evaluated "as a constant's expression
+/// is": the value functions it calls run, with their locals, loops and early
+/// returns, and their own lines.
+#[test]
+fn a_condition_runs_the_functions_it_calls() {
+    let functions = concat!(
+        "const fn total(n: i64) -> i64 {\n",
+        "    var sum = 0\n",
+        "    for i in 0..<n { sum += i }\n",
+        "    if sum > 100 { return 100 }\n",
+        "    return sum\n",
+        "}\n",
+        "const fn half(n: i64) -> i64\n",
+        "    expect n % 2 == 0 raises \"order.lot\"\n",
+        "=> n // 2\n",
+        "const fn bounded(n: i64) -> i64\n",
+        "    expect total(n) < 6 raises \"order.lot\"\n",
+        "=> n\n",
+        "const fn halved(n: i64) -> i64\n",
+        "    expect half(n) > 1 raises \"order.price\"\n",
+        "=> n\n",
+    );
+    for (call, code) in [
+        ("bounded(3)", None),
+        ("bounded(4)", Some("order.lot")),
+        ("bounded(40)", Some("order.lot")),
+        ("halved(4)", None),
+        ("halved(2)", Some("order.price")),
+        // ERR-9: `half(3)` fails, so the condition has no value.
+        ("halved(3)", None),
+    ] {
+        let source = format!("{functions}const fn f() -> i64 => {call}\n");
+        let expected: Vec<_> = code
+            .map(|code| format!("16 constraint/{code} {call}"))
+            .into_iter()
+            .collect();
+        assert_eq!(found(&source), expected, "{call}");
+    }
+}
+
+/// FN-20, ERR-9: "A condition whose evaluation fails there rejects nothing".
+#[test]
+fn a_condition_that_fails_rejects_nothing() {
+    let source = concat!(
+        "const fn shared(n: i64) -> i64\n",
+        "    expect 10 // n > 2 raises \"order.lot\"\n",
+        "=> n\n",
+        "const fn f() -> i64 => shared(0) + shared(5) + shared(2)\n",
+    );
+    assert_eq!(found(source), ["4 constraint/order.lot shared(5)"]);
+}
+
+/// FN-20, NATIVE-7: a condition that needs a provider "itself or through a
+/// function it calls" is evaluated nowhere, one that need not reach the
+/// native among them; the lines after it still are.
+#[test]
+fn a_condition_that_needs_a_provider_is_evaluated_nowhere() {
+    let source = concat!(
+        "const fn permitted(lot: i64) -> bool => lot > 0 && allowed(lot)\n",
+        "const fn through(lot: i64) -> i64\n",
+        "    expect permitted(lot) raises \"order.lot\"\n",
+        "=> lot\n",
+        "const fn skipped(lot: i64) -> i64\n",
+        "    expect lot > 0 && allowed(lot) raises \"order.lot\"\n",
+        "    expect lot != 0 raises \"order.price\"\n",
+        "=> lot\n",
+        "const fn f() -> i64 => through(0) + skipped(-1) + skipped(0)\n",
+    );
+    assert_eq!(found(source), ["9 constraint/order.price skipped(0)"]);
+}
+
+/// FN-20: a condition is evaluated where the call gives a constant "for
+/// every parameter a condition reads", one an `&&` would skip among them.
+#[test]
+fn a_condition_that_reads_no_constant_is_left_to_the_run() {
+    let source = concat!(
+        "const fn both(a: i64, b: i64) -> i64\n",
+        "    expect a > 0 && b > 0 raises \"order.lot\"\n",
+        "=> a + b\n",
+        "const fn f(n: i64) -> i64 => both(0, n)\n",
+    );
+    assert_eq!(found(source), NONE);
+}
+
+/// FN-20, UNIT-8: "a `null` written for an input whose type is a `V?` of a V
+/// that is no ordinary value type, or for an optional `signal` input, leaves
+/// it out too".
+#[test]
+fn a_null_that_leaves_an_input_out_is_no_constant() {
+    let source = concat!(
+        "fn ticked(price: f64, tick: signal?) -> f64\n",
+        "    expect tick != null raises \"order.floor\"\n",
+        "{\n",
+        "    when modified(price) { return price }\n",
+        "}\n",
+        "fn f(price: f64) -> f64 => ticked(price, null)\n",
+    );
+    let found = found(source);
+    assert!(
+        !found
+            .iter()
+            .any(|told| told.contains("ticked(price, null)")),
+        "{found:?}"
+    );
+}
+
+/// FN-20, FN-17: "A call of a function that a parameter holds is checked as
+/// the program runs only."
+#[test]
+fn a_call_of_a_function_a_parameter_holds_is_not_judged() {
+    let source = concat!(
+        "const fn apply(f: const fn(i64) -> i64) -> i64 => f(0)\n",
+        "const fn plain(lot: i64) -> i64\n",
+        "    expect lot > 0 raises \"order.lot\"\n",
+        "=> lot\n",
+        "const fn g() -> i64 => apply(plain)\n",
+    );
+    assert_eq!(found(source), NONE);
+}
+
+/// GEN-7 D1: "where the body is declared, with no call of it needed, if the
+/// callee is fixed there and no constant the condition reads names a generic
+/// parameter". A call of the declaration tells it no second time (ERR-9).
+#[test]
+fn a_generic_body_is_judged_where_it_is_declared() {
+    let bad = "const fn bad<T>(x: T) -> f64 => rounded{places: -1}(1.0)\n";
+    let expected = ["1 constraint/numeric.out_of_range rounded{places: -1}(1.0)"];
+    assert_eq!(found(bad), expected);
+    assert_eq!(
+        found(&format!("{bad}const fn f() -> f64 => bad(1)\n")),
+        expected
+    );
+}
+
+/// GEN-7 I8: "else in each instance ... of a constant that a generic
+/// parameter gives", at the call that makes it.
+#[test]
+fn a_generic_value_is_judged_in_each_instance() {
+    let source = concat!(
+        "const fn tidy<const P: i64>(value: f64) -> f64 => rounded{places: P}(value)\n",
+        "const fn relay<const Q: i64>(value: f64) -> f64 => tidy<Q * 2>(value)\n",
+        "const fn a(x: f64) -> f64 => tidy<2>(x)\n",
+        "const fn b(x: f64) -> f64 => tidy<16>(x)\n",
+        "const fn c(x: f64) -> f64 => relay<7>(x) + relay<8>(x)\n",
+        "const fn d<T>(x: T) -> f64 => tidy<17>(1.0)\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "4 constraint/numeric.out_of_range tidy<16>(x)",
+            "5 constraint/numeric.out_of_range relay<8>(x)",
+            "6 constraint/numeric.out_of_range tidy<17>(1.0)",
+        ]
+    );
+}
+
+/// GEN-7 I2: "in each instance, of the candidate the instance selects"; and a
+/// call of an operator, by name or by symbol, is judged as its candidate's.
+#[test]
+fn the_candidate_selected_states_the_lines() {
+    let source = concat!(
+        "operator scaled<T>(value: T, by: i64) -> T\n",
+        "impl const fn scaled(value: i64, by: i64) -> i64\n",
+        "    expect by > 0 raises \"order.lot\"\n",
+        "=> value * by\n",
+        "impl const fn scaled(value: f64, by: i64) -> f64 => value\n",
+        "const fn either<T>(value: T) -> T requires scaled(T, i64) -> T => scaled(value, 0)\n",
+        "const fn f() -> i64 => scaled(1, 0)\n",
+        "const fn g() -> f64 => scaled(1.0, 0)\n",
+        "const fn h() -> i64 => either(1)\n",
+        "const fn i() -> f64 => either(1.0)\n",
+        "struct Lot { n: i64 }\n",
+        "impl const fn mul_(lhs: Lot, rhs: i64) -> Lot\n",
+        "    expect rhs > 0 raises \"order.price\"\n",
+        "=> Lot(n: lhs.n * rhs)\n",
+        "const fn j(lot: Lot) -> Lot => lot * 0\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "7 constraint/order.lot scaled(1, 0)",
+            "9 constraint/order.lot either(1)",
+            "15 constraint/order.price lot * 0",
+        ]
+    );
+}
+
+/// FN-20: a call is judged wherever it is written: in a constant, a default,
+/// a test and the call an `eval` takes, and in an anonymous function.
+#[test]
+fn a_call_is_judged_wherever_it_is_written() {
+    let source = concat!(
+        "const fn lot(n: i64) -> i64\n",
+        "    expect n > 0 raises \"order.lot\"\n",
+        "=> n\n",
+        "const C: i64 = lot(0)\n",
+        "const fn d(n: i64 = lot(-1)) -> i64 => n\n",
+        "const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n",
+        "const fn e() -> i64 => apply(fn(x) => x + lot(-2))\n",
+        "test t {\n",
+        "    assert lot(-3) == 1\n",
+        "    assert eval clipped(price: [1.0], floor: [1.0], scale: 0.0) == [1.0]\n",
+        "}\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "4 constraint/order.lot lot(0)",
+            "5 constraint/order.lot lot(-1)",
+            "7 constraint/order.lot lot(-2)",
+            "9 constraint/order.lot lot(-3)",
+            "10 constraint/numeric.out_of_range eval clipped(price: [1.0], floor: [1.0], scale: 0.0)",
+        ]
+    );
+}
+
+/// FN-20: enum members, strings and lists are constants a line can read.
+#[test]
+fn a_line_reads_constants_of_other_types() {
+    let source = concat!(
+        "enum Side { none, buy }\n",
+        "const fn sent(side: Side, name: str, sizes: list<i64>) -> i64\n",
+        "    expect side != Side.none raises \"order.lot\"\n",
+        "    expect len(name) > 0 raises \"order.price\"\n",
+        "    expect len(sizes) < 3 raises \"order.floor\"\n",
+        "=> 1\n",
+        "const fn a() -> i64 => sent(Side.none, \"\", [])\n",
+        "const fn b() -> i64 => sent(.buy, \"\", [])\n",
+        "const fn c() -> i64 => sent(.buy, \"x\", [1, 2, 3])\n",
+        "const fn d() -> i64 => sent(.buy, \"x\", [1, 2])\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "7 constraint/order.lot sent(Side.none, \"\", [])",
+            "8 constraint/order.price sent(.buy, \"\", [])",
+            "9 constraint/order.floor sent(.buy, \"x\", [1, 2, 3])",
+        ]
+    );
+}
+
+/// LEX-12, UNIT-13: a line that reads a zone, whose check and whose offset
+/// are the run's provider's, is evaluated nowhere where the call is compiled;
+/// a condition with no parameter is otherwise evaluated for each call.
+#[test]
+fn a_line_that_reads_a_zone_is_left_to_the_run() {
+    let source = concat!(
+        "const opens: zoned_datetime = @2026-09-03T09:30[Europe/London]\n",
+        "const fn guarded(n: i64) -> i64\n",
+        "    expect opens == @2026-09-03T10:30[Europe/London] raises \"order.lot\"\n",
+        "=> n\n",
+        "const fn closed(n: i64) -> i64\n",
+        "    expect 1 > 2 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn f(n: i64) -> i64 => guarded(1) + closed(n)\n",
+    );
+    assert_eq!(found(source), ["8 constraint/order.price closed(n)"]);
+}

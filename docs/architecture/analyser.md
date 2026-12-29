@@ -27,6 +27,7 @@ It is built in passes:
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
 | Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. The check reads the program after typing | UNIT-13 | done: see "Constants" below |
 | Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
+| Expected calls | A call whose compile-time constants make an `expect` line of its callee false, in the bodies as declared and in each instance: `expected_calls`. It reads the program after typing | FN-20, GEN-7 | in part: a condition the constant reader does not run is left to the program as it runs |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
 The modules up to Resolution are the crate `hgl_program`; the rest is `hgl_analyser`, which runs them all.
@@ -39,7 +40,8 @@ and tests; it runs no test.
 
 `hgl check --json ROOT...`, or `--format json`, writes one JSON object to stdout. Version 1 has
 `version: 1` and a source-ordered `diagnostics` array. Each entry carries
-`severity` (error or warning), `category`, `code`, `catalogued`, `message`,
+`severity` (error or warning), `category`, `code`, `catalogued` (`false`
+for a code of the compiler's own), `message`,
 `primary`, nullable `rule`, `notes` and `related`. A location has `file`
 and half-open `start` and `end` positions. Both `line` and UTF-16
 `character` are zero-based, measured after any leading BOM. A related entry

@@ -503,6 +503,21 @@ pub(super) fn project_operand<R>(
 /// What typing recorded in a region or a branch.
 #[ext(BranchTables)]
 impl Program {
+    /// GEN-7j: where each branch of `owner` stands that a test of a type
+    /// selects and no reading of the declaration has judged: an instance
+    /// that selects it judges it.
+    pub(crate) fn unjudged_branch_places(&self, owner: OwnerId) -> Vec<Location> {
+        let store = &self.body_tree;
+        unjudged_branches(self, owner)
+            .into_iter()
+            .map(|branch| {
+                let body = store.owner(branch.owner);
+                let file = store.files[body.key.file as usize].file;
+                Location::new(file, body.origin(branch.origin).span)
+            })
+            .collect()
+    }
+
     /// Positions in publication order. A cold query can run before the
     /// body indexes exist. It still selects by owner (TYPE-18).
     pub(crate) fn lexical_slots(&self, root: Site, annotations: bool) -> Vec<usize> {

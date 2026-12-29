@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, RejectionChecks, analyse};
+use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -235,6 +235,36 @@ impl Discovery {
             shared_sources,
             stack: stack(files),
         }
+    }
+
+    /// TST-12: each annotation whose code neither the catalogue lists nor
+    /// its module accepts (ERR-16), once `program`, the surviving source, is
+    /// analysed. A module with no surviving file declares no code: a file
+    /// that owns its own case (TST-18) is held to its own `errors` block when
+    /// that case is checked, where a code it lacks is met by no error.
+    pub fn unaccepted_codes(&self, program: &Program) -> Vec<Problem> {
+        let listed = self.owned.iter().map(|(_, expectation)| expectation);
+        listed
+            .filter(|expectation| annotation::listed_only(expectation))
+            .filter(|expectation| {
+                let module = program.modules.iter().find(|module| {
+                    let mut files = module.files.iter();
+                    files.any(|file| file.file == expectation.at.file)
+                });
+                module.is_some_and(|module| !module.accepts_code(&expectation.code))
+            })
+            .map(|expectation| {
+                Problem::at(
+                    expectation.at,
+                    format!(
+                        "invalid `expect-error` annotation: `{}` is no code of the diagnostic \
+                         catalogue in category `{}`, and no accepted code of this module (TST-12)",
+                        expectation.code,
+                        expectation.category.as_str()
+                    ),
+                )
+            })
+            .collect()
     }
 
     /// Step 3 of TST-13: `files` with every owner left out but `kept`.

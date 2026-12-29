@@ -94,8 +94,10 @@ infrastructure, a transpiler's report of what its target does not write
 among them: it is no source category, and no annotation names it. It may point at related places as
 well, such as the first of two declarations. A code is *catalogued* (it appears in the
 specification's catalogue) or *local* (the specification rejects the
-condition but names no code). Only a catalogued code may satisfy
-`# expect-error` (TST-12). Every lexical code is catalogued. The parser
+condition but names no code). A third kind is *listed*: the code an `expect`
+line of the program lists, where a call is rejected with it (FN-20). A
+catalogued code may satisfy `# expect-error`, and so may a listed one
+under `constraint` (TST-12). Every lexical code is catalogued. The parser
 reports the catalogue's one code for the grammar, `syntax.expected_token`,
 and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
