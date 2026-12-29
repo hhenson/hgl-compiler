@@ -349,10 +349,11 @@ pub fn stages_writes<'a>(
                 expression_writes(condition, out)
             })
             .collect();
-        let when = condition_writes.into_iter().rfold(
-            statement_writes(body, out),
-            |after, condition| condition.followed_by(after.alternative(Writes::NONE)),
-        );
+        let when = condition_writes
+            .into_iter()
+            .rfold(statement_writes(body, out), |after, condition| {
+                condition.followed_by(after.alternative(Writes::NONE))
+            });
         // A wake or validity guard can skip the entire handler.
         writes = writes.followed_by(when.alternative(Writes::NONE));
     }
