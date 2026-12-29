@@ -3,10 +3,8 @@
 //!
 //! As a [`Spec`] is, a [`Pattern`] is read where the call is compiled, and its
 //! parts can be written out as constants. What is written is held to the
-//! hgraph target's texts by `runtime/hgraph/tests/text_cases.inc`. In one thing
-//! the two differ, and FMT-4 does not say which is right: a width counts
-//! characters here, as that of a `str` does. The fmt library, which pads there,
-//! counts a wide one, as `日`, as two.
+//! hgraph target's texts by `runtime/hgraph/tests/text_cases.inc`. A width
+//! counts characters, as that of a `str` does (FMT-4).
 
 use std::fmt::Write;
 
