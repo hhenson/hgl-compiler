@@ -1347,10 +1347,10 @@ impl<'a> Typer<'a> {
         // still waits for the graph, just as a rejected pack does.
         if rejected_key && self.modes.graph()
             || (packs.pending || !type_packs.is_empty())
-            && (read.faulty
-                || self.results.diagnostics.as_slice()[read.reported..]
-                    .iter()
-                    .any(|report| report.severity == hgl_diagnostics::Severity::Error))
+                && (read.faulty
+                    || self.results.diagnostics.as_slice()[read.reported..]
+                        .iter()
+                        .any(|report| report.severity == hgl_diagnostics::Severity::Error))
         {
             return (unread_call_kind(arguments), ty);
         }
