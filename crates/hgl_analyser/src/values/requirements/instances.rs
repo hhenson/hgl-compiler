@@ -3,6 +3,7 @@
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
 use crate::const_inputs::ConstInputReads;
+use crate::declared::{WEIGHT, argument_weight};
 use crate::obligations::ObligationReads;
 use crate::substitution::Specialization;
 use crate::values::inference::ContextualPacks;
@@ -552,6 +553,7 @@ pub(in crate::values) fn instances_hold(
         }
         reaching.extend(more);
     }
+    let judging = judging_structs(program, &passed);
     let test_body = |(module, declaration): (usize, usize), test_candidates: Option<_>| {
         test_candidates.is_some()
             && program.modules[module]
@@ -637,6 +639,8 @@ pub(in crate::values) fn instances_hold(
             std::collections::HashSet::from([root_key]);
         let mut waiting = std::collections::VecDeque::from([(root, None, root_untold)]);
         let mut parents = Vec::new();
+        // The pack shape of each of `parents` (GEN-13).
+        let mut shapes = Vec::new();
         // How many instances of each declaration this one has made.
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
@@ -965,18 +969,21 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        let generics: Vec<Argument> = call
-                            .generics
-                            .iter()
-                            .map(|argument| {
-                                if let Argument::Type(ty) = argument
-                                    && let Some(ty) = project_members(ty, &map, &enclosing_packs)
-                                {
-                                    return Argument::Type(placed(ty, &declared));
-                                }
-                                given_in(program, argument, &map, &declared)
-                            })
-                            .collect();
+                        let place = |argument: &Argument| {
+                            if let Argument::Type(ty) = argument
+                                && let Some(ty) = project_members(ty, &map, &enclosing_packs)
+                            {
+                                return Argument::Type(placed(ty, &declared));
+                            }
+                            given_in(program, argument, &map, &declared)
+                        };
+                        let judged = judging.contains(&call.callee);
+                        let packs = (&map[..], &enclosing_packs);
+                        let Some(generics) = spread_arguments(&call.generics, judged, packs, place)
+                        else {
+                            exhausted = true;
+                            break;
+                        };
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
                         // One fault is reported once where an instance
@@ -1178,6 +1185,7 @@ pub(in crate::values) fn instances_hold(
                 }
             }
             let mut link = None;
+            let shape = PackShape::of_struct(program, made.callee, &made.generics);
             for Resolved {
                 rejected,
                 callee,
@@ -1196,6 +1204,11 @@ pub(in crate::values) fn instances_hold(
                 // deep it grows makes no instance.
                 if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
                     exhausted = true;
+                    break;
+                }
+                let next = PackShape::of_struct(program, callee, &generics);
+                let path = (parent, &parents[..], &shapes[..]);
+                if stops_pack_growth(program, (next, shape), path, &from, diagnostics) {
                     break;
                 }
                 // Traversal budgets leave an input unread. A concrete text
@@ -1276,6 +1289,7 @@ pub(in crate::values) fn instances_hold(
                             caller = index;
                         }
                     }
+                    shapes.resize(parents.len(), shape);
                     waiting.push_back((
                         Made {
                             rejected,
@@ -1431,7 +1445,7 @@ struct InstanceChain<'a> {
     made: &'a Made,
     from: &'a [InstanceRoot],
     parent: Option<usize>,
-    parents: &'a [(MakingCall, Option<usize>)],
+    parents: &'a [Parent],
 }
 
 impl InstanceChain<'_> {
@@ -2522,6 +2536,172 @@ fn place_packs(
     }
 }
 
+/// An instance that a walk has followed, with the place among the walk's own
+/// of the one that makes it. `None` for the root.
+type Parent = (MakingCall, Option<usize>);
+
+/// GEN-13: limit growth along one path without limiting a single pack's
+/// width, independent calls, or recursion over an unchanged pack shape.
+pub(in crate::values) const PACK_GROWTH: usize = 64;
+
+/// How many entries the packs of one instance of a declaration have.
+#[derive(Clone, Copy)]
+pub(in crate::values) struct PackShape {
+    pub(in crate::values) declaration: (usize, usize),
+    pub(in crate::values) entries: usize,
+}
+
+impl PackShape {
+    /// The shape of an application of a struct with `arguments`, which hold
+    /// its pack's types beside one for each other parameter (GEN-10c). The
+    /// packs of a function are followed apart from these.
+    pub(in crate::values) fn of_struct(
+        program: &Program,
+        (module, declaration): (usize, usize),
+        arguments: &[Argument],
+    ) -> Self {
+        let entries = match program.modules[module].details.get(declaration) {
+            Some(Detail::Struct(read)) => (arguments.len() + 1).saturating_sub(read.generics.len()),
+            _ => 0,
+        };
+        Self {
+            declaration: (module, declaration),
+            entries,
+        }
+    }
+
+    /// Whether the pack has grown more than [`PACK_GROWTH`] times among the
+    /// instances of its declaration in `ancestors`, nearest first (GEN-13).
+    pub(in crate::values) fn exceeds_growth(self, ancestors: impl Iterator<Item = Self>) -> bool {
+        if self.entries <= PACK_GROWTH {
+            return false;
+        }
+        let mut width = self.entries;
+        ancestors
+            .filter(|ancestor| {
+                if ancestor.declaration == self.declaration && ancestor.entries < width {
+                    width = ancestor.entries;
+                    true
+                } else {
+                    false
+                }
+            })
+            .nth(PACK_GROWTH)
+            .is_some()
+    }
+}
+
+/// GEN-13: whether the walk stops at an instance of the shape `next`, whose
+/// pack has grown too often along the path to it: `Grow<...Ts, i64>` in a
+/// field of `Grow<...Ts>`. Each adds to the length of all after it, so the
+/// walk ends long before [`INSTANCES`]. `made` is the shape of the instance
+/// that makes it, and `parent` that one's place among `parents`, whose
+/// shapes are `shapes`. Reported at each call in `from`.
+fn stops_pack_growth(
+    program: &Program,
+    (next, made): (PackShape, PackShape),
+    (parent, parents, shapes): (Option<usize>, &[Parent], &[PackShape]),
+    from: &[Location],
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    let earlier = std::iter::successors(parent, |&index| parents[index].1);
+    let ancestors = std::iter::once(made).chain(earlier.map(|index| shapes[index]));
+    let grows = next.exceeds_growth(ancestors);
+    if grows {
+        for &at in from {
+            past_pack_growth_limit(at, next.declaration, program, PACK_GROWTH, diagnostics);
+        }
+    }
+    grows
+}
+
+/// The structs with a `requires`, and those whose fields apply one at any
+/// depth. `passed` has what each declaration makes with its own parameters.
+fn judging_structs(
+    program: &Program,
+    passed: &HashMap<(usize, usize), Vec<Made>>,
+) -> HashSet<(usize, usize)> {
+    // A required operation has no declaration until its candidate is known.
+    let is_struct = |(module, declaration): (usize, usize)| {
+        let unit = program.modules.get(module);
+        let detail = unit.and_then(|unit| unit.details.get(declaration));
+        matches!(detail, Some(Detail::Struct(_)))
+    };
+    let applied = || passed.values().flatten().map(|call| call.callee);
+    let mut judging: HashSet<_> = applied()
+        .filter(|&callee| is_struct(callee) && required(program, callee).is_some())
+        .collect();
+    loop {
+        let more: Vec<_> = passed
+            .iter()
+            .filter(|(declared, _)| is_struct(**declared) && !judging.contains(*declared))
+            .filter(|(_, calls)| calls.iter().any(|call| judging.contains(&call.callee)))
+            .map(|(declared, _)| *declared)
+            .collect();
+        if more.is_empty() {
+            return judging;
+        }
+        judging.extend(more);
+    }
+}
+
+/// The `generics` that a call gives in an instance's body, each as `place`
+/// puts it there. GEN-10d: a struct's hold every type of a pack that is spread
+/// among them. Only one of [`judging_structs`], which `judged` says it is, has
+/// a condition to read them, so another keeps the pack folded: its types may
+/// name ever more of it (GEN-13). `None` where the arguments together weigh
+/// more than [`WEIGHT`], told before the rest are made: a field may spread the
+/// pack many times, and each of its types may be large.
+fn spread_arguments(
+    generics: &[Argument],
+    judged: bool,
+    (map, enclosing): (&[(Location, &Argument)], &PackTypes<'_>),
+    place: impl Fn(&Argument) -> Argument,
+) -> Option<Vec<Argument>> {
+    if !judged {
+        return Some(generics.iter().map(place).collect());
+    }
+    let mut arguments = Vec::new();
+    let mut total = 0usize;
+    for argument in generics {
+        let given: Vec<Argument> = match spread_types(argument, map, enclosing) {
+            Some(types) => types.into_iter().map(Argument::Type).collect(),
+            None => vec![argument.clone()],
+        };
+        for argument in &given {
+            let argument = place(argument);
+            total = total.saturating_add(argument_weight(&argument));
+            if total > WEIGHT {
+                return None;
+            }
+            arguments.push(argument);
+        }
+    }
+    Some(arguments)
+}
+
+/// GEN-10d, GEN-30: the types that `argument`, one of a struct's arguments
+/// in a generic body, spreads with the packs of an instance, `enclosing`, in
+/// place. `None` where it spreads none that the instance settles.
+fn spread_types(
+    argument: &Argument,
+    map: &[(Location, &Argument)],
+    enclosing: &PackTypes<'_>,
+) -> Option<Vec<Type>> {
+    let Argument::Type(ty) = argument else {
+        return None;
+    };
+    let list = Type::Tuple(vec![ty.clone()]);
+    let mut packs = enclosing.bindings().iter();
+    if !packs.any(|(at, _)| crate::declared::spreads(&list, *at)) {
+        return None;
+    }
+    match enclosing.project(&list, map) {
+        Ok(Type::Tuple(types)) => Some(types),
+        _ => None,
+    }
+}
+
 /// `argument`, a generic argument a call in a generic body gives, with
 /// what a call of that body gives its parameters, `map`, in place.
 pub(super) fn given_in(
@@ -3082,4 +3262,56 @@ fn unselected_types(
 ) -> impl Iterator<Item = (Location, &Type)> {
     let branches = values::tables::unjudged_branches(program, owner);
     program.owner_types(owner, branches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spread_arguments;
+    use crate::hir::TypePackArgument;
+    use crate::types::{Argument, GenericKind, GenericParameter, Scalar, Type};
+    use crate::values::dependent_packs::PackTypes;
+    use hgl_diagnostics::Location;
+    use hgl_source::{SourceMap, Span};
+    use std::cell::Cell;
+
+    /// GEN-13: a spread stops by what its types weigh, and before the rest of
+    /// them are made. A tuple of 200 types weighs 201, so the bound of 10,000
+    /// takes 49 of them.
+    #[test]
+    fn a_spread_of_large_types_stops_at_the_bound() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "Ts").unwrap();
+        let at = Location::new(file, Span::new(0, 2));
+        let generics = [GenericParameter {
+            name: "Ts".to_string(),
+            at,
+            kind: GenericKind::Pack {
+                minimum: 0,
+                maximum: None,
+            },
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        }];
+        let large = Type::Tuple(vec![Type::Scalar(Scalar::I64); 200]);
+        let packs = [TypePackArgument::positional(0, vec![large])];
+        let enclosing = PackTypes::new(&generics, &packs);
+        let spread = Argument::Type(Type::Parameter {
+            name: "Ts".to_string(),
+            at,
+        });
+        let made = Cell::new(0);
+        let spread_times = |times: usize| {
+            made.set(0);
+            let given = vec![spread.clone(); times];
+            spread_arguments(&given, true, (&[], &enclosing), |argument| {
+                made.set(made.get() + 1);
+                argument.clone()
+            })
+        };
+        assert_eq!(spread_times(49).map(|given| given.len()), Some(49));
+        assert_eq!(spread_times(300), None);
+        assert_eq!(made.get(), 50);
+    }
 }
