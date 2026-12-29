@@ -244,7 +244,8 @@ analyser: partial
   identity and reconstruct that type when read (GEN-5k, GEN-8).
   Deferred comparisons keep each operand's required or optional read,
   including a call's fields and entries. Forwarding an absent optional
-  box through a required parameter still raises `value.null` (ERR-12).
+  box through a required parameter still raises `value.null` when read,
+  even after forwarding to another optional parameter (ERR-12).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting

@@ -984,8 +984,9 @@ fn held(x: atomic<Shape>) -> bool => probe<atomic<Shape>>(x)
     }
 }
 
-/// GEN-8, ERR-12: the same source reaches two Boolean instances. Only
-/// the comparison through the required parameter reads the payload.
+/// GEN-8, ERR-12: the required read survives an optional relay. The
+/// relay shares the checked comparison, separate from the direct optional
+/// call, even though both optional arguments name the same source.
 #[test]
 fn deferred_comparisons_keep_the_required_box_read() {
     let program = program(&[(
@@ -996,13 +997,18 @@ const I: i64? = missing()
 const LIFTED: any? = I
 const fn flag<const B: bool>() -> bool => B
 const fn forward<const X: any>() -> bool => flag<(X == 1)>()
-const fn direct() -> bool => flag<(LIFTED == 1)>()
+const fn compare_optional<const X: any?>() -> bool => flag<(X == 1)>()
+const fn relay<const X: any>() -> bool => compare_optional<X>()
+const fn direct() -> bool => compare_optional<LIFTED>()
 const fn required() -> bool => forward<LIFTED>()
+const fn relayed() -> bool => relay<LIFTED>()
 "#,
     )]);
     let module = program.module_index("m").unwrap();
     let flag = declaration(&program.modules[module], "flag");
     let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    let optional = declaration(&program.modules[module], "compare_optional");
+    assert_eq!(instances.declared(module, optional).len(), 2);
     let flags = instances.declared(module, flag);
     assert_eq!(flags.len(), 2);
     let mut reads = Vec::new();

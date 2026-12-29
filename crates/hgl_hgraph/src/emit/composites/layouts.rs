@@ -714,7 +714,8 @@ fn constant_argument(
         }
         ConstantValue::Type(_)
         | ConstantValue::InstanceTypeQuery { .. }
-        | ConstantValue::Boxed(..) => type_tag(program, value, queries),
+        | ConstantValue::Boxed(..)
+        | ConstantValue::BoxRead(..) => type_tag(program, value, queries),
         ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(program, value),
         // UNIT-13: a call returning any already supplies a box.
         ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box()) => {
@@ -820,7 +821,7 @@ fn type_tag(
     value: &ConstantValue,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
-    if matches!(value, ConstantValue::Boxed(..))
+    if matches!(value, ConstantValue::Boxed(..) | ConstantValue::BoxRead(..))
         && let Some(tag) = value_tag(program, value)
     {
         return Some(tag);
@@ -921,6 +922,7 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
                             ConstantValue::Type(_)
                                 | ConstantValue::InstanceTypeQuery { .. }
                                 | ConstantValue::Boxed(..)
+                                | ConstantValue::BoxRead(..)
                         )
                     {
                         record(constant.value.clone());

@@ -290,11 +290,21 @@ const WHOLE_S: any = ABSENT_TEXT
 # the same source is also compared as any? in this program.
 const fn forward_box<const X: any>() -> bool => get_flag<(X == 1)>()
 const fn forward_optional<const X: any?>() -> bool => get_flag<(X == 1)>()
+const fn relay<const X: any>() -> bool => forward_optional<X>()
+const fn optional_value<const X: any?>() -> any? => X
+const fn relay_value<const X: any>() -> any? => optional_value<X>()
 
 test forwarded_comparison_reads {
     assert !get_flag<(LIFTED_I == 1)>()
     assert !forward_optional<LIFTED_I>()
     assert raises("value.null") { forward_box<LIFTED_I>() }
+    assert raises("value.null") { relay<LIFTED_I>() }
+    assert !relay<LIFTED_PRESENT>()
+    assert relay<1>()
+    assert optional_value<LIFTED_I>() == null
+    assert raises("value.null") { relay_value<LIFTED_I>() }
+    assert relay_value<LIFTED_PRESENT>() == 7
+    assert relay_value<BOX_I>() == BOX_I
     assert !forward_box<LIFTED_PRESENT>()
     assert forward_box<1>()
 }
@@ -333,6 +343,8 @@ const CALLED_OPTIONAL_BOX: any? = make_optional_box()
 test boxed_layout_arguments {
     let holder = TagHolder<1>(t: Tag<1>(v: 2))
     let called = Tag<CALLED>(v: 3)
+    let checked = Tag<LIFTED_PRESENT>(v: 6)
+    assert checked.v == 6
     let boxed = Tag<CALLED_BOX>(v: 4)
     let optional = OptionalTag<CALLED_OPTIONAL_BOX>(v: 5)
     assert boxed.v == 4

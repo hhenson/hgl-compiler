@@ -256,7 +256,10 @@ fn box_value(ty: Box<Type>, value: ConstantValue) -> ConstantValue {
     if *ty == Type::Scalar(Scalar::Any)
         || matches!(
             value,
-            ConstantValue::Unknown | ConstantValue::Unevaluated | ConstantValue::Boxed(..)
+            ConstantValue::Unknown
+                | ConstantValue::Unevaluated
+                | ConstantValue::Boxed(..)
+                | ConstantValue::BoxRead(..)
         )
         || matches!(value, ConstantValue::Null) && !matches!(*ty, Type::Nullable(_))
     {
@@ -297,8 +300,10 @@ impl Typed {
     }
 
     fn is_box(&self) -> bool {
-        matches!(self.value, ConstantValue::Boxed(..))
-            || self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
+        matches!(
+            self.value,
+            ConstantValue::Boxed(..) | ConstantValue::BoxRead(..)
+        ) || self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
     }
 
     /// ERR-12: the implicit read fails here. Only a reference to an
@@ -624,7 +629,13 @@ pub(crate) fn fit(
         if matches!(read.value, ConstantValue::Null) && read.ty.is_none() {
             return Err(Fault::Mismatch(None));
         }
-        return Ok(read.read_at(Some(expected)).boxed(false).value);
+        let read = read.read_at(Some(expected));
+        // ERR-12, GEN-8: record the read where any? enters any. A later
+        // parameter may accept any? again without seeing this boundary.
+        if matches!(&read.ty, Some(Type::Nullable(inner)) if **inner == *expected) {
+            return Ok(box_read(true, read.value));
+        }
+        return Ok(read.boxed(false).value);
     }
     // EXPR-5: even a box containing a null cannot narrow to a
     // concrete nullable. Check the declared type before the value.
@@ -2018,7 +2029,8 @@ fn source_text(program: &Program, at: At) -> String {
 /// no one declared type here, and one not worked out has none yet.
 pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<Type> {
     Some(match value {
-        ConstantValue::Boxed(..) => Type::Scalar(Scalar::Any),
+        ConstantValue::Boxed(..) | ConstantValue::BoxRead(true, _) => Type::Scalar(Scalar::Any),
+        ConstantValue::BoxRead(false, _) => Type::Nullable(Box::new(Type::Scalar(Scalar::Any))),
         ConstantValue::Int(_) => Type::Scalar(Scalar::I64),
         ConstantValue::Float(_) => Type::Scalar(Scalar::F64),
         ConstantValue::Bool(_) => Type::Scalar(Scalar::Bool),
@@ -3217,9 +3229,12 @@ fn needs_evaluation(value: &ConstantValue) -> bool {
     }
 }
 
-/// GEN-8, ERR-12: an already concrete box can be compared directly.
-/// A symbolic source may still need a required read at execution.
+/// GEN-8, ERR-12: forwarding a checked box to an optional parameter
+/// keeps the check. Repeated forwards need just one read in the key.
 pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
+    if let ConstantValue::BoxRead(previous, source) = value {
+        return ConstantValue::BoxRead(required || previous, source);
+    }
     if required && matches!(value, ConstantValue::Null) {
         return ConstantValue::Unevaluated;
     }

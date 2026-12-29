@@ -863,9 +863,9 @@ pub enum ConstantValue {
     /// TYPE-8, GEN-5k: a present box holds the exact source type, even
     /// when its value is null. An absent optional box is simply Null.
     Boxed(Box<Type>, Box<ConstantValue>),
-    /// TYPE-8, ERR-12: a deferred comparison reads an existing box.
-    /// True for a required read (`any`), false for `any?`. Substitution
-    /// must preserve this even when both reads have the same source.
+    /// TYPE-8, ERR-12: a deferred read of an existing box. True for a
+    /// required read (`any`), false for `any?`. A required read survives
+    /// forwarding to an optional parameter before use or comparison.
     BoxRead(bool, Box<ConstantValue>),
     /// A type's identity, fixed at compilation (TYPE-18, GEN-13).
     Type(Box<Type>),

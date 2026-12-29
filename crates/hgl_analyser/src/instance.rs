@@ -1054,10 +1054,9 @@ impl Program {
         }
     }
 
-    /// OPS-2, ERR-12: reconstruct each read at its own declared type.
-    /// A parameter read as any must still check for absence, even if
-    /// the other side of the comparison is optional.
-    pub(crate) fn comparison_box(&self, value: &ConstantValue, at: Location) -> Option<Box<Expr>> {
+    /// OPS-2, ERR-12: reconstruct a box read at its own type before
+    /// comparison or conversion to a forwarded parameter's type.
+    pub(crate) fn box_operand(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
         let (required, source) = match value {
             ConstantValue::BoxRead(required, source) => (*required, source.as_ref()),
             _ => (false, value),
@@ -1066,13 +1065,13 @@ impl Program {
         if !required {
             ty = Type::Nullable(Box::new(ty));
         }
-        Some(Box::new(Expr {
+        Some(Expr {
             kind: self.constant(source, &ty, at)?,
             ty,
             at,
             category: ValueCategory::Unsettled,
             widened: false,
-        }))
+        })
     }
 
     /// TYPE-14: lift a named nullable before deciding whether the
@@ -1114,6 +1113,7 @@ impl Program {
             | ConstantValue::Field(..)
             | ConstantValue::Entry(..)
             | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            ConstantValue::BoxRead(..) => Some(self.box_operand(value, at)?),
             ConstantValue::Boxed(payload, value) => self.lifted_box(payload, value, at),
             _ => None,
         };
@@ -1166,8 +1166,8 @@ impl Program {
                 let (operator, left, right) = value.boxed_comparison(self)?;
                 Some(ExprKind::Binary {
                     operator,
-                    left: self.comparison_box(left, at)?,
-                    right: self.comparison_box(right, at)?,
+                    left: Box::new(self.box_operand(left, at)?),
+                    right: Box::new(self.box_operand(right, at)?),
                     test_candidates: None,
                 })
             }
