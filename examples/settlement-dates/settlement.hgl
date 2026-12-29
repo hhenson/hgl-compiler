@@ -1,0 +1,42 @@
+module examples.settlement_dates
+
+export struct MarketCalendar {
+    holidays: set<date>
+}
+
+# TEN-5, COLL-3: market holidays close days that Weekdays would leave open.
+impl const fn business_day(calendar: MarketCalendar, day: date) -> bool =>
+    !has(calendar.holidays, day) && business_day(Weekdays(), day)
+
+export const fn settles(traded: date, calendar: MarketCalendar, lag: tenor = 2B) -> date =>
+    traded +{calendar: calendar} lag
+
+export const fn coupon_dates(
+    first: date, interval: tenor, count: i64, calendar: MarketCalendar,
+) -> list<date> =>
+    [for i in 0..<count: first +{calendar: calendar, rolling_rule: Rolling.modified_following} i * interval]
+
+export fn settlement(traded: date, const calendar: MarketCalendar) -> date =>
+    settles(traded, calendar)
+
+# TEN-5, TEN-6: settlement counts the open days after the trade.
+test settlement_skips_holidays_and_weekends {
+    let market = MarketCalendar(holidays: {@2026-12-25, @2026-12-28})
+    assert settles(@2026-12-23, market) == @2026-12-29
+    assert settles(@2026-12-23, market, lag: 1B) == @2026-12-24
+}
+
+# TEN-4, TEN-8, EXPR-16, EXPR-17: roll each date independently.
+test coupons_roll_within_their_month {
+    let market = MarketCalendar(holidays: {@2026-12-25, @2026-12-28})
+    assert coupon_dates(@2026-10-31, 1M, 3, market) == [@2026-10-30, @2026-11-30, @2026-12-31]
+    assert coupon_dates(@2026-11-25, 1M, 2, market) == [@2026-11-25, @2026-12-29]
+}
+
+# FN-6, TST-4: each trade date produces a settlement date.
+test settlement_follows_trade_dates {
+    assert eval settlement(
+        traded: [@2026-12-23, @2026-12-24],
+        calendar: MarketCalendar(holidays: {@2026-12-25, @2026-12-28}),
+    ) == [@2026-12-29, @2026-12-30]
+}
