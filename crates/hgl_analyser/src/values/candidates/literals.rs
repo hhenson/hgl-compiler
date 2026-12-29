@@ -4,6 +4,7 @@
 //! counts at R3 (GEN-5j).
 
 use super::*;
+use crate::declared::MemberTypes;
 use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
