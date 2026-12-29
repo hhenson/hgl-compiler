@@ -35,6 +35,9 @@ use crate::program::{Binding, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
 use crate::{codes, error};
 
+/// Bound the number of full cache-key comparisons per forwarding root.
+const COMPLETED_WALKS_PER_DECLARATION: usize = 16;
+
 /// Binding and written-type passes still record source information for
 /// both arms. Keep their diagnostics with the innermost CTRL-16 arm.
 pub(crate) fn defer_pack_branch_reports(
@@ -1369,7 +1372,7 @@ pub(super) fn check_instances(
         .collect();
     // GEN-7: keep completed walks that only discovered ordinary instance
     // roots. Another caller reuses their order and supplies its own path.
-    let mut completed = HashMap::<_, Vec<(ForwardingCheck, std::ops::Range<usize>)>>::new();
+    let mut completed = HashMap::<_, VecDeque<(ForwardingCheck, std::ops::Range<usize>)>>::new();
     let mut rejections = program.rejected_instances.borrow().len();
     'roots: for (initial, at) in roots {
         let known_rejections = program.rejected_instances.borrow().len();
@@ -1394,9 +1397,14 @@ pub(super) fn check_instances(
                 .any(|(_, callee)| matches!(callee, Callee::Anonymous(_))))
         .then(|| ForwardingCheck::of(program, &initial));
         if let Some(key) = &root_key
-            && let Some((_, range)) = completed
-                .get(&key.declaration)
-                .and_then(|walks| walks.iter().find(|(checked, _)| checked == key))
+            && let Some((_, range)) = completed.get(&key.declaration).and_then(|walks| {
+                walks.iter().rev().find(|(checked, _)| {
+                    #[cfg(test)]
+                    tests::COMPLETED_WALK_COMPARISONS
+                        .set(tests::COMPLETED_WALK_COMPARISONS.get() + 1);
+                    checked == key
+                })
+            })
         {
             let mut paths = HashMap::new();
             for index in range.clone() {
@@ -1659,10 +1667,11 @@ pub(super) fn check_instances(
             && program.rejected_instances.borrow().len() == known_rejections
             && let Some(key) = root_key
         {
-            completed
-                .entry(key.declaration)
-                .or_default()
-                .push((key, first_discovery..discovered.len()));
+            let walks = completed.entry(key.declaration).or_default();
+            if walks.len() == COMPLETED_WALKS_PER_DECLARATION {
+                walks.pop_front();
+            }
+            walks.push_back((key, first_discovery..discovered.len()));
         }
     }
 }
@@ -1677,6 +1686,39 @@ mod tests {
     thread_local! {
         /// Concrete instances visited by the forwarding walk during analysis.
         pub(super) static FORWARDING_VISITS: Cell<usize> = const { Cell::new(0) };
+        /// Full equality checks made while looking for completed walks.
+        pub(super) static COMPLETED_WALK_COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// FN-19, GEN-7: distinct inputs to one declaration have bounded lookup work.
+    #[test]
+    fn distinct_pack_roots_have_bounded_lookup_work() {
+        use super::COMPLETED_WALKS_PER_DECLARATION;
+        use std::fmt::Write;
+
+        let mut body = String::from(concat!(
+            "const fn sink<...Ts>(xs: ...Ts) -> i64 => 1\n",
+            "const fn top<const N: i64, ...Ts>(xs: ...Ts) -> i64 => N + sink(...xs)\n",
+        ));
+        let roots = 3 * COMPLETED_WALKS_PER_DECLARATION;
+        for index in 0..roots {
+            writeln!(
+                body,
+                "const fn call{index}(a: i64) -> i64 => top<{index}>(a)"
+            )
+            .unwrap();
+        }
+        let (diagnostics, comparisons) = crate::tests::analyse_with_core(
+            &body,
+            || COMPLETED_WALK_COMPARISONS.set(0),
+            || COMPLETED_WALK_COMPARISONS.get(),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let limit = roots * COMPLETED_WALKS_PER_DECLARATION;
+        assert!(
+            (roots..=limit).contains(&comparisons),
+            "{comparisons} comparisons"
+        );
     }
 
     /// FN-19, GEN-7: equal outside calls walk one concrete forwarding graph.
