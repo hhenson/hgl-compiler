@@ -117,6 +117,7 @@ const STATIC: &[Check] = &[
             "list_checks::long_steps_need_the_list_checks",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "list_checks::sdk_lists_partition_the_previous_gate",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
@@ -647,6 +648,24 @@ fn release_paths_select_the_release_note_check() {
             "check-release-notes does not run for {wanted}"
         );
     }
+}
+
+/// The split keeps every case of the pre-split gate exactly once (#4146). A later case joins one
+/// of the two lists, once.
+#[test]
+fn sdk_lists_partition_the_previous_gate() {
+    let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
+    let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let previous = include_str!("list_checks/sdk_gate_4146.txt");
+    let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
+    names.sort_unstable();
+    for pair in names.windows(2) {
+        assert_ne!(pair[0], pair[1], "a case is listed twice");
+    }
+    for case in previous.lines() {
+        assert!(names.binary_search(&case).is_ok(), "{case} is in no list");
+    }
+    assert_eq!(integration.lines().count(), 4);
 }
 
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).

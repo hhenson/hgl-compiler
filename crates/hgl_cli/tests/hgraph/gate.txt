@@ -10,7 +10,6 @@ fixtures::validity
 fixtures::calls
 fixtures::collections
 fixtures::elements
-fixtures::integration
 fixtures::literals
 fixtures::operators
 fixtures::temporal
@@ -18,7 +17,6 @@ fixtures::values
 fixtures::windows
 the_whole_route_runs_on_the_sdk
 an_application_runs_on_the_sdk
-an_interrupt_of_hgl_alone_stops_a_run_in_real_time
 build_reuse::writes_ninjas_compilation_database_without_rebuilding
 build_reuse::named_tests_extend_partial_builds
 build_reuse::runs_extend_the_application_inventory
@@ -55,8 +53,6 @@ providers::selected_launches_check_providers
 child_sinks::child_sinks_run_on_the_sdk
 services::a_status_with_no_error_fails_on_the_sdk
 services::an_application_binds_an_adaptor_on_the_sdk
-services::services_run_in_real_time_on_the_sdk
-channels::native_adaptors_run_in_real_time_on_the_sdk
 native_types::a_native_type_is_a_value_of_the_program
 octets::an_earlier_provider_that_names_bytes_still_runs_on_the_sdk
 octets::bytes_in_blocks_run_on_the_sdk
