@@ -1276,6 +1276,31 @@ impl<'a> Printer<'a> {
         Ports::single(reference)
     }
 
+    /// CTRL-13, FN-16: the one port a graph takes for a parameter that it gives
+    /// both to an ordinary reader and to a reference input. It has the ticks of
+    /// `value`, and `designated` finds the designation `reference` through it.
+    /// Gives the value, evaluated once (EXPR-2), and that port.
+    fn crossed(
+        &self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, wire::Unwritten>,
+        value: String,
+        reference: String,
+    ) -> (String, String) {
+        let value = if self.holds(from) || matches!(from, Ok(Operand::Local { .. })) {
+            value
+        } else {
+            Self::hold(emitter, scope, "argument", "auto", value)
+        };
+        let name = names::temporary("crossed", emitter.temporary());
+        scope.before.push(format!(
+            "const ::{}::CrossedPort {name}{{{WIRING}, {value}, {reference}}};",
+            runtime::NAMESPACE
+        ));
+        (value, format!("{name}.port()"))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn arguments(
         &mut self,
@@ -1325,18 +1350,24 @@ impl<'a> Printer<'a> {
                 // input. A caller requesting a reference can itself forward
                 // the value to a projection, at any depth of nested calls.
                 if info.needs_ref
-                    && let Some(port) = &forwarded_ref
+                    && let Some(port) = forwarded_ref.clone()
                 {
+                    let mixed = routes.mixed.contains(&input.parameter);
+                    let (value, port) = if mixed {
+                        self.crossed(emitter, scope, &input.from, value, port)
+                    } else {
+                        (value, port)
+                    };
                     if has_value_dest {
                         forwarded_val = Some(if snapshot {
                             Self::hold(emitter, scope, "argument", "auto", value)
                         } else {
                             value
                         });
-                    } else {
+                    } else if !mixed {
                         scope.before.push(format!("static_cast<void>({value});"));
                     }
-                    port.clone()
+                    port
                 } else {
                     value
                 }
@@ -1355,10 +1386,14 @@ impl<'a> Printer<'a> {
             } else if argument == Demand::Reference
                 && let Some(port) = reference
             {
-                if !matches!(input.from, Ok(Operand::Local { .. })) {
-                    scope.before.push(format!("static_cast<void>({value});"));
+                if routes.mixed.contains(&input.parameter) {
+                    self.crossed(emitter, scope, &input.from, value, port).1
+                } else {
+                    if !matches!(input.from, Ok(Operand::Local { .. })) {
+                        scope.before.push(format!("static_cast<void>({value});"));
+                    }
+                    port
                 }
-                port
             } else {
                 value
             };

@@ -15,9 +15,11 @@
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
 //! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
+//! | `ok(quote)` of a connection (ERR-15) | a read node, whose input is `InputValidity::Unchecked`: it publishes the value `::hglrt::whole_if_held(input_)` gives as a success, and where that gives none clears its output and fails nothing |
 //! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
 //! | A call that may return a designation: a `ref` result, or a graph that gives on one, an argument, a part of one or a selection (ERR-7, FN-16) | the graph of the call gives it apart, `::hglrt::designating<S>(wiring_, value)`, and a `REF` input given `seen.value` takes it (`::hglrt::designated`) |
+//! | A call whose only designations are those of its arguments, `capture(same, price)` (ERR-8, FN-16) | `passes_designation` in its graph says which: the runtime keeps the designation apart only where one of them is given a reference, so `.value` of an ordinary argument is the boundary's own output |
 //! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which is hgraph's `CanonicalError`; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
 //! | A cell of a trace of either (TST-5) | the value, `::hglrt::result<::hgraph::Int>{...}`, compared by its own equality, which excludes an error's provenance |
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
@@ -44,6 +46,10 @@ use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::Output;
 use hgl_lower::wire::{self, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
+
+/// The whole value that a node making a success of its input has read, an
+/// optional (ERR-15).
+const WHOLE: &str = "whole_";
 
 impl Emitter<'_> {
     /// Fail on a new null or Err before checking admission or running
@@ -166,7 +172,12 @@ impl Emitter<'_> {
         let last = reads.last()?;
         let input_schema = self.temporal_schema(&first.input, first.input_at)?;
         let output_schema = self.temporal_schema(&last.ty, last.at)?;
-        let input = self.temporal_read(&first.input, "input_", first.input_at);
+        // Asked for a success too: it reports a type that no family reads.
+        let mut input = self.temporal_read(&first.input, "input_", first.input_at);
+        if first.kind == ReadKind::Tagged {
+            // ERR-15: `read_node` has read the whole value it asked for.
+            input = format!("*::std::move({WHOLE})");
+        }
         let value = self.apply_reader_chain(reads, &input);
         Some(self.read_node(last, port, input_schema, output_schema, &value))
     }
@@ -180,6 +191,11 @@ impl Emitter<'_> {
     /// The node that reads a result as a `T?`, its success's own type or
     /// not, also runs when its input is not valid, and then clears its own
     /// output (END-4).
+    ///
+    /// "Once the T is not valid or not whole, the result is cleared", and
+    /// "the conversion raises no failure": the node that makes a T a success
+    /// does the same while its input is not whole. It reads the T once, and
+    /// publishes what that read gave (`whole_if_held`).
     fn read_node(
         &mut self,
         form: &Read,
@@ -200,13 +216,24 @@ impl Emitter<'_> {
         let label = names::string(&format!("{graph}:read:{line}"));
         let nullable_form = matches!(form.kind, ReadKind::OrNull | ReadKind::Raised(_))
             && matches!(form.ty, Type::Nullable(_));
-        let (policy, withdraw) = if nullable_form {
-            let library = runtime::NAMESPACE;
-            let indent = INDENT.repeat(2);
+        let library = runtime::NAMESPACE;
+        let indent = INDENT.repeat(2);
+        // What the node reads before it asks, and what tells it to clear.
+        let clears = if nullable_form {
+            Some((String::new(), format!("!::{library}::fn_valid(input_)")))
+        } else if form.kind == ReadKind::Tagged {
+            Some((
+                format!("{indent}auto {WHOLE} = ::{library}::whole_if_held(input_);\n"),
+                format!("!{WHOLE}.has_value()"),
+            ))
+        } else {
+            None
+        };
+        let (policy, withdraw) = if let Some((read, missing)) = clears {
             (
                 ", ::hgraph::InputValidity::Unchecked",
                 format!(
-                    "{indent}if (!::{library}::fn_valid(input_))\n{indent}{{\n\
+                    "{read}{indent}if ({missing})\n{indent}{{\n\
                      {indent}{INDENT}if (::{library}::fn_valid({OUT})) ::{library}::fn_invalidate({OUT});\n\
                      {indent}{INDENT}return;\n{indent}}}\n"
                 ),
@@ -552,6 +579,8 @@ impl Emitter<'_> {
         let mut references = Vec::new();
         let mut designations = Vec::new();
         let mut value_watches = Vec::new();
+        let mut unwatched = Vec::new();
+        let mut passed = Vec::new();
         // UNIT-12: an anonymous function may capture two configurations of
         // one name (FN-14, #3053), each a scalar of the child under its own.
         let labels =
@@ -619,7 +648,16 @@ impl Emitter<'_> {
             } else {
                 argument
             };
+            // Where the child has the designation of the input: its own port, or
+            // the one apart, after every input.
+            let mut place = index;
             if let Some((parameter, reference)) = designation {
+                place = capture.inputs.len() + designations.len();
+                // ERR-8.3: an ordinary argument restarts the part on its value's
+                // ticks. The designation beside it is only the child's transport.
+                if input.restart_on_value {
+                    unwatched.push(format!("index == {place}"));
+                }
                 // EXPR-2: a designation with no port of its own is the
                 // argument as it was evaluated.
                 let reference = match reference {
@@ -628,6 +666,9 @@ impl Emitter<'_> {
                     None => argument.clone(),
                 };
                 designations.push((parameter, reference));
+            }
+            if routes.passed.contains(&index) {
+                passed.push(format!("index == {place}"));
             }
             let written = if routes.chosen.contains(&index) {
                 // CTRL-13, FN-16: whether the argument has ticks of its own is
@@ -687,14 +728,21 @@ impl Emitter<'_> {
         let name = names::temporary("captured", self.temporary());
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
-        let watches = if value_watches.is_empty() {
-            String::new()
-        } else {
+        let told = |name: &str, indices: &[String]| {
+            if indices.is_empty() {
+                return String::new();
+            }
             format!(
-                "{INDENT}static constexpr bool capture_watches_value(std::size_t index) {{ return {}; }}\n",
-                value_watches.join(" || ")
+                "{INDENT}static constexpr bool {name}(std::size_t index) {{ return {}; }}\n",
+                indices.join(" || ")
             )
         };
+        let watches = [
+            told("capture_watches_value", &value_watches),
+            told("capture_ignores", &unwatched),
+            told("passes_designation", &passed),
+        ]
+        .concat();
         let designates = if routes.returned {
             format!("{INDENT}static constexpr bool returns_designation = true;\n")
         } else {

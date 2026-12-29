@@ -157,7 +157,8 @@ lowering: partial
   their designations, and those it also projects (`hgl_lower::references`, #2105).
 - Finds the calls that may return a designation: a `ref` result, or a graph that
   gives on one, its own parameter, a part of one or a temporal selection, also
-  through another capture (#2111).
+  through another capture. Where those are only the designations of arguments, it
+  says of which (#2111).
 - A temporal branch takes `.value` and `.error` of a capture around it as
   connections of their own types (`hgl_lower::selection`, #2134).
 - Left: a `capture` of a call with no wiring, of an instance that is not written or of another form, and a read of a capture, are reported (`CAPTURE_CALL`, `CAPTURE_INSTANCE`, `CAPTURE_FORM`, `CAPTURE_READ`).
@@ -178,7 +179,8 @@ hgraph: partial
   direct reads of the capture's fields.
 - The callable receives the arguments of its own call: an input it may give to a
   reference input crosses as `::hgraph::REF<S>`, with its designation, and also as
-  `S` where the call projects it. One the call may return crosses on both too, so
+  `S` where the call projects it or gives it to an ordinary reader too (CTRL-13).
+  One the call may return crosses on both too, so
   that `.value` has the ticks of the argument's own, a selection's sample among them
   (CTRL-13, #2111). A `ref` result passed in is absent before its
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
@@ -189,12 +191,19 @@ hgraph: partial
   one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
   gives on one, an argument, a part of one or a temporal selection, also through
   nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
+  An argument given on is a reference only where the caller gives one, such as a
+  `ref` result, a live element or a selection (`hglrt::designates_reference`). For
+  an ordinary argument a `ref` input takes the boundary's own output, which keeps
+  its value after the part stops (ERR-8).
 - An argument of which the call returns only a part, or one through a selection,
   serves the call by one port. That is its value where it may have ticks of its own
   (`hglrt::has_own_ticks`), and a part of it is designated through the same part of
   the designation that crossed beside it (`hglrt::captured_argument`). An element at
   a live index or key, of it or of `.value`, is designated by a second selection
-  from that designation.
+  from that designation, one for all readers of the element.
+- Left: in a branch or a `map`'s child, an argument that comes from around it counts
+  as an ordinary one where the call gives it on, so a reader that saves `.value`
+  there follows the capture.
 - Left: such an argument with ticks of its own that the call returns through a
   selection is designated as the part's copy of it (#4108). A branch that gives
   `.value` on gives the ordinary connection, so a reader that saves the branch's
@@ -236,7 +245,8 @@ hgraph: partial
   tick unless restart is disabled. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
   A `ref` argument restarts the part on a new designation that wakes an
-  active reference input. An ordinary argument restarts it on value ticks
+  active reference input. An ordinary argument restarts it on value ticks, and not
+  on a move of the designation that crosses beside it (#2111)
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
@@ -453,10 +463,12 @@ lowering: done
 - In hooks, `OrNull` and `Take` keep the result read at its use, including where a failure goes (#3556).
 - Gives the reads a producer makes before publication and those its consumer makes (`hgl_lower::wire::readers`).
 
-hgraph: done
+hgraph: partial
 
 - C++ follows the recorded whole, success or nullable form. A lifted call or node publishes the chosen form. A held failure taken as a value fails on its publication cycle, before the consumer runs a handler. Consumers that need child tracking use a projected endpoint. [Compiler issue #355](https://github.com/hhenson/hgl-compiler/issues/355)
 - A held or relayed result read as a `T?` has a node of its own, which clears the `T?` when the result loses its value (END-4, #2155).
+- `ok(x)` of a connection publishes a success while `x` is whole (`hglrt::whole_if_held`), and clears the result with no failure while it is not (#4072). The SDK cases are a struct, a nested struct, a tuple, a fixed list, a gap of an unsized list and a dictionary's entry (`hgl_cli`'s `hgraph/fixtures/validity/demo.whole_success.hgl`).
+- Left: a connection of T given where `result<T, error>` is expected, without `ok`, is not verified. Nor is a success of a T that has a window in it: no case runs one, and a struct that declares a window field is no ordinary value, so no success holds it (TYPE-12, TYPE-13).
 - The SDK cases check that generic `i64` and `f64` instances read checked division into a nullable return in value functions, node handlers and graphs. [Compiler issue #465](https://github.com/hhenson/hgl-compiler/issues/465)
 
 ## ERR-16
@@ -469,7 +481,7 @@ analyser: done
 
 - A module's first block is its registry; its accepted codes are the catalogue's execution codes, its registry and the registries of the modules it imports, directly or through their imports.
 - GEN-42 adds `impl.unmatched` and `graph.instance_limit` to the execution catalogue. Both are accepted in `error(...)` without a declaration and rejected in `errors { ... }` (`name/error_code.duplicate`).
-- `struct.unknown` is reserved the same way. Lowering identifies the TIME-9a failure. Emitting it at graph construction remains open (#3967, #3968).
+- `struct.unknown` is reserved the same way. Lowering identifies the TIME-9a failure. The hgl-rust target reports it for a cast or a test as the graph is built. On hgraph it remains open (#3967).
 - `mesh.circle` is reserved the same way. Its member error is pending (MESH-6, #3903, #3905).
 - `error_code.duplicate`: a second block (the later one, whose codes the module does not take), a code written twice, an execution code of the catalogue, and a code a module it imports declares.
 - `error_code.unknown`: a `code` of `error(...)` written as a string literal that the module does not accept; one given any other way is not checked. `assert raises` takes an accepted code (TST-10), and so does an `expect` line (FN-20).

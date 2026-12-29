@@ -1943,6 +1943,19 @@ fn a_capture_returns_the_designation_of_its_call() {
             && body.contains("::hglrt::has_own_ticks("),
         "{body}"
     );
+    // ERR-8: an argument is given on as a reference only where it is one. What
+    // crosses beside an ordinary argument does not restart the part.
+    for name in ["argument_prices", "stopped_saved", "share_error"] {
+        let body = of(name);
+        for told in ["passes_designation", "capture_ignores"] {
+            let told = format!("bool {told}(std::size_t index) {{ return index == ");
+            assert_eq!(body.matches(&told).count(), 1, "{name}: {body}");
+        }
+    }
+    for name in ["prices", "forwarded_prices", "switched_prices"] {
+        let body = of(name);
+        assert!(!body.contains("passes_designation"), "{name}: {body}");
+    }
     for name in ["copied_prices", "priced", "fault"] {
         let body = of(name);
         assert!(body.contains("::hglrt::capture<captured_"), "{body}");
@@ -1967,6 +1980,17 @@ fn a_branch_takes_the_connections_of_a_capture() {
     let body = of("in_two_branches");
     let taken = body.matches("::hglrt::captured_value(a_hgl)").count();
     assert_eq!((taken, all_switch_inputs(body).len()), (1, 2), "{body}");
+    // CTRL-13, FN-16: with an ordinary reader too, the branch takes both. A
+    // graph that has both readers is given one port for them.
+    for name in ["mixed_inside", "mixed_fields", "mixed_graph"] {
+        let body = of(name);
+        let inputs = all_switch_inputs(body);
+        let slots = inputs[0].matches(".erased()").count();
+        let references = inputs[0].matches(".as<::hgraph::REF<").count();
+        assert_eq!((slots, references), (2, 1), "{name}: {body}");
+        let crossed = body.contains("const ::hglrt::CrossedPort crossed_");
+        assert_eq!(crossed, name == "mixed_graph", "{name}: {body}");
+    }
     // FN-16: a `ref` reader in the branch gets the designation.
     let body = of("saved_inside");
     let inputs = all_switch_inputs(body);

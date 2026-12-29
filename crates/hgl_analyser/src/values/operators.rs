@@ -13,8 +13,9 @@ use super::candidates::{
 };
 use super::modes::Modes;
 use super::requests::{
-    OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
+    OutputInputs, PlaceBinding, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
+use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
 use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::candidates::GivenOperands;
@@ -30,7 +31,7 @@ use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
-use super::inference::{ExplicitGenerics, mentions};
+use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
@@ -51,6 +52,9 @@ use crate::{codes, error};
 /// Public input evidence known before candidate matching (GEN-2, TYPE-5).
 struct OperatorContext<'a> {
     generics: Option<&'a [Option<Argument>]>,
+    /// The generic arguments the call writes, for the inputs whose types
+    /// they fix where `generics` is not known (GEN-8).
+    said: &'a [Option<Argument>],
     brace_schemas: &'a [Option<Type>],
     probing_callback: bool,
     /// One for each of the operator's parameters ([`lambda_kinds`]).
@@ -151,12 +155,20 @@ struct PublicRequest<'c, 'a> {
     said_public: Vec<Option<Argument>>,
     /// The same with what the call's place says (GEN-2).
     found: Vec<Option<Argument>>,
+    /// What the parameter of a lifted value function that takes the result
+    /// expects of it (GEN-5c, condition 6).
+    taken: Option<&'c Type>,
+    /// What that says of the result (GEN-11a, condition 2).
+    binding: PlaceBinding,
 }
 
 /// What a call asks of the operator's candidates once its arguments are
 /// read: [`Requested`], with its defaults and packs taken.
 struct OperatorOutput {
     requested: Option<Type>,
+    /// The place that lifting serves, as far as the call's result is known
+    /// before its arguments (GEN-5c, condition 6).
+    lifted: Option<LiftedPlace>,
     among: Option<Vec<Type>>,
     origins: super::reports::ResultOrigins,
     /// Arguments for the operator's defaults a candidate takes.
@@ -351,7 +363,8 @@ impl<'a> Typer<'a> {
         {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
-        if !self.written_operator_inputs_fit(public, &request.explicit, &given) {
+        let said = (request.explicit.as_slice(), request.pack.as_ref());
+        if !self.written_operator_inputs_fit(public, said, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -527,7 +540,14 @@ impl<'a> Typer<'a> {
         }
         let said_public = self.said_generics(call, &explicit, pack.as_ref())?;
         let mut found = said_public.clone();
-        from_place(public, call.expected, &mut found);
+        let taken =
+            (call.expected).filter(|expected| self.modes.lifts_call(list.at()) && !open(expected));
+        let binding = taken.map_or(PlaceBinding::Binds, |expected| {
+            self.place_binding(operator, public, (&said_public, &said_public), expected)
+        });
+        if binding == PlaceBinding::Binds {
+            from_place(public, call.expected, &mut found);
+        }
         Some(PublicRequest {
             call,
             candidates,
@@ -542,6 +562,8 @@ impl<'a> Typer<'a> {
             explicit,
             said_public,
             found,
+            taken,
+            binding,
         })
     }
 
@@ -644,6 +666,7 @@ impl<'a> Typer<'a> {
                 request.operands.iter().cloned(),
                 OperatorContext {
                     generics: Some(&inferred),
+                    said: &request.explicit,
                     brace_schemas,
                     probing_callback: true,
                     lambda_kinds: &request.lambda_kinds,
@@ -913,6 +936,7 @@ impl<'a> Typer<'a> {
             written,
             OperatorContext {
                 generics: context.as_deref(),
+                said: &request.explicit,
                 brace_schemas: &brace_schemas,
                 probing_callback: false,
                 lambda_kinds: &request.lambda_kinds,
@@ -1022,6 +1046,7 @@ impl<'a> Typer<'a> {
                 .map(|given| given.by_place || given.by_function)
                 .collect(),
             captured: self.modes.callable().is_some(),
+            lifted: self.modes.lifts_call(list.at()),
         };
         let mut kind = self.unselected(given, Form::Named);
         if let ExprKind::Call { callee, .. } = &mut kind {
@@ -1107,6 +1132,7 @@ impl<'a> Typer<'a> {
             generics,
             ..
         } = request.call;
+        let lifted = self.settle_place(request, given);
         let found = std::mem::take(&mut request.found);
         // The generic arguments the call writes, for a requirement to
         // agree with (GEN-8).
@@ -1189,6 +1215,7 @@ impl<'a> Typer<'a> {
         };
         Some(OperatorOutput {
             requested,
+            lifted,
             among,
             origins,
             // Public constraints and pack checks above use the original
@@ -1199,6 +1226,30 @@ impl<'a> Typer<'a> {
             type_packs: operator_type_packs,
             pending_default,
         })
+    }
+
+    /// GEN-11a, condition 2: a place that waited for the types of the
+    /// arguments, `given`, binds the result now, or leaves it open. Gives the
+    /// place where lifting serves it.
+    fn settle_place(
+        &self,
+        request: &mut PublicRequest<'_, 'a>,
+        given: &[Given],
+    ) -> Option<LiftedPlace> {
+        let OperatorCall {
+            operator, public, ..
+        } = request.call;
+        let expected = request.taken?;
+        if request.binding == PlaceBinding::Waits {
+            let mut known = request.said_public.clone();
+            self.infer_operator_inputs(public, &mut known, &public_inputs(public, given));
+            let said = (&request.said_public[..], &known[..]);
+            request.binding = self.place_binding(operator, public, said, expected);
+            if request.binding != PlaceBinding::Open {
+                from_place(public, Some(expected), &mut request.found);
+            }
+        }
+        Some(self.lifted_place(public, expected, &request.found))
     }
 
     /// OPS-2: a callback whose own pack holds, one of `fitting`, keeps its
@@ -1237,6 +1288,7 @@ impl<'a> Typer<'a> {
             candidates,
             explicit,
             said_public,
+            binding,
             ..
         } = request;
         let OperatorCall {
@@ -1260,9 +1312,11 @@ impl<'a> Typer<'a> {
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
-            place: requested.or(expected.filter(|expected| !open(expected))),
+            place: requested
+                .or(expected.filter(|expected| binding != PlaceBinding::Open && !open(expected))),
             among: output.among,
             explicit_result: result_written,
+            lifted: output.lifted.map(|lifted| lifted.asking(requested)),
             said: Some(&said_public),
             callback: None,
         };
@@ -1277,6 +1331,7 @@ impl<'a> Typer<'a> {
             said: None,
             place: destination.or(wanted.place),
             explicit_result: destination.is_some(),
+            lifted: None,
             among: None,
             callback: None,
         };
@@ -1769,10 +1824,10 @@ impl<'a> Typer<'a> {
             return Some(read);
         }
         self.index_instance_locals();
-        let selected = self.with_position(
-            Modes::CALLABLE,
-            callable.as_ref().map(|node| node.site()),
-            |typer| {
+        let captured = callable.as_ref().map(|node| node.site());
+        let lifted = deferred.lifted.then(|| list.at());
+        let selected = self.with_position(Modes::CALLABLE, captured, |typer| {
+            typer.with_position(Modes::LIFTED_CALL, lifted, |typer| {
                 typer.call_operator_with(
                     &name,
                     &list,
@@ -1785,8 +1840,8 @@ impl<'a> Typer<'a> {
                         source_expected: deferred.expected.as_ref(),
                     }),
                 )
-            },
-        );
+            })
+        });
         Some(selected)
     }
 
@@ -1804,6 +1859,7 @@ impl<'a> Typer<'a> {
         written: impl IntoIterator<Item = (Key, super::SourceUse, Option<Expr>)>,
         OperatorContext {
             generics: context,
+            said,
             brace_schemas,
             probing_callback,
             lambda_kinds,
@@ -1816,7 +1872,7 @@ impl<'a> Typer<'a> {
             &self.env.program.modules[operator.module].declarations[operator.declaration];
         let mut defaulted = Vec::new();
         let resolved: Vec<_> = context
-            .unwrap_or_default()
+            .unwrap_or(said)
             .iter()
             .zip(&public.generics)
             .enumerate()
@@ -1927,6 +1983,9 @@ impl<'a> Typer<'a> {
                     }),
                 )
             });
+        // GEN-8, FN-19: the place in the operator's pack of each entry that a
+        // spread gives it, after the arguments written out for it.
+        let forwarded_places = forwarded_places(inputs.iter().map(|(key, _, _)| key), fixed);
         inputs
             .into_iter()
             .enumerate()
@@ -2025,6 +2084,8 @@ impl<'a> Typer<'a> {
                     Key::Position(position) => position
                         .checked_sub(fixed)
                         .and_then(|index| self.written_entry(pack?, index)),
+                    Key::ForwardedPosition(None) => forwarded_places[position]
+                        .and_then(|index| self.written_entry(pack?, index)),
                     _ => None,
                 };
                 let explicit = explicit.as_ref();
@@ -2045,6 +2106,7 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else if let Some(value) = ready {
+                    let (value, explicit) = self.fit_spread_entry(value, explicit);
                     Given {
                         constant: None,
                         key,
@@ -2055,7 +2117,7 @@ impl<'a> Typer<'a> {
                         type_evidence: true,
                         gives_on: None,
                         dependent_callback: None,
-                        explicit: None,
+                        explicit,
                         retried: false,
                         spelled: None,
                     }
@@ -2493,7 +2555,7 @@ impl<'a> Typer<'a> {
     fn written_operator_inputs_fit(
         &mut self,
         public: &Signature,
-        explicit: &[Option<Argument>],
+        (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &[Given],
     ) -> bool {
         let written: Vec<_> = public
@@ -2505,14 +2567,16 @@ impl<'a> Typer<'a> {
                     .then_some(parameter.at)
             })
             .collect();
-        if written.is_empty() {
+        if written.is_empty() && pack.is_none() {
             return true;
         }
+        let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
         let inputs: Vec<_> = given
             .iter()
             .filter_map(|argument| {
                 let parameter = written_input_parameter(public, &argument.key)?;
-                let fixed = mentions(&parameter.ty, &written);
+                let fixed = mentions(&parameter.ty, &written)
+                    || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
                 (fixed && argument.dependent_callback.is_none()).then_some((argument, parameter))
             })
             .collect();
@@ -2521,12 +2585,19 @@ impl<'a> Typer<'a> {
         }
 
         let mut found = explicit.to_vec();
+        if let Some(pack) = pack {
+            found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+        }
         self.infer_operator_inputs(public, &mut found, &public_inputs(public, given));
         let own: Vec<_> = public
             .generics
             .iter()
             .map(|parameter| parameter.at)
             .collect();
+        // GEN-10: a pack is a sequence, spread where an input's type spreads
+        // it beside the types and values the call fixes.
+        let packs = tuple_pack_bindings(&public.generics, &mut found, &self.env.signature.generics);
+        let packs = PackTypes::new(&public.generics, &packs);
         let bindings: Vec<_> = own
             .iter()
             .copied()
@@ -2535,7 +2606,8 @@ impl<'a> Typer<'a> {
             .collect();
         let mut rejected = Vec::new();
         for (argument, parameter) in inputs {
-            let ty = placed(substitute_within(&parameter.ty, &bindings), &own);
+            let ty = packs.project(&parameter.ty, &bindings);
+            let ty = placed(ty.unwrap_or(Type::Unknown), &own);
             if !whole(&ty) || open(&ty) {
                 continue;
             }
@@ -2746,6 +2818,21 @@ impl<'a> Typer<'a> {
         values
     }
 
+    /// GEN-8, FN-19: an entry of a spread, held to the type `written` that
+    /// the call writes for it as one written out is, and that type.
+    fn fit_spread_entry(&mut self, value: Expr, written: Option<&Type>) -> (Expr, Option<Type>) {
+        let Some(written) = written.filter(|ty| whole(ty) && !names_parameter(ty)) else {
+            return (value, None);
+        };
+        let ty = match &value.kind {
+            // FN-12: a hook gives on an input's payload.
+            ExprKind::PackEntry { pack, .. } => self.spread_type(*pack, written),
+            _ => written.clone(),
+        };
+        let value = self.fit_input(value, &ty, "the explicitly typed pack argument");
+        (value, Some(ty))
+    }
+
     /// The type the call writes at `index` of an operator's type pack
     /// (GEN-8), where it writes one there.
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
@@ -2767,11 +2854,9 @@ impl<'a> Typer<'a> {
         given: &mut [Given],
     ) {
         let fixed = public.positional_parameters().count();
-        let entries = given.iter_mut().filter(|argument| match argument.key {
-            Key::Position(position) => position >= fixed,
-            Key::ForwardedPosition(slot) => slot.is_none(),
-            _ => false,
-        });
+        let entries = given
+            .iter_mut()
+            .filter(|argument| takes_pack_place(&argument.key, fixed));
         for (index, argument) in entries.enumerate() {
             argument.spelled = self.written_entry(pack, index);
         }
@@ -3235,6 +3320,28 @@ fn lambda_kinds(public: &Signature, candidates: &[Candidate<'_>]) -> Vec<LambdaK
 fn public_function<'s>(public: &'s Signature, key: &Key) -> Option<&'s Type> {
     let parameter = &public.parameters[key.public_parameter(public)?];
     matches!(parameter.ty, Type::Function(_)).then_some(&parameter.ty)
+}
+
+/// FN-8, FN-19: whether an unnamed argument is an entry of the positional
+/// pack of an operator with `fixed` parameters before it.
+fn takes_pack_place(key: &Key, fixed: usize) -> bool {
+    match key {
+        Key::Position(position) => *position >= fixed,
+        Key::ForwardedPosition(slot) => slot.is_none(),
+        _ => false,
+    }
+}
+
+/// For each argument of an operator that is an unnamed entry of a spread and
+/// of its positional pack, its place in that pack.
+fn forwarded_places<'k>(keys: impl Iterator<Item = &'k Key>, fixed: usize) -> Vec<Option<usize>> {
+    let mut taken = 0;
+    keys.map(|key| {
+        let place = taken;
+        taken += usize::from(takes_pack_place(key, fixed));
+        matches!(key, Key::ForwardedPosition(None)).then_some(place)
+    })
+    .collect()
 }
 
 /// GEN-6/17: public defaults keep the operator's resolved pack metadata,

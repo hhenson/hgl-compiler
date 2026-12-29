@@ -420,7 +420,8 @@ bool selects_element(const hgraph::NodeTypeMetaData& type) {
 
 /// EXPR-7, FN-16: where `port` is of an element that a node selects from a
 /// connection that has a designation apart, the same element of that one. A
-/// second such node selects it, by the same index or key.
+/// second such node selects it, by the same index or key: one for all readers of
+/// the element, as hgraph gives one node for the same inputs.
 std::optional<hgraph::WiringPortRef> selected_designation(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
     if (!port.is_peered_source() || port.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
         return std::nullopt;
@@ -444,8 +445,8 @@ std::optional<hgraph::WiringPortRef> selected_designation(hgraph::Wiring& wiring
     struct DesignatedElement {};
     auto builder = selector.builder;
     builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(schema->input_schema, inputs));
-    const hgraph::WiringPortRef element =
-        wiring.add_unique_node(typeid(DesignatedElement), std::move(builder), inputs, hgraph::Value{});
+    const hgraph::WiringPortRef element = hgraph::graph_wiring_detail::add_concrete_node(
+        wiring, typeid(DesignatedElement), std::move(builder), inputs, hgraph::Value{});
     return hgraph::WiringPortRef::peered_source(element.peered_node(), port.peered_path(), port.schema);
 }
 
@@ -483,6 +484,34 @@ std::optional<hgraph::WiringPortRef> captured_designation(hgraph::Wiring& wiring
         return std::nullopt;
     }
     return hgraph::WiringPortRef::peered_source(last.peered_node(), std::move(path), port.schema);
+}
+
+bool designates_reference(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    if (!port.is_peered_source() || port.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
+        return false;
+    }
+    if (captured_designation(wiring, port)) {
+        return true;
+    }
+    const auto* type = port.peered_node()->builder.type().schema();
+    if (!type || (type->display_name && std::string_view{type->display_name} == result_name)) {
+        return false;
+    }
+    // CTRL-13: a selection moves between the connections of its branches.
+    if (has_own_ticks(port)) {
+        return true;
+    }
+    const auto* schema = type->output_schema;
+    for (const std::size_t child : port.peered_path()) {
+        if (schema->kind == hgraph::TSTypeKind::TSB) {
+            schema = schema->fields()[child].type;
+        } else if (schema->kind == hgraph::TSTypeKind::TSL) {
+            schema = schema->element_ts();
+        } else {
+            break;
+        }
+    }
+    return schema->kind == hgraph::TSTypeKind::REF;
 }
 
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
