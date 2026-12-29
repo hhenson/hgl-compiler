@@ -603,7 +603,7 @@ hgl-rust: partial
 
 parser: done
 
-- `x[a:b:c]` in an index is a slice, each part of which may be left out. A slice is no place to assign to.
+- `x[a:b:c]` in an index is a slice, each part of which may be left out. A slice is no place to assign to. In its step `a::b` is a qualified name, whatever `a` is (UNIT-2, #3212). Tests: `slices`.
 
 analyser: partial
 
