@@ -403,7 +403,7 @@ constexpr std::span<const trait_node* const> trait_children() {
 // instantiate a dependent exception specification.
 struct eq_operator_tag {};
 
-template <class Owner>
+template <class Owner, bool CheckPeers>
 struct eq_dependency_tag {};
 
 template <class From, class To>
@@ -414,10 +414,9 @@ inline constexpr bool equality_reaches = trait_reach<true>(
 // TYPE-6, TYPE-8: in a cycle neither end can always be checked first.
 // Give a normal T == T and a fallback equally good conversions of the
 // right operand. Ambiguity leaves the real operator unselected, so its
-// exception specification need not be instantiated. If the fallback wins,
-// check T directly before probing wrappers anywhere in the cycle. A
-// deduced operator template may accept T but not the probe, so only the
-// real equality concept can decide that an operator is missing.
+// exception specification need not be instantiated. Use a function call
+// to keep member operators and reversed candidates out of this lookup.
+// Only compare real operands when checking the resulting candidates.
 template <class T>
 struct equality_probe {
     struct fallback {};
@@ -432,7 +431,7 @@ struct equality_probe {
 template <class T>
 concept needs_equality_check = requires(const T& lhs, const equality_probe<T>& rhs) {
     fields<T>::members;
-    { lhs == rhs } -> std::same_as<typename equality_probe<T>::fallback>;
+    { operator==(lhs, rhs) } -> std::same_as<typename equality_probe<T>::fallback>;
 };
 
 // A deleted operator also makes the probe ambiguous. Keep the ordering
@@ -457,16 +456,29 @@ template <template <class, auto...> class F, class Arg, auto... Values, class T>
 struct equality_argument<F<Arg, Values...>, T>
     : std::bool_constant<std::same_as<typename equality_payload<Arg>::type, T>> {};
 
-// Walk the whole cycle with trait_reach's visited set. Only recurse into
-// a separate operator check for an outgoing edge or a stored argument.
-template <class Owner, class T>
-struct trait_node_holder<eq_dependency_tag<Owner>, T> {
+// A deduced operator can miss the probe but accept real operands. Before
+// checking such a peer, walk its own stored arguments and outgoing edges.
+// Disable peer expansion on that pass so peers cannot request each other.
+template <class T, bool CheckPeers>
+consteval bool equality_operator_ready() {
+    using dependencies = eq_dependency_tag<T, CheckPeers>;
+    if constexpr (trait_reach<false>(&trait_node_holder<dependencies, T>::value)) {
+        return std::equality_comparable<T>;
+    } else {
+        return false;
+    }
+}
+
+template <class Owner, bool CheckPeers, class T>
+struct trait_node_holder<eq_dependency_tag<Owner, CheckPeers>, T> {
     static constexpr bool in_cycle = equality_reaches<T, Owner>;
     static constexpr bool ready = [] {
-        if constexpr (!in_cycle || equality_argument<Owner, T>::value) {
+        if constexpr (!in_cycle) {
             return trait_base<eq_operator_tag, T>::value;
-        } else if constexpr (!std::same_as<Owner, T> && needs_equality_check<T>) {
-            return std::equality_comparable<T>;
+        } else if constexpr (equality_argument<Owner, T>::value) {
+            return equality_operator_ready<T, CheckPeers>();
+        } else if constexpr (CheckPeers && !std::same_as<Owner, T> && needs_equality_check<T>) {
+            return equality_operator_ready<T, false>();
         } else {
             return true;
         }
@@ -474,7 +486,7 @@ struct trait_node_holder<eq_dependency_tag<Owner>, T> {
 
     static constexpr std::span<const trait_node* const> children() {
         if constexpr (in_cycle) {
-            return trait_children<eq_dependency_tag<Owner>, T>();
+            return trait_children<eq_dependency_tag<Owner, CheckPeers>, T>();
         } else {
             return {};
         }
@@ -484,15 +496,7 @@ struct trait_node_holder<eq_dependency_tag<Owner>, T> {
 };
 
 template <class T>
-struct trait_base<eq_operator_tag, T> {
-    static constexpr bool value = [] {
-        if constexpr (trait_reach<false>(&trait_node_holder<eq_dependency_tag<T>, T>::value)) {
-            return std::equality_comparable<T>;
-        } else {
-            return false;
-        }
-    }();
-};
+struct trait_base<eq_operator_tag, T> : std::bool_constant<equality_operator_ready<T, true>()> {};
 
 /// TYPE-1, TYPE-8: skip the operator walk entirely if any reachable leaf
 /// lacks equality or any stored key lacks a hash.
