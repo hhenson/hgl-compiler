@@ -152,8 +152,14 @@ struct NullablePositions {
             const auto value = fn_valid(member) ? whole<Member>::read(member) : std::nullopt;
             publisher<Nullable>::whole(out[index - offset], value, std::source_location::current());
         };
-        for (std::size_t index = held; index < size; ++index) {
+        // TIME-10, CTRL-13: a new designation samples only its valid
+        // members. Its gaps must also replace the old list's values.
+        const bool sampled = items.base().delta_is_sampled_rebind();
+        for (std::size_t index = sampled ? 0 : held; index < size; ++index) {
             write(index + offset);
+        }
+        if (sampled) {
+            return;
         }
         const auto update = [&](std::size_t index) {
             if (index < items.size() && index >= offset && index - offset < held) {
@@ -180,16 +186,19 @@ struct TreeHead {
         hgraph::Out<Nullable> out
     ) {
         if (items.size() == 0) {
-            if (items.valid() && zero.valid()) {
-                publisher<Nullable>::whole(out, endpoint_read<Nullable>::value(zero),
-                                           std::source_location::current());
+            // RED-8: null means no tree identity, even in a graph.
+            const auto identity = items.valid() && zero.valid() ? endpoint_read<Nullable>::value(zero)
+                                                                : std::nullopt;
+            if (identity.has_value()) {
+                publisher<Nullable>::whole(out, identity, std::source_location::current());
             } else if (out.valid()) {
                 fn_invalidate(out);
             }
             return;
         }
         const auto first = items[0];
-        if (!out.valid() || first.modified() || detail::lost(first) ||
+        // TIME-10: sample position zero even on a gap-to-gap rebind.
+        if (!out.valid() || items.base().delta_is_sampled_rebind() || first.modified() || detail::lost(first) ||
             (!fn_valid(first) && endpoint_read<Nullable>::value(out).has_value())) {
             const auto value = fn_valid(first) ? whole<Member>::read(first) : std::nullopt;
             publisher<Nullable>::whole(out, value, std::source_location::current());

@@ -17,6 +17,7 @@ using hglrt::i64;
 using hglrt::list;
 using hglrt::testing::Dense;
 using hglrt_test::replayed;
+using hglrt_test::SelectCollection;
 
 using Window = hgraph::TSW<i64, 3, 1>;
 using Slots = hgraph::TSD<i64, Window>;
@@ -167,21 +168,6 @@ struct Positions {
         } else {
             out[0].push(tick.value());
         }
-    }
-};
-
-// CTRL-2. Only the collection changes its binding. Its new source
-// may hold a coincident arrival or a gap at the old position.
-template <class Collection>
-struct SelectCollection {
-    static constexpr auto name = "test::select_collection";
-
-    static void eval(hgraph::In<"pick", hgraph::TS<i64>> pick,
-                     hgraph::In<"left", Collection, hgraph::InputActivity::Passive> left,
-                     hgraph::In<"right", Collection, hgraph::InputActivity::Passive,
-                                hgraph::InputValidity::Unchecked> right,
-                     hgraph::Out<hgraph::REF<Collection>> out) {
-        out.set(pick.value() == 1 ? left.base().reference() : right.base().reference());
     }
 };
 
