@@ -105,7 +105,7 @@ struct WholeStruct {
 
     static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<hgraph::TS<A>> out) {
         if (detail::admits_whole(fields)) {
-            detail::publish_part(out, A(detail::value_of(fields)), std::source_location::current());
+            hglrt::publish(out, A(detail::value_of(fields)));
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -235,7 +235,7 @@ struct CastStruct {
 
     static void eval(hgraph::In<"value", V> value, hgraph::Out<Form> out) {
         if (detail::readable(value)) {
-            detail::publish_part(out, ::hglrt::as_struct<R>(detail::value_of(value)), std::source_location::current());
+            hglrt::publish(out, ::hglrt::as_struct<R>(detail::value_of(value)));
         }
     }
 };
