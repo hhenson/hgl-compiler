@@ -946,6 +946,12 @@ impl<'a> Typer<'a> {
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
+        // GEN-7, FN-19. A DeferredPackCall rereads the whole call once
+        // the instance supplies the spread. A separate Selecting record
+        // would replay only the written arguments and lose the pack keys.
+        if wanted.named_spread.is_some() {
+            return Settled::Elsewhere;
+        }
         let own: Vec<_> = self.env.generic_locations();
         if own.is_empty() {
             return Settled::Elsewhere;

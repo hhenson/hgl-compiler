@@ -508,6 +508,15 @@ test named {{
         "{}test positional {{ assert op_defaults((10,), 20) }}",
         declared.replace("\"side\"", "0")
     ));
+    // The declaration must still prove the candidate's key requirement
+    // before an instance can supply the spread.
+    rejects_with(
+        &format!(
+            r#"{declared}const fn relay<...Us{{1}}>(xs: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "other" in arg_keys(Us) => op_defaults(xs, ...named)"#
+        ),
+        "operator/operator.no_candidate",
+    );
     rejects_with(
         &format!(
             "{declared}const fn bad<...Us{{1}}>(xs: tuple<...Us>) -> bool => op_defaults(xs, other: xs[0])"
