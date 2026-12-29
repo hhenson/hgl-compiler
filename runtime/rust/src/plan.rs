@@ -145,8 +145,8 @@ impl<P: Piece> Record<P> {
 pub(crate) struct Followed<P: Piece> {
     /// The piece that requests an endpoint.
     pub(crate) record: Record<P>,
-    /// The designation and the stamp prepared for the stop hook.
-    pub(crate) resolution: (Link<P::Out>, Link<()>),
+    /// The stamp of the designation and the one prepared for the stop hook.
+    pub(crate) resolution: (Link<()>, Link<()>),
 }
 
 impl<P: Piece> Called for Followed<P> {
@@ -166,7 +166,7 @@ impl<P: Piece> Record<P> {
         &'p self,
         readers: &'p [u32],
         job: Job<'_, '_>,
-        resolution: Option<(Link<P::Out>, Link<()>)>,
+        resolution: Option<(Link<()>, Link<()>)>,
     ) -> Flow<'p> {
         let Record { at, links, consts } = self;
         let (mut changed, mut phase) = (false, Phase::Run);

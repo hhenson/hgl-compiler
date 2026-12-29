@@ -68,6 +68,7 @@ fn constructor_field_places(
         module,
         declaration,
         arguments,
+        widths,
         ..
     } = not_null(Some(expected))?
     else {
@@ -79,7 +80,7 @@ fn constructor_field_places(
     let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
         return None;
     };
-    program.specialized_members(read, arguments)
+    program.specialized_members(read, arguments, widths.as_deref())
 }
 
 /// The selected candidates, unsettled evidence and any callback diagnostics.
@@ -347,6 +348,7 @@ impl<'a> BoundCandidate<'_, 'a> {
                 (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
             },
             callable: &|_| None,
+            field_category: &|_, _| None,
             caller_type: &|node| {
                 matches!(
                     program.binding_of(node.owner, node.used),

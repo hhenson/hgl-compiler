@@ -368,7 +368,7 @@ fn a_member_entering_on_a_later_walk_hears_its_inputs_once() {
 node! {
     /// Count active wakes of a list, a dictionary and two ref parameters.
     InputsHeard, 4, { activity: Activity = Activity::new(), count: i64 = 0 },
-    (_parts: Parts<i64, 2>, _dict: Keyed<i64>, _direct: Named<i64>, _name: Named<i64>, _passive: i64) -> i64,
+    (_parts: Parts<i64, 2>, _dict: Keyed<i64, i64>, _direct: Named<i64>, _name: Named<i64>, _passive: i64) -> i64,
     |own, out, _cx| {
         assert!(own.activity.input_woke());
         own.count += 1;
