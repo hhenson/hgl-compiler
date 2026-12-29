@@ -263,6 +263,44 @@ test selected {
     );
 }
 
+/// SVC-39, CTRL-14: even a plan with only feeds can need a wiring
+/// check. The entry records the incoming variable before reading it.
+#[test]
+fn a_cycle_check_alone_enables_entry_capture_tracking() {
+    let text = written(
+        "feed level() -> i64
+fn enabled() -> bool { when { return true } }
+fn one() -> i64 { when { return 1 } }
+const fn choose(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+adaptor guarded{on: bool} serves level {
+    level = if on { level() } else { one() }
+}
+fn client(y: i64) -> i64 {
+    var x = level()
+    let use_x = choose(2)
+    return if enabled() { if use_x { x } else { y } } else { y }
+}
+test selected {
+    bind guarded{on: choose(2)}
+    assert eval client([1]) == [1]
+}
+",
+    );
+    assert!(text.contains("check_cycles()"));
+    in_order(
+        &text,
+        &[
+            "SelectionReads::incoming(",
+            "SelectionReads::read(",
+            "reads_.input(",
+        ],
+    );
+}
+
 /// RUN-2, SVC-11 items 7 and 8, SVC-39: a test whose run fails admission is
 /// left out with the report of it, and the others of the program are not.
 #[test]

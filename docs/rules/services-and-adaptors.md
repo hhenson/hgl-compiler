@@ -335,7 +335,7 @@ lowering: done
 
 hgraph: done
 
-- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. Eager temporal branches record the captures their ordinary choices read (CTRL-1).
+- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, eager temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39).
 
 hgl-rust: partial
 

@@ -1097,29 +1097,35 @@ class Composing {
     detail::Within within_;
 };
 
-/// CTRL-1, SVC-23: eager branches share a boundary large enough for
+/// CTRL-1, SVC-23, SVC-39: eager branches share a boundary large enough for
 /// every ordinary choice. Only ports read in the composed branches
 /// connect the host to the surrounding graph (TIME-2).
 class SelectionReads {
   public:
     SelectionReads() : previous_(std::exchange(current_, this)) {
         if (const auto set = detail::composing()) {
-            for (const auto* input : set->group) {
-                if (input->choose) {
-                    tracing_ = true;
-                    break;
-                }
-            }
+            // Only inspected plans call begin_adaptor. The entry composes
+            // after the last end_adaptor, when the current group is empty.
+            tracing_ = set->adaptor_count != 0;
         }
     }
     ~SelectionReads() { current_ = previous_; }
     SelectionReads(const SelectionReads&) = delete;
     SelectionReads& operator=(const SelectionReads&) = delete;
 
+    /// CTRL-14: each branch starts with fresh variable bindings. Keep
+    /// reads across branches but replace the endpoints for this branch.
+    template <class S>
+    static void incoming(std::size_t local, const hgraph::Port<S>& value, const hgraph::Port<S>& route) {
+        if (current_ && current_->tracing_) {
+            current_->variables_[local] = {value.node(), route.node()};
+        }
+    }
+
     template <class S>
     static const hgraph::Port<S>& read(std::size_t local, const hgraph::Port<S>& port) {
-        if (current_ && current_->tracing_) {
-            current_->used_.insert(local);
+        if (current_) {
+            current_->observe(local, port);
         }
         return port;
     }
@@ -1134,16 +1140,29 @@ class SelectionReads {
         }
         // Only a capture of the enclosing selection in the same body
         // shares a local number with its source.
-        if (inherited && previous_ && previous_->tracing_) {
-            previous_->used_.insert(local);
+        if (inherited && previous_) {
+            previous_->observe(local, port);
         }
         return port;
     }
 
   private:
+    template <class S>
+    void observe(std::size_t local, const hgraph::Port<S>& port) {
+        if (!tracing_) {
+            return;
+        }
+        const auto var = variables_.find(local);
+        if (var == variables_.end() || port.node() == var->second.first || port.node() == var->second.second) {
+            used_.insert(local);
+        }
+    }
+
     inline static thread_local SelectionReads* current_ = nullptr;
     SelectionReads* previous_;
     bool tracing_ = false;
+    using Endpoint = const hgraph::WiringInstance*;
+    std::map<std::size_t, std::pair<Endpoint, Endpoint>> variables_{};
     std::set<std::size_t> used_{};
 };
 

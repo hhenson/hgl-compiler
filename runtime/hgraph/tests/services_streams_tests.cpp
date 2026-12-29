@@ -102,6 +102,38 @@ TEST_CASE("only the selected output decides whether the keys cross a feedback (S
     CHECK(selected(true) == Ran{{"0: keys", "1: keys +3"}, 2});
 }
 
+TEST_CASE("a rebound variable in the entry leaves out its incoming port (CTRL-14, SVC-39)") {
+    const auto selected = [](bool rebind) {
+        return ran([=](Wiring& wiring) {
+            services::open_feed<TS<i64>>(recent);
+            services::begin_adaptor({recent});
+            const auto original = replayed(wiring, Dense<i64>{7});
+            services::serve_feed(wiring, recent, original);
+            services::end_adaptor(wiring);
+
+            const auto other = replayed(wiring, Dense<i64>{8});
+            services::SelectionReads outer;
+            auto variable = original;
+            services::SelectionReads::incoming(0, variable, variable);
+            if (rebind) {
+                variable = other;
+            }
+            {
+                services::SelectionReads nested;
+                services::SelectionReads::read(0, variable);
+                nested.input(wiring, 0, variable, true);
+            }
+            const auto input = outer.input(wiring, 0, original);
+            CHECK((input.node() == original.node()) == !rebind);
+            hgraph::wire<Read>(wiring, input);
+            services::check_cycles();
+            services::close(wiring, recent);
+        });
+    };
+    CHECK(selected(false) == Ran{{"0: read 7"}, 1});
+    CHECK(selected(true).lines.empty());
+}
+
 TEST_CASE("a chosen call can read an adaptor composed later in the same cycle (SVC-22, SVC-39)") {
     const auto selected = [](bool back) {
         return ran([=](Wiring& wiring) {

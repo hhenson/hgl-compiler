@@ -46,7 +46,7 @@ use hgl_lower::code::Pending;
 use hgl_lower::instances::Instances;
 use hgl_lower::pieces::Reach;
 use hgl_lower::runs::Runs;
-use hgl_lower::services::{Delivery, Services, Sites};
+use hgl_lower::services::{Services, Sites};
 use hgl_lower::wire::readers::Readers;
 
 use crate::codes;
@@ -209,12 +209,7 @@ pub(crate) fn module(
         readers,
         runs,
         services,
-        trace_feedbacks: services.plans().any(|(_, _, plan)| {
-            plan.graphs
-                .iter()
-                .flat_map(|g| &g.serves)
-                .any(|served| [served.arrives, served.response].contains(&Some(Delivery::Wiring)))
-        }),
+        trace_captures: services.plans().any(|(_, _, plan)| services::inspect(plan)),
         graphs,
         nodes: &lowered.nodes,
         functions: &lowered.functions,
@@ -297,8 +292,8 @@ struct Emitter<'a> {
     runs: &'a Runs,
     /// What serves each service, and what each body calls of them.
     services: &'a Services,
-    /// SVC-23: some run must trace adaptor inputs at construction.
-    trace_feedbacks: bool,
+    /// SVC-23, SVC-39: some run inspects connections at construction.
+    trace_captures: bool,
     /// The body of each graph, as lowering gives it.
     graphs: &'a Graphs,
     /// Concrete written nodes including their reader variants (ERR-15).

@@ -211,4 +211,52 @@ test an_ordinary_choice_leaves_out_the_capture {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
-# eval-run: compiler, 11 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# CTRL-14, SVC-23. The incoming value of a var can be left out too.
+adaptor variable_count{on: bool} serves scaled, joined, changes {
+    var n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = if enabled() { if on { n } else { one() } } else { one() }
+    changes = n
+}
+
+test the_branch_reads_the_incoming_variable {
+    bind variable_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_branch_skips_the_incoming_variable {
+    bind variable_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# SVC-39. Only the entry can close the path from keys through the
+# channel's send and the feed back to the subscription key.
+channel wire(send: i64)
+feed echo_sent() -> i64
+adaptor spy serves wire, echo_sent {
+    echo_sent = wire.send
+}
+adaptor reporting serves scaled {
+    wire(count_of(scaled.keys))
+    scaled = table(10)
+}
+
+fn guarded_client(y: i64) -> i64 {
+    if many(3) {
+        let use_echo = many(2)
+        let e = echo_sent()
+        let x = if enabled() { if use_echo { e } else { y } } else { y }
+        return scaled(x)
+    }
+    return y
+}
+
+test an_excluded_entry_capture_does_not_close_a_cycle {
+    bind spy
+    bind reporting
+    assert eval guarded_client(y: [1]) == [10]
+}
+
+# eval-run: compiler, 14 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

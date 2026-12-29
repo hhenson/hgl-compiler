@@ -406,10 +406,13 @@ it follows a request result to its argument. Keys and requests select
 delivery in their books. A published dictionary follows a reference to
 the selected side of the feedback (SVC-53).
 
-For an eagerly composed temporal selection, `SelectionReads` records
-which captures its ordinary choices use (CTRL-1). An unused slot in
-the shared boundary gets a silent port. Each actual input still leads
-to every output of the host (TIME-2, SVC-23).
+When a run checks timing or cycles at construction, `SelectionReads`
+records which captures ordinary choices use in eager temporal selections
+in both adaptors and the entry (CTRL-1, SVC-23, SVC-39). Each branch
+records the incoming endpoints of a variable so a read after rebinding
+counts only if it still reads an incoming endpoint (CTRL-14). An unused
+slot in the shared boundary gets a silent port. Each actual input still
+leads to every output of the host (TIME-2).
 
 After composing the entry, `check_cycles` rejects a cycle of adaptor
 calls containing any non-request service, even an unused call. It also
@@ -1000,8 +1003,9 @@ and a run in real time stopped by an interrupt of `hgl` alone. Run the SDK
 suite with `scripts/check-hgraph-sdk.sh 16 8` to share up to 16 native build
 jobs among eight concurrent cases. A case that builds the runtime library itself
 keeps to its share: one compile for each processor takes up to 26 GB. Pass `--gate` after the two counts
-to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
-`--full` to run all SDK tests. By default the script selects the gate
+to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
+`--integration` to run the names in the adjacent `integration.txt` one case
+at a time, or `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
 
 Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder

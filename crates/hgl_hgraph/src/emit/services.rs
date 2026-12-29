@@ -53,6 +53,17 @@ use super::nodes::Placed;
 use super::reasons;
 use super::statements::Scope;
 
+/// SVC-23, SVC-39: the entry and its adaptors share one graph check.
+pub(super) fn inspect(plan: &ServicePlan) -> bool {
+    if plan.check_wiring {
+        return true;
+    }
+    plan.graphs
+        .iter()
+        .flat_map(|g| &g.serves)
+        .any(|served| [served.arrives, served.response].contains(&Some(Delivery::Wiring)))
+}
+
 /// The library's namespace for services.
 pub(super) const LIBRARY: &str = "::hglrt::services";
 
@@ -414,7 +425,7 @@ impl<'a> Emitter<'a> {
         // SVC-23, SVC-39: keep the identity of each composed graph when
         // the plan needs to inspect the calls or paths actually chosen.
         let mut groups = vec![Vec::new(); plan.graphs.len()];
-        let mut inspect = plan.check_wiring;
+        let inspect = inspect(plan);
         // Each instance is opened before any graph that calls one.
         for (graph, composed) in plan.graphs.iter().enumerate() {
             if plan.bindings[composed.binding].native {
@@ -434,7 +445,6 @@ impl<'a> Emitter<'a> {
                 let kind = types.kind.as_str();
                 groups[graph].push(name.clone());
                 let wired = [served.arrives, served.response].contains(&Some(Delivery::Wiring));
-                inspect |= wired;
                 let prefix = if wired { "open_wired" } else { "open" };
                 let open = format!("{LIBRARY}::{prefix}_{kind}<{}>", written.opened);
                 given[graph].push(name.clone());

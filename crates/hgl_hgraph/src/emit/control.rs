@@ -711,21 +711,17 @@ impl Emitter<'_> {
         if given && holds.any() {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
-        // SVC-23: a capture mentioned only in an ordinary arm may never
+        // SVC-23, SVC-39: a capture mentioned only in an ordinary arm may never
         // be read. Eager branches can settle that before wiring the host.
-        let mut traced = Vec::new();
-        if self.trace_feedbacks
+        let traced = if self.trace_captures
             && !given
-            && output.is_some()
             && selection.branches.iter().all(|b| !b.built.on_activation())
         {
-            for &local in inputs {
-                if locals[local].kind != LocalKind::Var {
-                    traced.push(local);
-                }
-            }
-            self.piece.services |= !traced.is_empty();
-        }
+            inputs.as_slice()
+        } else {
+            &[]
+        };
+        self.piece.services |= !traced.is_empty();
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -794,7 +790,7 @@ impl Emitter<'_> {
                 &branch_ref_ports,
                 demand,
                 inputs,
-                &traced,
+                traced,
             )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
@@ -1287,6 +1283,17 @@ impl Emitter<'_> {
                     ));
                     branch_scope.ref_ports.insert(local, ref_alias);
                 }
+            }
+        }
+        // CTRL-14: remember both incoming routes before any ordinary
+        // assignment can replace the connection a variable names.
+        for &local in traced {
+            if locals[local].kind == LocalKind::Var {
+                let port = scope.local(local);
+                let route = branch_scope.ref_ports.get(&local).unwrap_or(&port);
+                text.push_str(&format!(
+                    "{indent}::hglrt::services::SelectionReads::incoming({local}, {port}, {route});\n"
+                ));
             }
         }
         self.in_context(&mut context, |emitter| {
