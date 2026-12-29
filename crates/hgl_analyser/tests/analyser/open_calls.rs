@@ -185,6 +185,7 @@ export const fn drop_it() -> i64 => visit(fn(v) => v + 1, 10)
 export operator run_cb<F>(f: F) -> i64
 impl const fn run_cb(f: const fn(i64)) -> i64 => 1
 export const fn drop_open() -> i64 => run_cb(fn(v) => v + 1)
+export const fn no_result() -> i64 => run_cb(fn(v) { let x = v })
 ",
         "use lib::{visit, run_cb}
 impl const fn visit(f: const fn(i64) -> i64, a: i64) -> i64 => f(a)
@@ -192,6 +193,12 @@ impl const fn run_cb(f: const fn(i64) -> i64) -> i64 => f(10)",
         &[
             case("visit(fn(v) => v + 1, 10)", true, Beside::Rival, "literal"),
             case("run_cb(fn(v) => v + 1)", true, Beside::Rival, "open slot"),
+            case(
+                "run_cb(fn(v) { let x = v })",
+                false,
+                Beside::Same,
+                "no result",
+            ),
         ],
     );
 }
@@ -224,6 +231,41 @@ impl const fn shared<R>(f: const fn(R) -> i64, x: R) -> i64 => 0",
             ),
             case("shared(answer, x)", true, Beside::Rival, "bare operator"),
             case("shared(fixed, x)", false, Beside::Same, "fixed input"),
+        ],
+    );
+}
+
+/// CORE-11, GEN-5m.2: a rival can bind the callback input inside a
+/// collection, repeat it in two slots or use it as the result.
+#[test]
+fn a_rival_shares_callback_types() {
+    judged(
+        "module lib
+export operator map_list<R, F>(f: const fn(F) -> i64, xs: list<R>) -> i64
+impl const fn map_list(f: const fn(i64?) -> i64, xs: list<i64>) -> i64 => 1
+export const fn mapped(xs: list<i64>) -> i64 => map_list(fn(v) => 3, xs)
+export operator pair<R, F>(f: const fn(F, F) -> i64, x: R) -> i64
+impl const fn pair(f: const fn(i64?, i64?) -> i64, x: i64) -> i64 => 1
+const fn same<T>(a: T, b: T) -> i64 => 3
+export const fn paired(x: i64) -> i64 => pair(same, x)
+export operator shared<R, F>(f: const fn(F) -> F, x: R) -> i64
+impl const fn shared(f: const fn(i64?) -> i64?, x: i64) -> i64 => 1
+const fn id<T>(v: T) -> T => v
+export const fn identity(x: i64) -> i64 => shared(id, x)
+export operator wrap<R, F>(f: const fn(F) -> list<F, 1>, x: R) -> i64
+impl const fn wrap(f: const fn(i64?) -> list<i64?, 1>, x: i64) -> i64 => 1
+export const fn wrapped(x: i64) -> i64 => wrap(fn(v) => [v], x)
+",
+        "use lib::{map_list, pair, shared, wrap}
+impl const fn map_list<R>(f: const fn(R) -> i64, xs: list<R>) -> i64 => 0
+impl const fn pair<R>(f: const fn(R, R) -> i64, x: R) -> i64 => 0
+impl const fn shared<R>(f: const fn(R) -> R, x: R) -> i64 => 0
+impl const fn wrap<R>(f: const fn(R) -> list<R, 1>, x: R) -> i64 => 0",
+        &[
+            case("map_list(fn(v) => 3, xs)", true, Beside::Rival, "element"),
+            case("pair(same, x)", true, Beside::Rival, "two inputs"),
+            case("shared(id, x)", true, Beside::Rival, "inferred result"),
+            case("wrap(fn(v) => [v], x)", true, Beside::Rival, "list result"),
         ],
     );
 }
@@ -277,6 +319,33 @@ impl const fn shade(value: set<Light>) -> i64 => 2",
         &[
             case("shade([.red])", false, Beside::Tie, "two exact enums"),
             case("shade({.red,})", false, Beside::Tie, "two exact sets"),
+        ],
+    );
+}
+
+/// CTRL-10, TYPE-7, GEN-5l.6: the conditional already supplies the
+/// nullable type. Either enum can supply the member without widening.
+#[test]
+fn nullable_member_conditionals_are_exact() {
+    judged(
+        "module lib
+export enum Color { red, green }
+export operator shade<T>(value: T) -> i64
+impl const fn shade(value: list<Color?, 1>) -> i64 => 1
+export const fn explicit(flag: bool) -> i64 => shade([if flag { .red } else { null }])
+export const fn implicit(flag: bool) -> i64 => shade([if flag { .red }])
+",
+        "use lib::{shade}
+export enum Light { red, amber }
+impl const fn shade(value: list<Light?, 1>) -> i64 => 2",
+        &[
+            case(
+                "shade([if flag { .red } else { null }])",
+                false,
+                Beside::Tie,
+                "null branch",
+            ),
+            case("shade([if flag { .red }])", false, Beside::Tie, "no else"),
         ],
     );
 }

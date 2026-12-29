@@ -472,7 +472,11 @@ impl Typer<'_> {
         if !matches!(node.ungrouped().term(), Term::Lambda { result: None, .. }) {
             return false;
         }
-        let mut valued = template.clone();
+        self.callback_gives_value(node, template.clone())
+    }
+
+    /// FN-17: allow result inference, then require a value in the reading.
+    fn callback_gives_value(&self, node: &SourceUse, mut valued: FunctionType) -> bool {
         valued.result = Some(Type::Unknown);
         valued.result_admits_none = true;
         self.callback_fits(node, &valued)
@@ -497,30 +501,50 @@ impl Typer<'_> {
                 .declared()
                 .is_none_or(|parameter| !parameter.configuration)
         });
-        written
-            .ordinary_parameters()
-            .zip(inputs)
-            .any(|(declared, (index, actual))| {
-                let types = (declared.ty(), actual.ty());
-                let (Type::Nullable(inner), Type::Nullable(payload)) = types else {
-                    return false;
-                };
-                if !given
-                    .iter()
-                    .any(|arg| !arg.by_function && arg.ty() == payload.as_ref())
-                {
-                    return false;
-                }
-                if callback_input_from_arguments(chosen, given, inner) {
-                    return true;
-                }
-                let Some(node) = argument.node.as_ref().filter(|_| argument.by_function) else {
-                    return false;
-                };
-                let mut plain = template.clone();
-                *plain.parameters[index].ty_mut() = payload.as_ref().clone();
-                self.callback_fits(node, &plain)
-            })
+        let mut supplied = Vec::new();
+        for (declared, (index, actual)) in written.ordinary_parameters().zip(inputs) {
+            let types = (declared.ty(), actual.ty());
+            let (Type::Nullable(inner), Type::Nullable(payload)) = types else {
+                continue;
+            };
+            // The rival can bind its variable inside a structured argument.
+            let matches = |part: &Type| part == payload.as_ref();
+            if !given
+                .iter()
+                .any(|arg| !arg.by_function && arg.ty().any_part(&matches, &|_| false))
+            {
+                continue;
+            }
+            if callback_input_from_arguments(chosen, given, inner) {
+                return true;
+            }
+            supplied.push((index, payload.as_ref()));
+        }
+        let Some(node) = argument.node.as_ref().filter(|_| argument.by_function) else {
+            return false;
+        };
+        // GEN-5m.2 compares inputs. The result may depend on those inputs,
+        // so also let the callback determine it under the new reading.
+        let fits = |plain: FunctionType| {
+            self.callback_fits(node, &plain)
+                || plain.result.is_some() && self.callback_gives_value(node, plain)
+        };
+        for &(index, payload) in &supplied {
+            let mut plain = template.clone();
+            *plain.parameters[index].ty_mut() = payload.clone();
+            if fits(plain) {
+                return true;
+            }
+        }
+        // Repeated variables can require several inputs to change together.
+        if supplied.len() < 2 {
+            return false;
+        }
+        let mut plain = template.clone();
+        for (index, payload) in supplied {
+            *plain.parameters[index].ty_mut() = payload.clone();
+        }
+        fits(plain)
     }
 
     /// FN-17: a valid resultless reading alone cannot establish that
@@ -586,7 +610,10 @@ impl Typer<'_> {
                 return true;
             }
             let value = self.read_source(&node.retain(), None);
-            if exact::writes_member(node)
+            // CTRL-10: a null branch or an absent else can already
+            // make the value nullable before its place supplies the enum.
+            if !matches!(value.ty, Type::Nullable(_))
+                && exact::writes_member(node)
                 && self.placed_widening(&value, ty, false, true) == Some(true)
             {
                 return false;
