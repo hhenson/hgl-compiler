@@ -2,7 +2,9 @@
 //! integer literal is taken as an `f64` is settled among the candidates
 //! that read the fewest `result` operands (ERR-15, EXPR-5).
 
-use crate::common::{Checked, module, selected};
+use crate::common::{Checked, body, module, selected};
+use hgl_analyser::Role;
+use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, walk_statement_nodes};
 
 /// `text` beside `made()`, a `result<i64, error>`, with the errors found.
 fn checked(text: &str) -> (Checked, Vec<String>) {
@@ -217,7 +219,7 @@ fn a_required_default_that_fails_rejects_in_either_literal_reading() {
 #[test]
 fn a_type_condition_beside_an_option_can_exclude_the_integer_reading() {
     let candidate = "<T, const on: bool = false>(r: result<i64, error>, n: T) requires";
-    for condition in ["on && T in {str}", "T in {str} && on"] {
+    for condition in ["on && T in {str}", "T in {str} && on", "T != i64 && on"] {
         let guarded = format!("{candidate} {condition}");
         assert_eq!(
             picks(&[&guarded, WHOLE], "", "1"),
@@ -226,4 +228,173 @@ fn a_type_condition_beside_an_option_can_exclude_the_integer_reading() {
     }
     let guarded = format!("{candidate} on || T in {{str}}");
     assert_eq!(picks(&[&guarded, WHOLE], "", "1"), none());
+}
+
+/// GEN-5h.4 and GEN-5o: R7 leaves both widest readings for R8, and
+/// ignores an integer place all candidates share (#2329).
+#[test]
+fn widest_readings_survive_until_phase_selection() {
+    let (checked, errors) = checked(
+        r#"operator spread<A, B, C>(a: A, b: B, c: C) -> str
+impl const fn spread(a: i64, b: f64, c: i64) -> str => "left"
+impl const fn spread(a: f64, b: i64, c: i64) -> str => "right"
+impl const fn spread(a: f64, b: f64, c: i64) -> str => "value"
+impl fn spread(a: f64, b: f64, c: i64) -> str => "temporal"
+
+fn calls(x: i64) -> str {
+    let a = spread(1, 2, 3)
+    let three = 3
+    return spread(1, 2, three)
+}
+"#,
+    );
+    assert!(errors.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["spread(f64, f64, i64)", "spread(f64, f64, i64)"]
+    );
+    let mut roles = Vec::new();
+    walk_statement_nodes(&body(&checked, "calls").statements, &mut |node| {
+        if let Node::Expression(Expr {
+            kind:
+                ExprKind::Call {
+                    callee:
+                        Callee::Candidate {
+                            module, declaration, ..
+                        },
+                    ..
+                },
+            ..
+        }) = node
+        {
+            roles.push(checked.program.modules[*module].declarations[*declaration].kind.role());
+        }
+    });
+    assert_eq!(roles, [Some(Role::Value), Some(Role::Value)]);
+}
+
+/// GEN-5h.4: a shared integer place makes no difference, whether it is
+/// the entire argument or inside a list (#2329).
+#[test]
+fn r7_ignores_shared_integer_places() {
+    let (checked, errors) = checked(
+        r#"operator two<A, B, C>(a: A, b: B, c: C) -> str
+impl const fn two(a: f64, b: i64, c: i64) -> str => "mixed"
+impl const fn two(a: f64, b: f64, c: i64) -> str => "wide"
+
+operator pair<A, B>(a: A, b: B) -> str
+impl const fn pair(a: f64, b: i64) -> str => "mixed"
+impl const fn pair(a: f64, b: f64) -> str => "wide"
+
+operator pick<A, B, C>(a: A, b: B, c: C) -> str
+impl const fn pick(a: i64, b: i64, c: f64) -> str => "mixed"
+impl const fn pick(a: f64, b: i64, c: f64) -> str => "wide"
+impl const fn pick(a: i64, b: list<i64>, c: f64) -> str => "mixed list"
+impl const fn pick(a: f64, b: list<i64>, c: f64) -> str => "wide list"
+
+const fn calls() {
+    let a = two(1, 2, 3)
+    let b = pair(1, 2)
+    let c = pick(1, 1, 2)
+    let d = pick(1, [1], 2)
+}
+"#,
+    );
+    assert!(errors.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        [
+            "two(f64, f64, i64)",
+            "pair(f64, f64)",
+            "pick(f64, i64, f64)",
+            "pick(f64, list<i64>, f64)",
+        ]
+    );
+}
+
+/// GEN-5j, TYPE-10: a value bound by an input type counts with the type,
+/// including when the condition also reads an option (#2329).
+#[test]
+fn input_sizes_can_exclude_the_integer_reading() {
+    let (program, errors) = checked(
+        r#"struct Grid<const K: i64> { cell: i64 }
+
+operator sized<T>(xs: T) -> str
+impl const fn sized<const N: i64>(xs: list<i64, N>) -> str requires N == 2 => "pair"
+impl const fn sized(xs: list<f64>) -> str => "reals"
+
+operator exact_size<T>(xs: T) -> str
+impl const fn exact_size(xs: list<i64, 2>) -> str => "pair"
+impl const fn exact_size(xs: list<f64>) -> str => "reals"
+
+operator strict_size<T>(xs: T) -> str
+impl const fn strict_size<const N: i64, const strict: bool = true>(xs: list<i64, N>) -> str
+    requires N == 2 && strict => "pair"
+impl const fn strict_size(xs: list<f64>) -> str => "reals"
+
+operator grid<T, U>(x: T, n: U) -> str
+impl const fn grid<const K: i64>(x: Grid<K>, n: i64) -> str requires K == 2 => "two"
+impl const fn grid<const K: i64>(x: Grid<K>, n: f64) -> str => "real"
+
+operator exact_grid<T, U>(x: T, n: U) -> str
+impl const fn exact_grid(x: Grid<2>, n: i64) -> str => "two"
+impl const fn exact_grid<const K: i64>(x: Grid<K>, n: f64) -> str => "real"
+
+const fn calls() {
+    let a = sized([1, 2])
+    let b = sized([1, 2, 3])
+    let c = strict_size([1, 2, 3])
+    let d = grid(Grid<3>(cell: 0), 1)
+    let e = exact_size([1, 2, 3])
+    let f = exact_grid(Grid<3>(cell: 0), 1)
+}
+"#,
+    );
+    assert!(errors.is_empty(), "{}", program.report);
+    assert_eq!(
+        selected(&program, "calls"),
+        [
+            "sized(list<i64, N>)",
+            "sized(list<f64>)",
+            "strict_size(list<f64>)",
+            "grid(Grid<K>, f64)",
+            "exact_size(list<f64>)",
+            "exact_grid(Grid<K>, f64)",
+        ]
+    );
+    let (_, errors) = checked(
+        r#"operator sized<T>(xs: T) -> str
+impl const fn sized<const N: i64>(xs: list<i64, N>) -> str requires N == 2 => "pair"
+impl const fn sized(xs: list<f64>) -> str => "reals"
+const fn calls(three: list<i64, 3>) -> str => sized(three)
+"#,
+    );
+    assert_eq!(errors, ["operator/operator.no_candidate"]);
+}
+
+/// GEN-5j: a named type requirement excludes the integer reading even
+/// beside a quantifier over the same pack (#2329).
+#[test]
+fn a_pack_quantifier_does_not_mask_a_failing_type_condition() {
+    let (checked, errors) = checked(
+        r#"operator piece<T>(value: T) -> bool
+impl const fn piece(value: f64) -> bool => true
+
+operator takes<T>(value: T) -> bool
+impl const fn takes<...Ts>(value: tuple<...Ts>) -> bool
+    requires each T in types(Ts) { piece(T) -> bool } => true
+
+operator pick<L, R>(lhs: L, rhs: R) -> str
+impl const fn pick<T>(lhs: list<T>, rhs: T) -> str => "entry"
+impl const fn pick<L, ...Ts>(lhs: L, rhs: tuple<...Ts>) -> str
+    requires takes(tuple<...Ts>) -> bool && each T in types(Ts) { piece(T) -> bool } => "tuple"
+
+const fn calls() -> str {
+    let rows: list<tuple<f64, f64>> = []
+    return pick(rows, (1, 2))
+}
+"#,
+    );
+    assert!(errors.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), ["pick(list<T>, T)"]);
 }

@@ -2715,11 +2715,10 @@ impl<'a> Typer<'a> {
             return if counted { Admits::Yes } else { Admits::No };
         }
         self.solver.testing_candidate(options.frame, id);
-        let option_guard = signature.generics.iter().any(|generic| {
-            matches!(generic.kind, GenericKind::Value(_))
-                && condition
-                    .generic_reads(self.env.program)
-                    .any(|at| at == generic.at)
+        let option_guard = literals::option_locations(written).any(|option| {
+            condition
+                .generic_reads(self.env.program)
+                .any(|at| at == option)
         });
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
@@ -2797,7 +2796,7 @@ impl<'a> Typer<'a> {
                 let bindings = (generics, type_packs);
                 if !widening
                     && literals::has_literals(given)
-                    && self.types_told((module, declaration), written, bindings, &[])
+                    && self.types_told((module, declaration), written, bindings, &facts.laws)
                         == literals::TypeCondition::Fails
                 {
                     Admits::No
@@ -3062,8 +3061,9 @@ impl<'a> Typer<'a> {
         };
         let node = source.view();
         self.fits_literal(source, ty, widening, |read| {
-            !super::braces::contains_braced_literal(node)
-                || super::braces::keeps_struct_fields(node, &given.value, read)
+            (widening || !literals::widens_constructor_fields(&given.value, read))
+                && (!super::braces::contains_braced_literal(node)
+                    || super::braces::keeps_struct_fields(node, &given.value, read))
         })
     }
 

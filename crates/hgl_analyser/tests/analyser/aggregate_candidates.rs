@@ -248,6 +248,34 @@ fn the_candidate_that_widens_every_differing_literal_entry_wins() {
     );
 }
 
+/// GEN-5h.2,4: a constructor with inferred generics gives each field
+/// its own literal place (#2329).
+#[test]
+fn r7_compares_written_constructor_fields() {
+    let checked = module(
+        r#"struct Two<A, B> {
+    a: A
+    b: B
+    fixed: f64
+}
+
+operator label<T>(v: T) -> i64
+impl const fn label(v: Two<f64, i64>) -> i64 => 1
+impl const fn label(v: Two<f64, f64>) -> i64 => 2
+
+const fn calls() {
+    let a = label(Two(a: 1, b: 1, fixed: 1))
+    let b = label(Two<f64, i64>(a: 1, b: 1, fixed: 1))
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["label(Two<f64, f64>)", "label(Two<f64, i64>)"]
+    );
+}
+
 /// GEN-5h.4, TYPE-14: a null beside a literal in one list takes no part, and
 /// a place that holds a null alone has no literal for R7 to compare.
 #[test]
