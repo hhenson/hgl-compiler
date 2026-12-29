@@ -334,7 +334,7 @@ hgraph: partial
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
   and of eval configuration before target arguments and defaults.
-- Configured `&&` and `||` are written as the call of their candidate, which evaluates both operands (EXPR-20). Tests: emit `checked_calls`, `operator_symbols`.
+- Configured `&&` and `||` call their candidate, evaluating the left operand, the settings in written order and the right operand (EXPR-20). Tests: emit `checked_calls`, `operator_symbols`, `examples.configured_values`.
 
 ## EXPR-14
 
@@ -473,7 +473,7 @@ analyser: partial
 
 - Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
 - In graph composition a configured link selects its own `and_` or `or_` call. Adjacent unconfigured links can still form a chain (hgl_spec#640).
-- In value code a configured link is that call too, with both operands evaluated (#4095).
+- In value code a configured link is that call too, with both operands evaluated (#4095). An immediate anonymous call counts reads and writes in the settings and right operand even when the left operand is known (#3886). Tests: `constant_values`, `examples.configured_values`.
 
 ## EXPR-21
 

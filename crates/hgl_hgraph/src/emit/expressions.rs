@@ -637,6 +637,19 @@ impl Emitter<'_> {
                 declaration,
                 value: from,
             } => self.enum_from(scope, value, (*module, *declaration), from),
+            // EXPR-20: a pending selection has no lowered call to identify it.
+            ExprKind::DeferredBinary {
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                configuration,
+                at,
+                ..
+            } if !configuration.is_empty() => self.missing_reason(
+                *at,
+                reasons::with(
+                    &reasons::CONFIGURED_LINK,
+                    &[&operator.symbol(), &operator.identity()],
+                ),
+            ),
             _ => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
         }
     }

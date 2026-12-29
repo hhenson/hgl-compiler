@@ -1,0 +1,90 @@
+module examples.configured_values
+
+# EXPR-20, EXPR-6, ERR-3. The specification's value example.
+impl const fn and_{flip: bool}(lhs: bool, rhs: bool) -> bool {
+    if flip { return !(lhs && rhs) }
+    return lhs && rhs
+}
+
+const fn linked(a: bool, d: i64) -> bool => a &&{flip: true} (10 // d > 1)
+
+const fn guarded(a: bool, d: i64) -> bool => d != 0 && (a &&{flip: true} (10 // d > 1))
+
+const fn above(r: result<i64, error>) -> bool => is_ok(r) && r.value > 1
+
+const fn unproved(r: result<i64, error>) -> bool {
+    # expect-error(type, "result.required_variant")
+    return is_ok(r) &&{flip: true} r.value > 1
+}
+
+const fn unproved_after(r: result<i64, error>, wanted: bool) -> i64 {
+    if is_ok(r) &&{flip: false} wanted {
+        # expect-error(type, "result.required_variant")
+        return r.value
+    }
+    return 0
+}
+
+test configured_values {
+    assert linked(true, 5) == false
+    assert linked(false, 5)
+    assert raises("numeric.division_by_zero") { linked(false, 0) }
+    assert guarded(true, 0) == false
+    assert guarded(false, 5)
+    assert above(ok(2))
+}
+
+# EXPR-20, EXPR-34, TIME-4
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+
+const fn unproved_shape(shape: Shape) -> bool {
+    # expect-error(name, "member.unknown")
+    return shape is Round &&{flip: true} shape.radius > 1.0
+}
+
+fn unproved_payload(a: i64) -> bool {
+    when valid([]) {
+        # expect-error(phase, "payload.unguarded")
+        return valid(a) &&{flip: true} a > 1
+    }
+}
+
+# EXPR-13, EXPR-20. The named call evaluates the setting first.
+test link_order {
+    var order = 0
+    let flipped = {
+        order = order * 10 + 1
+        false
+    } &&{flip: {
+        order = order * 10 + 2
+        true
+    }} {
+        order = order * 10 + 3
+        true
+    }
+    assert flipped
+    assert order == 123
+}
+
+# EXPR-20, TIME-3, UNIT-13
+const ENABLED: bool = false &&{flip: true} true
+
+fn selected(a: i64, const enabled: bool) -> i64 =>
+    if enabled &&{flip: true} true { a } else { a + 1 }
+
+fn checked(a: bool, b: bool) -> bool {
+    when { return a &&{flip: true} b }
+}
+
+fn admitted(a: i64, b: i64) -> i64 {
+    when modified(a) &&{flip: false} valid([]) { return a + b }
+}
+
+test configured_contexts {
+    assert ENABLED
+    assert eval selected(a: [2], enabled: false) == [2]
+    assert eval selected(a: [2], enabled: true) == [3]
+    assert eval checked(a: [false, true], b: [true, true]) == [true, false]
+    assert eval admitted(a: [1, 2], b: [_, 3]) == [_, 5]
+}
