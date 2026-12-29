@@ -1421,6 +1421,23 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
+    /// TST-13: keep an unexpected token after an incomplete item and
+    /// the text skipped with it inside the item that owns the error.
+    pub(crate) fn recover_item_tail(&mut self) {
+        let at_unexpected_token = self.reports.last().is_some_and(|report| {
+            report.at == self.position && !report.diagnostic.primary.span.is_empty()
+        });
+        if at_unexpected_token && self.events.last() == Some(&Event::Finish) {
+            // The item parser just closed its node. Move that closing
+            // event after the skipped text to retain the item's extent.
+            self.events.pop();
+            self.skip_line(false);
+            self.finish();
+        } else {
+            self.skip_line(false);
+        }
+    }
+
     /// Steps over the rest of the line, into one `Error` node.
     ///
     /// The line ends at a line break outside any brackets opened on it, at

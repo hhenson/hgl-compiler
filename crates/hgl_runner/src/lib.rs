@@ -91,7 +91,7 @@ pub struct Selection {
     /// is run only when it is asked for; a run of a module's tests
     /// leaves it out." One that `tests` names is asked for as well.
     pub integration: bool,
-    /// Select only integration tests, including the rejection cases they own.
+    /// Select integration tests, their rejection cases, and declaration-owned cases.
     pub integration_only: bool,
     /// Display names of source files in the selected paths. `None` means
     /// there is no path filter. An empty set selects no cases.
@@ -127,7 +127,8 @@ impl Selection {
             return false;
         }
         match selection {
-            CaseSelection::Always => !self.integration_only,
+            // TST-14: declaration-owned cases always run within the selected paths.
+            CaseSelection::Always => true,
             // TST-17: a rejection case follows the kind of its owning test.
             CaseSelection::Named { integration } => self.selects(identity, integration),
         }
