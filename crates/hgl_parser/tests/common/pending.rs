@@ -25,7 +25,6 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
-
 const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
 
 /// Each fragment that the parser and analyser expect to fail parsing.
