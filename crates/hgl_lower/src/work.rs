@@ -62,6 +62,10 @@ pub(crate) enum Work {
     BoundInput,
     /// A field is looked for among those a constructor writes.
     FieldLookup,
+    /// A local is copied from what is bound where a run starts.
+    CopiedBound,
+    /// The later uses of a local that a case binds are asked for.
+    CaseRead,
     /// Two input variants of one node are compared.
     VariantCompared,
     /// An expression in an argument is copied, to stand beside what the
@@ -93,8 +97,30 @@ pub(crate) fn note_nodes(work: Work, value: &hgl_analyser::hir::Expr) {
     value.walk(&mut |_| note(work));
 }
 
+/// Notes that `statement` is lowered in a run.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn note_statement(_: &hgl_analyser::hir::Stmt) {}
+
+/// Notes that `statement` is lowered in a run, by where it is in memory.
+#[cfg(test)]
+pub(crate) fn note_statement(statement: &hgl_analyser::hir::Stmt) {
+    STATEMENTS.with_borrow_mut(|statements| statements.push(std::ptr::from_ref(statement)));
+}
+
+/// The statements that `run` lowers in its runs, by where each is in memory: a
+/// copy is at another place than what it is of.
+#[cfg(test)]
+pub(crate) fn lowered_statements(run: impl FnOnce()) -> Vec<*const hgl_analyser::hir::Stmt> {
+    STATEMENTS.take();
+    run();
+    STATEMENTS.take()
+}
+
 #[cfg(test)]
 std::thread_local! {
+    static STATEMENTS: std::cell::RefCell<Vec<*const hgl_analyser::hir::Stmt>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     static COUNTS: std::cell::RefCell<std::collections::BTreeMap<Work, usize>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }

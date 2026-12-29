@@ -23,6 +23,7 @@ use crate::graphs::{always_evaluates_right, plain, returning, value_statements};
 use crate::reasons::{self, Reason};
 use crate::selection::{self, Selected, Site, Step, bind_expression, bind_statement};
 use crate::wire::{self, Operand, Temp, Unwritten, Wired};
+use crate::work::{Work, note_all, note_statement};
 
 /// One statement of a graph as it is written. Its temps are its own.
 #[derive(Debug, Clone)]
@@ -215,35 +216,8 @@ pub(crate) fn run_segments<'s>(
     tail: Option<&Expr>,
     in_value: bool,
 ) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
-    let mut reads: Vec<_> = segments
-        .iter()
-        .map(|statements| selection::case_binding_reads(statements, None))
-        .collect();
-    reads.push(selection::case_binding_reads(&[], tail));
-    let mut bound = Cow::Borrowed(site.bound);
-    let mut lowered = Vec::new();
-    for (index, statements) in segments.iter().enumerate() {
-        let here = Site {
-            bound: &bound,
-            ..*site
-        };
-        let later = |local| reads[index + 1..].iter().any(|reads| reads(0, local));
-        let (run, after) = run_with_case_reads(&here, statements, Some(&later), in_value);
-        let ends = run.last().is_some_and(|last| last.ends);
-        lowered.extend(run);
-        // What it borrows is what was bound before it.
-        let after = match after {
-            Cow::Owned(after) => Some(after),
-            Cow::Borrowed(_) => None,
-        };
-        if let Some(after) = after {
-            bound = Cow::Owned(after);
-        }
-        if ends {
-            break;
-        }
-    }
-    (lowered, bound)
+    let reads = selection::case_binding_reads(&[], tail);
+    run_lists(site, segments, Some(&|local| reads(0, local)), in_value)
 }
 
 /// Keeps a case-binding refusal and its labels before a synthetic result
@@ -267,31 +241,50 @@ pub(crate) fn run_with_case_reads<'s>(
     outer_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
+    run_lists(site, &[statements], outer_reads, in_value)
+}
+
+/// The one run of the lists of `segments`, one after another. They share what
+/// is bound so far and the index of later uses.
+fn run_lists<'s>(
+    site: &Site<'s>,
+    segments: &[&[Stmt]],
+    outer_reads: Option<&dyn Fn(LocalId) -> bool>,
+    in_value: bool,
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
     // Copied at the first statement that something can follow.
     let mut bound = Cow::Borrowed(site.bound);
-    let mut lowered = Vec::with_capacity(statements.len());
-    let reads = selection::case_binding_reads(statements, None);
-    for (index, statement) in statements.iter().enumerate() {
-        let here = Site {
-            bound: &bound,
-            ..*site
-        };
-        let first = index + 1;
-        let next = lower(
-            &here,
-            statement,
-            &statements[first..],
-            &|local| reads(first, local),
-            outer_reads,
-            in_value,
-        );
-        let ends = next.ends;
-        lowered.push(next);
-        if ends {
-            break;
-        }
-        if !matches!(statement, Stmt::Return { .. }) {
-            bind_statement(site.program, bound.to_mut(), statement);
+    let mut lowered = Vec::new();
+    let reads = selection::case_binding_reads_in(segments.to_vec(), None);
+    let mut position = 0;
+    for statements in segments {
+        for (index, statement) in statements.iter().enumerate() {
+            note_statement(statement);
+            position += 1;
+            let next_position = position;
+            let here = Site {
+                bound: &bound,
+                ..*site
+            };
+            let next = lower(
+                &here,
+                statement,
+                &statements[index + 1..],
+                &|local| reads(next_position, local),
+                outer_reads,
+                in_value,
+            );
+            let ends = next.ends;
+            lowered.push(next);
+            if ends {
+                return (lowered, bound);
+            }
+            if !matches!(statement, Stmt::Return { .. }) {
+                if let Cow::Borrowed(before) = &bound {
+                    note_all(Work::CopiedBound, before.len());
+                }
+                bind_statement(site.program, bound.to_mut(), statement);
+            }
         }
     }
     (lowered, bound)

@@ -429,6 +429,15 @@ fn the_instance_of_a_call_is_asked_for_once() {
     let (passed, after) = asked("    return often<N + 1>(quotes, s)");
     assert!(passed.is_empty(), "{passed:#?}");
     assert_eq!(after, before + 1);
+    // No call of a node that is given says what instance it is of.
+    let node = "fn noded<T>(s: T) -> f64 { when valid(s) { return 1.0 } }";
+    let (passed, after) = searched(
+        Work::Resolved,
+        node,
+        "    return often<N + 1>(noded<str>, s)",
+    );
+    assert!(passed.is_empty(), "{passed:#?}");
+    assert_eq!(after, before + 1);
     let (failed, _) = asked("    return often<N + 1>(times<2>, s)");
     unmade_at(&failed, "often<N + 1>(times<2>, s)");
 }

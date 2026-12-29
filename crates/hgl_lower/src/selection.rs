@@ -30,7 +30,7 @@ use crate::{
     wire::{
         self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector,
     },
-    work::{Work, note_all},
+    work::{Work, note, note_all},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
@@ -866,9 +866,20 @@ pub(crate) fn case_binding_reads<'a>(
     statements: &'a [Stmt],
     tail: Option<&'a Expr>,
 ) -> impl Fn(usize, LocalId) -> bool + 'a {
+    case_binding_reads_in(vec![statements], tail)
+}
+
+/// [`case_binding_reads`] over the lists of `segments`, one after another. A
+/// position counts the statements of all before it.
+pub(crate) fn case_binding_reads_in<'a>(
+    segments: Vec<&'a [Stmt]>,
+    tail: Option<&'a Expr>,
+) -> impl Fn(usize, LocalId) -> bool + 'a {
     let last_uses = OnceCell::new();
+    let count: usize = segments.iter().map(|segment| segment.len()).sum();
     move |first, local| {
-        first < statements.len() + usize::from(tail.is_some())
+        note(Work::CaseRead);
+        first < count + usize::from(tail.is_some())
             && last_uses
                 .get_or_init(|| {
                     let mut read = Vec::new();
@@ -882,13 +893,14 @@ pub(crate) fn case_binding_reads<'a>(
                         last.extend(read.drain(..).map(|local| (local, position)));
                         declared.clear();
                     };
-                    for (position, statement) in statements.iter().enumerate() {
+                    let statements = segments.iter().copied().flatten();
+                    for (position, statement) in statements.enumerate() {
                         #[cfg(test)]
                         CASE_READ_STATEMENT_VISITS.with(|visits| visits.set(visits.get() + 1));
                         index(position, std::slice::from_ref(statement), None);
                     }
                     if let Some(tail) = tail {
-                        index(statements.len(), &[], Some(tail));
+                        index(count, &[], Some(tail));
                     }
                     last
                 })

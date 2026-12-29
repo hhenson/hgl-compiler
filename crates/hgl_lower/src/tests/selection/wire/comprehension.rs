@@ -1,11 +1,13 @@
 //! Check EXPR-17 in the enclosing graph and in the run of a single pass.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps};
 use crate::each::{Entry, Over};
 use crate::reasons;
-use hgl_analyser::hir::{Callee, ExprKind, Stmt};
+use crate::work::{Work, counted, lowered_statements};
+use hgl_analyser::hir::{Callee, ExprKind, Node, Stmt, walk_statement_nodes};
 
 const COMPREHENSION: &str = include_str!("../../fixtures/comprehension/m.hgl");
 
@@ -547,7 +549,55 @@ fn nested_blocks_are_one_pass() {
             inner = &declared.steps;
         }
         assert_eq!(passes, depth);
+        // Each declaration is lowered once, and from the body itself: a copy
+        // would be at another place.
+        let at = At::new(&program, "nest", 0);
+        let mut written = HashSet::new();
+        walk_statement_nodes(&at.body.statements, &mut |node| {
+            if let Node::Statement(statement) = node {
+                written.insert(std::ptr::from_ref(statement));
+            }
+        });
+        let lowered = lowered_statements(|| {
+            crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        });
+        assert_eq!(lowered.len(), 2 * depth);
+        assert!(lowered.iter().all(|statement| written.contains(statement)));
     }
+}
+
+/// UNIT-12, EXPR-17: the blocks of one entry are one run. What is bound where
+/// it starts is copied once, and the later uses of each case's local are asked
+/// for once, however many blocks follow.
+#[test]
+fn the_blocks_of_an_entry_share_their_run() {
+    let source = |blocks: usize, statement: &dyn Fn(usize) -> String| {
+        let mut entry = "item".to_string();
+        for block in (0..blocks).rev() {
+            entry = format!("{{\n {}\n {entry}\n}}", statement(block));
+        }
+        format!(
+            "module m\nfn choose(xs: list<i64, 2>, route: i64) -> list<i64, 2> => \
+             [for item in xs: {entry}]\n"
+        )
+    };
+    let units = |work: Work, blocks: usize, statement: &dyn Fn(usize) -> String| {
+        let program = program(&[("m.hgl", &source(blocks, statement))]);
+        let (run, units) = counted(work, || steps(&program, "choose"));
+        let [Step::Each(each)] = run.as_slice() else {
+            panic!("expected a comprehension")
+        };
+        assert_eq!(each.pass.len(), blocks + 1);
+        units
+    };
+    let binding = |block: usize| format!("let v{block} = item");
+    let copied = units(Work::CopiedBound, 16, &binding);
+    assert!(copied > 0);
+    assert_eq!(units(Work::CopiedBound, 32, &binding), copied);
+
+    let switch = |block: usize| format!("switch route {{ default: let saved{block} = item }}");
+    let [once, twice] = [16, 32].map(|blocks| units(Work::CaseRead, blocks, &switch));
+    assert!(once >= 16 && twice <= 2 * once, "{once} and then {twice}");
 }
 
 /// UNIT-12, EXPR-17: a binding of a temporal case escapes it into a block that

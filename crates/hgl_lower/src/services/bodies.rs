@@ -556,20 +556,24 @@ impl<'a> Bodies<'a> {
             let once = graph && written;
             return once.then_some(BodyId::Declared(id)).ok_or(None);
         }
-        note(Work::Resolved);
-        let arguments = match used {
-            Use::Call(arguments) => arguments,
-            Use::Given => &[],
+        let resolve = |arguments| {
+            note(Work::Resolved);
+            self.made.resolve_call(self.program, callee, arguments)
         };
-        let missing = match self.made.resolve_call(self.program, callee, arguments) {
-            Ok(found) if graph => return Ok(BodyId::Instance(found)),
-            Ok(_) => None,
-            Err(missing) => missing,
-        };
-        // The call that would ask for it is not known.
         let missing = match used {
-            Use::Call(_) => missing,
-            Use::Given => self.made.missing_given(self.program, callee),
+            Use::Call(arguments) => match resolve(arguments) {
+                Ok(found) if graph => return Ok(BodyId::Instance(found)),
+                Ok(_) => None,
+                Err(missing) => missing,
+            },
+            // The call that would ask for the instance is not known. One that
+            // is asked for with no argument may be a graph's.
+            Use::Given => {
+                if graph && let Ok(found) = resolve(&[]) {
+                    return Ok(BodyId::Instance(found));
+                }
+                self.made.missing_given(self.program, callee)
+            }
         };
         Err(missing.filter(|_| written))
     }
