@@ -170,7 +170,7 @@ struct schema_value<S> {
 template <class S>
     requires detail::is_window<S>::value
 struct whole<S> {
-    static constexpr auto read_error = "a window that is not all valid is read";
+    static constexpr const char* read_error(const auto&) { return "a window that is not all valid is read"; }
 
     template <class E>
     static std::optional<schema_value_t<S>> read(const E& window) {

@@ -289,7 +289,9 @@ struct schema_value<hgraph::TSS<K>> {
 };
 template <class K>
 struct whole<hgraph::TSS<K>> {
-    static constexpr auto read_error = "a set or a dictionary that is not valid is read whole";
+    static constexpr const char* read_error(const auto&) {
+        return "a set or a dictionary that is not valid is read whole";
+    }
 
     template <class E>
     static std::optional<set<K>> read(const E& endpoint) {
@@ -308,7 +310,13 @@ struct schema_value<hgraph::TSD<K, V>> {
 };
 template <class K, class V>
 struct whole<hgraph::TSD<K, V>> {
-    static constexpr auto read_error = "a set or a dictionary that is not valid is read whole";
+    // TIME-1: a valid dictionary can hold a valid entry with an unset part.
+    static const char* read_error(const auto& endpoint) {
+        if (fn_valid(endpoint)) {
+            return "a dictionary read whole has an incomplete entry";
+        }
+        return "a set or a dictionary that is not valid is read whole";
+    }
 
     template <class E>
     static std::optional<schema_value_t<hgraph::TSD<K, V>>> read(const E& endpoint) {

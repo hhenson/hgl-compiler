@@ -53,12 +53,21 @@ struct ReadTupleEntry {
         ++tuple_book_reads;
         CHECK(hglrt::keyed_entry_valid(book, "A"));
         if (step.value() == 0) {
+            // TIME-1, ERR-14: the dictionary is valid but its entry is incomplete.
+            REQUIRE(hglrt::fn_valid(book));
+            const auto whole = hglrt::checked_whole<hglrt::read_as::result>(book);
+            REQUIRE_FALSE(whole.has_value());
+            CHECK(whole.error().code == "value.unset_read");
+            CHECK(whole.error().message == "a dictionary read whole has an incomplete entry");
             const auto check_location = [&](auto read, unsigned line) {
                 try {
                     read(book);
                     FAIL("expected an unset read");
                 } catch (const hglrt::Failure& failure) {
                     CHECK(failure.error().code == "value.unset_read");
+                    if (line == 12) {
+                        CHECK(failure.error().message == whole.error().message);
+                    }
                     CHECK(std::string_view{failure.where().file_name()} == "demo/dictionary_reads.hgl");
                     CHECK(failure.where().line() == line);
                 }

@@ -209,13 +209,13 @@ struct schema_value<hgraph::TS<hgraph::Optional<T>>> {
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
 /// may not be read whole (TIME-1): a scalar's needs it valid, and a struct, a
 /// tuple or a fixed list "requires `all_valid` of it". A form may also
-/// give `read_error`, its message for a failed read (ERR-14).
+/// give `read_error(view)`, its message for a failed read (ERR-14).
 template <class S>
 struct whole;
 
 template <class T>
 struct whole<hgraph::TS<T>> {
-    static constexpr auto read_error = "the child read is not valid";
+    static constexpr const char* read_error(const auto&) { return "the child read is not valid"; }
 
     template <class E>
     static std::optional<T> read(const E& endpoint) {
@@ -228,7 +228,7 @@ struct whole<hgraph::TS<T>> {
 
 template <class T>
 struct whole<hgraph::TS<hgraph::Optional<T>>> {
-    static constexpr auto read_error = "the nullable read is not valid";
+    static constexpr const char* read_error(const auto&) { return "the nullable read is not valid"; }
 
     template <class E>
     static std::optional<std::optional<T>> read(const E& endpoint) {
@@ -486,21 +486,22 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
             }
         }
     }
-    const char* message = "a value read whole that may not be read whole there";
-    if constexpr (detail::is_child<E>::value) {
-        message = "the child read has no complete value";
-    } else if constexpr (requires { whole<S>::read_error; }) {
-        message = whole<S>::read_error;
-    }
-    if constexpr (As == read_as::result || As == read_as::admitted_result) {
-        if (!read.has_value()) {
+    constexpr bool as_result = As == read_as::result || As == read_as::admitted_result;
+    if (!read.has_value()) {
+        const char* message = "a value read whole that may not be read whole there";
+        if constexpr (detail::is_child<E>::value) {
+            message = "the child read has no complete value";
+        } else if constexpr (requires { whole<S>::read_error(endpoint); }) {
+            message = whole<S>::read_error(endpoint);
+        }
+        if constexpr (as_result) {
             return result<T>{detail::unset_result(message)};
         }
+        unset_read(message, where);
+    }
+    if constexpr (as_result) {
         return result<T>{std::move(*read)};
     } else {
-        if (!read.has_value()) {
-            unset_read(message, where);
-        }
         return std::move(*read);
     }
 }

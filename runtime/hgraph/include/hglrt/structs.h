@@ -808,7 +808,9 @@ void pass_on(const O& out, const E& endpoint, std::source_location where = std::
 template <class S>
     requires detail::bundle<S>
 struct whole<S> {
-    static constexpr auto read_error = "a struct or a tuple read whole is not all valid";
+    static constexpr const char* read_error(const auto&) {
+        return "a struct or a tuple read whole is not all valid";
+    }
 
     template <class E>
     static std::optional<schema_value_t<S>> read(const E& view) {
