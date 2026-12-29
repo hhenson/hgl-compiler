@@ -327,7 +327,8 @@ fn a_branch_that_gives_other_than_its_selection_fails() {
     );
 }
 
-/// EXPR-17: a pass is statements, in the last of which its entry is taken.
+/// EXPR-17: a pass is statements, in the last of which its entry is taken. One
+/// that is a step alone gives no temp for it, and the one before is not read.
 #[test]
 fn a_pass_that_gives_no_entry_fails() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
@@ -346,11 +347,18 @@ fn a_pass_that_gives_no_entry_fails() {
     each.pass.push(after);
     assert_eq!(
         run_broken(&run, scope),
-        [located(
-            &format!("run/step 0/pass/{last}/statement"),
-            0,
-            Rule::Unread(0)
-        )]
+        [
+            located(
+                &format!("run/step 0/pass/{last}/statement"),
+                0,
+                Rule::Unread(0)
+            ),
+            located(
+                &format!("run/step 0/pass/{}/statement", last + 1),
+                0,
+                Rule::NoTemp(0)
+            ),
+        ]
     );
     let Step::Each(each) = &mut run.steps[0] else {
         panic!("the comprehension's passes");

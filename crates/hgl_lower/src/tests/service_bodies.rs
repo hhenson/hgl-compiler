@@ -631,10 +631,12 @@ fn many_channels_of_an_adaptor_are_named_in_one_pass() {
         })
     };
     assert_eq!(units(Work::Alternative), [0, 0]);
-    for work in [Work::MovedLocal, Work::NamedCall] {
+    // The body is made for the graphs of the program and again here. It has a
+    // local for each channel, and a call of each beside the sum's.
+    for (work, each) in [(Work::MovedLocal, 2), (Work::NamedCall, 4)] {
         let [once, twice] = units(work);
         assert!(
-            once >= 32 && twice <= 2 * once,
+            (32..=32 * each).contains(&once) && twice <= 64 * each,
             "{work:?}: {once} and then {twice}"
         );
     }

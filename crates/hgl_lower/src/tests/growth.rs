@@ -62,7 +62,7 @@ fn replays_follow_the_arguments_written() {
     let source = "module m
 const divisor: i64 = 2
 fn wired(a: i64, b: bool, const k: i64) -> i64 {
-    when valid(b) { return a * k }
+    when valid(a) && valid(b) { return a * k }
 }
 const fn plain(a: i64, b: bool, k: i64) -> i64 => a * k
 test t {
