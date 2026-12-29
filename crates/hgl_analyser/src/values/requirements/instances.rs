@@ -930,22 +930,8 @@ pub(in crate::values) fn instances_hold(
             // What each call of the instance calls, with what it gives
             // the callee's generic parameters and what answers the
             // callee's requirements there, and where it is written.
-            let mut calls: Vec<Resolved> = instance_calls
-                .into_iter()
-                .map(|call| Resolved {
-                    rejected: call.rejected,
-                    callee: call.callee,
-                    generics: call.generics,
-                    type_packs: call.type_packs,
-                    constants: call.constants,
-                    forwarded: false,
-                    laws: Vec::new(),
-                    answers: call.answers,
-                    test_candidates: call.test_candidates,
-                    at: call.at,
-                    via: call.via,
-                })
-                .collect();
+            let mut calls: Vec<Resolved> =
+                instance_calls.into_iter().map(Resolved::reread).collect();
             for call in inner.iter().filter(|call| !replaced.contains(&call.at)) {
                 // A call of an operation the body requires is a call of
                 // the candidate this instance's caller answers it with
@@ -2220,6 +2206,26 @@ struct Resolved {
     test_candidates: Option<crate::TestCandidateScope>,
     at: Location,
     via: Option<Rc<MakingPath>>,
+}
+
+impl Resolved {
+    /// A call that the reading of an instance's own body made: it has the
+    /// instance's arguments and answers already (GEN-7).
+    fn reread(call: Made) -> Self {
+        Self {
+            rejected: call.rejected,
+            callee: call.callee,
+            generics: call.generics,
+            type_packs: call.type_packs,
+            constants: call.constants,
+            forwarded: false,
+            laws: Vec::new(),
+            answers: call.answers,
+            test_candidates: call.test_candidates,
+            at: call.at,
+            via: call.via,
+        }
+    }
 }
 
 /// The constants in `argument`, a generic argument a call in a generic
