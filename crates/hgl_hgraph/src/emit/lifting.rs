@@ -515,7 +515,7 @@ impl Emitter<'_> {
         });
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
-        let specialization = self.lift_identity(lifted);
+        let specialization = names::string(&lifted.identity(self.instances));
         let permutation = if slots.iter().copied().eq(0..slots.len()) {
             String::new()
         } else {
@@ -546,46 +546,6 @@ impl Emitter<'_> {
             "::hglrt::shared_node<{name}>({})",
             wired.join(", ")
         ))
-    }
-
-    /// FN-3, FN-6, FN-17: the selected body, including static functions and
-    /// ordered packs. Lowering positions and analyser IDs are different.
-    fn lift_identity(&self, lifted: &Lifted) -> String {
-        let call = &lifted.call;
-        let mut key = match call.instance.and_then(|index| self.instances.at(index)) {
-            Some(instance) => format!("instance {}", instance.id.index()),
-            None => match &call.callee {
-                hgl_analyser::hir::Callee::Anonymous(function) => {
-                    format!("anonymous {:?} {:?}", function.at, function.specialization)
-                }
-                callee => {
-                    let declaration = callee.declaration().expect("a named lift");
-                    hgl_analyser::instance_set::bounded_instance_key(
-                        declaration,
-                        callee.generics(),
-                        callee.type_packs(),
-                        callee.requirements(),
-                    )
-                    .unwrap_or_else(|| format!("{callee:?}"))
-                }
-            },
-        };
-        // GEN-21h: brackets and a named slice can have the same arguments
-        // but disagree on whether a missing end or step holds the call back.
-        let mut fallbacks = Vec::new();
-        for ((_, input), admit) in call.evaluation_order().iter().zip(&lifted.admits) {
-            if admit.as_ref().is_some_and(|a| a.fallback.is_some()) {
-                fallbacks.push(input.parameter);
-            }
-        }
-        fallbacks.sort_unstable();
-        key.push_str(&format!(" fallback {fallbacks:?}"));
-        for input in &call.inputs {
-            for read in &input.reads {
-                key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
-            }
-        }
-        names::string(&key)
     }
 
     /// `capture(callable, args...)` of the call `call` (ERR-7: "In

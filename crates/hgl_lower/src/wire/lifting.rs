@@ -9,7 +9,7 @@ use super::{
     anonymous_signature, reader_inner, reader_operand,
 };
 use crate::calls::{LeftOut, left_out_with_parameter, may_fail};
-use crate::instances::NativePack;
+use crate::instances::{Instances, NativePack};
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
@@ -52,6 +52,48 @@ pub struct Lifted {
     pub body: Body,
     /// FN-7: absent for a sink.
     pub result: Option<Type>,
+}
+
+impl Lifted {
+    /// FN-3, FN-6, FN-17: the selected body, including static functions and
+    /// ordered packs. Lowering positions and analyser IDs are different.
+    pub fn identity(&self, instances: &Instances) -> String {
+        let call = &self.call;
+        let mut key = match call.instance.and_then(|index| instances.at(index)) {
+            Some(instance) => format!("instance {}", instance.id.index()),
+            None => match &call.callee {
+                Callee::Anonymous(function) => {
+                    format!("anonymous {:?} {:?}", function.at, function.specialization)
+                }
+                callee => {
+                    let declaration = callee.declaration().expect("a named lift");
+                    hgl_analyser::instance_set::bounded_instance_key(
+                        declaration,
+                        callee.generics(),
+                        callee.type_packs(),
+                        callee.requirements(),
+                    )
+                    .unwrap_or_else(|| format!("{callee:?}"))
+                }
+            },
+        };
+        // GEN-21h: brackets and a named slice can have the same arguments
+        // but disagree on whether a missing end or step holds the call back.
+        let mut fallbacks = Vec::new();
+        for ((_, input), admit) in call.evaluation_order().iter().zip(&self.admits) {
+            if admit.as_ref().is_some_and(|a| a.fallback.is_some()) {
+                fallbacks.push(input.parameter);
+            }
+        }
+        fallbacks.sort_unstable();
+        key.push_str(&format!(" fallback {fallbacks:?}"));
+        for input in &call.inputs {
+            for read in &input.reads {
+                key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
+            }
+        }
+        key
+    }
 }
 
 /// FN-6, TST-8: lift a call with replayed or child inputs. Positions

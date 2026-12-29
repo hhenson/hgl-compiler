@@ -203,7 +203,7 @@ TEST_CASE("hgraph tells the four zero-sign combinations of a native pair and arr
     CHECK(signs_after<std::optional<pair>>({pair{0.0, 0.0}}, std::nullopt) == "_");
 }
 
-TEST_CASE("a native pair and array constant is interned and keeps its zero signs (NUM-2, FN-3)") {
+TEST_CASE("native and opaque constants share by value and keep zero signs (NUM-2, FN-3)") {
     using pair = std::tuple<hglrt::f64, hglrt::f64>;
     using fixed = std::array<hglrt::f64, 2>;
     static_assert(hglrt::detail::native_constant<pair>);
@@ -211,7 +211,7 @@ TEST_CASE("a native pair and array constant is interned and keeps its zero signs
     static_assert(hglrt::detail::native_constant<std::tuple<i64, std::optional<pair>>>);
     static_assert(std::is_same_v<hglrt::Constant<pair>::Storage, pair>);
     static_assert(std::is_same_v<hglrt::Constant<fixed, hgraph::TSL<hgraph::TS<hglrt::f64>, 2>>::Storage, fixed>);
-    // Opaque parts and empty values stay held whole, and wired on their own.
+    // Opaque parts and empty values stay held whole.
     static_assert(!hglrt::detail::native_constant<std::tuple<>>);
     static_assert(!hglrt::detail::native_constant<std::array<i64, 0>>);
     static_assert(!hglrt::detail::native_constant<std::tuple<hglrt::list<hglrt::f64>>>);
@@ -233,10 +233,13 @@ TEST_CASE("a native pair and array constant is interned and keeps its zero signs
                 CHECK(list.erased().peered_node() != hglrt::constant<fixed>(wiring, earlier).erased().peered_node());
             }
         }
-        // A list can hide a zero's sign, so its constants are two nodes.
+        // FN-3 compares list elements even when the SDK holds the list whole.
         using opaque = hglrt::list<hglrt::f64>;
-        CHECK(hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node() !=
-              hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node());
+        const auto positive = hglrt::constant<opaque>(wiring, opaque{0.0});
+        const auto repeated = hglrt::constant<opaque>(wiring, opaque{0.0});
+        const auto negative = hglrt::constant<opaque>(wiring, opaque{-0.0});
+        CHECK(positive.erased().peered_node() == repeated.erased().peered_node());
+        CHECK(positive.erased().peered_node() != negative.erased().peered_node());
     });
 }
 
