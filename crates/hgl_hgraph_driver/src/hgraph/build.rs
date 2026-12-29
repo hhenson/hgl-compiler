@@ -75,7 +75,10 @@ pub(super) const CORE_WRAPPER: &str = "modules/mod-core.pch.h";
 /// Keep #pragma once in an included header. The fixed contents also
 /// identify the wrapper in a previous build's export inventory.
 pub(super) fn core_wrapper_text() -> String {
-    format!("{}\n#include \"mod-core.h\"\n", hgl_hgraph::GENERATED_HEADER)
+    format!(
+        "{}\n#include \"mod-core.h\"\n",
+        hgl_hgraph::GENERATED_HEADER
+    )
 }
 
 /// A compiler may leave dumps beside the wrapper and its precompiled file.
