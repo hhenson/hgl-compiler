@@ -1863,7 +1863,17 @@ impl<'a> Typer<'a> {
         let unjudged = self.solver.replace_unjudged(earlier);
         if testing_requirement && !generic {
             let why = unjudged.as_ref().filter(|_| untold).cloned();
-            self.solver.cache_cycle(before, why);
+            self.solver.cache_cycle(before, why.clone());
+            // GEN-13: another candidate can ask the same growing question.
+            // A nullable tie or a changed outer reading needs its own trial.
+            if untold
+                && !negated
+                && self.nullable_ties.count() == ties_before
+                && self.nullable_ties.read_operands().is_none()
+                && let Some(key) = key.as_ref()
+            {
+                self.solver.cache_independent(before, key.clone(), None, why);
+            }
         }
         if untold && let Some(unjudged) = unjudged {
             self.solver.note_unjudged(unjudged);
@@ -1925,10 +1935,15 @@ impl<'a> Typer<'a> {
             }
             _ => Answered::Unmet,
         };
-        // A cache hit cannot reproduce a new cycle, replay record or
-        // bound charge. Each test also notes its own provisional answers.
-        if self.solver.footprint() == before && !provisional {
-            self.solver.cache_answer(key, &answered);
+        // GEN-16d: selection may have recorded direct exclusions for
+        // smaller types (FMT-5). Those answers can still serve siblings.
+        if !provisional {
+            if self.solver.footprint() == before {
+                self.solver.cache_answer(key, &answered);
+            } else if let Some(key) = key.filter(|_| !generic) {
+                self.solver
+                    .cache_independent(before, key, Some(&answered), None);
+            }
         }
         Some(answered)
     }
