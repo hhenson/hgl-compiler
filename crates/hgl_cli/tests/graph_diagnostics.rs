@@ -76,7 +76,7 @@ fn comparison_operands_bind_in_written_order() {
     let (left, right) = rebinds
         .split_once("namespace n_::right_rebinds_hgl\n")
         .unwrap();
-    let compare = "::hgraph::wire<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
+    let compare = "::hglrt::shared_node<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
     assert!(left.contains("const auto left_00_ = [&]()"), "{left}");
     assert!(left.contains(&format!("{compare}current_hgl)")), "{left}");
     assert!(

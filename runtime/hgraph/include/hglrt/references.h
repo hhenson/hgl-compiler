@@ -13,6 +13,8 @@
 // of a reference is an operation on the reference (`ReferenceChild`).
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/checked.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/keyed.h>
@@ -94,7 +96,7 @@ hgraph::Port<S> designated(hgraph::Wiring& wiring, const hgraph::Port<S>& port) 
     if (!port.erased().is_structural_source()) {
         return port;
     }
-    return hgraph::wire<detail::MadeReference<S>>(wiring, port, port).template as<S>();
+    return ::hglrt::shared_node<detail::MadeReference<S>>(wiring, port, port).template as<S>();
 }
 
 // ---- A child of a reference (FN-16, TIME-10) -------------------------------

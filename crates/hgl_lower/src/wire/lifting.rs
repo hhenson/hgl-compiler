@@ -94,13 +94,27 @@ impl Lifted {
         }
         fallbacks.sort_unstable();
         key.push_str(&format!(" fallback {fallbacks:?}"));
+        // FN-3, UNIT-8: a compact binding vector can skip nullable
+        // parameters. Keep the expanded slots, including scalar arguments.
         for input in &call.inputs {
+            key.push_str(&format!(" slot {}", input.parameter));
             for read in &input.reads {
                 key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
             }
         }
         key
     }
+}
+
+/// FN-3, TYPE-14: bind a scalar payload and its nullable spelling alike.
+/// A literal null can still carry the generic declaration's type.
+fn scalar_type(parameter: &Type, value: &Expr) -> Type {
+    if let Type::Nullable(payload) = parameter
+        && (**payload == value.ty || matches!(value.kind, ExprKind::Literal(Value::Null)))
+    {
+        return parameter.clone();
+    }
+    value.ty.clone()
 }
 
 /// FN-6, TST-8: lift a call with replayed or child inputs. Positions
@@ -253,6 +267,8 @@ impl Builder<'_, '_> {
                 bind_expression(&mut self.bound, arg);
             }
             let mut input = Input::new(index, parameter, from, Some(position));
+            let (taken, omitted) =
+                left_out_with_parameter(program, callee, original(index), parameter);
             let mut read_local = false;
             let (ty, read) = if let Some(ty) = input_ty {
                 if *ty == raw.ty {
@@ -265,8 +281,6 @@ impl Builder<'_, '_> {
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
-                let (taken, omitted) =
-                    left_out_with_parameter(program, callee, original(index), parameter);
                 // GEN-21h, condition 4: brackets wait for an end and a step of
                 // a type with no `?`. Neither a default nor a null stands in.
                 // What is sliced, the first ordinary parameter, follows FN-11.
@@ -321,7 +335,8 @@ impl Builder<'_, '_> {
                 (local, read)
             } else {
                 admits.push(None);
-                (arg.ty.clone(), arg.ty.clone())
+                let ty = scalar_type(&taken.ty, arg);
+                (ty.clone(), ty)
             };
             inputs[index] = Some(input);
             let local = Expr {
@@ -348,8 +363,8 @@ impl Builder<'_, '_> {
                 category: ValueCategory::Value,
             });
         }
-        // UNIT-8, EXPR-14: a non-failing nullable default may remain in
-        // the ordinary call. Evaluate other defaults during composition.
+        // FN-3, FN-6: a nullable default, even a literal null, is
+        // configuration just like the same value supplied explicitly.
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if inputs[index].is_some() || matches!(parameter.ty, Type::Function(_)) {
                 continue;
@@ -359,14 +374,20 @@ impl Builder<'_, '_> {
             }
             let declared = original(index);
             let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
-            let default = match omitted {
-                Some(LeftOut::Null) => continue,
-                Some(LeftOut::Default(default))
-                    if matches!(default.ty, Type::Nullable(_)) && !may_fail(&default) =>
-                {
-                    continue;
+            let (ty, from) = match omitted {
+                Some(LeftOut::Null) => (taken.ty.clone(), Operand::Null {}),
+                Some(LeftOut::Default(default)) => {
+                    let ty = scalar_type(&taken.ty, &default);
+                    let from = if let Some(slot) = defaults.iter().position(|p| *p == declared) {
+                        Operand::Input {
+                            index: given.len() + slot,
+                        }
+                    } else {
+                        order.failing += usize::from(may_fail(&default));
+                        default_operand(declared, default)
+                    };
+                    (ty, from)
                 }
-                Some(LeftOut::Default(default)) => default,
                 None => {
                     return Err(Unwritten {
                         parameter: Some(parameter.name.clone()),
@@ -374,17 +395,6 @@ impl Builder<'_, '_> {
                     });
                 }
             };
-            let ty = default.ty.clone();
-            let from = if let Some(slot) = defaults.iter().position(|p| *p == declared) {
-                Operand::Input {
-                    index: given.len() + slot,
-                }
-            } else {
-                order.failing += usize::from(may_fail(&default));
-                default_operand(declared, default)
-            };
-            // FN-6: hold a const input as the selected parameter type.
-            // The default itself may still need widening to that type.
             inputs[index] = Some(Input::new(index, &taken, Ok(from), None));
             admits.push(None);
             synthetic.push(Argument {

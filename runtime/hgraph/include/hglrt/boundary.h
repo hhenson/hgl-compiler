@@ -9,6 +9,8 @@
 // it, as it compiles the child of its own `nested_`.
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/control.h>
 #include <hglrt/references.h>
 
@@ -94,7 +96,7 @@ hgraph::Port<S> whole_input(hgraph::Wiring& wiring, const hgraph::Port<S>& input
     if (!separate) {
         return input;
     }
-    return hgraph::wire<detail::WholeInput<S>>(wiring, input).template as<S>();
+    return ::hglrt::shared_node<detail::WholeInput<S>>(wiring, input).template as<S>();
 }
 
 namespace detail {

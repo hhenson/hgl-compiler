@@ -4599,13 +4599,13 @@ fn two_nullable_connections_compare_whole_in_a_graph() {
     let schema = "::hgraph::TS<::hgraph::Optional<::hgraph::Int>>";
     assert!(
         unit.contains(&format!(
-            "::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"
+            "::hglrt::shared_node<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"
         )),
         "{unit}"
     );
     assert!(
         unit.contains(&format!(
-            "::hgraph::wire<::hglrt::CompareNullable<{schema}, false>>(wiring_, a_hgl, b_hgl)"
+            "::hglrt::shared_node<::hglrt::CompareNullable<{schema}, false>>(wiring_, a_hgl, b_hgl)"
         )),
         "{unit}"
     );
@@ -4647,8 +4647,10 @@ fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
     let payload = "::std::tuple<::hgraph::Int, ::hgraph::Int>";
     let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
     for written in [
-        format!("::hgraph::wire<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
-        format!("::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"),
+        format!("::hglrt::shared_node<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
+        format!(
+            "::hglrt::shared_node<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"
+        ),
         format!(
             "::hglrt::testing::Cell<::std::optional<{payload}>>{{::hglrt::testing::Whole<::std::optional<{payload}>>"
         ),

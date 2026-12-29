@@ -74,6 +74,9 @@ nullable_value(const E& input, std::source_location where = std::source_location
 /// static `same(lhs, rhs)` compares the two optionals in place of C++'s `==`.
 template <class S, bool Equal, class Same = void>
 struct CompareNullable {
+    // FN-3: two generated comparator structs can select the same equality.
+    using comparison = CompareNullable<S, Equal>;
+    using predicate = Same;
     static constexpr auto name = "hgl.compare_nullable";
 
     static void eval(hgraph::In<"lhs", S, hgraph::InputValidity::Unchecked> lhs,

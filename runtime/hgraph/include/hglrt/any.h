@@ -573,6 +573,77 @@ struct trait_base<eq_tag, set_delta<K>> : can_hash<K> {};
 template <class K, class V, class D>
 struct trait_base<eq_tag, dict_delta<K, V, D>> : can_hash<K> {};
 
+// FN-3, NUM-2: hash with the same recursion as identical. In particular
+// NaN payloads do not distinguish calls, and dictionary order is immaterial.
+template <class T>
+std::size_t identity_hash(const T& value) {
+    if constexpr (std::is_floating_point_v<T>) {
+        if (std::isnan(value)) return 0;
+        return combined(std::hash<T>{}(value), std::signbit(value));
+    } else if constexpr (std::same_as<T, error>) {
+        auto seed = combined(identity_hash(value.code), identity_hash(value.message));
+        if (value.context) {
+            seed = combined(seed, identity_hash(value.context->node));
+            seed = combined(seed, identity_hash(value.context->phase));
+            seed = combined(seed, identity_hash(value.context->evaluation_time));
+        }
+        return seed;
+    } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
+        return value.has_value() ? combined(1, identity_hash(*value)) : 0;
+    } else if constexpr (is_expected<T>::value) {
+        if (!value) return combined(0, identity_hash(value.error()));
+        if constexpr (std::is_void_v<typename T::value_type>) return 1;
+        else return combined(1, identity_hash(*value));
+    } else if constexpr (is_nullable_delta<T>::value) {
+        return identity_hash(value.value);
+    } else if constexpr (is_tuple_delta<T>::value || is_list_delta<T>::value) {
+        auto seed = identity_hash(value.updated);
+        for (const auto position : value.removed) seed = combined(seed, identity_hash(position));
+        if constexpr (is_list_delta<T>::value) seed = combined(seed, identity_hash(value.size_modified));
+        return seed;
+    } else if constexpr (is_tuple<T>::value) {
+        std::size_t seed = std::tuple_size_v<T>;
+        std::apply([&](const auto&... part) { ((seed = combined(seed, identity_hash(part))), ...); }, value);
+        return seed;
+    } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
+        auto seed = value.size();
+        for (const typename T::value_type& part : value) seed = combined(seed, identity_hash(part));
+        return seed;
+    } else if constexpr (is_hgl_dict<T>::value || is_hgl_set<T>::value) {
+        auto seed = value.size();
+        for (const auto& entry : value) {
+            if constexpr (is_hgl_dict<T>::value) {
+                seed += combined(identity_hash(entry.first), identity_hash(entry.second));
+            } else {
+                seed += identity_hash(entry);
+            }
+        }
+        return seed;
+    } else if constexpr (requires { typename T::mapped_type; }) {
+        auto seed = value.size();
+        for (const auto& [index, part] : value) {
+            seed = combined(combined(seed, identity_hash(index)), identity_hash(part));
+        }
+        return seed;
+    } else if constexpr (requires { fields<T>::members; }) {
+        std::size_t seed = 0;
+        std::apply([&](auto... field) { ((seed = combined(seed, identity_hash(value.*field))), ...); },
+                   fields<T>::members);
+        return seed;
+    } else if constexpr (requires { value.held_->identity_hash_(); }) {
+        return value.held_ ? value.held_->identity_hash_() : 0;
+    } else if constexpr (std::same_as<T, any>) {
+        return value.identity_hash();
+    } else if constexpr (requires { value.held; }) {
+        return identity_hash(value.held);
+    } else if constexpr (can_hash<T>::value) {
+        return ::hglrt::hash_of(value);
+    } else {
+        // Opaque SDK leaves can still be compared within their type.
+        return 0;
+    }
+}
+
 /// TYPE-3, TYPE-6: whether type_name can spell T and its type arguments.
 template <class T>
 struct has_hgl_name
@@ -718,6 +789,8 @@ class any final {
     [[nodiscard]] std::string text() const { return held_ ? held_->text() : std::string{"any()"}; }
 
     /// FN-3 keeps the exact type and configuration of a boxed value.
+    std::size_t identity_hash() const { return held_ ? held_->identity_hash() : 0; }
+
     bool identical_to(const any& other) const {
         if (!held_ || !other.held_) return !held_ && !other.held_;
         return held_->identical_to(*other.held_);
@@ -740,6 +813,7 @@ class any final {
         virtual ~holder() = default;
 
         [[nodiscard]] virtual const std::type_info& type() const noexcept = 0;
+        virtual std::size_t identity_hash() const = 0;
         virtual bool identical_to(const holder& other) const = 0;
         [[nodiscard]] virtual bool equals(const holder& other) const = 0;
         [[nodiscard]] virtual std::size_t hash() const = 0;
@@ -755,6 +829,10 @@ class any final {
         T value_;
 
         [[nodiscard]] const std::type_info& type() const noexcept override { return typeid(T); }
+
+        std::size_t identity_hash() const override {
+            return detail::combined(typeid(T).hash_code(), detail::identity_hash(value_));
+        }
 
         bool identical_to(const holder& other) const override {
             if constexpr (detail::can_equal<T>::value) {

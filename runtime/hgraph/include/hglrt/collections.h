@@ -400,6 +400,7 @@ struct held_value {
     virtual ~held_value() = default;
 
     /// FN-3 compares the complete concrete value.
+    virtual std::size_t identity_hash_() const = 0;
     virtual bool identical_(const held_value& other) const = 0;
 
     /// `==` (OPS-2): "Two structs are equal when they are of one struct with
@@ -435,6 +436,9 @@ struct held_as : Interface {
     /// The struct held.
     S held_;
 
+    std::size_t identity_hash_() const final {
+        return detail::combined(typeid(S).hash_code(), detail::identity_hash(held_));
+    }
     bool identical_(const held_value& other) const final {
         const auto* of = dynamic_cast<const held_as*>(&other);
         return of && detail::identical(held_, of->held_);

@@ -118,6 +118,9 @@ hgraph: partial
   output that would overwrite a scanned provider input stops generation.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
+- A generic leaf registered by a header contributes the providers of its
+  nested field layouts and applied parent arguments to the executable that
+  uses the registration.
 - Left: user-supplied native candidates, non-HGL temporal bodies,
   and native arguments with no provider representation are reported. Runtime providers
   for further core operations are tracked under those operations.

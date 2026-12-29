@@ -76,6 +76,14 @@ struct Endpoint {
     }
 };
 
+inline std::size_t identity_hash(const Endpoint& endpoint) {
+    auto seed = combined(endpoint.producer, endpoint.output);
+    for (auto index : endpoint.path) seed = combined(seed, index);
+    seed = combined(seed, endpoint.parts.size());
+    for (const auto& part : endpoint.parts) seed = combined(seed, identity_hash(part));
+    return seed;
+}
+
 std::size_t producer_id();
 
 struct BoundarySlots;
@@ -124,12 +132,14 @@ struct Connections {
 // supplies its selected specialization and the slot of each argument.
 struct Binding {
     std::any value;
+    std::size_t hash;
     bool (*equal)(const std::any&, const std::any&);
 
     template <class T>
-    explicit Binding(const T& arg) : value(arg), equal([](const std::any& a, const std::any& b) {
-        return identical(std::any_cast<const T&>(a), std::any_cast<const T&>(b));
-    }) {}
+    explicit Binding(const T& arg)
+        : value(arg), hash(identity_hash(arg)), equal([](const std::any& a, const std::any& b) {
+              return identical(std::any_cast<const T&>(a), std::any_cast<const T&>(b));
+          }) {}
 
     bool operator==(const Binding& other) const {
         return value.type() == other.value.type() && equal(value, other.value);
@@ -148,17 +158,7 @@ struct CallHash {
         auto hash = combined(key.type.hash_code(), std::hash<std::string_view>{}(key.lift));
         for (const auto& binding : key.bindings) {
             hash = combined(hash, binding.value.type().hash_code());
-            if (auto port = std::any_cast<Endpoint>(&binding.value)) {
-                hash = combined(hash, port->producer);
-                hash = combined(hash, port->output);
-                for (auto position : port->path) hash = combined(hash, position);
-            } else if (auto integer = std::any_cast<i64>(&binding.value)) {
-                hash = combined(hash, std::hash<i64>{}(*integer));
-            } else if (auto number = std::any_cast<f64>(&binding.value)) {
-                hash = combined(hash, std::isnan(*number) ? 0 : std::hash<f64>{}(*number));
-            } else if (auto text = std::any_cast<str>(&binding.value)) {
-                hash = combined(hash, ::hglrt::hash_of(*text));
-            }
+            hash = combined(hash, binding.hash);
         }
         return hash;
     }
@@ -201,6 +201,24 @@ class Calls {
         return saved;
     }
 
+    // FN-14, RED-5: the SDK registers additional boundary sources as
+    // the callback enters each child. Follow the returned slot, including
+    // when it reuses a capture, instead of assuming registration order.
+    static void inherit(const detail::PortRef& outer, const detail::PortRef& inner) {
+        if (!current_ || !current_->outer_) return;
+        auto& parent = *current_->outer_->connections_;
+        auto& child = *current_->connections_;
+        if (inner.source_kind() == detail::PortRef::SourceKind::Boundary) {
+            const auto slot = child.boundary_slot(inner);
+            if (child.inputs.size() <= slot) child.inputs.resize(slot + 1);
+            child.inputs[slot] = parent.resolve(outer);
+        } else if (inner.is_structural_source() && outer.is_structural_source()) {
+            const auto& parts = outer.structural_children();
+            std::size_t index = 0;
+            for (const auto& part : inner.structural_children()) inherit(parts.at(index++), part);
+        }
+    }
+
     template <class Node, class Result, class... Args>
     static detail::PortRef lookup(hgraph::Wiring& wiring, const Args&... args) {
         const auto make = [&] { return detail::add<Node>(wiring, args...); };
@@ -209,6 +227,9 @@ class Calls {
         if constexpr (requires { Node::specialization; }) {
             key.type = typeid(Result);
             key.lift = Node::specialization;
+        } else if constexpr (requires { Node::predicate::comparison_id; }) {
+            key.type = typeid(typename Node::comparison);
+            key.lift = Node::predicate::comparison_id;
         }
         key.bindings.reserve(sizeof...(Args));
         [[maybe_unused]] const auto bind = [&](const auto& arg) {

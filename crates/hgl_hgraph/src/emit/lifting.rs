@@ -101,11 +101,11 @@ impl Emitter<'_> {
                 };
                 let right = printer.supply(self, scope, other);
                 format!(
-                    "::hgraph::wire<::{library}::CompareNullable<{schema}, {equal}{same}>>({WIRING}, {port}, {right})"
+                    "::hglrt::shared_node<::{library}::CompareNullable<{schema}, {equal}{same}>>({WIRING}, {port}, {right})"
                 )
             } else {
                 format!(
-                    "::hgraph::wire<::{library}::CompareNull<{schema}, {equal}>>({WIRING}, {port})"
+                    "::hglrt::shared_node<::{library}::CompareNull<{schema}, {equal}>>({WIRING}, {port})"
                 )
             });
         }
@@ -119,7 +119,7 @@ impl Emitter<'_> {
             };
             scope.acted = true;
             return Some(format!(
-                "::hgraph::wire<::{library}::ProjectNullablePayload<{input}, {output}>>({WIRING}, {port})"
+                "::hglrt::shared_node<::{library}::ProjectNullablePayload<{input}, {output}>>({WIRING}, {port})"
             ));
         }
         self.read_port(reads, &port)
@@ -153,8 +153,12 @@ impl Emitter<'_> {
         } else {
             names::temporary("equal", self.temporary())
         };
+        let key = format!("nullable equality {held} {lambda}");
+        let next = self.lifts.len();
+        let comparison = names::string(&self.lifts.entry(key).or_insert(next).to_string());
         let text = format!(
             "struct {name}\n{{\n\
+             {INDENT}static constexpr auto comparison_id = {comparison};\n\
              {INDENT}static bool same(const {held}& lhs, const {held}& rhs)\n\
              {INDENT}{{\n{INDENT}{INDENT}return ({lambda})(lhs, rhs);\n{INDENT}}}\n}};\n",
         );

@@ -142,22 +142,20 @@ fn a_lifted_calls_omitted_defaults_are_configuration() {
         .split("namespace n_::lifted_twice_hgl")
         .nth(1)
         .expect("the graph `lifted_twice`");
-    // The node takes `b`, `c` and `e` as configuration, and the call in it
-    // gives `d` its null: hgraph holds no `std::optional` as configuration,
-    // and a null is the same wherever it is evaluated.
+    // FN-3: hold the null default in the same slot as an explicit nullable.
     assert!(
-        twice.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b_hgl, [[maybe_unused]] ::hgraph::Scalar<\"c\", ::hgraph::Int> c_hgl, [[maybe_unused]] ::hgraph::Scalar<\"e\", ::hgraph::Int> e_hgl"),
+        twice.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b_hgl, [[maybe_unused]] ::hgraph::Scalar<\"c\", ::hgraph::Int> c_hgl, [[maybe_unused]] ::hgraph::Scalar<\"d\", ::std::optional<::hgraph::Int>> d_hgl, [[maybe_unused]] ::hgraph::Scalar<\"e\", ::std::optional<::hgraph::Int>> e_hgl"),
         "{twice}"
     );
     assert!(
-        twice.contains("::hgl::m_hgl::m_::summed_hgl(::hglrt::checked_value(a_hgl), b_hgl.value(), c_hgl.value(), ::std::nullopt, e_hgl.value())"),
+        twice.contains("::hgl::m_hgl::m_::summed_hgl(::hglrt::checked_value(a_hgl), b_hgl.value(), c_hgl.value(), d_hgl.value(), e_hgl.value())"),
         "{twice}"
     );
     // Each default may fail: each is held, `b` before `c`, after the
     // argument written, before the node is wired.
     assert!(
         twice.contains(
-            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::hgraph::Int>(4);\n        return ::hglrt::shared_node<lifted_04_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_);"
+            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::std::optional<::hgraph::Int>>(::std::nullopt);\n        const auto argument_04_ = static_cast<::std::optional<::hgraph::Int>>(4);\n        return ::hglrt::shared_node<lifted_05_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_, argument_04_);"
         ),
         "{twice}"
     );

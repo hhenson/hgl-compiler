@@ -22,6 +22,8 @@
 // (structs.h).
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/checked.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
@@ -560,7 +562,7 @@ struct DesignationCount {
 
     /// The count of the designations of `list`, as a port.
     static hgraph::Port<hgraph::TS<hgraph::Int>> wire(hgraph::Wiring& wiring, const hgraph::Port<S>& list) {
-        return hgraph::wire<DesignationCount<S>>(wiring, list);
+        return ::hglrt::shared_node<DesignationCount<S>>(wiring, list);
     }
 };
 

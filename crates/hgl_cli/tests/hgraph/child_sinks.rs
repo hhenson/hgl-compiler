@@ -274,6 +274,17 @@ fn messages(x: i64) {
 }
 test shared_writer { eval messages([7, 9]) }
 
+# FN-3, FN-6. A nullable scalar default shares with an explicit null.
+const fn write_default(x: i64, y: i64? = null) { debug_print("value {}", x) }
+fn write_both(x: i64, const n: i64?) {
+    write_default(x)
+    write_default(x, y: n)
+}
+test nullable_default {
+    eval write_both([7], null)
+    eval write_both([8], 1)
+}
+
 # MAP-7, EXPR-17. A helper used as a callback and in an ordinary loop.
 fn counted(x: i64) -> i64 {
     start { debug_print("open") }
@@ -333,7 +344,7 @@ fn child_sinks_run_on_the_sdk() {
     let stderr = text(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(
-        stdout.contains("executable cases: 23 passed, 0 failed, 0 not run\n"),
+        stdout.contains("executable cases: 24 passed, 0 failed, 0 not run\n"),
         "{stdout}{stderr}"
     );
 
@@ -354,6 +365,7 @@ fn child_sinks_run_on_the_sdk() {
         run("different_reports"),
         "open\nopen\nread 7\nread 7\nread 8\nread 8\nclose\nclose\n"
     );
+    assert_eq!(run("nullable_default"), "value 7\nvalue 8\nvalue 8\n");
     assert_eq!(run("shared_writer"), "tick 7\ntick 9\n");
     assert_eq!(
         run("map_and_loop"),
