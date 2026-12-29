@@ -169,20 +169,17 @@ fn concrete_subtype_for_abstract_recursive_field_widens_explicitly() {
         cpp.contains(&forward_chain),
         "missing {forward_chain} in:\n{cpp}"
     );
-    let convert_ended = format!(
-        "[](const auto& value_) -> ::hglrt::recursive<{chain}> {{ return value_.has_value() ? ::hglrt::recursive<{chain}>{{{chain}(*value_)}} : ::hglrt::recursive<{chain}>{{::std::nullopt}}; }}(e_hgl)"
-    );
+    let converter = format!("[](auto&& value_) -> ::hglrt::recursive<{chain}>");
+    assert!(cpp.contains(&converter), "{cpp}");
+    for expression in ["e_hgl", "m_hgl"] {
+        assert!(cpp.contains(&format!("}}({expression})")), "{cpp}");
+    }
     assert!(
-        cpp.contains(&convert_ended),
-        "missing {convert_ended} in:\n{cpp}"
+        cpp.contains("if constexpr (::std::is_lvalue_reference_v<decltype(value_)>)"),
+        "{cpp}"
     );
-    let convert_mid = format!(
-        "[](const auto& value_) -> ::hglrt::recursive<{chain}> {{ return value_.has_value() ? ::hglrt::recursive<{chain}>{{{chain}(*value_)}} : ::hglrt::recursive<{chain}>{{::std::nullopt}}; }}(m_hgl)"
-    );
-    assert!(
-        cpp.contains(&convert_mid),
-        "missing {convert_mid} in:\n{cpp}"
-    );
+    assert!(cpp.contains(&format!("{chain}(*value_)")), "{cpp}");
+    assert!(cpp.contains(&format!("{chain}(::std::move(*value_))")), "{cpp}");
     let default_holder = format!(
         "{holder}{{::hglrt::recursive<{chain}>{{{chain}({ended}{{::std::nullopt, ::std::nullopt}})}}, ::std::nullopt}}"
     );
@@ -213,12 +210,25 @@ fn ordered_recursive_construction_holds_wrapped_temporaries() {
     let chain = "::hgl::m_hgl::m_::Chain_hgl";
     let ended = "::hgl::m_hgl::m_::Ended_hgl";
     assert!(
-        cpp.contains(&format!("const ::hglrt::recursive<{chain}> field_")),
+        cpp.contains(&format!("::hglrt::recursive<{chain}> field_")),
         "expected hoisted recursive<Chain> temporary in:\n{cpp}"
     );
     assert!(
-        cpp.contains(&format!("const ::hglrt::recursive<{ended}> field_")),
+        cpp.contains(&format!("::hglrt::recursive<{ended}> field_")),
         "expected hoisted recursive<Ended> temporary in:\n{cpp}"
+    );
+    let moved = format!("return {ended}{{::std::move(field_");
+    let returned = cpp
+        .split_once(&moved)
+        .expect("first recursive field is moved")
+        .1;
+    assert!(
+        returned
+            .split("};")
+            .next()
+            .unwrap()
+            .contains(", ::std::move(field_"),
+        "{cpp}"
     );
 }
 

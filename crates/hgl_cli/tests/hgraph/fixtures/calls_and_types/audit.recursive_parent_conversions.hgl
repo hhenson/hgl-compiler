@@ -33,3 +33,21 @@ test conversions {
     assert places_and_expressions(true, Ended(), Sub())
     assert places_and_expressions(false, Ended(), null)
 }
+
+# TYPE-3, TYPE-6, TYPE-14, EXPR-2
+struct Plain: Chain {}
+const fn present(value: Chain?) -> bool => value != null
+const fn from_recursive(value: Ended?) -> bool => present(value)
+const fn from_optional(value: Plain?) -> bool => present(value)
+const fn from_abstract(value: Mid?) -> bool => present(value)
+const fn temporary() -> Ended? => Ended(next: Ended())
+
+test call_arguments {
+    let retained = temporary()
+    assert present(Ended()) && from_recursive(retained) && retained != null
+    assert !from_recursive(null) && !present(null)
+    assert from_optional(Plain()) && !from_optional(null)
+    assert from_abstract(Sub()) && !from_abstract(null)
+    assert present(temporary())
+    assert Ended(next: temporary()).next != null
+}
