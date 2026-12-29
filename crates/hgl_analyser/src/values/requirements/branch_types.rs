@@ -1415,11 +1415,11 @@ impl Typer<'_> {
                             let id = self.flow.declare_unnamed(Local {
                                 at: entry.value.at,
                                 name: String::new(),
-                                ty: entry.value.ty,
+                                ty: entry.value.ty.clone(),
                                 kind: LocalKind::Let,
                                 category: ValueCategory::Value,
                             });
-                            (entry.key, id)
+                            (entry.key, id, Rc::new(entry.value))
                         })
                         .collect(),
                 )

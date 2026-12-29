@@ -697,7 +697,7 @@ parser: done
 
 analyser: done
 
-- An expansion gives a pack's types without keys. Where a tuple decides a pack that a named pack of the declaration also takes, the pack arguments give the types their keys, by name when supplied and by position otherwise, and are held to those types: another count is `pack.cardinality`, another type `type.mismatch` (`defaulted((0, ""), size: 2, side: "bid")` reads `arg_keys(Ks)` as `size`, `side`). An operator's candidate keeps the keys the same way, and the operator's own `requires` reads them (#2498). A tuple that holds the caller's pack is held to it: the named arguments are as many as it holds, each of the type at its place.
+- An expansion gives a pack's types without keys. Where a tuple decides a pack that a named pack of the declaration also takes, the pack arguments give the types their keys, by name when supplied and by position otherwise, and are held to those types: another count is `pack.cardinality`, another type `type.mismatch` (`defaulted((0, ""), size: 2, side: "bid")` reads `arg_keys(Ks)` as `size`, `side`). An operator's candidate keeps the keys the same way, and the operator's own `requires` reads them (#2498). A naming callback takes precedence over the written keys. A whole named spread preserves the caller's keys only when they cannot bind a fixed slot (including one already supplied) or a generic value parameter. A tuple that holds the caller's pack is held to it: the named arguments are as many as it holds, each of the type at its place.
 
 ## GEN-33
 

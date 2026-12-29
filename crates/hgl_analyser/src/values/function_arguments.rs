@@ -854,6 +854,7 @@ impl<'a> Typer<'a> {
         let open_result = open_result(template, place);
         let place = place.filter(|_| !open_result);
         let wanted = Wanted {
+            named_spread: None,
             said: said_public.as_deref(),
             place,
             among: explicit.and_then(|operator| operator.among.clone()),
@@ -1969,6 +1970,7 @@ fn reflected_arguments<'a>(
             let place = inputs.requested_result(node, template, &shapes);
             let open_result = open_result(template, place);
             let wanted = Wanted {
+                named_spread: None,
                 said: None,
                 place: place.filter(|_| !open_result),
                 among: None,

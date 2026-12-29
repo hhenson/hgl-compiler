@@ -395,6 +395,10 @@ impl Values<'_> {
                 callee, arguments, ..
             } => K::Call(Box::new(self.call(expr, callee, arguments)?)),
             ExprKind::Literal(value) => K::Literal(Constant::Written(value.clone())),
+            ExprKind::NullableValue(inner) => {
+                let value = inner.kind.placed_literal()?;
+                K::Literal(Constant::Written(value.clone()))
+            }
             ExprKind::Constant {
                 module,
                 declaration,
@@ -496,7 +500,7 @@ pub fn question(operation: EndpointOperation) -> bool {
 }
 
 fn is_null(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Literal(Literal::Null))
+    matches!(expr.kind.placed_literal(), Some(Literal::Null))
 }
 
 /// CTRL-10, TYPE-14. Every possible value of this expression is null.

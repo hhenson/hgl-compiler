@@ -275,7 +275,22 @@ fn covered<...Ts>(s: str, items: ...Ts) -> str =>
     capture(slice, s, 0, 0, ...{for k in arg_keys(Ts): STEP_VALUE}).value
 fn instance(s: str) -> str => covered(s, 1)
 "#;
-    for step in ["k", "STEPS[k]"] {
+    let bound = template.replace(
+        "=>\n    capture(slice, s, 0, 0, ...{for k in arg_keys(Ts): STEP_VALUE}).value",
+        "{
+    let steps = {for k in arg_keys(Ts): STEP_VALUE}
+    return capture(slice, s, 0, 0, ...steps).value
+}",
+    );
+    let direct = bound
+        .replace("capture(slice, ", "slice(")
+        .replace(").value", ")");
+    for (template, step) in [
+        (template, "k"),
+        (template, "STEPS[k]"),
+        (bound.as_str(), "STEPS[k]"),
+        (direct.as_str(), "0"),
+    ] {
         let source = template.replace("STEP_VALUE", step);
         let mut files = vec![("m.hgl", source.as_str())];
         files.extend(hgl_analyser::CORE_FILES);

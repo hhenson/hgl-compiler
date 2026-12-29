@@ -2484,7 +2484,10 @@ impl<'a> Typer<'a> {
                 let sites: Vec<Location> = entries().map(|entry| entry.value.at()).collect();
                 let length = match forwarded {
                     Some(caller) => {
-                        if !given.computed {
+                        let spread = input.pack == Some(Pack::Named)
+                            && self.env.inputs.pack_inputs.is_none()
+                            && list.spreads().next().is_some();
+                        if !given.computed && !spread {
                             self.check_written_out_count(list, &generic.name, caller, &sites);
                         }
                         caller.1.filter(|most| *most == caller.0)
@@ -2524,7 +2527,7 @@ impl<'a> Typer<'a> {
                 {
                     pack.keys_forwarded |= self.forwards_named_spread(
                         list,
-                        places.slots,
+                        places,
                         &given.assigned,
                         slot,
                         &pack,

@@ -1340,7 +1340,7 @@ impl<'a> Typer<'a> {
         let local = wanted.and_then(|key| {
             entries
                 .iter()
-                .find_map(|(entry, local)| (*entry == key).then_some(*local))
+                .find_map(|(entry, local, _)| (*entry == key).then_some(*local))
         });
         if let Some(local) = local {
             let value = self.read_local(local, &node.retain());

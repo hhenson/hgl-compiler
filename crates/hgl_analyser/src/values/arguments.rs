@@ -62,24 +62,42 @@ fn tuple_named_slot(
         if input.pack != Some(Pack::Named) || placed[index].is_some() {
             return None;
         }
-        let tuple_first = places
+        let supplied = places
             .patterns
             .iter()
             .enumerate()
-            .find_map(|(position, pattern)| {
-                if !supplied[position] || places.slots[position].pack.is_some() {
-                    return None;
-                }
-                let tuple = pattern.any_part(
-                    &|part| {
-                        matches!(part, Type::Tuple(_)) && crate::substitution::spreads(part, at)
-                    },
-                    &|_| false,
-                );
-                (tuple || super::dependent_packs::reads_names(pattern, at)).then_some(tuple)
+            .filter_map(|(position, pattern)| {
+                (supplied[position] && places.slots[position].pack.is_none()).then_some(*pattern)
             });
-        (tuple_first == Some(true)).then_some(slot)
+        tuple_decides_names(supplied, at).then_some(slot)
     })
+}
+
+/// GEN-32. A supplied tuple before any naming callback decides the pack.
+fn tuple_decides_names<'t>(mut inputs: impl Iterator<Item = &'t Type>, at: Location) -> bool {
+    inputs.find_map(|pattern| {
+        let tuple = pattern.any_part(
+            &|part| matches!(part, Type::Tuple(_)) && crate::substitution::spreads(part, at),
+            &|_| false,
+        );
+        (tuple || super::dependent_packs::reads_names(pattern, at)).then_some(tuple)
+    }) == Some(true)
+}
+
+/// GEN-32, FN-8. The same positional route for operators and their candidates.
+pub(super) fn tuple_named_parameter(
+    signature: &crate::types::Signature,
+    supplied: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let parameters = &signature.parameters;
+    let slot = parameters.iter().position(|p| p.pack == Some(Pack::Named))?;
+    let generic = parameters[slot].type_pack(&signature.generics)?;
+    let inputs = parameters
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| supplied(*i) && p.pack.is_none())
+        .map(|(_, p)| &p.ty);
+    tuple_decides_names(inputs, signature.generics[generic].at).then_some(slot)
 }
 
 /// Pack destinations available after the fixed positional slots.
@@ -120,7 +138,7 @@ impl<'a> Typer<'a> {
     pub(super) fn forwards_named_spread(
         &self,
         list: &SourceUse,
-        slots: &[Slot],
+        places: &Places<'_>,
         assigned: &[Assigned],
         slot: usize,
         pack: &hir::TypePackArgument,
@@ -128,29 +146,102 @@ impl<'a> Typer<'a> {
         let [Type::Parameter { at: source, .. }] = pack.types.as_slice() else {
             return false;
         };
-        let mut spreads = list.spreads();
-        let Some(spread) = spreads.next() else {
-            return false;
-        };
-        let signature = self.env.signature;
+        let slots = places.slots.iter().enumerate().map(|(index, input)| {
+            let filled = assigned.iter().any(|entry| entry.slot == Some(index));
+            (input.name, input.pack, input.configuration || filled)
+        });
         pack.tuple_sources.as_slice() == [*source]
-            && spreads.next().is_none()
             && assigned.iter().all(|entry| entry.slot != Some(slot))
-            && self.spread_keys_avoid_slots(*source, slots, assigned, slot)
+            && self.named_spread_source(list) == Some(*source)
+            && self.spread_keys_avoid_slots(*source, slots, places.aside.iter().copied(), slot)
+    }
+
+    /// FN-19. A single named parameter pack, including a local alias,
+    /// whose names are not determined by a callback.
+    fn named_spread_source(&self, list: &SourceUse) -> Option<Location> {
+        let mut spreads = list.spreads();
+        let spread = spreads.next()?;
+        let local = self.source_local(&spread.ungrouped())?;
+        let parameter = self.parameter_pack(self.pack_origin(local))?;
+        let signature = self.env.signature;
+        let source = signature.generics[parameter.type_pack(&signature.generics)?].at;
+        (spreads.next().is_none()
+            && parameter.pack == Some(Pack::Named)
             && super::dependent_packs::names_pack(
-                signature.parameters.iter().map(|parameter| &parameter.ty),
-                *source,
+                signature.parameters.iter().map(|p| &p.ty),
+                source,
             )
-            .is_none()
-            && self
-                .source_local(&spread.ungrouped())
-                .and_then(|local| self.parameter_pack(self.pack_origin(local)))
-                .is_some_and(|parameter| {
-                    parameter.pack == Some(Pack::Named)
-                        && parameter
-                            .type_pack(&signature.generics)
-                            .is_some_and(|index| signature.generics[index].at == *source)
-                })
+            .is_none())
+        .then_some(source)
+    }
+
+    /// GEN-7c, GEN-32. Before expansion a tuple and a whole spread can
+    /// already identify the same pack. Judge the keys at the declaration
+    /// while leaving the actual entries for the instance.
+    pub(super) fn named_tuple_spread(
+        &self,
+        list: &SourceUse,
+        signature: &crate::types::Signature,
+    ) -> Option<Location> {
+        if self.env.inputs.pack_inputs.is_some() {
+            return None;
+        }
+        let source = self.named_spread_source(list)?;
+        let mut positional = signature.positional_parameters();
+        let mut filled = vec![false; signature.parameters.len()];
+        let receiver = signature
+            .parameters
+            .iter()
+            .position(|p| p.pack == Some(Pack::Named))?;
+        let generic = signature.parameters[receiver].type_pack(&signature.generics)?;
+        let at = signature.generics[generic].at;
+        let mut tuple = false;
+        for (_, name, value) in self.call_entries(list) {
+            let slot = match name {
+                Some(name) => signature
+                    .parameters
+                    .iter()
+                    .position(|p| p.pack.is_none() && p.name == name.text.as_ref())?,
+                None => positional.next()?.0,
+            };
+            filled[slot] = true;
+            if let Type::Tuple(pattern) = &signature.parameters[slot].ty
+                && matches!(pattern.as_slice(), [Type::Parameter { at: pack, .. }] if *pack == at)
+                && let Some(local) = self.source_local(&value.ungrouped())
+                && let Type::Tuple(types) = &self.flow.locals()[local].ty
+                && matches!(types.as_slice(), [Type::Parameter { at, .. }] if *at == source)
+            {
+                tuple = true;
+            }
+        }
+        if !tuple
+            || signature.parameters.iter().enumerate().any(|(i, p)| {
+                !filled[i] && p.pack.is_none() && super::slots::must_be_given(p)
+            })
+            || super::dependent_packs::names_pack(signature.parameters.iter().map(|p| &p.ty), at)
+                .is_some()
+        {
+            return None;
+        }
+        Some(source)
+    }
+
+    /// GEN-8, FN-19. Candidate options can also intercept a forwarded name.
+    pub(super) fn candidate_spread_fits(
+        &self,
+        source: Location,
+        signature: &crate::types::Signature,
+        bound: &[super::call_terms::Place],
+        receiver: usize,
+    ) -> bool {
+        let slots = signature.parameters.iter().enumerate().map(|(index, p)| {
+            let filled = bound.iter().any(|place| place.parameter() == Some(index));
+            (p.name.as_str(), p.pack, p.configuration || filled)
+        });
+        let aside = signature.generics.iter().filter_map(|generic| {
+            matches!(generic.kind, GenericKind::Value(_)).then_some(generic.name.as_str())
+        });
+        self.spread_keys_avoid_slots(source, slots, aside, receiver)
     }
 
     /// GEN-2: finish inference for a constructor whose supplied fields

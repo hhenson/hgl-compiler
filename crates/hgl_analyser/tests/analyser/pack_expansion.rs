@@ -486,6 +486,50 @@ impl const fn op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bo
     );
 }
 
+/// GEN-32, GEN-17c, FN-19. The candidate sees the keys of a named
+/// argument, a positional argument and a caller's whole named spread.
+#[test]
+fn operator_tuple_entries_retain_their_keys() {
+    let declared = r#"operator op_defaults<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+impl const fn op_defaults<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks) => true
+"#;
+    accepts(&format!(
+        r#"{declared}const fn forward<...Us{{1}}>(xs: tuple<...Us>) -> bool =>
+    op_defaults(xs, side: xs[0])
+const fn relay<...Us{{1}}>(xs: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "side" in arg_keys(Us) => op_defaults(xs, ...named)
+test named {{
+    assert forward((10,))
+    assert relay((10,), side: 20)
+}}"#
+    ));
+    accepts(&format!(
+        "{}test positional {{ assert op_defaults((10,), 20) }}",
+        declared.replace("\"side\"", "0")
+    ));
+    rejects_with(
+        &format!("{declared}const fn bad<...Us{{1}}>(xs: tuple<...Us>) -> bool => op_defaults(xs, other: xs[0])"),
+        "operator/operator.no_candidate",
+    );
+}
+
+/// GEN-17a, GEN-32. A forwarding callback determines the candidate's names.
+#[test]
+fn operator_tuple_entries_do_not_override_callback_names() {
+    let source = r#"operator op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwargs: ...{Ks}) -> bool
+impl const fn op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwargs: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks) => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
+    CONDITION => op_both(xs, f, side: xs[0])
+"#;
+    accepts(&source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#));
+    rejects_with(
+        &source.replace("CONDITION", ""),
+        "operator/operator.no_candidate",
+    );
+}
+
 #[test]
 fn an_operators_own_requirement_reads_the_keys_of_a_named_pack() {
     // GEN-10, GEN-17, GEN-32 (proposed), #2498: the tuple gives the types

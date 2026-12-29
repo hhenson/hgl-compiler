@@ -305,12 +305,15 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
-        let result = match &self.env.program.modules[module].details[declaration] {
-            Detail::Callable(signature) => signature.result.as_ref(),
-            _ => None,
+        let (result, named_tuple) = match &self.env.program.modules[module].details[declaration] {
+            Detail::Callable(signature) => (
+                signature.result.as_ref(),
+                given.is_none() && self.named_tuple_spread(list, signature).is_some(),
+            ),
+            _ => (None, false),
         };
         let reported = self.results.diagnostics.len();
-        let call = self.defer_pack_call_with(list, result, expected, |typer| {
+        let call = self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
             let evaluating = typer.modes.take_eval();
             typer
                 .call_function_with(

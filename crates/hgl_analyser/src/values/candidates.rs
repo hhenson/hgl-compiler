@@ -737,6 +737,7 @@ impl<'a> Typer<'a> {
                             .as_ref()
                             .and_then(|request| request.trial_guard(wanted.said));
                         let reflected = trial.request.as_ref().map(|request| Wanted {
+                            named_spread: wanted.named_spread,
                             said: guard.as_deref().or(wanted.said),
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
@@ -913,6 +914,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let plain = Wanted {
+            named_spread: wanted.named_spread,
             said: wanted.said,
             place: Some(payload),
             among: wanted.among.clone(),
@@ -1035,6 +1037,7 @@ impl<'a> Typer<'a> {
             })
         {
             let payload = Wanted {
+                named_spread: wanted.named_spread,
                 place: Some(value),
                 among: wanted.among.clone(),
                 explicit_result: false,
@@ -2622,7 +2625,10 @@ impl<'a> Typer<'a> {
             if place == Place::OperatorGeneric {
                 continue;
             }
-            let ty = argument_place_type(signature, type_packs, place);
+            let projected = self.tuple_argument_type(signature, type_packs, place);
+            let ty = projected
+                .as_ref()
+                .or_else(|| argument_place_type(signature, type_packs, place));
             let Some(ty) = ty else {
                 return false;
             };
@@ -3520,6 +3526,7 @@ impl<'a> Typer<'a> {
             })
             .map(in_place);
         let wanted = Wanted {
+            named_spread: None,
             said: None,
             place: place.as_ref(),
             among: selecting
@@ -4470,7 +4477,9 @@ pub(super) fn bound<'g>(
             {
                 Some(&index) => Place::Parameter(index),
                 None => {
-                    let index = positional_pack.or(dependent)?;
+                    let index = positional_pack.or(dependent).or_else(|| {
+                        super::arguments::tuple_named_parameter(signature, |i| taken[i])
+                    })?;
                     Place::Pack(index, captured[index])
                 }
             },
@@ -4482,7 +4491,9 @@ pub(super) fn bound<'g>(
                 {
                     Place::Parameter(index)
                 } else {
-                    let index = positional_pack.or(dependent)?;
+                    let index = positional_pack.or(dependent).or_else(|| {
+                        super::arguments::tuple_named_parameter(signature, |i| taken[i])
+                    })?;
                     Place::Pack(index, captured[index])
                 }
             }
@@ -5021,7 +5032,10 @@ fn candidate_bindings(
                     });
                 entries.push((key, read.as_ref().unwrap_or(given.ty()).clone()));
             }
-            found[generic] = Some(Argument::Type(Type::Unknown));
+            // GEN-32. Leave a named pack open for the tuple equations.
+            if parameter.pack != Some(Pack::Named) {
+                found[generic] = Some(Argument::Type(Type::Unknown));
+            }
             type_packs.push(hir::TypePackArgument::keyed(generic, entries));
             continue;
         }
@@ -5116,7 +5130,7 @@ fn candidate_bindings(
     let decides = |slot: usize| !reflected_slots.contains(&slot);
     let inputs = || pack_inputs.iter().map(|(of, given)| (of, given)).collect();
     reopen_where(generics, &mut found, decides, inputs, infer_whole_packs);
-    for pack in
+    for mut pack in
         super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
     {
         if !super::inference::tuple_pack_fits(
@@ -5127,8 +5141,46 @@ fn candidate_bindings(
         ) {
             return None;
         }
+        // GEN-32, GEN-17a. The tuple supplies types. The arguments
+        // supply keys unless a callback names the pack.
+        if let Some(slot) = signature.parameters.iter().position(|parameter| {
+            parameter.pack == Some(Pack::Named)
+                && type_pack(parameter, generics) == Some(pack.parameter)
+        }) {
+            let entries = given
+                .iter()
+                .zip(bound)
+                .filter(|(_, place)| place.parameter() == Some(slot))
+                .map(|(argument, _)| argument.key.name());
+            let count = entries.clone().count() as u64;
+            let (low, high) = tuple_pack_cardinality(
+                &pack,
+                &typer.env.signature.generics,
+                typer.env.program,
+            );
+            if let Some(source) = wanted.named_spread {
+                if count != 0
+                    || pack.tuple_sources.as_slice() != [source]
+                    || !matches!(pack.types.as_slice(), [Type::Parameter { at, .. }] if *at == source)
+                    || !typer.candidate_spread_fits(source, signature, bound, slot)
+                {
+                    return None;
+                }
+                pack.keys_forwarded = true;
+            } else {
+                if low != count || high != Some(count) {
+                    return None;
+                }
+                if !reflected_slots.contains(&pack.parameter) {
+                    super::arguments::capture_named_pack_keys(&mut pack, entries);
+                }
+            }
+        }
         type_packs.retain(|other| other.parameter != pack.parameter);
         type_packs.push(pack);
+    }
+    for pack in &type_packs {
+        found[pack.parameter] = Some(Argument::Type(Type::Unknown));
     }
     for slot in reflected_slots {
         found[slot] = Some(Argument::Type(Type::Unknown));

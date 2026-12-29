@@ -875,7 +875,9 @@ pub fn may_fail(value: &Expr) -> bool {
         // gives, which may fail.
         ExprKind::Field { base, .. } if reads_native(base) => true,
         // A field of a struct or a property of a delta is read as it is.
-        ExprKind::Widen(inner) | ExprKind::Field { base: inner, .. } => may_fail(inner),
+        ExprKind::Widen(inner)
+        | ExprKind::NullableValue(inner)
+        | ExprKind::Field { base: inner, .. } => may_fail(inner),
         _ => true,
     }
 }

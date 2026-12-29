@@ -2288,6 +2288,7 @@ impl<'a> Typer<'a> {
             .filter(|_| self.modes.lifts_call(symbol.at))
             .map(|place| self.lifted_symbol_place(public, place));
         let wanted = Wanted {
+            named_spread: None,
             said: None,
             place: requested.as_ref().or(symbol.place.as_ref()),
             among,

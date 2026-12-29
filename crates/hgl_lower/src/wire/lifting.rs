@@ -515,9 +515,9 @@ fn lifts_guarded_nullable_read(
         if let Some((comparison, left, right)) = operand.kind.binary()
             && comparison == test
         {
-            let binding = if matches!(left.kind, ExprKind::Literal(Value::Null)) {
+            let binding = if matches!(left.kind.placed_literal(), Some(Value::Null)) {
                 nullable_connection_local(right)
-            } else if matches!(right.kind, ExprKind::Literal(Value::Null)) {
+            } else if matches!(right.kind.placed_literal(), Some(Value::Null)) {
                 nullable_connection_local(left)
             } else {
                 None

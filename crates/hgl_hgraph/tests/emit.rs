@@ -4494,6 +4494,11 @@ fn a_composed_nullable_guard_declines_the_independent_read() {
 fn both(x: i64?) -> bool => x != null && x > 3
 fn either(x: i64?) -> bool => x == null || x > 3
 fn chained(enabled: bool, x: i64?) -> bool => enabled && null != x && x > 3
+fn generic_both<const n: i64?>(x: i64?) -> bool => x != n && x > 3
+fn generic_either<const n: i64?>(x: i64?) -> bool => x == n || x > 3
+const fn second(limit: i64?, x: i64) -> i64 => x
+fn choose<const K: i64?>(cond: bool, x: i64, y: i64) -> i64 =>
+    second(K, if cond { return y } else { x })
 fn grouped_both(enabled: bool, x: i64?) -> bool => (enabled && x != null) && x > 3
 fn grouped_either(enabled: bool, x: i64?) -> bool => (enabled || x == null) || x > 3
 fn grouped_other(enabled: bool, x: i64?, y: i64?) -> bool => (enabled && x != null) && y > 3
@@ -4505,6 +4510,9 @@ const fn scalar_both(x: i64?) -> bool => x != null && x > 3
 const fn scalar_either(x: i64?) -> bool => x == null || x > 3
 fn lifted_value(x: i64?) -> bool => scalar_either(x)
 
+test returning_arg { assert eval choose<3>([true, false], [10, 20], [99, 99]) == [99, 20] }
+test generic_and { assert eval generic_both<null>(x: [null, 5, 2]) == [false, true, false] }
+test generic_or { assert eval generic_either<null>(x: [null, 5, 2]) == [true, true, false] }
 test and_chain { assert eval both(x: [null, 5, 2]) == [false, true, false] }
 test or_chain { assert eval either(x: [null, 5, 2]) == [true, true, false] }
 test pack_chain { assert eval chained(x: [null, 5, 2], enabled: [true, true, true]) == [false, true, false] }
@@ -4522,6 +4530,8 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
         &hgl_hgraph::runtime::provides,
     );
     for (test, operator) in [
+        ("generic_and", "&&"),
+        ("generic_or", "||"),
         ("and_chain", "&&"),
         ("or_chain", "||"),
         ("pack_chain", "&&"),
@@ -4540,6 +4550,7 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
     }
     for test in [
         "unrelated",
+        "returning_arg",
         "grouped_unrelated",
         "mixed_connectives",
         "wrong_polarity",

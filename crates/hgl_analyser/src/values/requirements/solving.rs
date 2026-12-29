@@ -1798,6 +1798,7 @@ impl<'a> Typer<'a> {
         given.extend(self.option_arguments(public, operator, &asking.options));
         // A requirement writes no generic argument (GEN-16).
         let wanted = Wanted {
+            named_spread: None,
             said: None,
             place: asked.as_ref(),
             among,

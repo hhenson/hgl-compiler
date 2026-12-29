@@ -2623,11 +2623,40 @@ const fn need<...Ts>(rest: tuple<...Ts>, extra: i64 = 0, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 const fn relay<...Us{2}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) && !("extra" in arg_keys(Us))
-        && !(0 in arg_keys(Us)) && !(1 in arg_keys(Us))
+        && !("rest" in arg_keys(Us)) && !(0 in arg_keys(Us)) && !(1 in arg_keys(Us))
 => need(rest, ...named)
 test t { assert relay((10, 20), a: 30, b: 40) == 1 }
 "#,
     );
+}
+
+/// GEN-7c, GEN-8, FN-19. A forwarded name may collide at specialization.
+#[test]
+fn a_whole_named_spread_must_avoid_fixed_and_generic_names() {
+    for (generic, fixed, given, name) in [
+        ("", "tag: i64, ", "0, ", "tag"),
+        ("", "", "", "rest"),
+        ("const extra: i64 = 0, ", "", "", "extra"),
+    ] {
+        let source = format!(
+            r#"module m
+const fn need<{generic}...Ts>({fixed}rest: tuple<...Ts>, named: ...{{Ts}}) -> bool
+    requires "a" in arg_keys(Ts) => true
+const fn relay<...Us{{2}}>(rest: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "a" in arg_keys(Us) EXCLUDE => need({given}rest, ...named)
+"#
+        );
+        let mut exclusions = String::new();
+        if name != "rest" {
+            exclusions.push_str(r#" && !("rest" in arg_keys(Us))"#);
+        }
+        rejects(
+            &source.replace("EXCLUDE", &exclusions),
+            "constraint/requires.unmet",
+        );
+        exclusions.push_str(&format!(r#" && !("{name}" in arg_keys(Us))"#));
+        accepts(&source.replace("EXCLUDE", &exclusions));
+    }
 }
 
 /// GEN-10, GEN-17c, GEN-32: positional arguments can give a named

@@ -627,7 +627,7 @@ pub(super) enum BoundPack {
     /// This binding refers to the same entries as another pack.
     Alias(LocalId),
     /// Each entry is initialized once, in pass order, in its own local.
-    Entries(Vec<(PackKey, LocalId)>),
+    Entries(Vec<(PackKey, LocalId, Rc<Expr>)>),
     /// Entries of a parameter pack that a slice of it takes (FN-19d).
     Slice(PackSlice),
 }

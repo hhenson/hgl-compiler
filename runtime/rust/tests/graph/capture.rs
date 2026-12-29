@@ -49,6 +49,75 @@ node! {
     const SINK: bool = true;
 }
 
+/// ERR-8, TIME-10, FN-16. Only the designation restarts this ref input.
+#[test]
+fn a_reference_lead_does_not_restart_a_capture() {
+    use crate::common::refs::{Relay, row};
+
+    let mut w = Wiring::new();
+    let key = row(&mut w, "1 _ 2");
+    let book = dict(
+        &mut w,
+        vec![(0, vec![Set(1, 0), Set(2, 20)]), (1, vec![Set(2, 99)])],
+    );
+    let selected = w.select(book, key);
+    let c = w.capture(CAP, |p| {
+        let named = p.outer_ref(selected);
+        let relay = p.node::<Relay>((), (named,));
+        let value = p.follow(relay);
+        p.node::<Div>((), (value,))
+    });
+    w.node::<Observe>((), (c.value, c.error));
+    w.result(c.error);
+    said();
+    drive(w, |_| {}, |_, _: In<'_, CapturedError>| {}).unwrap();
+    assert_eq!(
+        said(),
+        [
+            "div 0",
+            "0 None false Some(0) true",
+            "div 99",
+            "2 Some(0) true Some(0) false",
+        ]
+    );
+}
+
+/// ERR-8, FN-16. A target tick is not a designation tick. An explicit
+/// argument sharing that target still restarts the part in either order.
+#[test]
+fn a_shared_lead_restarts_only_as_an_argument() {
+    use crate::common::refs::{Pick, Relay, row};
+
+    for explicit in [None, Some(false), Some(true)] {
+        let mut w = Wiring::new();
+        let flag = row(&mut w, "0 _ _");
+        let a = row(&mut w, "0 _ 3");
+        let b = row(&mut w, "4 5 _");
+        let named = w.node::<Pick>((), (flag, a, b));
+        let selected = w.follow(named);
+        let c = w.capture(CAP, |p| {
+            if explicit == Some(false) {
+                p.outer(a);
+            }
+            let r = p.outer_ref(selected);
+            if explicit == Some(true) {
+                p.outer(a);
+            }
+            let relay = p.node::<Relay>((), (r,));
+            let value = p.follow(relay);
+            p.node::<Div>((), (value,))
+        });
+        w.result(c.value);
+        said();
+        drive(w, |_| {}, |_, _: In<'_, i64>| {}).unwrap();
+        if explicit.is_some() {
+            assert_eq!(said(), ["div 0", "div 3"]);
+        } else {
+            assert_eq!(said(), ["div 0"]);
+        }
+    }
+}
+
 #[test]
 fn passive_publication_restarts_but_a_loss_does_not() {
     let mut w = Wiring::new();

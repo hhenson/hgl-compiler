@@ -1969,6 +1969,7 @@ impl Typer<'_> {
             })
             .collect();
         let wanted = Wanted {
+            named_spread: None,
             said: None,
             place: place.as_ref(),
             among: among.clone(),

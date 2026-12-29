@@ -116,7 +116,7 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         expected: Option<&Type>,
     ) -> Option<(ExprKind, Type)> {
-        self.defer_pack_call_with(list, result, expected, |typer| typer.unread_call(list).0)
+        self.defer_pack_call_with(list, result, expected, false, |typer| typer.unread_call(list).0)
     }
 
     /// A computed pack leaves its entries unread. A known callee can
@@ -126,6 +126,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         result: Option<&Type>,
         expected: Option<&Type>,
+        named_tuple: bool,
         read_written: impl FnOnce(&mut Self) -> ExprKind,
     ) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
@@ -168,7 +169,7 @@ impl<'a> Typer<'a> {
             .or(expected)
             .cloned()
             .unwrap_or(Type::Unknown);
-        if computed {
+        if computed || named_tuple {
             // GEN-7: keep the written arguments, but reread the spread
             // and the call after the enclosing instance supplies its keys.
             let mut kind = read_written(self);
@@ -302,11 +303,12 @@ impl<'a> Typer<'a> {
                     ty: entry.value.ty.clone(),
                     category,
                 });
+                // FN-19a. Keep the typed initializer for later constant reads.
+                locals.push((entry.key, local, std::rc::Rc::new(entry.value.clone())));
                 statements.push(Stmt::Declare {
                     local,
                     value: Some(entry.value),
                 });
-                locals.push((entry.key, local));
             }
             BoundPack::Entries(locals)
         } else {

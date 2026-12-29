@@ -610,7 +610,11 @@ impl<'a> Typer<'a> {
             };
             fitted.checked.push(given.node.as_ref());
             let pack = candidate.pack_key(bound, index, &given);
-            let ty = parameter_type(signature, type_packs, bound).unwrap_or(&Type::Unknown);
+            let projected = self.tuple_argument_type(signature, type_packs, bound);
+            let ty = projected
+                .as_ref()
+                .or_else(|| parameter_type(signature, type_packs, bound))
+                .unwrap_or(&Type::Unknown);
             let from_braces = given.key.braced();
             let from_public = public.and_then(|public| given.key.public_parameter(public));
             let by_function = given.by_function;

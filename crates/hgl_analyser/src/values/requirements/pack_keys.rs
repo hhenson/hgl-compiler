@@ -134,11 +134,11 @@ fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
 impl Typer<'_> {
     /// FN-19: a spread retains its keys where no entry can be
     /// consumed by another slot.
-    pub(in crate::values) fn spread_keys_avoid_slots(
+    pub(in crate::values) fn spread_keys_avoid_slots<'s>(
         &self,
         source: Location,
-        slots: &[crate::values::slots::Slot<'_>],
-        assigned: &[crate::values::slots::Assigned],
+        slots: impl Iterator<Item = (&'s str, Option<Pack>, bool)>,
+        mut aside: impl Iterator<Item = &'s str>,
         receiver: usize,
     ) -> bool {
         let source = self.stated_pack(source);
@@ -160,20 +160,28 @@ impl Typer<'_> {
                     .collect();
                 excluded.len() as u64 == most
             });
-        slots
-            .iter()
-            .enumerate()
-            .all(|(index, slot)| match slot.pack {
-                Some(Pack::Named) => index == receiver,
-                Some(Pack::Positional) => no_positions,
-                None if assigned.iter().any(|entry| entry.slot == Some(index)) => true,
-                None => {
-                    let has_name = source.keys.iter().find_map(|(key, has)| {
-                        matches!(key, PackKey::Name(name) if name == slot.name).then_some(*has)
-                    });
-                    (no_positions || slot.configuration) && !has_name.unwrap_or(!all_named)
-                }
-            })
+        // GEN-8, EXPR-2. Even an occupied slot can intercept a name
+        // (a duplicate). Only positions skip slots that are already filled.
+        let complete = source
+            .most
+            .is_some_and(|most| present(&source.keys).count() as u64 >= most);
+        let avoids = |name: &str| {
+            source
+                .keys
+                .iter()
+                .find_map(|(key, has)| {
+                    matches!(key, PackKey::Name(key) if key == name).then_some(!*has)
+                })
+                .unwrap_or(complete)
+        };
+        aside.all(avoids)
+            && slots
+                .enumerate()
+                .all(|(index, (name, pack, skips_position))| match pack {
+                    Some(Pack::Named) => index == receiver,
+                    Some(Pack::Positional) => no_positions,
+                    None => avoids(name) && (no_positions || skips_position),
+                })
     }
 
     /// GEN-17: whether an admission read already has evidence for a key.

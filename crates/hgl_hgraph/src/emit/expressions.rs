@@ -328,6 +328,25 @@ impl Emitter<'_> {
     }
 
     fn typed_value(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if let Some((place, written)) = &scope.read_as
+            && place == value
+        {
+            // EXPR-18: use the target bound after evaluating the right
+            // operand. Looking up a list element can fail (EXPR-7).
+            scope.read = true;
+            if reads_an_element(place) || !self.certain(value) {
+                scope.acted = true;
+            }
+            return written.clone();
+        }
+        // TYPE-14, GEN-8. Only evaluating the payload can have effects.
+        if let ExprKind::NullableValue(inner) = &value.kind {
+            let Some(ty) = self.written_type(&value.ty, value.at) else {
+                return "0".to_string();
+            };
+            let inner = self.expression(scope, inner);
+            return format!("{ty}({inner})");
+        }
         let written = self.expression_text(scope, value);
         if !self.certain(value) {
             scope.acted = true;
@@ -369,17 +388,6 @@ impl Emitter<'_> {
 
     /// The text of [`Self::expression`].
     fn expression_text(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        if let Some((place, written)) = &scope.read_as
-            && place == value
-        {
-            // EXPR-18: use the target bound after evaluating the right
-            // operand. Looking up a list element can fail (EXPR-7).
-            scope.read = true;
-            if reads_an_element(place) {
-                scope.acted = true;
-            }
-            return written.clone();
-        }
         if let Some(inner) = hgl_lower::code::struct_operand(value) {
             return self.struct_question(scope, value, inner);
         }
@@ -647,13 +655,6 @@ impl Emitter<'_> {
             ExprKind::Delta { arguments } => self.delta(scope, value, arguments),
             ExprKind::Sequence(entries) => self.set_literal(scope, value, entries),
             ExprKind::Pairs(entries) => self.dict_literal(scope, value, entries),
-            ExprKind::NullableValue(inner) => {
-                let Some(ty) = self.written_type(&value.ty, value.at) else {
-                    return "0".to_string();
-                };
-                let inner = self.expression(scope, inner);
-                format!("{ty}({inner})")
-            }
             ExprKind::ParentList(inner) => self.parent_list(scope, value, inner),
             // TYPE-7: `Side(1)`, `Side("buy")`.
             ExprKind::EnumFrom {

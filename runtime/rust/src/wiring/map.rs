@@ -61,6 +61,8 @@ pub(crate) struct Port {
     /// The kind of `node`, which is another one for each type.
     kind: u32,
     how: Through,
+    /// ERR-8, FN-16. A lead alone is not an input of the captured call.
+    explicit: bool,
     lead: Lead,
 }
 
@@ -496,7 +498,11 @@ impl Wiring {
     }
 
     /// Bind whole inputs in edge order, retaining the views each host needs.
-    fn whole_ports<T>(&mut self, around: &mut Sources<'_>, keep: impl Fn(Led) -> T) -> Box<[T]> {
+    fn whole_ports<T>(
+        &mut self,
+        around: &mut Sources<'_>,
+        keep: impl Fn(Led, bool) -> T,
+    ) -> Box<[T]> {
         let ports = self.outer.as_ref().expect(NO_OUTER);
         ports
             .ports
@@ -504,7 +510,7 @@ impl Wiring {
             .enumerate()
             .map(|(nth, port)| {
                 let node = &self.graph.nodes[port.node as usize];
-                keep((port.lead)(nth, around, &mut self.kinds, node))
+                keep((port.lead)(nth, around, &mut self.kinds, node), port.explicit)
             })
             .collect()
     }
@@ -513,23 +519,18 @@ impl Wiring {
     pub(super) fn capture_ports(
         &mut self,
         around: &mut Sources<'_>,
-    ) -> Box<[(Source, Tell, Tell)]> {
-        self.whole_ports(
-            around,
-            |Led {
-                 to,
-                 seen: (source, inside),
-             }| {
-                let (To::Whole(outside) | To::Dict(outside, _)) = to else {
-                    unreachable!("a capture has no splits")
-                };
-                (source, inside, outside)
-            },
-        )
+    ) -> Box<[(Source, Tell, Option<Tell>)]> {
+        self.whole_ports(around, |led, explicit| {
+            let (To::Whole(outside) | To::Dict(outside, _)) = led.to else {
+                unreachable!("a capture has no splits")
+            };
+            let (source, inside) = led.seen;
+            (source, inside, explicit.then_some(outside))
+        })
     }
 
     pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
-        self.whole_ports(around, |led| led.seen)
+        self.whole_ports(around, |led, _| led.seen)
     }
 
     /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
@@ -569,10 +570,11 @@ impl Wiring {
                 ..wire.node
             };
             let port = if candidate.keyed {
-                self.port::<Dict<i64, T>>(node, Through::ByKey, lead_dict::<T>)
+                self.import::<Dict<i64, T>>(node, Through::ByKey, lead_dict::<T>, false)
                     .node
             } else {
-                self.port::<T>(node, Through::Whole, lead_whole::<T>).node
+                self.import::<T>(node, Through::Whole, lead_whole::<T>, false)
+                    .node
             };
             candidate.node = port.index;
         }
@@ -607,13 +609,29 @@ impl Wiring {
     /// The port that leads to a node around. A value that comes in twice has one,
     /// so that the host looks at it once.
     fn port<T: Stored>(&mut self, around: NodeId, how: Through, lead: Lead) -> Wire<T> {
-        let outer = self.outer.as_ref().expect(NO_OUTER);
+        self.import(around, how, lead, true)
+    }
+
+    fn import<T: Stored>(
+        &mut self,
+        around: NodeId,
+        how: Through,
+        lead: Lead,
+        explicit: bool,
+    ) -> Wire<T> {
+        let outer = self.outer.as_mut().expect(NO_OUTER);
         let around = around.of(outer.around);
         let (kind, PortsOf(ports)) = self.kinds.of::<PortsOf<T>>();
-        let same = |port: &&Port| (port.around, port.kind, port.how) == (around, kind, how);
-        let known = outer.ports.iter().find(same).map(|port| port.node);
-        if let Some(known) = known.filter(|_| how != Through::Split) {
-            return self.wire(known);
+        if how != Through::Split
+            && let Some(port) = outer
+                .ports
+                .iter_mut()
+                .find(|port| (port.around, port.kind, port.how) == (around, kind, how))
+        {
+            // An explicit import can share an earlier reference lead.
+            port.explicit |= explicit;
+            let node = port.node;
+            return self.wire(node);
         }
         let of_kind = ports.len() as u32;
         ports.push(None);
@@ -624,6 +642,7 @@ impl Wiring {
                 around,
                 kind,
                 how,
+                explicit,
                 lead,
             });
         }

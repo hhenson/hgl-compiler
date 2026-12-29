@@ -111,7 +111,16 @@ impl Writer<'_> {
         let intrinsic = Repr::of(&value.ty);
         let repr = intrinsic.or(expected);
         let rust = match &value.kind {
-            K::Literal(Constant::Written(literal)) => self.literal(literal, repr, at),
+            K::Literal(Constant::Written(literal)) => {
+                let written = self.literal(literal, repr, at);
+                // GEN-8, TYPE-14. The literal already carries its optional place.
+                if matches!(intrinsic, Some(Repr::Optional(_))) && !matches!(literal, Literal::Null)
+                {
+                    format!("Some({written})")
+                } else {
+                    written
+                }
+            }
             K::Literal(_) => self.missing(at, "a named constant or enum member"),
             K::Read(local) => self.read(*local, at),
             K::Proved(local) => {
