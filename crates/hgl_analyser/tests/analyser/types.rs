@@ -1939,6 +1939,31 @@ const fn total() -> i64 =>
     assert!(warnings[0].message.contains("Priced<f64>.price"));
 }
 
+/// TYPE-1, GEN-10 and GEN-39f: a field that selects a member of the struct's
+/// pack makes the descendant application known.
+#[test]
+fn a_pack_member_makes_a_generic_descendant_known() {
+    let checked = module(
+        r#"abstract struct Asset { symbol: str }
+struct Priced<T> : Asset { price: T }
+struct Wrapper<const i: i64, ...Ts> { item: Priced<Ts[i]>? }
+const fn observe(wrapper: Wrapper<0, f64>) {}
+const fn count(asset: Asset) -> i64 {
+    let held: set<Asset> = {asset,}
+    return len(held)
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", checked.report);
+    assert!(warnings[0].message.contains("Priced<f64>.price"));
+}
+
 /// TYPE-1 and GEN-39f: a specialized field makes its descendant application known.
 #[test]
 fn specialized_member_makes_a_generic_descendant_known() {

@@ -13,7 +13,8 @@ use easy_ext::ext;
 use crate::declared::substitute_within;
 use crate::hir::{Body, DefaultExpr};
 use crate::layout_queries::{
-    AppliedStructs, body_types, default_types, program_types, query_key, signature_types,
+    AppliedStructs, body_types, default_types, field_and_parent_types, program_types, query_key,
+    signature_types,
 };
 use crate::{Program, Signature, Type};
 
@@ -61,19 +62,22 @@ impl LayoutApplications<'_> {
 
     fn ty(&mut self, root: &Type) {
         let program = self.program;
+        let answer = |at, args: &[_]| {
+            let key = query_key(at, args)?;
+            let table = program.layout_queries.table();
+            if let Some(known) = table.read().unwrap().get(&key) {
+                return Some(known.clone());
+            }
+            let result = program.instance_query_type(at, args)?;
+            table.write().unwrap().insert(key, result.clone());
+            Some(result)
+        };
         self.reached
-            .visit(program, root, &mut |_| {}, &mut |field, map| {
-                let applied = substitute_within(field, map);
-                Some(program.resolve_query_types(applied, &|at, args| {
-                    let key = query_key(at, args)?;
-                    let table = program.layout_queries.table();
-                    if let Some(known) = table.read().unwrap().get(&key) {
-                        return Some(known.clone());
-                    }
-                    let result = program.instance_query_type(at, args)?;
-                    table.write().unwrap().insert(key, result.clone());
-                    Some(result)
-                }))
+            .visit(program, root, &mut |_| {}, &mut |read, arguments| {
+                let map = read.single_arguments(arguments);
+                field_and_parent_types(read)
+                    .map(|ty| program.resolve_query_types(substitute_within(ty, &map), &answer))
+                    .collect()
             });
     }
 }

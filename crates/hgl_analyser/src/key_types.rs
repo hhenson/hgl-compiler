@@ -16,7 +16,8 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
 use crate::layout_queries::{
-    AppliedStructs, LayoutChecks, body_types, program_types, signature_types,
+    AppliedStructs, LayoutChecks, body_types, field_and_parent_types, program_types,
+    signature_types,
 };
 use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
@@ -508,13 +509,11 @@ fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
                     known.push(ty.clone());
                 }
             },
-            &mut |field, map| {
-                let weight = map
-                    .iter()
-                    .map(|(_, argument)| crate::declared::argument_weight(argument))
-                    .max()
-                    .unwrap_or(1);
-                crate::declared::substitute_storage(field, map, &|_, _, _| None, &|_| None, weight)
+            &mut |read, arguments| {
+                program
+                    .project_stored(read, arguments, field_and_parent_types(read))
+                    .flatten()
+                    .collect()
             },
         );
     };

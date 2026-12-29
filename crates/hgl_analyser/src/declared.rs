@@ -872,6 +872,17 @@ impl Program {
         read: &StructType,
         arguments: &[Argument],
     ) -> impl Iterator<Item = Option<Type>> {
+        self.project_stored(read, arguments, read.members.iter().map(|field| &field.ty))
+    }
+
+    /// [`Program::project_storage`] for `types` written in the struct `read`:
+    /// its parents as well as its fields (GEN-39f), its packs in place.
+    pub(crate) fn project_stored<'t>(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+        types: impl Iterator<Item = &'t Type>,
+    ) -> impl Iterator<Item = Option<Type>> {
         let map = read.single_arguments(arguments);
         let pack = move |at| {
             let slot = read.generics.iter().position(|generic| {
@@ -885,11 +896,11 @@ impl Program {
             .map(argument_weight)
             .fold(0, usize::saturating_add)
             .max(1);
-        read.members.iter().map(move |field| {
+        types.map(move |ty| {
             let member = |at, name: &str, key: &Constant| {
                 Some(project_pack_member(at, name, key, &pack(at)?))
             };
-            substitute_storage(&field.ty, &map, &member, &pack, weight)
+            substitute_storage(ty, &map, &member, &pack, weight)
         })
     }
 

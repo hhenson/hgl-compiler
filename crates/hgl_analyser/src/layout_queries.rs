@@ -152,11 +152,7 @@ pub(crate) fn program_types(program: &Program, visit: &mut dyn FnMut(&Type)) {
         for detail in &module.details {
             match detail {
                 Detail::Struct(read) => {
-                    for ty in read
-                        .parents
-                        .iter()
-                        .chain(read.members.iter().map(|member| &member.ty))
-                    {
+                    for ty in field_and_parent_types(read) {
                         visit(ty);
                     }
                 }
@@ -261,8 +257,15 @@ pub(crate) struct AppliedStructs {
     open: HashMap<(usize, usize), Vec<Vec<Argument>>>,
 }
 
-/// Maps a field or parent into the current application, if it can be projected.
-type ProjectType<'a> = dyn FnMut(&Type, &[(Location, &Argument)]) -> Option<Type> + 'a;
+/// The field and parent types of a struct with the arguments of one
+/// application in place, without those that cannot be projected.
+type ProjectTypes<'a> = dyn FnMut(&StructType, &[Argument]) -> Vec<Type> + 'a;
+
+/// The types that a struct writes for its fields and its parents.
+pub(crate) fn field_and_parent_types(read: &StructType) -> impl Iterator<Item = &Type> {
+    let fields = read.members.iter().map(|member| &member.ty);
+    fields.chain(&read.parents)
+}
 
 impl AppliedStructs {
     fn first_application(&mut self, id: (usize, usize), ty: &Type, arguments: &[Argument]) -> bool {
@@ -283,7 +286,7 @@ impl AppliedStructs {
         program: &Program,
         root: &Type,
         application_found: &mut dyn FnMut(&Type),
-        project: &mut ProjectType<'_>,
+        project: &mut ProjectTypes<'_>,
     ) {
         let mut pending = vec![(root.clone(), Vec::new())];
         while let Some((ty, ancestors)) = pending.pop() {
@@ -324,20 +327,11 @@ impl AppliedStructs {
                 };
                 let mut path = ancestors.clone();
                 path.push(id);
-                let map = read.single_arguments(arguments);
-                for field in read
-                    .members
-                    .iter()
-                    .map(|member| &member.ty)
-                    .chain(&read.parents)
-                {
-                    // A recursive layout may name itself with growing arguments.
-                    // Resolve its immediate fields but bound further expansion.
-                    if let Some(applied) = project(field, &map)
-                        && !recursive
-                    {
-                        pending.push((applied, path.clone()));
-                    }
+                // A recursive layout may name itself with growing arguments.
+                // Resolve its immediate fields but bound further expansion.
+                let projected = project(read, arguments);
+                if !recursive {
+                    pending.extend(projected.into_iter().map(|ty| (ty, path.clone())));
                 }
             }
         }
