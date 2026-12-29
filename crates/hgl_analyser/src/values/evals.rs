@@ -23,7 +23,7 @@ use super::env::Env;
 use super::fit::open;
 use super::{BOOL, Typer};
 use crate::RUN_CONFIG;
-use crate::hir::{self, Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, ValueCategory};
+use crate::hir::{Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, ValueCategory};
 use crate::program::{Declaration, Injectable, InterfaceKind, LocalKind, Role, StoreStatement};
 use crate::signatures::report_run_position;
 use crate::types::{CallArguments, Detail, TraceStyle, Type};
