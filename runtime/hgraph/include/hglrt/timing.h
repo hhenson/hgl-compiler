@@ -54,11 +54,12 @@ bool ticked(const E& input) {
 /// read from the data it is bound to and from the binding it had before one
 /// that moved: a value cleared, a list's last value cut off, a key gone. So
 /// it is right after a cycle in which another node's failure ended the pass
-/// before the input's node (ERR-8). Nothing where the data does not say, as
-/// of an old binding that published in this cycle too. The data of a list that
-/// had no positions and was given some needs the producer's record of
+/// before the input's node (ERR-8). For a departing target that published in
+/// this cycle, `was_valid` supplies the reader's last observation (TIME-10).
+/// Returns nothing where the remaining data cannot establish a loss. A list
+/// that had no positions and was given some needs the producer's record of
 /// whether it held an empty value. `empty` supplies the fallback.
-[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty);
+[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty, bool was_valid);
 
 /// What a node's state keeps of an input from one evaluation to the next,
 /// for `LossWatch`.
@@ -112,7 +113,7 @@ class [[nodiscard]] LossWatch {
         // unavailable. After a failure that observation may be stale.
         const bool failed = record.failures != failures_raised();
         const bool empty = failed ? view.modified() : record.valid;
-        return lost_in_cycle(view, empty).value_or(record.valid || failed);
+        return lost_in_cycle(view, empty, record.valid).value_or(record.valid || failed);
     }
 
     const E& input_;
