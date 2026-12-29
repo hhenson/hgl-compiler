@@ -210,6 +210,58 @@ fn a_returning_selection_over_an_abstract_struct_is_rehearsed() {
     }
 }
 
+/// CTRL-14, TIME-9a.1: each copy of what follows a returning selection takes a
+/// binding of its branches as the one connection that it is there. One of a type
+/// that only holds an abstract struct is not written yet, as an `if` that gives one.
+#[test]
+fn a_binding_after_a_returning_selection_is_settled() {
+    let types = concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Square : Shape { side: f64 }\n",
+        "fn passed(shape: Shape) -> Shape => shape\n",
+    );
+    let unit = written(&format!(
+        "{types}{}",
+        concat!(
+            "fn choice(b: bool, c: bool, round: Round, square: Square) -> Shape {\n",
+            "    var shape: Shape = round\n",
+            "    if b { if c { return round } } else { shape = square }\n",
+            "    return passed(shape)\n",
+            "}\n",
+        )
+    ));
+    let mut last = 0;
+    for expected in [
+        "const ::hglrt::SettledContinuation continuation_{",
+        ", wiring_, shape_hgl};",
+        "const auto settled_00_ = continuation_.settled(0, shape_hgl);",
+        "auto shape_hgl = settled_00_;",
+        "passed_hgl(wiring_, shape_hgl)",
+    ] {
+        let found = unit[last..].find(expected);
+        last += found.unwrap_or_else(|| panic!("no `{expected}` in its place in\n{unit}"));
+    }
+    let held = format!(
+        "{types}{}",
+        concat!(
+            "fn counted(xs: list<Shape, 1>) -> Shape => xs[0]\n",
+            "fn choice(b: bool, c: bool, one: list<Shape, 1>, two: list<Shape, 1>) -> Shape {\n",
+            "    var shapes = one\n",
+            "    if b { if c { return one[0] } } else { shapes = two }\n",
+            "    return counted(shapes)\n",
+            "}\n",
+        )
+    );
+    let form = "this use of a connection that has a plain abstract struct in it yet";
+    let reported = emit(&[("m.hgl", &held)]).reported;
+    assert_eq!(
+        reported,
+        [format!("m.hgl:9:5 the hgraph target does not write {form}")]
+    );
+}
+
 /// TIME-9a.1: what an entry of a dictionary or a list may be is lowering's
 /// decision, also for an ordinary index whose sign the graph's building gives.
 /// FN-3: a cast on the right of an `&&` is made where it is reached.

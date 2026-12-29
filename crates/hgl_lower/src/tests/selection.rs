@@ -1452,7 +1452,7 @@ fn argument_followed(b: bool, n: i64) -> i64 {
         }
         let (selection, ends) = selection(walked);
         assert!(ends, "{name}");
-        let shared = selection.shared;
+        let shared = selection.shared.as_ref();
         assert_eq!(shared.map(|shared| shared.rehearsed), wanted, "{name}");
         // Each branch that goes on ends in a copy, with the mark.
         let marks = selection.branches.iter().filter_map(|branch| {
@@ -1464,6 +1464,112 @@ fn argument_followed(b: bool, n: i64) -> i64 {
         for mark in marks {
             assert_eq!(Some(mark), shared.map(|shared| shared.mark), "{name}");
         }
+    }
+}
+
+/// CTRL-14, TIME-9a.1: a binding of a plain abstract struct that the branches give
+/// what follows them is one connection there. Where it is reached in more than one
+/// way each branch is rehearsed, so that every copy knows the same of its struct.
+#[test]
+fn a_binding_that_several_branches_give_is_settled() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+fn named(shape: Shape) -> str => shape.name
+fn outer(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { if c { return "r" } } else { shape = square }
+    return named(shape)
+}
+fn inner(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { return "r" } else { if c { shape = square } else { if b { return "s" } } }
+    return named(shape)
+}
+fn one_way(b: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { return "r" } else { shape = square }
+    return named(shape)
+}
+fn unread(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { if c { return "r" } } else { shape = square }
+    return "s"
+}
+fn unbound(b: bool, c: bool, round: Round) -> str {
+    let shape: Shape = round
+    if b { if c { return "r" } }
+    return named(shape)
+}
+fn of_one_struct(b: bool, c: bool, round: Round, other: Round) -> str {
+    var shape = round
+    if b { if c { return "r" } } else { shape = other }
+    return shape.name
+}
+fn valued(b: bool, c: bool, round: Round, square: Square) -> str {
+    let shape: Shape = if b {
+        if c { return "r" }
+        round
+    } else { square }
+    return named(shape)
+}
+"#,
+    )]);
+    // The marks of `graph`'s selections, outside in, with the names they settle.
+    fn found(statements: &[Statement], body: &Body, into: &mut Vec<(bool, Vec<String>)>) {
+        for step in statements.iter().flat_map(|statement| &statement.steps) {
+            match step {
+                Step::Selection(selection) => {
+                    into.extend(selection.shared.iter().map(|shared| {
+                        let names = shared.settles.iter();
+                        let names = names.map(|&local| body.locals[local].name.clone());
+                        (shared.rehearsed, names.collect())
+                    }));
+                    for branch in &selection.branches {
+                        found(&branch.body.body, body, into);
+                    }
+                }
+                Step::Block(block) => found(&block.body, body, into),
+                _ => {}
+            }
+        }
+    }
+    let shape = || vec!["shape".to_string()];
+    for (name, wanted) in [
+        ("outer", vec![(true, shape())]),
+        ("inner", vec![(true, shape())]),
+        ("one_way", vec![]),
+        ("unread", vec![]),
+        ("unbound", vec![]),
+        ("of_one_struct", vec![]),
+        ("valued", vec![(true, shape())]),
+    ] {
+        let written = body(&program, "m", name);
+        let at = written.statements.iter().position(|statement| {
+            matches!(
+                statement,
+                Stmt::Expr(Expr {
+                    kind: ExprKind::If { .. },
+                    ..
+                })
+            ) || matches!(
+                statement,
+                Stmt::Declare {
+                    value: Some(Expr {
+                        kind: ExprKind::If { .. },
+                        ..
+                    }),
+                    ..
+                }
+            )
+        });
+        let lowered = At::new(&program, name, at.unwrap()).lower(at.unwrap());
+        let mut settled = Vec::new();
+        found(&[lowered], written, &mut settled);
+        assert_eq!(settled, wanted, "{name}");
     }
 }
 

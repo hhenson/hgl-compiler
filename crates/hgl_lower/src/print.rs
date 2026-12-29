@@ -1057,10 +1057,18 @@ impl<'a> Printer<'a> {
             },
             self.captures(&selection.captures, Names::Locals),
             at(selection.at),
-            selection.shared.map_or_else(String::new, |shared| {
-                let rehearsed = if shared.rehearsed { " rehearsed" } else { "" };
-                format!(" shared{rehearsed} {}", at(shared.mark))
-            })
+            selection
+                .shared
+                .as_ref()
+                .map_or_else(String::new, |shared| {
+                    let rehearsed = if shared.rehearsed { " rehearsed" } else { "" };
+                    let settles: Vec<_> = shared.settles.iter().map(ToString::to_string).collect();
+                    let settles = match settles.as_slice() {
+                        [] => String::new(),
+                        _ => format!(" settles [{}]", settles.join(", ")),
+                    };
+                    format!(" shared{rehearsed}{settles} {}", at(shared.mark))
+                })
         );
         self.flush(out, indent, line);
         for branch in &selection.branches {

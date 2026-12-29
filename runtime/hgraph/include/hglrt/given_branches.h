@@ -11,6 +11,7 @@
 #pragma once
 
 #include <hglrt/boundary.h>
+#include <hglrt/continuation.h>
 #include <hglrt/control.h>
 #include <hglrt/given.h>
 
@@ -26,6 +27,89 @@
 #include <vector>
 
 namespace hglrt {
+
+namespace detail {
+
+/// The struct of one connection that is selected from several of a plain abstract
+/// struct while the program runs (TIME-9a.1).
+class JoinedStruct {
+  public:
+    explicit JoinedStruct(const SchemaMeta* declared) : selected_(declared) {}
+
+    template <plain_abstract S>
+    void take(const hgraph::Port<S>& port) {
+        selected_.take(port.given_struct());
+        // One that a moving key selected has the declared fields alone.
+        whole_ = whole_ && port.known() == nullptr;
+    }
+
+    /// The struct that all have, where each gives every field of it. Null otherwise.
+    [[nodiscard]] const SchemaMeta* whole() const { return whole_ ? selected_.common() : nullptr; }
+
+    /// What is known of the one selected.
+    [[nodiscard]] GivenFacts facts() const {
+        return {.known = whole() != nullptr ? nullptr : selected_.common(), .none = selected_.none()};
+    }
+
+    /// `port`, one of those taken, as each of them is given on.
+    template <plain_abstract S>
+    [[nodiscard]] hgraph::WiringPortRef source(hgraph::Wiring& wiring, const hgraph::Port<S>& port) const {
+        const auto* struct_ = whole();
+        if (struct_ == nullptr) {
+            return port.erased();
+        }
+        if (!port.stands_for_none()) {
+            return declared_view(port.own(), struct_);
+        }
+        keep(wiring, port);
+        auto silent = struct_wiring(struct_).never(wiring);
+        // A field written to one that stands for none still ticks.
+        return stands_for_none(port.own()) ? silent : none_as(port.own(), silent);
+    }
+
+  private:
+    SelectedStruct selected_;
+    bool whole_ = true;
+};
+
+} // namespace detail
+
+/// A copy of the tail of a returning selection, as [`Continuation`], and the
+/// `bindings` of plain abstract structs that its branches give the tail. After the
+/// selection each is one connection (CTRL-14), so every copy knows of it what the
+/// others do.
+template <class... S>
+class SettledContinuation {
+  public:
+    SettledContinuation(std::size_t id, hgraph::Wiring& wiring, const hgraph::Port<S>&... bindings)
+        : wiring_(wiring), joined_(taken(detail::joined_bindings(id), bindings...)), continuation_(id) {}
+
+    /// `binding`, the one at `at` or a reference to it, as the tail has it.
+    template <class T>
+    [[nodiscard]] hgraph::Port<T> settled(std::size_t at, const hgraph::Port<T>& binding) const {
+        const auto& joined = *joined_.at(at);
+        hgraph::Port<T> made{wiring_, joined.source(wiring_, binding)};
+        made.set_facts(joined.facts());
+        return made;
+    }
+
+  private:
+    using Joined = std::vector<std::shared_ptr<detail::JoinedStruct>>;
+
+    /// Before the continuation, which leaves the branch in a rehearsal.
+    static const Joined& taken(Joined& joined, const hgraph::Port<S>&... bindings) {
+        if (joined.empty()) {
+            (joined.push_back(std::make_shared<detail::JoinedStruct>(hgraph::schema_descriptor<S>::ts_meta())), ...);
+        }
+        std::size_t at = 0;
+        (joined.at(at++)->take(bindings), ...);
+        return joined;
+    }
+
+    hgraph::Wiring& wiring_;
+    const Joined& joined_;
+    Continuation continuation_;
+};
 
 /// The branches of one selection whose result is a connection of `S`, or that
 /// has none, `void`. `S` holds `several` connections where the selection gives
@@ -162,19 +246,13 @@ class GivenBranches {
     void settle() {
         if constexpr (!sink) {
             if constexpr (detail::plain_abstract<S>) {
-                bool whole = true;
-                const auto take = [&](const Open& branch) {
-                    selected_.take(branch.result.given_struct());
-                    whole = whole && branch.result.known() == nullptr;
-                };
                 for (const auto& branch : open_) {
-                    take(*branch);
+                    selected_.take(branch->result);
                 }
                 if (fallback_ != nullptr) {
-                    take(*fallback_);
+                    selected_.take(fallback_->result);
                 }
-                // One that a moving key selected has the declared fields alone.
-                joined_ = whole ? selected_.common() : nullptr;
+                joined_ = selected_.whole();
             }
         }
     }
@@ -183,18 +261,10 @@ class GivenBranches {
         const hgraph::WiringPathScope path{*branch.child, branch.label};
         std::optional<hgraph::WiringPortRef> result;
         if constexpr (!sink) {
-            result = branch.result.erased();
             if constexpr (detail::plain_abstract<S>) {
-                if (joined_ != nullptr && branch.result.stands_for_none()) {
-                    keep(*branch.child, branch.result);
-                    result = detail::struct_wiring(joined_).never(*branch.child);
-                    // A field written to one that stands for none still ticks.
-                    if (!detail::stands_for_none(branch.result.own())) {
-                        result = detail::none_as(branch.result.own(), *result);
-                    }
-                } else if (joined_ != nullptr) {
-                    result = detail::declared_view(branch.result.own(), joined_);
-                }
+                result = selected_.source(*branch.child, branch.result);
+            } else {
+                result = branch.result.erased();
             }
         }
         auto graph = std::move(*branch.child).finish_subgraph(std::move(result), std::move(branch.schemas));
@@ -243,8 +313,7 @@ class GivenBranches {
                 hgraph::Port<S> result{wiring_,
                                        detail::selected_result(wiring_, selector.erased(), selected, selected, 0)};
                 if constexpr (detail::plain_abstract<S>) {
-                    result.set_facts({.known = joined_ != nullptr ? nullptr : selected_.common(),
-                                      .none = selected_.none()});
+                    result.set_facts(selected_.facts());
                 }
                 return result;
             }
@@ -266,7 +335,7 @@ class GivenBranches {
     std::shared_ptr<Open> fallback_;
     /// The struct of what the branches give, and that struct where each gives
     /// every field of it.
-    detail::SelectedStruct selected_{declared()};
+    detail::JoinedStruct selected_{declared()};
     const detail::SchemaMeta* joined_ = nullptr;
 };
 

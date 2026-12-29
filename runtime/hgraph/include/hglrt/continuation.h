@@ -25,6 +25,11 @@
 // they rehearse nothing again: however deep selections stand in branches, a graph is
 // wired at most once more for each selection it stands in.
 //
+// After the selection a `var` is one connection (CTRL-14), whose struct is the one
+// that every branch that goes on gives it, or its declared type (TIME-9a.1). The
+// rehearsals reach each such branch, so `SettledContinuation` (given_branches.h)
+// knows it before the first tail is wired, and each copy asks the same.
+//
 // A call is kept where making it again shows or may give another value: of the
 // store, of `write`, of the wall clock, and of a function of a provider. Any other
 // ordinary value is the same each time. The rehearsals are left out where the order
@@ -57,6 +62,7 @@ struct CallMade {
 };
 
 struct SelectionLog;
+class JoinedStruct;
 
 /// The calls of a branch's own statements, or of a tail, in the order made, and the
 /// returning selections that stand in them. One's calls are in its own log.
@@ -71,7 +77,13 @@ struct CallLog {
 struct SelectionLog {
     std::deque<CallLog> own{};
     CallLog tail{};
+    /// The struct of each binding that the branches give what follows them, where
+    /// that is one of several (given_branches.h).
+    std::vector<std::shared_ptr<JoinedStruct>> bindings{};
 };
+
+/// Those of the innermost [`SharedContinuation`] of `id`.
+[[nodiscard]] std::vector<std::shared_ptr<JoinedStruct>>& joined_bindings(std::size_t id);
 
 /// The wiring of a branch or a tail whose calls `log` keeps, or already has.
 struct CallFrame {
@@ -186,6 +198,7 @@ class SharedContinuation {
   private:
     friend class Continuation;
     friend const std::any* detail::call_made(WiredCall, std::string_view);
+    friend std::vector<std::shared_ptr<detail::JoinedStruct>>& detail::joined_bindings(std::size_t);
 
     class Own {
       public:

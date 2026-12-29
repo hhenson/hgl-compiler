@@ -70,6 +70,9 @@ use crate::runtime;
 /// What the family keeps while it writes a graph.
 #[derive(Default)]
 pub(super) struct State {
+    /// The bindings that the copies of what follows a returning selection settle,
+    /// by the mark of the copies ([`Shared::settles`]).
+    settles: std::collections::HashMap<Location, Vec<usize>>,
     /// What wires of the value code being written.
     inside: Vec<Inside>,
 }
@@ -237,11 +240,7 @@ impl Emitter<'_> {
                 // FN-3, CTRL-5: a later copy takes what the first one's calls
                 // on the store gave.
                 if let Some(mark) = block.shared {
-                    text.push_str(&format!(
-                        "{indent}{INDENT}const ::{}::Continuation continuation_{{{}}};\n",
-                        runtime::NAMESPACE,
-                        mark.span.start
-                    ));
+                    self.continuation(scope, mark, &format!("{indent}{INDENT}"), text);
                 }
                 self.body(scope, &block.body, depth + 1, text);
                 text.push_str(&format!("{indent}}}\n"));
@@ -260,6 +259,43 @@ impl Emitter<'_> {
                 }
             }
         }
+    }
+
+    /// CTRL-5: the start of a copy of what follows the returning selection at
+    /// `mark`. CTRL-14, TIME-9a.1: a binding that the branches give it is one
+    /// connection there, which hides the branch's own.
+    fn continuation(&mut self, scope: &Scope, mark: Location, indent: &str, text: &mut String) {
+        let lib = runtime::NAMESPACE;
+        let id = mark.span.start;
+        let settles = self.control.settles.get(&mark).cloned().unwrap_or_default();
+        if settles.is_empty() {
+            text.push_str(&format!(
+                "{indent}const ::{lib}::Continuation continuation_{{{id}}};\n"
+            ));
+            return;
+        }
+        if settles.iter().any(|local| scope.casts.contains(local)) {
+            self.missing_reason(mark, &reasons::PLAIN_ABSTRACT);
+            return;
+        }
+        let names: Vec<_> = settles.iter().map(|&local| scope.local(local)).collect();
+        text.push_str(&format!(
+            "{indent}const ::{lib}::SettledContinuation continuation_{{{id}, {WIRING}, {}}};\n",
+            names.join(", ")
+        ));
+        let mut hidden = String::new();
+        for (at, (local, name)) in settles.iter().zip(&names).enumerate() {
+            let reference = scope.ref_ports.get(local).filter(|port| *port != name);
+            for (kind, name) in [("settled", Some(name)), ("settled_ref", reference)] {
+                let Some(name) = name else { continue };
+                let held = names::temporary(kind, at);
+                text.push_str(&format!(
+                    "{indent}const auto {held} = continuation_.settled({at}, {name});\n"
+                ));
+                hidden.push_str(&format!("{indent}[[maybe_unused]] auto {name} = {held};\n"));
+            }
+        }
+        text.push_str(&hidden);
     }
 
     /// CTRL-6, CTRL-15: a `switch` over an ordinary value, which composes the
@@ -595,7 +631,15 @@ impl Emitter<'_> {
             }
             outputs => outputs.iter().any(|output| keeps(self, output.ty(locals))),
         };
-        if unwritten || inputs.iter().any(|local| scope.casts.contains(local)) {
+        // Of what a branch gives the statements after it too (CTRL-14).
+        let mut settles = selection.shared.iter().flat_map(|shared| &shared.settles);
+        let unsettled = settles.any(|&local| !self.plain_abstract(&locals[local].ty));
+        if let Some(shared) = &selection.shared {
+            self.control
+                .settles
+                .insert(shared.mark, shared.settles.clone());
+        }
+        if unwritten || unsettled || inputs.iter().any(|local| scope.casts.contains(local)) {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
         let mut ports = Vec::new();
@@ -749,7 +793,11 @@ impl Emitter<'_> {
                 Some(_) => graph,
                 None => holds.sink_graph(&graph),
             };
-            let rehearses = selection.shared.is_some_and(|shared| shared.rehearsed) && !takes_key;
+            let rehearses = selection
+                .shared
+                .as_ref()
+                .is_some_and(|shared| shared.rehearsed)
+                && !takes_key;
             // FN-3: what wires the branch, whose graph a rehearsal may already
             // have wired.
             let mut once = |wired: String| {
@@ -819,7 +867,7 @@ impl Emitter<'_> {
         }
         let deeper = INDENT.repeat(2);
         let mut wiring = String::new();
-        if let Some(Shared { mark, .. }) = selection.shared {
+        if let Some(Shared { mark, .. }) = &selection.shared {
             // FN-3, CTRL-5: each ordinary call is made once, those of the
             // branches before those of what follows.
             wiring.push_str(&format!(

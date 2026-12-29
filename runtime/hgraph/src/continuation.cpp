@@ -16,6 +16,8 @@ namespace {
 
 constexpr const char* wired_otherwise = "a branch is wired twice and makes other calls the second time";
 
+constexpr const char* no_selection = "a continuation is wired outside the selection that it follows";
+
 /// Leaves the wiring of a branch in a rehearsal where its tail begins.
 struct TailBegins {};
 
@@ -89,6 +91,15 @@ void detail::keep_call(WiredCall call, std::string_view key, const std::any& giv
     }
 }
 
+std::vector<std::shared_ptr<detail::JoinedStruct>>& detail::joined_bindings(std::size_t id) {
+    for (const SharedContinuation* of = selection; of != nullptr; of = of->outer_) {
+        if (of->id_ == id) {
+            return of->log_->bindings;
+        }
+    }
+    fail_uncoded(no_selection);
+}
+
 SharedContinuation::SharedContinuation(std::size_t id) : id_(id), outer_(selection) {
     // One that the first wiring did not come to, as its tail began before, is new.
     if (frame != nullptr && frame->next_selection < frame->log->selections.size()) {
@@ -155,7 +166,7 @@ Continuation::Continuation(std::size_t id) : frame_{}, before_(frame), selection
         }
     }
     if (of == nullptr) {
-        fail_uncoded("a continuation is wired outside the selection that it follows");
+        fail_uncoded(no_selection);
     }
     if (rehearsing) {
         throw TailBegins{};
