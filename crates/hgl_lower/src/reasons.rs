@@ -176,7 +176,7 @@ pub const LIFT_GUARD: Reason = Reason {
     name: "LIFT_GUARD",
     text: "a nullable payload read guarded by a composed `{}`",
     rule: Some("EXPR-6"),
-    issue: Some(2309),
+    issue: Some(4317),
 };
 
 /// FN-8: a lifted call that leaves out a pack.

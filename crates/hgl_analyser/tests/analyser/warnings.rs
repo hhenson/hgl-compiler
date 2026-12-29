@@ -1036,29 +1036,6 @@ const fn quiet<T>(x: T) -> i64 {
     );
 }
 
-/// ERR-10, UNIT-12: a local initialized with an anonymous function hides
-/// the callable, even though its initializer has no value type (FN-17).
-#[test]
-fn anonymous_function_locals_warn_at_the_binding() {
-    lines(
-        r#"const fn twice(x: i64) -> i64 => x * 2
-const fn held(v: i64) -> i64 {
-    let twice = fn(x: i64) => x + 10 #! warning/name.hides_function UNIT-12
-    return twice(v)
-}
-const fn mutable() -> i64 {
-    var twice = (fn(x: i64) => x + 10) #! warning/name.hides_function UNIT-12
-    return 1
-}
-@suppress_warning("name.hides_function")
-const fn quiet(v: i64) -> i64 {
-    let twice = fn(x: i64) => x + 10
-    return twice(v)
-}
-"#,
-    );
-}
-
 /// UNIT-12, FN-17: a local written as a function has not that warning, whose
 /// place `name.hides_function` has. Such a local rejects where it is read
 /// (`function.value`), so only code that is not read holds one.

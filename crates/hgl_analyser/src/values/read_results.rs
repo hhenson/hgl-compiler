@@ -741,16 +741,6 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// UNIT-12: retain a checked anonymous-function binding for warnings.
-    /// Its initializer has no runtime value or type in HIR (FN-17).
-    pub(super) fn record_anonymous_binding(&self, at: Location) {
-        if let Some(reads) = self.warning_reads {
-            reads
-                .borrow_mut()
-                .push(WarningRead::Binding { at, function: true });
-        }
-    }
-
     /// Save known binding types and callback results before restoring the
     /// enclosing flow. TYPE-18 keeps none of the operand in runtime HIR.
     pub(super) fn record_warning_reads(
