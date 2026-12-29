@@ -516,6 +516,44 @@ impl<'a> Typer<'a> {
         named
     }
 
+    /// CTRL-10, EXPR-2: whether `node`, which value functions or an `if`
+    /// compute (UNIT-13) and a call writes for the generic value parameter
+    /// `slot` of `signature`, is a value of its type as an ordinary
+    /// expression is: the constant reader reads only what is evaluated.
+    /// What is wrong is reported. One whose place names another parameter is
+    /// read when that is known ([`Self::generic_values`]).
+    fn computed_argument_fits(
+        &mut self,
+        node: Written<'_>,
+        constant: &Constant,
+        (signature, slot): (&Signature, usize),
+    ) -> bool {
+        if matches!(
+            constant.value,
+            ConstantValue::Unknown | ConstantValue::Unevaluated
+        ) {
+            return true;
+        }
+        let Some(ty) = callable_value_pattern(self.env.program, signature, slot) else {
+            return true;
+        };
+        if !whole(&ty) || names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
+            return true;
+        }
+        let node = node.retain();
+        if !matches!(
+            self.source_constant(&node, Some(&ty)),
+            Err(Fault::NotConstant)
+        ) {
+            return true;
+        }
+        let reported = self.results.diagnostics.len();
+        let value = self.read_source(&node, Some(&ty));
+        let name = &signature.generics[slot].name;
+        self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
+        self.results.diagnostics.len() == reported
+    }
+
     /// GEN-8, GEN-13a: retain sources whose expected types need call checking.
     pub(super) fn dependent_written_values(
         &self,
@@ -1658,6 +1696,12 @@ impl<'a> Typer<'a> {
                         {
                             let report = why.report(*at, &format!("`{}`", generic.name));
                             self.results.diagnostics.emit(report);
+                        }
+                        if let Argument::Constant(constant) = argument
+                            && let Some(node) = sources[position]
+                        {
+                            let slot = (signature, slots[position]);
+                            faulty |= !self.computed_argument_fits(node, constant, slot);
                         }
                         found[position] = Some(match argument {
                             Argument::Type(ty) => {

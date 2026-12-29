@@ -22,7 +22,7 @@ use hgl_diagnostics::Location;
 
 use super::{
     At, Constants, Fault, Scope, Typed, body_of, bound, fails_to_evaluate, fit, names_constant_of,
-    parts, struct_place, value, worked_out, written_type,
+    parts, value, worked_out, written_type,
 };
 use crate::body::terms::{Arm, Head, Input, Match, Passing, Policy, ReturnScope, Role};
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
@@ -262,7 +262,15 @@ pub(crate) fn fails_in_part(
 /// each with the parameter's type.
 fn given_to_a_call<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s>> {
     let (function, inputs) = Function::called(at, scope)?;
-    function.typed(at, function.given(inputs).ok()?, scope).ok()
+    let given = function.given(inputs).ok()?;
+    let parameters = function.body.declaration.parameters.iter();
+    Some(
+        (parameters.zip(given))
+            .filter_map(|(parameter, given)| {
+                Some((at.to(given?), function.type_of(parameter.annotation, scope)))
+            })
+            .collect(),
+    )
 }
 
 /// Whether `test` holds of a name written in the expression `at`.
@@ -462,22 +470,8 @@ struct Function<'b> {
 }
 
 impl<'b> Function<'b> {
-    /// The function the call `at` names where it is one that is followed,
-    /// and what the call gives it.
+    /// The function the call `at` names, and what the call gives it.
     fn called(at: At<'b>, scope: &Scope<'b>) -> Option<(Self, &'b [Input])> {
-        let (function, inputs) = Self::named(at, scope)?;
-        let body = function.body;
-        let conditional =
-            |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
-        let followed = body.declaration.generics.is_empty()
-            && body.declaration.configuration.is_empty()
-            && !body.roots.iter().any(conditional);
-        followed.then_some((function, inputs))
-    }
-
-    /// The one value function the call `at` names, followed or not, and what
-    /// the call gives it.
-    fn named(at: At<'b>, scope: &Scope<'b>) -> Option<(Self, &'b [Input])> {
         let program = scope.program;
         let Term::Apply {
             head: Head::Callable(callee),
@@ -506,21 +500,15 @@ impl<'b> Function<'b> {
         }
         let owner = declared.owner?;
         let body = body_of(program, owner)?;
-        let file = unit.files[declared.file].file;
-        Some((Self { owner, body, file }, inputs.as_slice()))
-    }
-
-    /// Whether each parameter takes one argument, by position or by name.
-    fn takes_ordinary_arguments(&self) -> bool {
-        (self.body.declaration.parameters.iter()).all(|parameter| {
-            parameter.policy == Policy::Parameter
-                && matches!(parameter.passing, Passing::Ordinary | Passing::Const)
+        let conditional =
+            |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
+        let followed = body.declaration.generics.is_empty()
+            && body.declaration.configuration.is_empty()
+            && !body.roots.iter().any(conditional);
+        followed.then(|| {
+            let file = unit.files[declared.file].file;
+            (Self { owner, body, file }, inputs.as_slice())
         })
-    }
-
-    /// What it gives.
-    fn result(&self, scope: &Scope) -> Option<Type> {
-        self.type_of(self.body.root(Slot::Result), scope)
     }
 
     /// The type written at `written` of the declaration.
@@ -533,48 +521,13 @@ impl<'b> Function<'b> {
         )
     }
 
-    /// Whether a call may give it more than its parameters.
-    fn has_other_inputs(&self) -> bool {
-        let declared = &self.body.declaration;
-        !declared.generics.is_empty() || !declared.configuration.is_empty()
-    }
-
-    /// What the call `at` gives, `given` to each parameter ([`Self::given`]),
-    /// with the parameter's type. A fault where it leaves out one that has
-    /// neither a default nor null (UNIT-8).
-    fn typed<'s>(
-        &self,
-        at: At<'s>,
-        given: Vec<Option<Use>>,
-        scope: &Scope,
-    ) -> Result<parts::Inside<'s>, Fault> {
-        let mut typed = Vec::new();
-        for (parameter, given) in self.body.declaration.parameters.iter().zip(given) {
-            let ty = self.type_of(parameter.annotation, scope);
-            match given {
-                Some(used) => typed.push((at.to(used), ty)),
-                None if default_of(self.body, parameter).is_some()
-                    || self.has_other_inputs()
-                    || ty.is_none_or(|ty| matches!(ty, Type::Nullable(_))) => {}
-                None => return Err(Fault::NotConstant),
-            }
-        }
-        Ok(typed)
-    }
-
     /// EXPR-2: which of `inputs` each parameter is given, by position or by
     /// its name. `None` for one the call leaves to its default.
-    /// The generic arguments a call writes for a generic function are none of
-    /// them.
     fn given(&self, inputs: &[Input]) -> Result<Vec<Option<Use>>, Fault> {
         let parameters = &self.body.declaration.parameters;
         let mut given: Vec<Option<Use>> = vec![None; parameters.len()];
         let mut positional = 0;
-        let generic = !self.body.declaration.generics.is_empty();
         for input in inputs {
-            if generic && input.role == Role::Generic {
-                continue;
-            }
             let slot = match &input.role {
                 Role::Positional => {
                     positional += 1;
@@ -609,10 +562,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let (function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
     Calls::spend(&calls.steps, 1, STEPS)?;
     let body = function.body;
-    let result = function.result(scope).ok_or(Fault::NotConstant)?;
-    if !function.takes_ordinary_arguments() {
-        return Err(Fault::NotConstant);
-    }
+    let result = (function.type_of(body.root(Slot::Result), scope)).ok_or(Fault::NotConstant)?;
     let root = At {
         owner: function.owner,
         body,
@@ -622,6 +572,11 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
     for (parameter, given) in (body.declaration.parameters.iter()).zip(function.given(inputs)?) {
+        if parameter.policy != Policy::Parameter
+            || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
+        {
+            return Err(Fault::NotConstant);
+        }
         let name = parameter.parameter_name().ok_or(Fault::NotConstant)?;
         let ty = (function.type_of(parameter.annotation, scope)).ok_or(Fault::NotConstant)?;
         let declared = Location::new(function.file, name.span);
@@ -735,145 +690,29 @@ fn defaulted(at: At, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
 }
 
 /// What an `if` read for its value, whose `arms` are at `at`, comes to where
-/// `scope` follows calls: the one its guards select. CTRL-10: each of the
-/// others is a value of `expected`, the type of its place, too.
+/// `scope` follows calls: the one its guards select. The others are not read
+/// here: the typing pass holds each to the type of the place (CTRL-10).
 pub(super) fn conditional(
     at: At,
     arms: &[Arm],
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    let Some(calls) = &scope.constants.followed else {
+    if scope.constants.followed.is_none() {
         return Err(Fault::NotConstant);
-    };
-    let mut taken = Vec::new();
+    }
     let end = decided(at, arms, (expected, None), scope, &mut |arm| {
         let body = arm.ok_or(Fault::NotConstant)?;
-        taken.push(body);
         let end = region(at.to(body), expected, None, scope)?;
         if let End::Tail(read) = &end {
             admitted(read, expected, scope)?;
         }
         Ok(end)
     })?;
-    // The body of a function that is followed is checked where it is
-    // declared. To follow what it does not evaluate may have no end.
-    if calls.nodes.get() == 0 {
-        for arm in arms.iter().filter(|arm| !taken.contains(&arm.body)) {
-            let used = (calls.steps.get(), calls.copied.get());
-            let guard = match &arm.test {
-                Match::Boolean(guard) => Some(*guard),
-                _ => None,
-            };
-            let read = (guard.into_iter().chain([arm.body]))
-                .try_for_each(|part| well_called(at.to(part), scope))
-                .and_then(|()| not_taken(at, arm, expected, scope));
-            calls.steps.set(used.0);
-            calls.copied.set(used.1);
-            read?;
-        }
-    }
     match end {
         End::Tail(read) => Ok(read),
         End::Fails => Ok(failure(expected)),
         End::Done(_) | End::Return(_) => Err(Fault::NotConstant),
-    }
-}
-
-/// Holds an `arm` that is not evaluated to its place's type, `expected`, and
-/// its guard to `bool`. What this reader does not follow says nothing.
-fn not_taken(at: At, arm: &Arm, expected: Option<&Type>, scope: &Scope) -> Result<(), Fault> {
-    if let Match::Boolean(guard) = &arm.test {
-        let boolean = Type::Scalar(Scalar::Bool);
-        match value(at.to(*guard), Some(&boolean), scope) {
-            // The fault would tell of the value's place, and not the guard's.
-            Ok(read) => admitted(&read, Some(&boolean), scope).map_err(unfit)?,
-            Err(Fault::Mismatch(_)) => return Err(Fault::NotConstant),
-            Err(_) => {}
-        }
-    }
-    // The arms of an `else if` are held to the place one by one.
-    let mut inner = at.to(arm.body).own();
-    if let Term::Region {
-        steps,
-        tail: Some(tail),
-    } = inner.term()
-        && steps.is_empty()
-    {
-        inner = at.to(tail_expression(at, *tail)).own();
-    }
-    if let Term::Select {
-        subject: None,
-        arms,
-    } = inner.term()
-    {
-        return arms
-            .iter()
-            .try_for_each(|arm| not_taken(inner, arm, expected, scope));
-    }
-    if given_by_a_call(inner, scope).is_some() {
-        return admitted_unevaluated(inner, expected, scope);
-    }
-    match region(at.to(arm.body), expected, None, scope) {
-        Ok(End::Tail(read)) => admitted(&read, expected, scope),
-        Err(fault @ (Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => Err(fault),
-        _ => Ok(()),
-    }
-}
-
-/// EXPR-2: holds what each call and constructor written in `at`, which is not
-/// evaluated, is given to the type of its parameter or field. No function is
-/// followed for that, so one whose evaluation fails or has no end is well
-/// called.
-fn well_called(at: At, scope: &Scope) -> Result<(), Fault> {
-    for reached in walk::reached(at.body, [at.used]) {
-        let at = at.to(Use {
-            term: reached.term,
-            at: at.body.term_site(reached.term),
-        });
-        let given = match Function::named(at, scope) {
-            Some((function, _)) if !function.takes_ordinary_arguments() => continue,
-            Some((function, inputs)) => match function.given(inputs) {
-                Ok(given) => function.typed(at, given, scope)?,
-                // One given by name may be a generic argument or
-                // configuration.
-                Err(_) if function.has_other_inputs() => continue,
-                Err(fault) => return Err(fault),
-            },
-            None => parts::constructed_fields(at, None, scope).unwrap_or_default(),
-        };
-        for (part, ty) in given {
-            // The fault would tell of the value's place, and not the part's.
-            admitted_unevaluated(part, ty.as_ref(), scope).map_err(unfit)?;
-        }
-    }
-    Ok(())
-}
-
-/// The type of what the call `at` of a value function gives. `None` where it
-/// is none, or its type is not known here.
-fn given_by_a_call(at: At, scope: &Scope) -> Option<Type> {
-    Function::named(at, scope)?.0.result(scope)
-}
-
-/// Holds `at`, which is not evaluated, to `expected`: a call by the type its
-/// function gives, and anything else as it reads. What this reader does not
-/// follow says nothing.
-fn admitted_unevaluated(at: At, expected: Option<&Type>, scope: &Scope) -> Result<(), Fault> {
-    let at = at.own();
-    // A struct's place takes its children too (TYPE-3), which `fit` does not
-    // tell.
-    if expected.is_some_and(struct_place) {
-        return Ok(());
-    }
-    let read = match given_by_a_call(at, scope) {
-        Some(ty) => Ok(Typed::unevaluated(Some(ty))),
-        None => value(at, expected, scope),
-    };
-    match read {
-        Ok(read) => admitted(&read, expected, scope),
-        Err(fault @ (Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => Err(fault),
-        Err(_) => Ok(()),
     }
 }
 

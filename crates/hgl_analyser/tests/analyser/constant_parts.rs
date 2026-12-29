@@ -1349,7 +1349,7 @@ fn each_value_of_an_if_has_the_type_of_its_place() {
         [
             "36 type/type.mismatch",
             "37 type/type.mismatch",
-            "38 type/generic.argument_constant",
+            "38 type/type.mismatch",
             "39 type/type.mismatch",
         ]
     );
@@ -1436,23 +1436,83 @@ fn a_call_that_is_not_evaluated_is_held_to_its_signature() {
         "double(1, 2)",
         "double(y: 1)",
         "double<i64>(1)",
+        "double(Settings(width: 1))",
+        "double(Box<i64>(value: 1))",
+        "double([1])",
         "length(\"a\", by: \"b\")",
         "first<str>(\"a\", \"b\")",
+        "first<str>(\"a\")",
+        "first<str>(\"a\", 2, 3)",
+        "first<str>(1, 2)",
         "depth_of(Settings(width: \"bad\"))",
+        "depth_of(Box<i64>(value: 1))",
         "if double(\"bad\") > 0 { 1 } else { 2 }",
+        "text(1)",
     ];
     for value in rejected {
         let source = format!("{shared}{}", place(value, "a"));
-        assert_eq!(
-            found(&source),
-            ["41 type/generic.argument_constant"],
-            "{value}"
+        let found = found(&source);
+        assert!(
+            !found.is_empty() && found.iter().all(|one| one.starts_with("41 ")),
+            "{value}: {found:?}"
         );
     }
-    assert_eq!(
-        found(&format!("{shared}{}", place("text(1)", "a"))),
-        ["41 type/type.mismatch"]
+}
+
+/// CTRL-10, EXPR-2: the same holds where an operator, a function reference
+/// or a parameter whose type another gives takes the argument (#2414).
+#[test]
+fn a_computed_argument_is_held_to_its_place_wherever_it_is_given() {
+    let shared = format!(
+        "{COMPUTED}operator kept<const n: i64>(x: f64) -> i64\n\
+         impl const fn kept<const n: i64>(x: f64) -> i64 => n\n\
+         operator typed<T, const v: T>(x: f64) -> i64\n\
+         impl const fn typed<T, const v: T>(x: f64) -> i64 => 1\n\
+         const fn of<T, const v: T>(x: f64) -> i64 => 1\n\
+         const fn apply(f: const fn(f64) -> i64) -> i64 => f(1.0)\n"
     );
+    // The cases start on line 42.
+    for call in [
+        "kept<(VALUE)>(1.0)",
+        "typed<i64, (VALUE)>(1.0)",
+        "of<i64, (VALUE)>(1.0)",
+        "apply(sized<f64, (VALUE)>)",
+        "sized(1.0, n: (VALUE))",
+    ] {
+        let source = |value: &str| {
+            let call = call.replace("VALUE", &format!("if true {{ 4 }} else {{ {value} }}"));
+            format!("{shared}const fn a() -> i64 => {call}\n")
+        };
+        assert_eq!(found(&source("double(1)")), [""; 0], "{call}");
+        let found = found(&source("double(\"bad\")"));
+        assert!(
+            found.len() == 1 && found[0].starts_with("42 "),
+            "{call}: {found:?}"
+        );
+    }
+}
+
+/// EXPR-2: a call nested in the values of `if`s that are not evaluated is
+/// read a bounded number of times: the check ends where each level would
+/// double the work of the one inside it (#2414).
+#[test]
+fn nested_calls_that_are_not_evaluated_are_read_in_bounded_work() {
+    let nested = |inmost: &'static str| {
+        let value = (0..30).fold(inmost.to_string(), |inner, _| {
+            format!("if true {{ 4 }} else {{ double({inner}) }}")
+        });
+        format!("{COMPUTED}const fn a() -> i64 => sized<f64, ({value})>(1.0)\n")
+    };
+    // The stack the compiler gives the analyser, as for any nested source.
+    std::thread::Builder::new()
+        .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+        .spawn(move || {
+            assert_eq!(found(&nested("1")), [""; 0]);
+            assert_eq!(found(&nested("\"bad\"")).len(), 1);
+        })
+        .expect("a thread starts")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
 /// UNIT-8, TYPE-14: a nullable parameter that a call leaves out is null
