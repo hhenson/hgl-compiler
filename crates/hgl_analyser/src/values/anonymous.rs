@@ -589,14 +589,15 @@ fn child_capture_root<'a>(
         | ExprKind::CheckedWindow(child) => Some(&child.place_root().kind),
         ExprKind::Field { .. } | ExprKind::Index { .. } => {
             let root = expression.place_root();
-            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = root.kind
-                && local < first
-                && Some(local) != out
-                && checked_projection(expression)
-            {
-                return Some(&root.kind);
-            }
-            None
+            // FN-19: keep the entry key so the call borrows only that
+            // packed input, even when the body reads its child as a value.
+            let local = match root.kind {
+                ExprKind::Local(local) | ExprKind::Narrowed(local) => local,
+                ExprKind::PackEntry { pack, .. } => pack,
+                _ => return None,
+            };
+            (local < first && Some(local) != out && checked_projection(expression))
+                .then_some(&root.kind)
         }
         _ => None,
     }

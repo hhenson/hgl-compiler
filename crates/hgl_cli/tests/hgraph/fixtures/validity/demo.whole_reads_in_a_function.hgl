@@ -1,6 +1,6 @@
 module demo.whole_reads_in_a_function
 
-# eval-run: compiler, 37 tests: routing whole-value reads through captures
+# eval-run: compiler, 38 tests: routing whole-value reads through captures
 # ERR-14, TIME-1, TIME-9
 # FN-14: an anonymous function reads a list, a dictionary or a window whole
 # beside `null` as its hook does, complete or not, with its other reads of
@@ -87,6 +87,14 @@ fn plain_len(h: Lists) -> i64 {
 }
 test t_plain_len {
     assert eval plain_len(h: [delta<Lists>(parts: delta<list<i64>>(updated: {0: 1, 1: 2}))]) == [2]
+}
+# FN-19, FN-14, ERR-14: only parts is present on the packed parent.
+fn packed_len(hs: ...Lists) -> i64 {
+    when valid(hs[0].parts) { return (fn() -> i64 => len(hs[0].parts))() }
+}
+fn packed_len_of(h: Lists) -> i64 => packed_len(h)
+test t_packed_len {
+    assert eval packed_len_of(h: [delta<Lists>(parts: delta<list<i64>>(updated: {0: 1, 1: 2}))]) == [2]
 }
 test t_guarded_len {
     assert eval guarded_len(h: [delta<Lists>(parts: delta<list<i64>>(updated: {1: 9})), Lists(parts: [4, 9], name: "a")]) == [-1, 2]
