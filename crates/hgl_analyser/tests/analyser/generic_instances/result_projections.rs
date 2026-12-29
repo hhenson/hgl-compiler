@@ -1,5 +1,5 @@
-//! Reads of a settled result, its sides and its error parts in the
-//! instances of a generic graph (GEN-6, ERR-9).
+//! Payload reads and result projections in instances of a generic graph
+//! (GEN-6, GEN-7, ERR-9, ERR-12).
 
 use super::*;
 
@@ -141,4 +141,79 @@ fn admitted() -> str => wrapper(1) {finding}
         );
         common::marked(&[("m.hgl", &source)]);
     }
+}
+
+/// GEN-7, ERR-12, CTRL-15, TYPE-7 (#2390): an instance can select either
+/// an ordinary nullable payload or a connection of the same type.
+#[test]
+fn wrapped_selector_and_enum_argument_wait_for_the_instance_category() {
+    let source = r#"
+enum Side { buy, sell }
+operator pick<T>(v: T) -> i64?
+impl const fn pick<T>(v: T) -> i64? => 1
+impl fn pick(v: i64) -> i64? { when { return v } }
+fn selected<T>(x: i64, const v: T) -> i64 {
+    switch pick(v) {
+        case 1: return x
+        default: return 2
+    }
+}
+fn constructed<T>(const v: T) -> Side => Side(pick(v))
+fn ordinary_switch(x: i64) -> i64 => selected(x, "a")
+fn ordinary_enum() -> Side => constructed("a")
+"#;
+    let ordinary = module(source);
+    assert_eq!(ordinary.summary(), NONE, "{}", ordinary.report);
+
+    for (call, rule) in [("selected(x, 1)", "CTRL-15"), ("constructed(1)", "TYPE-7")] {
+        let result = if rule == "CTRL-15" { "i64" } else { "Side" };
+        let connected = module(&format!(
+            "{source}fn connected(x: i64) -> {result} => {call}\n"
+        ));
+        let summary = connected.summary();
+        assert_eq!(summary.len(), 1, "{}", connected.report);
+        assert!(
+            summary[0].ends_with(&format!("type/type.mismatch {rule}")),
+            "{}",
+            connected.report
+        );
+    }
+}
+
+/// GEN-7, CTRL-12 and CTRL-15: the selected input determines what a
+/// deferred switch accepts as its selector and label types.
+#[test]
+fn graph_instances_check_settled_switch_selectors_and_labels() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn wrong_label<T>(const input: T) -> i64 {\n",
+        "    let key = if predicate(input) { 1 }\n",
+        "    switch key { case \"s\": return 1 }\n",
+        "    return 0\n",
+        "}\n",
+        "fn right_label<T>(const input: T) -> i64 {\n",
+        "    let key = if predicate(input) { 1 }\n",
+        "    switch key { case 1: return 1 }\n",
+        "    return 0\n",
+        "}\n",
+        "fn wrong_selector<T>(const input: T) -> i64 {\n",
+        "    let key = if predicate(input) { 1.5 }\n",
+        "    switch key { default: return 1 }\n",
+        "}\n",
+        "fn wrong() -> i64 => wrong_label(1)\n",
+        "fn nullable() -> i64 => right_label(\"s\")\n",
+        "fn temporal() -> i64 => right_label(1)\n",
+        "fn fraction() -> i64 => wrong_selector(\"s\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:19:22 type/type.mismatch EXPR-5",
+            "m.hgl:22:25 type/type.mismatch CTRL-15",
+        ],
+        "{}",
+        checked.report
+    );
 }

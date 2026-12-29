@@ -14,67 +14,119 @@ use std::collections::{HashMap, HashSet};
 
 /// A written call or function argument in a reachable body.
 #[derive(Clone)]
-pub(super) enum Site {
-    /// GEN-39g.4: the caller specialization and expression to switch.
-    Part(Box<InstanceKey>, Location),
-    /// GEN-42: report at the supplied name if this edge is on a round.
+pub(super) struct Site {
+    /// The caller specialization. A run's own call has none.
+    caller: Option<Box<InstanceKey>>,
+    /// The expression.
+    at: Location,
+    shows: Shows,
+}
+
+/// What a call shows of the enclosing selector.
+#[derive(Clone)]
+pub(super) enum Shows {
+    /// GEN-39g.4: a part of it, so on a round the call is a switch.
+    Part,
+    /// GEN-42: none. Report at the supplied name if this edge is on a round.
     Other(Location),
+    /// GEN-39g.2: the dispatch or the closure was supplied elsewhere, and its
+    /// site there shows it.
+    Given,
+}
+
+impl Site {
+    pub(super) fn new(caller: Option<&InstanceKey>, at: Location, shows: Shows) -> Self {
+        let caller = caller.cloned().map(Box::new);
+        Self { caller, at, shows }
+    }
 }
 
 /// One program entry's specialized calls and choices.
 #[derive(Default)]
-pub(super) struct Graph(DiGraph<Option<usize>, Option<Site>>);
+pub(super) struct Graph {
+    edges: DiGraph<Option<usize>, Option<Site>>,
+    /// The calls that the entry itself makes, which have no caller here.
+    roots: Vec<(NodeIndex, Site)>,
+}
+
+fn add<T: PartialEq>(sites: &mut Vec<T>, site: T) {
+    // GEN-39g.3–4: several entries can reach the same written call.
+    if !sites.contains(&site) {
+        sites.push(site);
+    }
+}
 
 impl Graph {
     /// The index a first visit would receive.
     pub(super) fn next(&self) -> NodeIndex {
-        NodeIndex::new(self.0.node_count())
+        NodeIndex::new(self.edges.node_count())
     }
 
     /// Keep every incoming edge even when the target was already expanded.
     pub(super) fn connect(&mut self, call: &mut Call, node: NodeIndex, fresh: bool) {
         if fresh {
-            self.0.add_node(None);
+            self.edges.add_node(None);
         }
+        let site = call.site.take();
         if let Some(caller) = call.caller {
-            self.0.add_edge(caller, node, call.site.take());
+            self.edges.add_edge(caller, node, site);
+        } else if let Some(site) = site {
+            self.roots.push((node, site));
         }
     }
 
     /// Record the published choice table for this dispatch node.
     pub(super) fn table(&mut self, node: NodeIndex, index: usize) {
-        self.0[node] = Some(index);
+        self.edges[node] = Some(index);
     }
 
     /// Save findings for the current pass over the program's struct types.
     pub(super) fn finish(self, cover: &mut Cover<'_>) {
-        let mut component = vec![0; self.0.node_count()];
-        for (index, group) in kosaraju_scc(&self.0).into_iter().enumerate() {
+        let mut component = vec![0; self.edges.node_count()];
+        // A group of one node is a round only where the node calls itself.
+        let mut round = Vec::new();
+        for (index, group) in kosaraju_scc(&self.edges).into_iter().enumerate() {
+            round.push(group.len() > 1);
             for node in group {
                 component[node.index()] = index;
             }
         }
-        for edge in self.0.edge_references() {
-            let Some(site) = edge.weight() else { continue };
-            if component[edge.source().index()] != component[edge.target().index()] {
-                continue;
+        for edge in self.edges.edge_references() {
+            if edge.source() == edge.target() {
+                round[component[edge.source().index()]] = true;
             }
-            let Some(table) = self.0[edge.target()] else {
+        }
+        // GEN-39g.6: an implementation it can choose is on a round.
+        let enters = |node: NodeIndex| {
+            let mut chosen = self.edges.neighbors(node);
+            chosen.any(|body| round[component[body.index()]])
+        };
+        for edge in self.edges.edge_references() {
+            let Some(Site { caller, at, shows }) = edge.weight() else {
                 continue;
             };
-            // GEN-39g.3–4: several entries can reach the same written call.
-            match site {
-                Site::Part(caller, at) => {
-                    let sites = &mut cover.tables[table].table.rounds;
-                    let key = ((**caller).clone(), *at);
-                    if !sites.contains(&key) {
-                        sites.push(key);
-                    }
+            let Some(table) = self.edges[edge.target()] else {
+                continue;
+            };
+            let table = &mut cover.tables[table].table;
+            if component[edge.source().index()] != component[edge.target().index()] {
+                if enters(edge.target()) {
+                    add(&mut table.entries, (caller.as_deref().cloned(), *at));
                 }
-                Site::Other(name) if !cover.recursive.contains(name) => {
-                    cover.recursive.push(*name);
-                }
-                Site::Other(_) => {}
+                continue;
+            }
+            match (shows, caller) {
+                (Shows::Other(name), _) => add(&mut cover.recursive, *name),
+                (Shows::Part, Some(caller)) => add(&mut table.rounds, ((**caller).clone(), *at)),
+                (Shows::Given, Some(caller)) => add(&mut table.given, ((**caller).clone(), *at)),
+                (Shows::Part | Shows::Given, None) => {}
+            }
+        }
+        for (node, site) in &self.roots {
+            if let Some(table) = self.edges[*node]
+                && enters(*node)
+            {
+                add(&mut cover.tables[table].table.entries, (None, site.at));
             }
         }
     }
@@ -200,7 +252,9 @@ fn scan(
                 if let Some(mut next) = Call::read(program, expr) {
                     // GEN-39g.2–3: a resolved invocation can close a round.
                     // Only the supplied dispatch name owns a diagnostic.
-                    if !next.body && !placed.contains(&expr.at) {
+                    if placed.contains(&expr.at) {
+                        next = next.given(Some(caller), expr.at);
+                    } else if !next.body {
                         let id = next.instance.declaration;
                         let part = if let ExprKind::Call { arguments, .. } = &expr.kind
                             && let Some((slot, _)) = signature_of(program, id).and_then(selector)
@@ -212,12 +266,13 @@ fn scan(
                         } else {
                             false
                         };
-                        next.site = Some(if part {
-                            Site::Part(Box::new(caller.clone()), expr.at)
+                        let shows = if part {
+                            Shows::Part
                         } else {
                             let module = &program.modules[caller.declaration.0];
-                            Site::Other(name_at(module, expr.at, id))
-                        });
+                            Shows::Other(name_at(module, expr.at, id))
+                        };
+                        next.site = Some(Site::new(Some(caller), expr.at, shows));
                     }
                     pending.push(next);
                 }
@@ -249,11 +304,12 @@ fn scan(
                 }
                 if let Some(Callee::Anonymous(function)) = called_or_referenced(expr) {
                     // GEN-39g.2–3: the invocation reaches the closure's calls.
-                    // The lexical walk alone knows its selector and owns its
-                    // dispatch sites. Here we only need the outgoing edges.
+                    // The lexical walk alone knows its selector and owns the
+                    // diagnostics. Lowering wires the calls here.
                     if placed.contains(&expr.at) || placed.contains(&function.at) {
                         walk_nested_calls(&function.body.statements, &mut |value| {
-                            pending.extend(Call::read(program, value));
+                            let call = Call::read(program, value);
+                            pending.extend(call.map(|call| call.given(Some(caller), value.at)));
                         });
                         return true;
                     }

@@ -55,6 +55,17 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 /** The mean of the readings of the last five seconds. */
 export fn timed_average(reading: f64) -> f64 => mean_of(last_5s(reading))
 
+/** A window of any type and sizes, which the call writes (GEN-8). */
+impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
+    when { return value }
+}
+
+/** The mean of the last four readings, from the second reading on. */
+export fn average_of_four(reading: f64) -> f64 {
+    let readings = convert<rolling_window<f64, 4, 2>>(reading)
+    return mean_of(readings)
+}
+
 /** A window of the last three values of a feed of ordinary values, read once there are two. */
 operator recent<V>(value: V) -> rolling_window<V, 3, 2>
 
@@ -158,4 +169,8 @@ test each_sensor_warms_up_independently {
     assert eval hall_average(
         name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
     ) == [_, _, _, 3.0]
+}
+
+test a_call_writes_the_sizes_of_its_window {
+    assert eval average_of_four(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 2.5, 4.25]
 }

@@ -12,6 +12,7 @@ mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
+mod value_equalities;
 
 use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
@@ -1989,39 +1990,6 @@ fn rejected() -> f64 => mismatched("s")"#,
         assert_eq!(entry.ty.to_string(), "f64");
         assert!(matches!(entry.kind, ExprKind::Widen(_)));
     }
-}
-
-/// GEN-7, CTRL-12 and CTRL-15: the selected input determines what a
-/// deferred switch accepts as its selector and label types.
-#[test]
-fn graph_instances_check_settled_switch_selectors_and_labels() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-        "fn wrong_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case \"s\": return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn right_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case 1: return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn wrong() -> i64 => wrong_label(1)\n",
-        "fn nullable() -> i64 => right_label(\"s\")\n",
-        "fn temporal() -> i64 => right_label(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:15:22 type/type.mismatch EXPR-5",
-            "m.hgl:16:25 type/type.mismatch CTRL-15",
-        ],
-        "{}",
-        checked.report
-    );
 }
 
 /// TYPE-7, CTRL-6 and GEN-7: an implied label uses the settled selector
@@ -5650,29 +5618,6 @@ fn settled_pack_preserves_a_value_inferred_from_a_struct() {
     );
 }
 
-/// GEN-3c.3, GEN-10b: a value equality connects two witnesses;
-/// only the last witness supplies the type of the empty list.
-#[test]
-fn settled_pack_reaches_a_place_through_a_value_equality() {
-    let checked = late(concat!(
-        "native const fn f<U, const N: i64, const M: i64, ...Ps>(tag: tuple<...Ps>, extra: list<U>) -> bool\n",
-        "    requires any T in types(Ps) { T == list<i64, N> } && M == N\n",
-        "        && any T in types(Ps) { T == tuple<list<i64, M>, U> }\n",
-        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
-        "    let chosen = if predicate(input) { 1 }\n",
-        "    return f((chosen, pair, (pair, true)), [])\n",
-        "}\n",
-        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let instance = instance_called_by(&checked, body(&checked, "run_it"));
-    let (_, _, arguments, _) = first_call(&instance);
-    assert!(
-        matches!(&arguments[0], Argument::Type(ty) if ty.to_string() == "bool"),
-        "{arguments:?}"
-    );
-}
-
 /// EXPR-9, GEN-10b: a membership tests its left operand, never binds it.
 #[test]
 fn settled_pack_does_not_bind_the_subject_of_membership() {
@@ -6872,6 +6817,62 @@ fn a_membership_authorises_a_dependent_inline_list_argument() {
     assert_eq!(called(&checked, &instance("c1")), ["score(list<i64, 1>)"]);
     assert_eq!(called(&checked, &instance("c2")), ["score(list<f64, 1>)"]);
     assert_eq!(called(&checked, &instance("c3")), ["score(list<f64, 1>)"]);
+}
+
+/// GEN-3, FN-17: the same inline list read in an anonymous function given
+/// to an operator. The callback's template, `fn(i64) -> i64`, is the same
+/// for each member of `T`; what its body reads is not. A callback's
+/// reading is kept by the alternative being tried among the rest (#1039),
+/// so each member selects its own candidate, and `str` none.
+#[test]
+fn a_membership_reads_a_callback_for_each_alternative() {
+    let checked = module(concat!(
+        "operator score<T>(value: T) -> i64\n",
+        "impl const fn score(value: list<i64, 1>) -> i64 => 1\n",
+        "impl const fn score(value: list<f64, 1>) -> i64 => 2\n",
+        "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
+        "impl fn visit<R>(f: fn(i64) -> R, a: i64) -> R => f(a)\n",
+        "fn inline<T>(value: T) -> i64 requires T in {i64, f64} =>\n",
+        "    visit(fn(x) => score([value]) + x, 1)\n",
+        "fn lacking<T>(value: T) -> i64 requires T in {i64, f64, str} =>\n",
+        "    visit(fn(x) => score([value]) + x, 1)\n",
+        "fn c1() -> i64 => inline(7)\n",
+        "fn c2() -> i64 => inline(8.0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:20 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("for `T` = `str`"),
+        "{}",
+        checked.report
+    );
+    // Each instance's callback selects its own member's candidate.
+    let in_callback = |caller: &str| {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        callback_bodies(&instance)
+            .iter()
+            .flat_map(|callback| called(&checked, callback))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(in_callback("c1"), ["add_(i64, i64)", "score(list<i64, 1>)"]);
+    assert_eq!(in_callback("c2"), ["add_(i64, i64)", "score(list<f64, 1>)"]);
+}
+
+/// The bodies of the anonymous functions given as arguments in `body`.
+fn callback_bodies(body: &Body) -> Vec<Body> {
+    let mut found = Vec::new();
+    walk_statements(&body.statements, &mut |value: &Expr| {
+        if let ExprKind::StaticCallable(callee) = &value.kind
+            && let Callee::Anonymous(function) = callee.as_ref()
+        {
+            found.push(function.body.clone());
+        }
+    });
+    found
 }
 
 /// GEN-7, CTRL-14, FN-15: the same local is writable in its own branch
