@@ -134,6 +134,28 @@ struct Inner {
     hglrt::recursive<Outer<T>> back;
 };
 
+template <>
+struct Inner<bool> {
+    hglrt::recursive<Outer<bool>> back;
+
+    bool operator==(int) const { return false; }
+};
+
+// TYPE-6: deliberately non-final, but deriving a lookup helper is ill-formed.
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfinal-dtor-non-final-class"
+#endif
+template <>
+struct Inner<str> {
+    hglrt::recursive<Outer<str>> back;
+
+    virtual ~Inner() final = default;
+};
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+
 template <class T>
 struct MemberInner;
 
@@ -211,6 +233,17 @@ struct MemberAncestor {
     template <class U>
     bool operator==(const U& b) const noexcept(noexcept(next == b.next)) {
         return next == b.next;
+    }
+};
+
+struct OverloadedAncestor final {
+    hglrt::recursive<IndirectChecked<OverloadedAncestor>> next;
+
+    bool operator==(const OverloadedAncestor& b) const { return next == b.next; }
+
+    template <class U>
+    bool operator==(const U& b) const noexcept(noexcept(b.other)) {
+        return next == b.other;
     }
 };
 
@@ -395,6 +428,11 @@ struct hglrt::fields<DeducedAncestor> {
 template <>
 struct hglrt::fields<MemberAncestor> {
     static constexpr auto members = std::tuple{&MemberAncestor::next};
+};
+
+template <>
+struct hglrt::fields<OverloadedAncestor> {
+    static constexpr auto members = std::tuple{&OverloadedAncestor::next};
 };
 
 template <>
@@ -628,6 +666,10 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // from the arguments altogether. Enter through the dependent operator.
     check_missing_equality(ValueFirst<1, P>{P{}});
     check_missing_equality(Outer<i64>{});
+    // TYPE-6, TYPE-8: an unrelated overload cannot compare two peers,
+    // and checking a peer with a final destructor must not derive from it.
+    check_missing_equality(Outer<bool>{Inner<bool>{}});
+    check_missing_equality(Outer<str>{Inner<str>{}});
     // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.
     // Entering through the peer must not select the member first.
     check_missing_equality(MemberInner<i64>{});
@@ -663,6 +705,13 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     CHECK(member == any{member});
     CHECK(member != any::box_nullable(hglrt::recursive<MemberAncestor>{MemberAncestor{}}));
     CHECK(any{linked} == any{linked});
+
+    // TYPE-6, TYPE-8: normal lookup prefers the same-type member. The
+    // losing template's exception specification needs a different operand.
+    const OverloadedAncestor overloaded{IndirectChecked<OverloadedAncestor>{OverloadedAncestor{}}};
+    const auto boxed = any::box_nullable(hglrt::recursive<OverloadedAncestor>{overloaded});
+    CHECK(boxed == any{boxed});
+    CHECK(boxed != any::box_nullable(hglrt::recursive<OverloadedAncestor>{OverloadedAncestor{}}));
 
     // TYPE-8: a deleted declaration wins overload resolution but cannot be called.
     check_missing_equality(DeletedAncestor{});
