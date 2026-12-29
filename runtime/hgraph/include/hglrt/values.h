@@ -985,6 +985,15 @@ const hgraph::ValueTypeMetaData* named_scalar_meta(
     return hgraph::TypeRegistry::instance().register_scalar<T>(name);
 }
 
+/// The hgraph descriptor for an atomic value registered under its HGL name.
+template <class T>
+struct named_scalar_descriptor {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const hgraph::ValueTypeMetaData* value_meta() {
+        return named_scalar_meta<T>();
+    }
+};
+
 } // namespace hglrt::detail
 
 template <>
@@ -1013,12 +1022,7 @@ template <class D>
     requires (hglrt::detail::is_list_delta<D>::value ||
               hglrt::detail::is_tuple_delta<D>::value ||
               hglrt::detail::is_nullable_delta<D>::value)
-struct hgraph::scalar_descriptor<D> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<D>();
-    }
-};
+struct hgraph::scalar_descriptor<D> : hglrt::detail::named_scalar_descriptor<D> {};
 
 /// A list is registered with hgraph as an atomic, under `hgl.` and its HGL
 /// type's name, the first time hgraph asks for its schema.

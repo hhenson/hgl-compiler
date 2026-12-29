@@ -28,8 +28,12 @@ fn distinct_delta_types_are_held_whole() {
         "::hgraph::TS<::hglrt::list_delta<",
         "::hgraph::TS<::hglrt::dict_delta<",
         "::hgraph::TS<::hgl::m_hgl::m_::d_::Quote_hgl>",
-        "::hgraph::TS<::hglrt::nullable_delta<",
-        "::hgraph::TS<::hgraph::Optional<::hglrt::nullable_delta<",
+        "::hgraph::TS<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>>",
+        concat!(
+            "::hgraph::TS<::hglrt::nullable_delta<",
+            "::hglrt::list<::hgraph::Int>, ::hglrt::list<::hgraph::Int>>>",
+        ),
+        "::hgraph::TS<::hgraph::Optional<::hglrt::nullable_delta<::hgraph::Int, ::hgraph::Int>>>",
     ] {
         assert!(unit.contains(form), "{form} in\n{unit}");
     }

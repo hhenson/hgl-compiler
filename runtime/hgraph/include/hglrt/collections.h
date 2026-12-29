@@ -767,20 +767,12 @@ struct std::hash<hglrt::dict<K, V>> {
 /// A set and a dictionary that an atomic holds, `atomic<set<str>>`, are each
 /// registered with hgraph as an atomic (TYPE-9), as a list is (values.h).
 template <class K>
-struct hgraph::scalar_descriptor<hglrt::set<K>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::set<K>>();
-    }
-};
+struct hgraph::scalar_descriptor<hglrt::set<K>>
+    : hglrt::detail::named_scalar_descriptor<hglrt::set<K>> {};
 
 template <class K, class V>
-struct hgraph::scalar_descriptor<hglrt::dict<K, V>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::dict<K, V>>();
-    }
-};
+struct hgraph::scalar_descriptor<hglrt::dict<K, V>>
+    : hglrt::detail::named_scalar_descriptor<hglrt::dict<K, V>> {};
 
 /// TYPE-3, TYPE-9: the abstract class is the C++ interface to the nominal
 /// bundle. HGraph owns the active leaf, including in a bundle field.
@@ -799,25 +791,13 @@ struct std::hash<hglrt::dict_delta<K, V, D>> {
 
 /// TYPE-16b: each of these delta values occupies one whole-value endpoint.
 template <class K>
-struct hgraph::scalar_descriptor<hglrt::set_delta<K>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::set_delta<K>>();
-    }
-};
+struct hgraph::scalar_descriptor<hglrt::set_delta<K>>
+    : hglrt::detail::named_scalar_descriptor<hglrt::set_delta<K>> {};
 
 template <class K, class V, class D>
-struct hgraph::scalar_descriptor<hglrt::dict_delta<K, V, D>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::dict_delta<K, V, D>>();
-    }
-};
+struct hgraph::scalar_descriptor<hglrt::dict_delta<K, V, D>>
+    : hglrt::detail::named_scalar_descriptor<hglrt::dict_delta<K, V, D>> {};
 
 template <hglrt::struct_change D>
-struct hgraph::scalar_descriptor<D> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<D>();
-    }
-};
+struct hgraph::scalar_descriptor<D>
+    : hglrt::detail::named_scalar_descriptor<D> {};
