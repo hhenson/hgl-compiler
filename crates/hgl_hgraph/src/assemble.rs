@@ -345,6 +345,11 @@ pub(crate) fn output(
         }
         let mut leaves = BTreeSet::new();
         for piece in consumers() {
+            // TYPE-9, TST-5: an alias in the common header can name a
+            // foreign type used only by a test recorder or an application.
+            if !piece.schema_aliases.is_empty() {
+                named.extend(piece.types.iter().map(|(module, _)| *module));
+            }
             for parent in piece.applied_parents.values() {
                 for &owner in &generic_leaves {
                     if let Some(leaf) = crate::emit::specialized_leaf(program, owner, parent) {

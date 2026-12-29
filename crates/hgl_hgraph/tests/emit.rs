@@ -3861,6 +3861,40 @@ fn a_shared_nominal_schema_has_bounded_output() {
     }
 }
 
+/// TYPE-9, TST-5: only the whole-result recorder in the test names the
+/// imported struct. Its alias in the header needs the foreign types first.
+#[test]
+fn a_test_only_schema_alias_includes_its_foreign_types() {
+    let mut source = shared_structs("i64?");
+    source.push_str("export fn sample(x: i64) -> S30 { when { } }\n");
+    let emitted = emit_with(
+        &[
+            ("m.hgl", &source),
+            (
+                "audit.hgl",
+                "module audit\nuse m as data\ntest silent { assert eval data::sample([1]) == [_] }\n",
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::header_path("audit"))
+        .unwrap()
+        .text;
+    in_order(
+        header,
+        &[
+            "#include \"type-m.h\"",
+            "using schema_",
+            "::hgl::m_hgl::m_::S",
+        ],
+    );
+}
+
 /// TYPE-3, TYPE-9: the refused declaration first asks for Wrap's schema.
 /// Only the surviving consumer can supply the concrete leaf registration.
 #[test]
