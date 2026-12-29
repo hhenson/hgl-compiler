@@ -1423,6 +1423,9 @@ mod tests {
                         "bindings"
                         | "decided"
                         | "uses"
+                        // Keep the GEN-14 publication list with its keyed table
+                        // when freezing and installing a core scope (#3221).
+                        | "decisions"
                         | "written"
                         | "call_arguments"
                         | "annotation_slots"
