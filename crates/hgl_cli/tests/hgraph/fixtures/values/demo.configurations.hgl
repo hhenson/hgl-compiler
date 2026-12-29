@@ -183,6 +183,19 @@ fn equal_errors(second: bool, x: i64) -> i64 =>
 fn other_errors(second: bool, x: i64) -> i64 =>
     seen(selected(second, mark(x, error(message: "a")), mark(x, error(message: "b"))))
 
+# FN-3: any two NaNs match beside an error, and the sign of a zero counts.
+const not_a_number: f64 = 0.0 /{zero: .ieee} 0.0
+
+fn weighed(x: i64, const by: tuple<error?, f64>) -> i64 {
+    when { return x }
+}
+
+fn equal_nans(second: bool, x: i64) -> i64 =>
+    seen(selected(second, weighed(x, (null, not_a_number)), weighed(x, (null, -not_a_number))))
+
+fn other_zeros(second: bool, x: i64) -> i64 =>
+    seen(selected(second, weighed(x, (null, 0.0)), weighed(x, (null, -0.0))))
+
 fn differ(a: bool, b: bool) -> bool {
     when { return a != b }
 }
@@ -493,6 +506,8 @@ test equal_configurations_are_one_node {
     assert eval equal_marks(second: [false, true], x: [7, _]) == [7, _]
     assert eval equal_errors(second: [false, true], x: [7, _]) == [7, _]
     assert eval other_errors(second: [false, true], x: [7, _]) == [7, 7]
+    assert eval equal_nans(second: [false, true], x: [7, _]) == [7, _]
+    assert eval other_zeros(second: [false, true], x: [7, _]) == [7, 7]
 }
 
 test lifted_calls_and_branches_are_given_any_value {

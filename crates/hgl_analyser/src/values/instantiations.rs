@@ -36,6 +36,7 @@ use super::inference::{
 };
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
+use super::requirement_solver::Testing;
 use super::unification::infer;
 use super::{Typer, tables};
 
@@ -120,6 +121,20 @@ fn materialize_module(
                         .iter()
                         .any(|report| report.severity == Severity::Error)
                     {
+                        return Vec::new();
+                    }
+                    // GEN-8, TYPE-3: check inheritance and applied structs
+                    // inside this role's trial, before materialization.
+                    let given = signature.written_generics().into_iter().zip(&arguments);
+                    if typer.misforwarded(
+                        &callee_decl.name,
+                        &signature.generics,
+                        given.enumerate().map(|(index, (slot, argument))| {
+                            (slot, argument, move || {
+                                crate::read::generic_location(body, check.request, index, check.at)
+                            })
+                        }),
+                    ) {
                         return Vec::new();
                     }
                     match callee_decl.kind {
@@ -580,7 +595,8 @@ fn materialize_operator(
             {
                 continue;
             }
-            let requirements = typer.answers(cand_module_index, cand_decl_index, &cand_generics);
+            let test = candidate_test(operator, public, &bound.public, at, candidate_target);
+            let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
                 target: candidate_target,
@@ -595,6 +611,40 @@ fn materialize_operator(
         report_no_candidate(typer, at, operator_declaration, complete);
     }
     requests
+}
+
+/// GEN-16d: materializing a candidate needs the same evidence
+/// as calling it with the public types completed by that candidate.
+/// GEN-8: the original request may still have open slots.
+fn candidate_test(
+    operator: OperatorRef,
+    public: &Signature,
+    arguments: &[Argument],
+    at: Location,
+    candidate_target: (usize, usize),
+) -> Testing {
+    let map: Vec<_> = public
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
+    Testing {
+        operator,
+        operands: public
+            .parameters
+            .iter()
+            .filter(|parameter| !parameter.configuration)
+            .map(|parameter| substitute_within(&parameter.ty, &map))
+            .collect(),
+        result: public.result.as_ref().map(|ty| substitute_within(ty, &map)),
+        asking: Default::default(),
+        site: at,
+        through_fields: false,
+        negated: false,
+        candidate: Some(candidate_target),
+        held: None,
+    }
 }
 
 /// GEN-8: reject a fully written operator request with no admissible candidate.
@@ -954,6 +1004,7 @@ pub(super) fn dispatch_arguments(
                 (&bound.generics, &bound.type_packs),
                 (&laws, &[]),
                 &[],
+                None,
                 None,
             ),
             Some((_, Some(true), _))

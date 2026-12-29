@@ -293,6 +293,25 @@ fn a_configured_link_of_values_is_written() {
     assert_eq!(emitted.blocked("scalar_proofs"), None);
 }
 
+/// EXPR-13, EXPR-20, TIME-3: emit every positive case from the same
+/// fixture whose annotated rejections the analyser checks.
+#[test]
+fn configured_values_are_written_in_value_graph_and_node_code() {
+    let (accepted, _) = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/full/graph/examples.configured_values.hgl"
+    )
+    .split_once("# Deliberate rejections")
+    .expect("the fixture separates the rejected declarations");
+    let emitted = emit_with(
+        &[("examples.configured_values.hgl", accepted)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for name in ["configured_values", "link_order", "configured_contexts"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// GEN-8, GEN-17, CTRL-16 (#4095): each pass over a pack gives its key as a
 /// generic value argument, and the instance it asks for is written. The case
 /// of `is_tests.conditions` of the full tier.

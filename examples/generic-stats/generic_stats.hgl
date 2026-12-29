@@ -127,6 +127,13 @@ impl const fn batch_total(values: list<f64>?) -> f64 {
     return batch_total(present)
 }
 
+/** Count one observation of a Boolean flag. */
+operator observations<T>(flag: T) -> i64
+
+# GEN-3d, TYPE-16a: the delta of the non-null flag has type bool.
+impl const fn observations<T>(flag: T) -> i64
+    requires T == delta<strip_null(bool?)> => 1
+
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
@@ -164,6 +171,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -174,6 +183,7 @@ test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert observations(true) + observations(false) == 2
 }
 
 test changed_fields_compares_each_field_by_name {
@@ -481,4 +491,16 @@ test an_audit_row_passes_a_check_of_its_cells {
     let unnamed = Money(currency: "", minor: 250)
     assert row_passes(complete<str, i64>, audit_row(before, after))
     assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
+
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
 }

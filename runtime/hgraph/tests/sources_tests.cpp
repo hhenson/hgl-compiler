@@ -455,6 +455,23 @@ TEST_CASE("an error's provenance is part of a configuration at any depth (FN-3, 
     using Weighed = hglrt::identified<hglrt_sources_bundle::Report>;
     CHECK(Weighed{{std::nullopt, 0.0}} == Weighed{{std::nullopt, 0.0}});
     CHECK_FALSE(Weighed{{std::nullopt, 0.0}} == Weighed{{std::nullopt, -0.0}});
+
+    // Any two NaNs match, in a key too, where `find` finds none.
+    const auto nans_match = [](auto make) {
+        const hglrt::f64 nan = std::numeric_limits<hglrt::f64>::quiet_NaN();
+        using Held = hglrt::identified<decltype(make(nan))>;
+        const Held one{make(nan)};
+        const Held other{make(-nan)};
+        CHECK((one == other));
+        CHECK(std::hash<Held>{}(one) == std::hash<Held>{}(other));
+        CHECK_FALSE((one == Held{make(1.0)}));
+    };
+    using Part = std::tuple<std::optional<error>, hglrt::f64>;
+    nans_match([](hglrt::f64 of) { return Part{std::nullopt, of}; });
+    nans_match([](hglrt::f64 of) { return hglrt::list<Part>{Part{std::nullopt, of}}; });
+    nans_match([](hglrt::f64 of) { return hglrt::set<Part>{Part{std::nullopt, of}}; });
+    nans_match([](hglrt::f64 of) { return hglrt::dict<Part, i64>{{Part{std::nullopt, of}, 1}}; });
+    nans_match([](hglrt::f64 of) { return hglrt_sources_bundle::Report{std::nullopt, of}; });
 }
 
 TEST_CASE("calls share a node where their errors have one provenance (FN-3, ERR-4)") {

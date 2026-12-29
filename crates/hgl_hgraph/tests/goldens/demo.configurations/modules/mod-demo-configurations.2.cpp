@@ -6,9 +6,71 @@
 namespace hgl::demo_hgl::configurations_hgl::m_
 {
 
+namespace n_::pair_signs_hgl
+{
+// pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 259
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
+    {
+        const ::hglrt::ComposedGraph composed_{"demo.configurations::pair_signs", call_site_};
+        return body_(wiring_, x_hgl, call_site_);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
+    {
+        ::hglrt::check_graph_body(call_site_);
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)});
+        const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0});
+        const auto port_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)});
+        return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, port_00_, port_01_, port_02_, port_03_);
+    }
+};
+}  // namespace n_::pair_signs_hgl
+namespace w_
+{
+// pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 259
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
+{
+    return ::hgl::demo_hgl::configurations_hgl::m_::n_::pair_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
+}
+}  // namespace w_
+
+namespace n_::list_signs_hgl
+{
+// list_signs(x: f64) -> i64 (graph), module demo.configurations, line 267
+struct impl_
+{
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
+    {
+        const ::hglrt::ComposedGraph composed_{"demo.configurations::list_signs", call_site_};
+        return body_(wiring_, x_hgl, call_site_);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
+    {
+        ::hglrt::check_graph_body(call_site_);
+        const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, 0.0});
+        const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, ::hglrt::neg__f64(0.0)});
+        const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{::hglrt::neg__f64(0.0), 0.0});
+        const auto port_03_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{::hglrt::neg__f64(0.0), ::hglrt::neg__f64(0.0)});
+        return ::hgl::demo_hgl::configurations_hgl::m_::w_::digits_hgl(wiring_, port_00_, port_01_, port_02_, port_03_);
+    }
+};
+}  // namespace n_::list_signs_hgl
+namespace w_
+{
+// list_signs(x: f64) -> i64 (graph), module demo.configurations, line 267
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> list_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
+{
+    return ::hgl::demo_hgl::configurations_hgl::m_::n_::list_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
+}
+}  // namespace w_
+
 namespace n_::nullable_signs_hgl
 {
-// nullable_signs(x: f64) -> i64 (graph), module demo.configurations, line 262
+// nullable_signs(x: f64) -> i64 (graph), module demo.configurations, line 275
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -30,7 +92,7 @@ struct impl_
 }  // namespace n_::nullable_signs_hgl
 namespace w_
 {
-// nullable_signs(x: f64) -> i64 (graph), module demo.configurations, line 262
+// nullable_signs(x: f64) -> i64 (graph), module demo.configurations, line 275
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> nullable_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::nullable_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -39,14 +101,14 @@ namespace w_
 
 namespace n_::nested_weight_hgl
 {
-// nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 270
+// nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 283
 struct impl_
 {
     static constexpr auto name = "demo.configurations::nested_weight";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 271 (TIME-3)
+        // when, line 284 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
             if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
@@ -65,7 +127,7 @@ struct impl_
 }  // namespace n_::nested_weight_hgl
 namespace w_
 {
-// nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 270
+// nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 283
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>& by_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_weight_hgl::impl_>(wiring_, x_hgl, by_hgl);
@@ -74,7 +136,7 @@ namespace w_
 
 namespace n_::nested_signs_hgl
 {
-// nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 279
+// nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 292
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -96,14 +158,14 @@ struct impl_
 }  // namespace n_::nested_signs_hgl
 namespace w_
 {
-// nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 279
+// nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 292
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::nested_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
 }
 }  // namespace w_
 
-// pair_over(x: f64, by: tuple<f64, f64>) -> bool (`const fn`), module demo.configurations, line 288
+// pair_over(x: f64, by: tuple<f64, f64>) -> bool (`const fn`), module demo.configurations, line 301
 ::hgraph::Bool pair_over_hgl([[maybe_unused]] ::hgraph::Float x_hgl, [[maybe_unused]] const ::std::tuple<::hgraph::Float, ::hgraph::Float>& by_hgl)
 {
     return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, ::hglrt::tuple_position<1>(by_hgl)), 0.0);
@@ -111,10 +173,10 @@ namespace w_
 
 namespace n_::lifted_pair_signs_hgl
 {
-// lifted_pair_signs(x: f64) -> bool (graph), module demo.configurations, line 290
+// lifted_pair_signs(x: f64) -> bool (graph), module demo.configurations, line 303
 struct impl_
 {
-    // The call of `pair_over` on line 290, lifted (FN-6).
+    // The call of `pair_over` on line 303, lifted (FN-6).
     struct lifted_00_
     {
         static constexpr auto name = "demo.configurations:pair_over";
@@ -125,7 +187,7 @@ struct impl_
         }
     };
 
-    // The call of `pair_over` on line 290, lifted (FN-6).
+    // The call of `pair_over` on line 303, lifted (FN-6).
     struct lifted_02_
     {
         static constexpr auto name = "demo.configurations:pair_over";
@@ -153,7 +215,7 @@ struct impl_
 }  // namespace n_::lifted_pair_signs_hgl
 namespace w_
 {
-// lifted_pair_signs(x: f64) -> bool (graph), module demo.configurations, line 290
+// lifted_pair_signs(x: f64) -> bool (graph), module demo.configurations, line 303
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::lifted_pair_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -162,14 +224,14 @@ namespace w_
 
 namespace n_::scale_pair_weight_hgl
 {
-// scale_pair_weight(x: f64, of: tuple<Scale, f64>) -> i64 (node), module demo.configurations, line 295
+// scale_pair_weight(x: f64, of: tuple<Scale, f64>) -> i64 (node), module demo.configurations, line 308
 struct impl_
 {
     static constexpr auto name = "demo.configurations::scale_pair_weight";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::In<"of", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Float>>>> of_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 296 (TIME-3)
+        // when, line 309 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child<0>(of_hgl))) && ::hglrt::fn_valid(::hglrt::child<1>(of_hgl)))
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
@@ -189,7 +251,7 @@ struct impl_
 }  // namespace n_::scale_pair_weight_hgl
 namespace w_
 {
-// scale_pair_weight(x: f64, of: tuple<Scale, f64>) -> i64 (node), module demo.configurations, line 295
+// scale_pair_weight(x: f64, of: tuple<Scale, f64>) -> i64 (node), module demo.configurations, line 308
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_pair_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Float>>>> of_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_pair_weight_hgl::impl_>(wiring_, x_hgl, of_hgl);
@@ -198,14 +260,21 @@ namespace w_
 
 namespace n_::scale_list_weight_hgl
 {
-// scale_list_weight(x: f64, of: list<Scale, 2>) -> i64 (node), module demo.configurations, line 304
+// scale_list_weight(x: f64, of: list<Scale, 2>) -> i64 (node), module demo.configurations, line 317
 struct impl_
 {
     static constexpr auto name = "demo.configurations::scale_list_weight";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::In<"of", ::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void start([[maybe_unused]] ::hgraph::In<"hgl.designation.input.1", ::hgraph::REF<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_1_)
     {
-        // when, line 305 (TIME-3)
+        ::hglrt::fn_activate(input_observer_1_);
+    }
+
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::In<"of", ::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.1", ::hgraph::REF<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_1_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.1", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_1_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    {
+        [[maybe_unused]] const bool input_held_1_ = ((input_count_1_.valid() ? static_cast<::hgraph::Int>(input_count_1_.value()) : ::hgraph::Int{0}) - (input_observer_1_.modified() ? 1 : 0)) > 0;
+        if ((input_observer_1_.modified()) && !((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)) || (::hglrt::fn_is_active(of_hgl) && ::hglrt::fn_modified(of_hgl, input_observer_1_, input_held_1_)))) return;
+        // when, line 318 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current()))) && ::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current()))))
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
@@ -225,16 +294,16 @@ struct impl_
 }  // namespace n_::scale_list_weight_hgl
 namespace w_
 {
-// scale_list_weight(x: f64, of: list<Scale, 2>) -> i64 (node), module demo.configurations, line 304
+// scale_list_weight(x: f64, of: list<Scale, 2>) -> i64 (node), module demo.configurations, line 317
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_list_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_list_weight_hgl::impl_>(wiring_, x_hgl, of_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_list_weight_hgl::impl_>(wiring_, x_hgl, of_hgl, of_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>::wire(wiring_, of_hgl));
 }
 }  // namespace w_
 
 namespace n_::scale_pair_signs_hgl
 {
-// scale_pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 313
+// scale_pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 326
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -260,7 +329,7 @@ struct impl_
 }  // namespace n_::scale_pair_signs_hgl
 namespace w_
 {
-// scale_pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 313
+// scale_pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 326
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::scale_pair_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -269,7 +338,7 @@ namespace w_
 
 namespace n_::scale_list_signs_hgl
 {
-// scale_list_signs(x: f64) -> i64 (graph), module demo.configurations, line 321
+// scale_list_signs(x: f64) -> i64 (graph), module demo.configurations, line 334
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -295,7 +364,7 @@ struct impl_
 }  // namespace n_::scale_list_signs_hgl
 namespace w_
 {
-// scale_list_signs(x: f64) -> i64 (graph), module demo.configurations, line 321
+// scale_list_signs(x: f64) -> i64 (graph), module demo.configurations, line 334
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_list_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::scale_list_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -304,14 +373,14 @@ namespace w_
 
 namespace n_::above_hgl
 {
-// above(x: f64, const by: tuple<set<i64>, f64>) -> bool (node), module demo.configurations, line 332
+// above(x: f64, const by: tuple<set<i64>, f64>) -> bool (node), module demo.configurations, line 345
 struct impl_
 {
     static constexpr auto name = "demo.configurations::above";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        // when, line 333 (TIME-3)
+        // when, line 346 (TIME-3)
         {
             out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value().held)), 0.0));
             return;
@@ -321,7 +390,7 @@ struct impl_
 }  // namespace n_::above_hgl
 namespace w_
 {
-// above(x: f64, const by: tuple<set<i64>, f64>) -> bool (node), module demo.configurations, line 332
+// above(x: f64, const by: tuple<set<i64>, f64>) -> bool (node), module demo.configurations, line 345
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>& by_hgl)
 {
     return [&]() {
@@ -341,14 +410,14 @@ namespace w_
 
 namespace n_::above_part_hgl
 {
-// above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool (node), module demo.configurations, line 336
+// above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool (node), module demo.configurations, line 349
 struct impl_
 {
     static constexpr auto name = "demo.configurations::above_part";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        // when, line 337 (TIME-3)
+        // when, line 350 (TIME-3)
         {
             out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0)), 0.0));
             return;
@@ -358,7 +427,7 @@ struct impl_
 }  // namespace n_::above_part_hgl
 namespace w_
 {
-// above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool (node), module demo.configurations, line 336
+// above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool (node), module demo.configurations, line 349
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>& by_hgl)
 {
     return [&]() {
@@ -378,7 +447,7 @@ namespace w_
 
 namespace n_::part_signs_hgl
 {
-// part_signs(x: f64) -> bool (graph), module demo.configurations, line 340
+// part_signs(x: f64) -> bool (graph), module demo.configurations, line 353
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -398,7 +467,7 @@ struct impl_
 }  // namespace n_::part_signs_hgl
 namespace w_
 {
-// part_signs(x: f64) -> bool (graph), module demo.configurations, line 340
+// part_signs(x: f64) -> bool (graph), module demo.configurations, line 353
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> part_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::part_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -407,7 +476,7 @@ namespace w_
 
 namespace n_::signs_hgl
 {
-// signs(x: f64) -> bool (graph), module demo.configurations, line 342
+// signs(x: f64) -> bool (graph), module demo.configurations, line 355
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -427,7 +496,7 @@ struct impl_
 }  // namespace n_::signs_hgl
 namespace w_
 {
-// signs(x: f64) -> bool (graph), module demo.configurations, line 342
+// signs(x: f64) -> bool (graph), module demo.configurations, line 355
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -436,14 +505,14 @@ namespace w_
 
 namespace n_::over_hgl
 {
-// over(x: f64, const by: f64) -> bool (node), module demo.configurations, line 344
+// over(x: f64, const by: f64) -> bool (node), module demo.configurations, line 357
 struct impl_
 {
     static constexpr auto name = "demo.configurations::over";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::hgraph::Float> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        // when, line 345 (TIME-3)
+        // when, line 358 (TIME-3)
         {
             out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), by_hgl.value()), 0.0));
             return;
@@ -453,7 +522,7 @@ struct impl_
 }  // namespace n_::over_hgl
 namespace w_
 {
-// over(x: f64, const by: f64) -> bool (node), module demo.configurations, line 344
+// over(x: f64, const by: f64) -> bool (node), module demo.configurations, line 357
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> over_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Float by_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::over_hgl::impl_>(wiring_, x_hgl, by_hgl);
@@ -462,7 +531,7 @@ namespace w_
 
 namespace n_::native_signs_hgl
 {
-// native_signs(x: f64) -> bool (graph), module demo.configurations, line 349
+// native_signs(x: f64) -> bool (graph), module demo.configurations, line 362
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -482,7 +551,7 @@ struct impl_
 }  // namespace n_::native_signs_hgl
 namespace w_
 {
-// native_signs(x: f64) -> bool (graph), module demo.configurations, line 349
+// native_signs(x: f64) -> bool (graph), module demo.configurations, line 362
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> native_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::native_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -491,14 +560,14 @@ namespace w_
 
 namespace n_::scaled_hgl
 {
-// scaled(x: f64, const s: Scale) -> bool (node), module demo.configurations, line 353
+// scaled(x: f64, const s: Scale) -> bool (node), module demo.configurations, line 366
 struct impl_
 {
     static constexpr auto name = "demo.configurations::scaled";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"s", ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl> s_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        // when, line 354 (TIME-3)
+        // when, line 367 (TIME-3)
         {
             out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), (s_hgl.value()).factor_hgl), 0.0));
             return;
@@ -508,7 +577,7 @@ struct impl_
 }  // namespace n_::scaled_hgl
 namespace w_
 {
-// scaled(x: f64, const s: Scale) -> bool (node), module demo.configurations, line 353
+// scaled(x: f64, const s: Scale) -> bool (node), module demo.configurations, line 366
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl& s_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);
@@ -517,7 +586,7 @@ namespace w_
 
 namespace n_::bundle_signs_hgl
 {
-// bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 357
+// bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 370
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -537,7 +606,7 @@ struct impl_
 }  // namespace n_::bundle_signs_hgl
 namespace w_
 {
-// bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 357
+// bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 370
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::bundle_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -546,14 +615,14 @@ namespace w_
 
 namespace n_::nested_scaled_hgl
 {
-// nested_scaled(x: f64, const s: NestedScale) -> bool (node), module demo.configurations, line 360
+// nested_scaled(x: f64, const s: NestedScale) -> bool (node), module demo.configurations, line 373
 struct impl_
 {
     static constexpr auto name = "demo.configurations::nested_scaled";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"s", ::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl> s_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        // when, line 361 (TIME-3)
+        // when, line 374 (TIME-3)
         {
             out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item((s_hgl.value()).weights_hgl, 0)), 0.0));
             return;
@@ -563,7 +632,7 @@ struct impl_
 }  // namespace n_::nested_scaled_hgl
 namespace w_
 {
-// nested_scaled(x: f64, const s: NestedScale) -> bool (node), module demo.configurations, line 360
+// nested_scaled(x: f64, const s: NestedScale) -> bool (node), module demo.configurations, line 373
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> nested_scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl& s_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);
@@ -572,7 +641,7 @@ namespace w_
 
 namespace n_::nested_bundle_signs_hgl
 {
-// nested_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 364
+// nested_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 377
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -592,14 +661,14 @@ struct impl_
 }  // namespace n_::nested_bundle_signs_hgl
 namespace w_
 {
-// nested_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 364
+// nested_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 377
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> nested_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::nested_bundle_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
 }
 }  // namespace w_
 
-// scaled_value(x: f64, s: Scale) -> bool (`const fn`), module demo.configurations, line 370
+// scaled_value(x: f64, s: Scale) -> bool (`const fn`), module demo.configurations, line 383
 ::hgraph::Bool scaled_value_hgl([[maybe_unused]] ::hgraph::Float x_hgl, [[maybe_unused]] const ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl& s_hgl)
 {
     return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, (s_hgl).factor_hgl), 0.0);
@@ -607,10 +676,10 @@ namespace w_
 
 namespace n_::lifted_bundle_signs_hgl
 {
-// lifted_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 372
+// lifted_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 385
 struct impl_
 {
-    // The call of `scaled_value` on line 374, lifted (FN-6).
+    // The call of `scaled_value` on line 387, lifted (FN-6).
     struct lifted_00_
     {
         static constexpr auto name = "demo.configurations:scaled_value";
@@ -621,7 +690,7 @@ struct impl_
         }
     };
 
-    // The call of `scaled_value` on line 375, lifted (FN-6).
+    // The call of `scaled_value` on line 388, lifted (FN-6).
     struct lifted_02_
     {
         static constexpr auto name = "demo.configurations:scaled_value";
@@ -649,7 +718,7 @@ struct impl_
 }  // namespace n_::lifted_bundle_signs_hgl
 namespace w_
 {
-// lifted_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 372
+// lifted_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 385
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::lifted_bundle_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -658,14 +727,14 @@ namespace w_
 
 namespace n_::tagged_scaled_hgl
 {
-// tagged_scaled(x: f64, const s: TaggedScale) -> bool (node), module demo.configurations, line 380
+// tagged_scaled(x: f64, const s: TaggedScale) -> bool (node), module demo.configurations, line 393
 struct impl_
 {
     static constexpr auto name = "demo.configurations::tagged_scaled";
 
     static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"s", ::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>> s_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
-        // when, line 381 (TIME-3)
+        // when, line 394 (TIME-3)
         {
             out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), (s_hgl.value().held).factor_hgl), 0.0));
             return;
@@ -675,7 +744,7 @@ struct impl_
 }  // namespace n_::tagged_scaled_hgl
 namespace w_
 {
-// tagged_scaled(x: f64, const s: TaggedScale) -> bool (node), module demo.configurations, line 380
+// tagged_scaled(x: f64, const s: TaggedScale) -> bool (node), module demo.configurations, line 393
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl& s_hgl)
 {
     return [&]() {
@@ -695,7 +764,7 @@ namespace w_
 
 namespace n_::tagged_signs_hgl
 {
-// tagged_signs(x: f64) -> bool (graph), module demo.configurations, line 384
+// tagged_signs(x: f64) -> bool (graph), module demo.configurations, line 397
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -715,14 +784,14 @@ struct impl_
 }  // namespace n_::tagged_signs_hgl
 namespace w_
 {
-// tagged_signs(x: f64) -> bool (graph), module demo.configurations, line 384
+// tagged_signs(x: f64) -> bool (graph), module demo.configurations, line 397
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
 }
 }  // namespace w_
 
-// over_value(x: f64, by: f64) -> bool (`const fn`), module demo.configurations, line 390
+// over_value(x: f64, by: f64) -> bool (`const fn`), module demo.configurations, line 403
 ::hgraph::Bool over_value_hgl([[maybe_unused]] ::hgraph::Float x_hgl, [[maybe_unused]] ::hgraph::Float by_hgl)
 {
     return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, by_hgl), 0.0);
@@ -730,10 +799,10 @@ namespace w_
 
 namespace n_::lifted_signs_hgl
 {
-// lifted_signs(x: f64) -> bool (graph), module demo.configurations, line 392
+// lifted_signs(x: f64) -> bool (graph), module demo.configurations, line 405
 struct impl_
 {
-    // The call of `over_value` on line 392, lifted (FN-6).
+    // The call of `over_value` on line 405, lifted (FN-6).
     struct lifted_00_
     {
         static constexpr auto name = "demo.configurations:over_value";
@@ -744,7 +813,7 @@ struct impl_
         }
     };
 
-    // The call of `over_value` on line 392, lifted (FN-6).
+    // The call of `over_value` on line 405, lifted (FN-6).
     struct lifted_02_
     {
         static constexpr auto name = "demo.configurations:over_value";
@@ -772,7 +841,7 @@ struct impl_
 }  // namespace n_::lifted_signs_hgl
 namespace w_
 {
-// lifted_signs(x: f64) -> bool (graph), module demo.configurations, line 392
+// lifted_signs(x: f64) -> bool (graph), module demo.configurations, line 405
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::lifted_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -781,10 +850,10 @@ namespace w_
 
 namespace n_::captured_over_hgl
 {
-// captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 395
+// captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 408
 struct impl_
 {
-    // The `capture` of `over` on line 395 (ERR-7): the graph hgraph's
+    // The `capture` of `over` on line 408 (ERR-7): the graph hgraph's
     // `try_except_` evaluates as its child.
     struct captured_02_
     {
@@ -811,7 +880,7 @@ struct impl_
 }  // namespace n_::captured_over_hgl
 namespace w_
 {
-// captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 395
+// captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 408
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_over_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Float by_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::captured_over_hgl::impl_::compose(wiring_, x_hgl, by_hgl, call_site_);
@@ -820,7 +889,7 @@ namespace w_
 
 namespace n_::captured_signs_hgl
 {
-// captured_signs(x: f64) -> bool (graph), module demo.configurations, line 397
+// captured_signs(x: f64) -> bool (graph), module demo.configurations, line 410
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -840,14 +909,14 @@ struct impl_
 }  // namespace n_::captured_signs_hgl
 namespace w_
 {
-// captured_signs(x: f64) -> bool (graph), module demo.configurations, line 397
+// captured_signs(x: f64) -> bool (graph), module demo.configurations, line 410
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::captured_signs_hgl::impl_::compose(wiring_, x_hgl, call_site_);
 }
 }  // namespace w_
 
-// member_of(x: i64, members: set<i64>) -> bool (`const fn`), module demo.configurations, line 400
+// member_of(x: i64, members: set<i64>) -> bool (`const fn`), module demo.configurations, line 413
 ::hgraph::Bool member_of_hgl([[maybe_unused]] ::hgraph::Int x_hgl, [[maybe_unused]] const ::hglrt::set<::hgraph::Int>& members_hgl)
 {
     for ([[maybe_unused]] const ::hgraph::Int& m_hgl : members_hgl)
@@ -862,10 +931,10 @@ namespace w_
 
 namespace n_::checked_hgl
 {
-// checked(x: i64) -> bool (graph), module demo.configurations, line 407
+// checked(x: i64) -> bool (graph), module demo.configurations, line 420
 struct impl_
 {
-    // The call of `member_of` on line 407, lifted (FN-6).
+    // The call of `member_of` on line 420, lifted (FN-6).
     struct lifted_00_
     {
         static constexpr auto name = "demo.configurations:member_of";
@@ -891,14 +960,14 @@ struct impl_
 }  // namespace n_::checked_hgl
 namespace w_
 {
-// checked(x: i64) -> bool (graph), module demo.configurations, line 407
+// checked(x: i64) -> bool (graph), module demo.configurations, line 420
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> checked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::checked_hgl::impl_::compose(wiring_, x_hgl, call_site_);
 }
 }  // namespace w_
 
-// looked(x: str, book: dict<str, i64>) -> i64 (`const fn`), module demo.configurations, line 409
+// looked(x: str, book: dict<str, i64>) -> i64 (`const fn`), module demo.configurations, line 422
 ::hgraph::Int looked_hgl([[maybe_unused]] const ::hgraph::Str& x_hgl, [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Int>& book_hgl)
 {
     [[maybe_unused]] const ::std::optional<::hgraph::Int> found_hgl = ::hglrt::result_or_null(::hglrt::get_dict_result<::hgraph::Str, ::hgraph::Int>(book_hgl, x_hgl));
@@ -911,10 +980,10 @@ namespace w_
 
 namespace n_::booked_hgl
 {
-// booked(x: str) -> i64 (graph), module demo.configurations, line 415
+// booked(x: str) -> i64 (graph), module demo.configurations, line 428
 struct impl_
 {
-    // The call of `looked` on line 415, lifted (FN-6).
+    // The call of `looked` on line 428, lifted (FN-6).
     struct lifted_00_
     {
         static constexpr auto name = "demo.configurations:looked";
@@ -940,7 +1009,7 @@ struct impl_
 }  // namespace n_::booked_hgl
 namespace w_
 {
-// booked(x: str) -> i64 (graph), module demo.configurations, line 415
+// booked(x: str) -> i64 (graph), module demo.configurations, line 428
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> booked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> x_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::booked_hgl::impl_::compose(wiring_, x_hgl, call_site_);
@@ -949,14 +1018,14 @@ namespace w_
 
 namespace n_::summed_hgl
 {
-// summed(key: str, const members: set<i64>) -> i64 (node), module demo.configurations, line 418
+// summed(key: str, const members: set<i64>) -> i64 (node), module demo.configurations, line 431
 struct impl_
 {
     static constexpr auto name = "demo.configurations::summed";
 
     static void eval([[maybe_unused]] ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Scalar<"members", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 419 (TIME-3)
+        // when, line 432 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
             for ([[maybe_unused]] const ::hgraph::Int& m_hgl : members_hgl.value().held)
@@ -971,7 +1040,7 @@ struct impl_
 }  // namespace n_::summed_hgl
 namespace w_
 {
-// summed(key: str, const members: set<i64>) -> i64 (node), module demo.configurations, line 418
+// summed(key: str, const members: set<i64>) -> i64 (node), module demo.configurations, line 431
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> summed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::summed_hgl::impl_>(wiring_, key_hgl, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl});
@@ -980,14 +1049,14 @@ namespace w_
 
 namespace n_::fallback_hgl
 {
-// fallback(key: str, const values: list<i64>) -> i64 (node), module demo.configurations, line 426
+// fallback(key: str, const values: list<i64>) -> i64 (node), module demo.configurations, line 439
 struct impl_
 {
     static constexpr auto name = "demo.configurations::fallback";
 
     static void eval([[maybe_unused]] ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Scalar<"values", ::hglrt::list<::hgraph::Int>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 427 (TIME-3)
+        // when, line 440 (TIME-3)
         {
             out_.set(::hglrt::item(values_hgl.value(), 0));
             return;
@@ -997,7 +1066,7 @@ struct impl_
 }  // namespace n_::fallback_hgl
 namespace w_
 {
-// fallback(key: str, const values: list<i64>) -> i64 (node), module demo.configurations, line 426
+// fallback(key: str, const values: list<i64>) -> i64 (node), module demo.configurations, line 439
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> fallback_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::list<::hgraph::Int>& values_hgl)
 {
     return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::fallback_hgl::impl_>(wiring_, key_hgl, values_hgl);
@@ -1006,17 +1075,17 @@ namespace w_
 
 namespace n_::branch_hgl
 {
-// branch(flag: bool, key: str, const members: set<i64>) -> i64 (graph), module demo.configurations, line 430
+// branch(flag: bool, key: str, const members: set<i64>) -> i64 (graph), module demo.configurations, line 443
 struct impl_
 {
-    // The `if` on line 431 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
+    // The `if` on line 444 over a connection (CTRL-2, CTRL-13 to CTRL-15): a child
     // graph for each branch, of which hgraph's `switch_` runs the one selected.
     struct switch_00_
     {
         // The branch selected while the condition is `true`.
         struct branch_00_
         {
-            static constexpr auto name = "demo.configurations:if on line 431";
+            static constexpr auto name = "demo.configurations:if on line 444";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Scalar<"members", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl)
             {
                 return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::configurations_hgl::m_::w_::summed_hgl(wiring_, key_hgl, members_hgl.value().held));
@@ -1026,7 +1095,7 @@ struct impl_
         // The branch selected while the condition is `false`.
         struct branch_01_
         {
-            static constexpr auto name = "demo.configurations:if on line 431";
+            static constexpr auto name = "demo.configurations:if on line 444";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Scalar<"members", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl)
             {
                 return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::configurations_hgl::m_::w_::fallback_hgl(wiring_, key_hgl, ::hglrt::list<::hgraph::Int>{7}));
@@ -1059,7 +1128,7 @@ struct impl_
 }  // namespace n_::branch_hgl
 namespace w_
 {
-// branch(flag: bool, key: str, const members: set<i64>) -> i64 (graph), module demo.configurations, line 430
+// branch(flag: bool, key: str, const members: set<i64>) -> i64 (graph), module demo.configurations, line 443
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> branch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl, ::std::source_location call_site_)
 {
     return ::hgl::demo_hgl::configurations_hgl::m_::n_::branch_hgl::impl_::compose(wiring_, flag_hgl, key_hgl, members_hgl, call_site_);
@@ -1651,6 +1720,36 @@ void equal_configurations_are_one_node_hgl()
     });
         const auto right_026_ = ::hglrt::testing::Dense<::hgraph::Int>{7, 7};
         ::hglrt::testing::expect_same(left_025_, right_026_);
+    }();
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_034_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto trace_027_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true};
+        const auto trace_029_ = ::hglrt::testing::Dense<::hgraph::Int>{7, ::std::nullopt};
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_028_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_027_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_030_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_029_, start_));
+        const auto argument_031_ = input_028_;
+        const auto argument_032_ = input_030_;
+        const auto port_033_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::equal_nans_hgl(wiring_, argument_031_, argument_032_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_033_, ::hgraph::Str{::hglrt::testing::run_output});
+    });
+        const auto right_035_ = ::hglrt::testing::Dense<::hgraph::Int>{7, ::std::nullopt};
+        ::hglrt::testing::expect_same(left_034_, right_035_);
+    }();
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_043_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto trace_036_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true};
+        const auto trace_038_ = ::hglrt::testing::Dense<::hgraph::Int>{7, ::std::nullopt};
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_037_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_036_, start_));
+        const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_039_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_038_, start_));
+        const auto argument_040_ = input_037_;
+        const auto argument_041_ = input_039_;
+        const auto port_042_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::other_zeros_hgl(wiring_, argument_040_, argument_041_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_042_, ::hgraph::Str{::hglrt::testing::run_output});
+    });
+        const auto right_044_ = ::hglrt::testing::Dense<::hgraph::Int>{7, 7};
+        ::hglrt::testing::expect_same(left_043_, right_044_);
     }();
 }
 

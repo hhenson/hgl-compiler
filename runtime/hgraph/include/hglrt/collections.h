@@ -32,7 +32,7 @@
 #include <hglrt/values.h>
 
 #include <algorithm>
-#include <bit>
+#include <cmath>
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -464,7 +464,14 @@ struct shared_held : std::shared_ptr<const Interface> {
                       ? std::static_pointer_cast<const Interface>(other->copy_())
                       : static_cast<const pointer&>(other)) {}
     shared_held(shared_held&&) noexcept = default;
-    shared_held& operator=(const shared_held&) = default;
+    shared_held& operator=(const shared_held& other) {
+        if (other != nullptr && detail::constant_kept()) {
+            *this = shared_held{other};
+        } else {
+            pointer::operator=(other);
+        }
+        return *this;
+    }
     shared_held& operator=(shared_held&&) noexcept = default;
     ~shared_held() = default;
 };
@@ -728,10 +735,34 @@ struct value_form<T> {
     }
 };
 
+namespace detail {
+/// Whether two sets, or two dictionaries, have the same members by `same`,
+/// an equivalence. `find` misses a key that holds a NaN, which equals no
+/// other, itself among them, so one set may hold several that match: those
+/// are counted on each side.
+template <class Members, class Same>
+bool same_members(const Members& lhs, const Members& rhs, Same same) {
+    return lhs.size() == rhs.size() && std::ranges::all_of(lhs, [&](const auto& member) {
+               const auto found = [&] {
+                   if constexpr (is_dict<Members>::value) {
+                       return rhs.find(member.first);
+                   } else {
+                       return rhs.find(member);
+                   }
+               }();
+               if (found != rhs.end()) {
+                   return same(member, *found);
+               }
+               const auto matches = [&](const auto& other) { return same(member, other); };
+               return std::ranges::count_if(lhs, matches) == std::ranges::count_if(rhs, matches);
+           });
+}
+} // namespace detail
+
 /// FN-3, ERR-4: true where two configurations cannot be told apart, at any
 /// depth. HGL's `==` leaves out an error's context and place and the sign of
-/// a zero, which a node given one configuration for the other would show. The
-/// compiler asks it of no type that can hold an `any` or an abstract struct.
+/// a zero, which a node given one configuration for the other would show. Any
+/// two NaNs match, though `==` has them differ. The compiler asks it of no type that can hold an `any` or an abstract struct.
 template <class T>
 bool same_identity(const T& lhs, const T& rhs) {
     static_assert(!std::is_same_v<T, any> && !abstract_value<T>, "the held type is not known");
@@ -747,7 +778,7 @@ bool same_identity(const T& lhs, const T& rhs) {
                same_site(lhs.place.where, rhs.place.where) &&
                same_site(lhs.place.expectation, rhs.place.expectation);
     } else if constexpr (std::is_same_v<T, f64>) {
-        return std::bit_cast<std::uint64_t>(lhs) == std::bit_cast<std::uint64_t>(rhs);
+        return lhs == rhs ? std::signbit(lhs) == std::signbit(rhs) : lhs != lhs && rhs != rhs;
     } else if constexpr (detail::is_tuple<T>::value) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             return (::hglrt::same_identity(std::get<I>(lhs), std::get<I>(rhs)) && ...);
@@ -762,16 +793,13 @@ bool same_identity(const T& lhs, const T& rhs) {
                               return ::hglrt::same_identity(a, b);
                           });
     } else if constexpr (detail::is_set<T>::value) {
-        return lhs.size() == rhs.size() && std::ranges::all_of(lhs, [&](const auto& member) {
-                   const auto found = rhs.find(member);
-                   return found != rhs.end() && ::hglrt::same_identity(member, *found);
-               });
+        return detail::same_members(lhs, rhs, [](const auto& a, const auto& b) {
+            return ::hglrt::same_identity(a, b);
+        });
     } else if constexpr (detail::is_dict<T>::value) {
-        return lhs.size() == rhs.size() && std::ranges::all_of(lhs, [&](const auto& entry) {
-                   const auto found = rhs.find(entry.first);
-                   return found != rhs.end() && ::hglrt::same_identity(entry.first, found->first) &&
-                          ::hglrt::same_identity(entry.second, found->second);
-               });
+        return detail::same_members(lhs, rhs, [](const auto& a, const auto& b) {
+            return ::hglrt::same_identity(a.first, b.first) && ::hglrt::same_identity(a.second, b.second);
+        });
     } else if constexpr (detail::is_nullable_delta<T>::value) {
         return ::hglrt::same_identity(lhs.value, rhs.value);
     } else if constexpr (detail::is_list_delta<T>::value) {
@@ -809,35 +837,23 @@ bool same_identity(const T& lhs, const T& rhs) {
     }
 }
 
+/// The comparison of `identified`: by `same_identity`.
+struct by_identity {
+    static constexpr std::string_view prefix = "hgl.identified.";
+
+    template <class T>
+    static bool same(const T& lhs, const T& rhs) {
+        return ::hglrt::same_identity(lhs, rhs);
+    }
+};
+
 /// `configured` of a value that holds an `error` at any depth (FN-1): hgraph
 /// shares a node between two calls only where their configurations are the
 /// same by `same_identity`. The value's own `==` stays HGL's (ERR-4).
 template <class T>
-struct identified {
-    T held;
-
-    friend bool operator==(const identified& lhs, const identified& rhs) {
-        return ::hglrt::same_identity(lhs.held, rhs.held);
-    }
-};
+using identified = configured<T, by_identity>;
 
 } // namespace hglrt
-
-/// The value's own hash: values of one identity are equal, so they hash alike.
-template <class T>
-struct std::hash<hglrt::identified<T>> {
-    std::size_t operator()(const hglrt::identified<T>& value) const { return ::hglrt::hash_of(value.held); }
-};
-
-/// Registered as `configured` is, under `hgl.identified.` and the C++ type's name.
-template <class T>
-struct hgraph::scalar_descriptor<hglrt::identified<T>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
-    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::identified<T>>(
-            [] { return std::string{"hgl.identified."} + typeid(T).name(); });
-    }
-};
 
 template <class K>
 struct std::hash<hglrt::set<K>> {
