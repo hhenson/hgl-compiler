@@ -573,9 +573,17 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
 /// what a call gives. TYPE-18: `type(e)` does not evaluate `e`, so a call
 /// inside one gives the size nothing.
 pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
-    let queries = |form: WrittenForm| form == WrittenForm::TypeOf;
-    // The walk goes into its root whatever its form.
-    if queries(body.origin(body.term_site(size.term)).form) {
+    let queries = |term: crate::body::TermId| {
+        matches!(
+            body.term(term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            }
+        )
+    };
+    // The walk goes into its root whatever it is.
+    if queries(size.term) {
         return false;
     }
     walk::reached_short_of(body, [size], queries)

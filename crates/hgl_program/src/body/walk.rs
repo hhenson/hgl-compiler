@@ -35,13 +35,13 @@ pub fn reached(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Re
     reached_short_of(body, roots, |_| false)
 }
 
-/// [`reached`], short of every term below a root made at a written form
-/// `stop` names: that term and all it reaches only through it are left
-/// out, and the walk goes on with the term's next sibling.
+/// [`reached`], short of every term below a root that `stop` is true of:
+/// that term and all it reaches only through it are left out, and the
+/// walk goes on with the term's next sibling.
 pub fn reached_short_of(
     body: &OwnerBody,
     roots: impl IntoIterator<Item = Use>,
-    stop: impl Fn(WrittenForm) -> bool,
+    stop: impl Fn(TermId) -> bool,
 ) -> Vec<Reached> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -55,7 +55,7 @@ pub fn reached_short_of(
         if !seen.insert(used.term) {
             continue;
         }
-        if !at_root && stop(body.origin(body.term_site(used.term)).form) {
+        if !at_root && stop(used.term) {
             continue;
         }
         out.push(Reached {
@@ -104,6 +104,7 @@ pub fn written_short_of(
     stop: impl Fn(WrittenForm) -> bool,
 ) -> Vec<Written> {
     let mut seen = HashSet::new();
+    let stop = |term| stop(body.origin(body.term_site(term)).form);
     let mut out: Vec<Written> = reached_short_of(body, roots, stop)
         .into_iter()
         .filter_map(|reached| {
