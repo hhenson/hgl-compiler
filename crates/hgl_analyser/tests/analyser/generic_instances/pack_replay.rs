@@ -2534,6 +2534,85 @@ fn a_construction_of_two_packs_settles() {
     );
 }
 
+/// GEN-10d, TYPE-4: a construction that settles late keeps the split its fields
+/// give, as a direct one does, though the types in it are the same.
+#[test]
+fn a_late_construction_keeps_its_inferred_split() {
+    let spread = "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
+    let apart = "struct S<...As, ...Ps> { left: tuple<...As>\n right: tuple<...Ps> }";
+    let (one, two) = ("(true,)", "(true, 1)");
+    for (declaration, fields, read, ty, codes) in [
+        (
+            spread,
+            format!("left: {one}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool>",
+            &[][..],
+        ),
+        (
+            spread,
+            format!("left: {one}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool, i64>",
+            &[MISMATCH],
+        ),
+        (
+            spread,
+            format!("left: {two}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool, i64>",
+            &[],
+        ),
+        (
+            spread,
+            format!("left: {two}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool>",
+            &[MISMATCH],
+        ),
+        (
+            apart,
+            format!("left: {one}, right: (chosen, 1.5)"),
+            "right",
+            "tuple<i64, f64>",
+            &[],
+        ),
+        (
+            apart,
+            format!("left: {one}, right: (chosen, 1.5)"),
+            "right",
+            "tuple<f64>",
+            &[MISMATCH],
+        ),
+        (
+            apart,
+            "left: (true, chosen), right: ()".to_string(),
+            "right",
+            "tuple<>",
+            &[],
+        ),
+        (
+            apart,
+            "left: (true, chosen), right: ()".to_string(),
+            "left",
+            "tuple<bool>",
+            &[MISMATCH],
+        ),
+    ] {
+        let used = format!("{{ let s = S({fields})\n let used: {ty} = s.{read}\n true }}");
+        check_both_codes(declaration, &[("1", &used, codes)]);
+    }
+    // GEN-2b: a construction that takes its type from its place takes the split.
+    // A wrong width is told in the body and in its instance (#4336).
+    let same = format!("{apart}\nconst fn same<T>(a: T, b: T) -> bool => true");
+    for (right, codes) in [("(chosen, 2)", &[][..]), ("(chosen,)", &[MISMATCH])] {
+        let call = format!("same(S(left: (1,), right: (1, 2)), S(left: (1,), right: {right}))");
+        let mut found = both_codes(&same, "1", &call);
+        found[1].dedup();
+        assert_eq!(found, [codes, codes], "{call}");
+    }
+}
+
 /// GEN-2e, GEN-8, GEN-10d: a tuple that spreads two packs gives a width and no
 /// split, so it decides neither, in a graph as in a direct call. A part that
 /// lacks a type is told alone (ERR-9).
@@ -2617,7 +2696,7 @@ fn written_types_of_two_packs_hold_a_late_field() {
             "S<any, i64, i64>(one: chosen, left: (1,), right: (2,))",
             &[],
         ),
-        // No field says where one pack ends: `one` and `last` are held still.
+        // GEN-10d: a written type gives `Ps` one type, with both fields left out.
         (
             omitted,
             "S<str, i64, i64, i64>(one: chosen, last: 1)",
@@ -2645,7 +2724,9 @@ fn written_types_of_two_packs_hold_a_late_field() {
         ),
     ] {
         let call = format!("{{ let s = {construction}\n true }}");
-        let found = both_codes(declaration, "1", &call);
+        let mut found = both_codes(declaration, "1", &call);
+        // A wrong width is told in the body and in its instance (#4336).
+        found[1].dedup();
         if found != [codes, codes] {
             wrong.push(format!("{construction}: {found:?}"));
         }

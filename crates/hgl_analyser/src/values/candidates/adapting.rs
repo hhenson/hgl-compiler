@@ -460,15 +460,19 @@ fn parts_alike<'t>(alone: &'t Type, place: &'t Type) -> Option<Vec<(&'t Type, &'
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             },
             Type::Named {
                 module: place_module,
                 declaration: place_declaration,
                 arguments: place_arguments,
+                widths: place_widths,
                 ..
             },
         ) if (module, declaration) == (place_module, place_declaration)
+            // GEN-10d: with another split, an argument is another pack's.
+            && widths == place_widths
             && arguments.len() == place_arguments.len() =>
         {
             let mut parts = Vec::new();

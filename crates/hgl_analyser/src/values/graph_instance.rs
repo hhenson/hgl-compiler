@@ -1,6 +1,7 @@
 //! A graph was checked under its generic requirements (GEN-7). Check
 //! the destinations that depended on a category or type not then known.
 
+use crate::layout_queries::LayoutChecks;
 pub(crate) use crate::program_tables::GraphReturnCheck;
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
@@ -1096,6 +1097,7 @@ impl GraphDestinations {
             module,
             declaration,
             arguments: generic_arguments,
+            widths,
             ..
         } = ty
         else {
@@ -1105,8 +1107,7 @@ impl GraphDestinations {
         else {
             return;
         };
-        let fields = (&*arguments, &pending.contextual[..]);
-        let Some(types) = typer.settled_field_types(ty, fields) else {
+        let Some(types) = typer.env.program.field_types(ty) else {
             return;
         };
         let before = typer.results.diagnostics.len();
@@ -1158,7 +1159,13 @@ impl GraphDestinations {
                 at,
                 typer.results.diagnostics,
             );
-            typer.requires_met(at, (*module, *declaration), generic_arguments);
+            typer.struct_requires_met(
+                at,
+                (*module, *declaration),
+                generic_arguments,
+                widths.as_deref(),
+                infer_types,
+            );
         }
     }
 

@@ -6,10 +6,9 @@ use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
+use crate::declared::MemberTypes;
 use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
-use crate::layout_queries::LayoutChecks;
 use crate::program::Program;
-use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use std::borrow::Cow;
@@ -26,9 +25,7 @@ use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ti
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
-use super::shared_packs::{
-    contextual_inputs, is_pack, waiting_for_input, with_written_packs, without_packs,
-};
+use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
@@ -241,86 +238,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// TYPE-5, GEN-10d: the type each member of the settled struct `ty` has in
-    /// the construction that gives it these fields. The arguments of `ty` do not
-    /// say where one of several packs ends and the next begins; the fields do.
-    /// A member is `Type::Unknown` where they do not say which of the types of a
-    /// whole `ty` it names, and there are none for a `ty` still open.
-    pub(super) fn settled_field_types(
-        &self,
-        ty: &Type,
-        fields: (&[hir::Argument], &[hir::ContextualArgument]),
-    ) -> Option<Vec<Type>> {
-        let program = self.env.program;
-        let structure = self.structure(ty)?;
-        let generics = &structure.generics;
-        if generics.iter().filter(|generic| is_pack(generic)).count() < 2 {
-            return program.field_types(ty);
-        }
-        let Type::Named { arguments, .. } = ty else {
-            return None;
-        };
-        // GEN-2, GEN-2e: the fields tell how many types each pack takes. What
-        // they are is written, or the place's, or came from the fields.
-        let said = self.fields_offer(ty, fields).unwrap_or_default();
-        let mut widths: Vec<_> = (generics.iter().enumerate())
-            .map(|(index, generic)| match said.get(index) {
-                _ if !is_pack(generic) => Some(1),
-                Some(Some(Argument::Type(Type::Tuple(types)))) => Some(types.len()),
-                _ => None,
-            })
-            .collect();
-        let known: usize = widths.iter().flatten().sum();
-        let rest = arguments.len().checked_sub(known);
-        let open = widths.iter().filter(|width| width.is_none()).count();
-        match rest {
-            Some(0) if open == 0 => {}
-            _ if !whole(ty) => return None,
-            Some(rest) if open == 1 => {
-                widths
-                    .iter_mut()
-                    .for_each(|width| *width = width.or(Some(rest)));
-            }
-            Some(_) if open > 1 => {}
-            // The fields do not fit the types: they place no pack.
-            _ => (widths.iter_mut().zip(generics))
-                .filter(|(_, generic)| is_pack(generic))
-                .for_each(|(width, _)| *width = None),
-        }
-        // A parameter before the first open pack is counted from the start, and
-        // one after the last from the end.
-        let place = |index: usize| {
-            let width = widths[index]?;
-            let before: Option<usize> = widths[..index].iter().copied().sum();
-            let start = before.or_else(|| {
-                let after: Option<usize> = widths[index..].iter().copied().sum();
-                arguments.len().checked_sub(after?)
-            })?;
-            arguments.get(start..start + width)
-        };
-        let (mut map, mut packs, mut unplaced) = (Vec::new(), Vec::new(), Vec::new());
-        for (index, generic) in generics.iter().enumerate() {
-            match place(index) {
-                Some([given]) if !is_pack(generic) => map.push((generic.at, given)),
-                Some(given) if is_pack(generic) => {
-                    let types = given.iter().map(|given| match given {
-                        Argument::Type(ty) => Some(ty.clone()),
-                        _ => None,
-                    });
-                    packs.push((generic.at, types.collect::<Option<Vec<_>>>()?));
-                }
-                _ => unplaced.push(generic.at),
-            }
-        }
-        let members = structure.members.iter().map(|member| {
-            if mentions(&member.ty, &unplaced) {
-                return Type::Unknown;
-            }
-            program.resolve_instance_type(with_written_packs(&member.ty, &map, &packs))
-        });
-        Some(members.collect())
-    }
-
     /// GEN-2e: what settled fields say of each generic parameter of the struct
     /// `ty`, as [`Self::fields_say`] gives it.
     pub(super) fn fields_offer(
@@ -363,9 +280,23 @@ impl<'a> Typer<'a> {
         if split && found.iter().any(Option::is_none) {
             return None;
         }
-        let Type::Named { arguments, .. } = &mut ty else {
+        let Type::Named {
+            arguments, widths, ..
+        } = &mut ty
+        else {
             return None;
         };
+        // GEN-10d: the fields say where each pack ends, and the type keeps it.
+        if split {
+            let packs: Vec<_> = (found.iter().enumerate())
+                .filter(|(index, _)| is_pack(&generics[*index]))
+                .filter_map(|(index, found)| match found {
+                    Some(Argument::Type(Type::Tuple(types))) => Some((index, types.as_slice())),
+                    _ => None,
+                })
+                .collect();
+            *widths = self.env.program.inferred_widths(structure, &packs);
+        }
         let count = arguments.len();
         *arguments = found
             .into_iter()

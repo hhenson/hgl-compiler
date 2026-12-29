@@ -663,9 +663,10 @@ impl<'a> Typer<'a> {
                     module: expected_module,
                     declaration: expected_declaration,
                     arguments,
+                    widths,
                     ..
                 }) if (*expected_module, *expected_declaration) == (module, declaration) => {
-                    Some(arguments.clone())
+                    Some((arguments.clone(), widths.clone()))
                 }
                 _ => None,
             };
@@ -767,6 +768,7 @@ impl<'a> Typer<'a> {
         declaration: usize,
     ) -> (ExprKind, Type) {
         let ty = Type::Named {
+            widths: None,
             name: name.text.as_ref().to_string(),
             module,
             declaration,

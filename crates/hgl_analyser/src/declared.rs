@@ -34,7 +34,7 @@ use crate::read::written_type;
 use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
-    GenericKind, Member, Scalar, StructType, Type,
+    GenericKind, GenericParameter, Member, Scalar, StructType, StructWidths, Type,
 };
 use crate::{codes, error};
 
@@ -520,12 +520,10 @@ const APPLICATIONS: usize = 16;
 /// projection of one member's type or all of them
 /// ([`Program::specialized_member`]).
 pub(crate) struct MemberBinding<'a> {
-    /// Each parameter that takes an argument one for one, and the ones
-    /// after a pack, with the argument they take.
+    /// Ordinary type and value parameters.
     map: Vec<(Location, &'a Argument)>,
-    /// The struct's type pack and the types it takes (GEN-10), where it
-    /// has one.
-    pack: Option<PackBinding>,
+    /// GEN-10d: each pack has its own sequence, possibly empty.
+    packs: Vec<PackBinding>,
 }
 
 /// True where a type pack passed on among `arguments`, `...Us` or
@@ -561,9 +559,6 @@ pub(crate) fn splits_pack(
 struct PackBinding {
     /// Where the pack parameter is declared.
     at: Location,
-    /// The packs declared after it, whose types the arguments do not tell
-    /// from its own.
-    later: Vec<Location>,
     /// The types it takes, in order.
     types: Vec<Type>,
     /// The weight of the heaviest of them (the type-size bound for one
@@ -578,8 +573,8 @@ struct PackBinding {
 
 impl<'a> MemberBinding<'a> {
     /// GEN-10: the types a pack takes between its neighbours.
-    fn pack_types(read: &StructType, slot: usize, arguments: &[Argument]) -> Option<Vec<Type>> {
-        arguments[read.taken(slot, arguments.len())]
+    fn pack_types(arguments: &[Argument]) -> Option<Vec<Type>> {
+        arguments
             .iter()
             .map(|argument| match argument {
                 Argument::Type(ty) => Some(ty.clone()),
@@ -588,65 +583,68 @@ impl<'a> MemberBinding<'a> {
             .collect()
     }
 
-    /// Binds `arguments` to the parameters of `read`. A type pack takes the
-    /// arguments its neighbours leave, in order; `None` where they are not
-    /// all types, or are too few.
-    fn of(read: &StructType, arguments: &'a [Argument]) -> Option<Self> {
-        let generics = &read.generics;
-        let Some(pack) = generics
-            .iter()
-            .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        else {
-            return Some(Self {
-                map: read.single_arguments(arguments),
-                pack: None,
-            });
-        };
-        if arguments.len() + 1 < generics.len() {
+    /// GEN-10d, TYPE-4: inferred widths partition the arguments in
+    /// declaration order. Written applications retain their usual split.
+    fn of(read: &StructType, arguments: &'a [Argument], widths: Option<&[usize]>) -> Option<Self> {
+        if let Some(widths) = widths
+            && (widths.len() != read.generics.len()
+                || widths.iter().sum::<usize>() != arguments.len())
+        {
             return None;
         }
-        let types = Self::pack_types(read, pack, arguments)?;
-        let mut map = read.single_arguments(arguments);
-        // The arguments alone do not split between several packs: each after
-        // the first stands for the one argument `taken` gives it.
-        let later: Vec<_> = generics
-            .iter()
-            .enumerate()
-            .skip(pack + 1)
-            .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
-            .filter_map(|(slot, generic)| {
-                let argument = arguments[read.taken(slot, arguments.len())].first()?;
-                Some((generic.at, argument))
-            })
-            .collect();
-        // An argument the struct's construction has not settled stands
-        // for a pack whose arity is not known: it is no one type, and a
-        // member that names the pack is not known either
-        // (`specialize_member`); the others are.
-        let unknown = Argument::Type(Type::Unknown);
-        let settled =
-            !types.contains(&Type::Unknown) && later.iter().all(|(_, given)| **given != unknown);
-        let packs = later.iter().map(|(at, _)| *at).collect();
-        map.extend(later);
-        let heaviest = types.iter().map(weight).max().unwrap_or(1);
-        let sequence = types.iter().map(weight).sum();
-        Some(Self {
-            map,
-            pack: Some(PackBinding {
-                at: generics[pack].at,
-                later: packs,
+        let map = read.single_arguments_in(arguments, widths);
+        let mut packs = Vec::new();
+        for (slot, generic) in read.generics.iter().enumerate() {
+            if !matches!(generic.kind, GenericKind::Pack { .. }) {
+                continue;
+            }
+            if widths.is_none() && arguments.len() + 1 < read.generics.len() {
+                return None;
+            }
+            let types = Self::pack_types(read.taken_in(slot, arguments, widths))?;
+            packs.push(PackBinding {
+                at: generic.at,
+                settled: !types.contains(&Type::Unknown),
+                heaviest: types.iter().map(weight).max().unwrap_or(1),
+                sequence: types.iter().map(weight).sum(),
                 types,
-                heaviest,
-                sequence,
-                settled,
-            }),
-        })
+            });
+        }
+        Some(Self { map, packs })
     }
 }
 
 /// The members and parents of a struct for its arguments.
 #[ext(MemberTypes)]
 impl Program {
+    /// GEN-10d: a flat list gives every pack after the first one argument.
+    /// The widths of the inferred `packs` of `read`, each with its parameter,
+    /// where that would change the split, including an empty later pack.
+    pub(crate) fn inferred_widths(
+        &self,
+        read: &StructType,
+        packs: &[(usize, &[Type])],
+    ) -> Option<StructWidths> {
+        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let first = read.generics.iter().position(is_pack)?;
+        let split = packs.iter().any(|(slot, types)| {
+            *slot > first
+                && match types {
+                    [Type::Parameter { at, .. }] => self.is_type_pack(*at),
+                    [ty] => matches!(ty, Type::Expansion { .. }),
+                    _ => true,
+                }
+        });
+        if !split {
+            return None;
+        }
+        let mut counts = vec![1; read.generics.len()];
+        for (slot, types) in packs {
+            *counts.get_mut(*slot)? = types.len();
+        }
+        Some(StructWidths::inferred(first, counts.into_boxed_slice()))
+    }
+
     /// The type of each member of the struct `read`, with the struct's
     /// generic `arguments` in place, in the members' order. See
     /// [`Program::specialized_member`]; `None` where a pack's arguments are
@@ -656,8 +654,9 @@ impl Program {
         &self,
         read: &StructType,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
     ) -> Option<Vec<Type>> {
-        let binding = MemberBinding::of(read, arguments)?;
+        let binding = MemberBinding::of(read, arguments, widths)?;
         Some(
             read.members
                 .iter()
@@ -673,8 +672,9 @@ impl Program {
         &self,
         read: &StructType,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
     ) -> Option<Vec<Type>> {
-        let binding = MemberBinding::of(read, arguments)?;
+        let binding = MemberBinding::of(read, arguments, widths)?;
         let parents = read.parents.iter();
         Some(
             parents
@@ -693,9 +693,10 @@ impl Program {
         &self,
         read: &StructType,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
         index: usize,
     ) -> Option<Type> {
-        let binding = MemberBinding::of(read, arguments)?;
+        let binding = MemberBinding::of(read, arguments, widths)?;
         Some(self.specialize_member(&binding, &read.members.get(index)?.ty))
     }
 
@@ -713,90 +714,100 @@ impl Program {
         &self,
         read: &StructType,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
         ty: &Type,
     ) -> Option<Type> {
-        let binding = MemberBinding::of(read, arguments)?;
-        (!splits_pack(read, arguments, &|at| self.is_type_pack(at)))
+        let binding = MemberBinding::of(read, arguments, widths)?;
+        // GEN-10d: an inferred split already assigns every forwarded
+        // sequence to its pack. Only a flat application can straddle slots.
+        (widths.is_some() || !splits_pack(read, arguments, &|at| self.is_type_pack(at)))
             .then(|| self.placed(&binding, ty))
     }
 
     /// `ty` with `binding`'s arguments in place, its queries as they are.
     pub(crate) fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
-        let Some(pack) = &binding.pack else {
+        if binding.packs.is_empty() {
             return substitute_within(ty, &binding.map);
-        };
-        if !pack.settled {
-            // The pack's arity is not known: a member that names it has
-            // no type yet, and the rest are the arguments' alone.
-            let open = |at: &Location| *at == pack.at || pack.later.contains(at);
-            let names_pack = ty.any_part(
-                &|part| match part {
-                    Type::Parameter { at, .. } => open(at),
-                    Type::PackMember {
+        }
+        let mut sequences = Vec::new();
+        let mut bound = 1;
+        for pack in &binding.packs {
+            if !pack.settled {
+                // Only members using this particular pack must wait.
+                if ty.any_part(
+                    &|part| match part {
+                        Type::Parameter { at, .. } => *at == pack.at,
+                        Type::PackMember {
+                            pack: at,
+                            sequence: None,
+                            ..
+                        } => *at == pack.at,
+                        _ => false,
+                    },
+                    &|_| false,
+                ) {
+                    return Type::Unknown;
+                }
+                continue;
+            }
+            let sequence = self.passed_on(&pack.types);
+            // GEN-13: an unresolved lookup can retain the full sequence, as
+            // can a tuple expansion. A member that does not name the pack
+            // takes none of its types.
+            let uses_sequence = ty.any_part(
+                &|part| {
+                    if let Type::PackMember {
                         pack: at,
+                        key,
                         sequence: None,
                         ..
-                    } => open(at),
-                    _ => false,
+                    } = part
+                        && *at == pack.at
+                    {
+                        // The bound uses the same value arguments as substitution.
+                        // A key that still needs a query keeps the sequence charge.
+                        let key = key.value.substituted(&|at| {
+                            binding
+                                .map
+                                .iter()
+                                .find_map(|(declared, argument)| match argument {
+                                    Argument::Constant(given) if *declared == at => {
+                                        Some(given.value.clone())
+                                    }
+                                    _ => None,
+                                })
+                        });
+                        return fixed_pack_position(&key, &sequence).is_none();
+                    }
+                    spreads(part, pack.at)
                 },
                 &|_| false,
             );
-            return if names_pack {
-                Type::Unknown
+            let charge = if uses_sequence {
+                pack.heaviest.max(pack.sequence)
+            } else if mentions(ty, &[pack.at]) {
+                pack.heaviest
             } else {
-                substitute_within(ty, &binding.map)
+                1
             };
+            bound = bound.max(charge);
+            sequences.push((pack.at, sequence));
         }
-        // `Ts[key]` (GEN-17): the member at the key the struct's
-        // arguments give, as a read of the field finds it.
-        let sequence = self.passed_on(&pack.types);
-        let indexed = |parameter: Location, name: &str, key: &Constant| {
-            (parameter == pack.at).then(|| project_pack_member(parameter, name, key, &sequence))
+        let sequence = |at| {
+            sequences
+                .iter()
+                .find(|(declared, _)| *declared == at)
+                .map(|(_, types)| types)
         };
-        // GEN-13: an unresolved lookup can retain the full sequence, as
-        // can a tuple expansion. A member that does not name the pack
-        // takes none of its types.
-        let uses_sequence = ty.any_part(
-            &|part| {
-                if let Type::PackMember {
-                    pack: at,
-                    key,
-                    sequence: None,
-                    ..
-                } = part
-                    && *at == pack.at
-                {
-                    // The bound uses the same value arguments as substitution.
-                    // A key that still needs a query keeps the sequence charge.
-                    let key = key.value.substituted(&|at| {
-                        binding
-                            .map
-                            .iter()
-                            .find_map(|(declared, argument)| match argument {
-                                Argument::Constant(given) if *declared == at => {
-                                    Some(given.value.clone())
-                                }
-                                _ => None,
-                            })
-                    });
-                    return fixed_pack_position(&key, &sequence).is_none();
-                }
-                spreads(part, pack.at)
-            },
-            &|_| false,
-        );
-        let bound = if uses_sequence {
-            pack.heaviest.max(pack.sequence)
-        } else if mentions(ty, &[pack.at]) {
-            pack.heaviest
-        } else {
-            1
+        // GEN-17: indexed reads and tuple spreads use the same split.
+        let indexed = |at, name: &str, key: &Constant| {
+            Some(project_pack_member(at, name, key, sequence(at)?))
         };
         substitute_with_packs(
             ty,
             &binding.map,
             &indexed,
-            &|parameter| (parameter == pack.at).then(|| sequence.clone()),
+            &|at| sequence(at).cloned(),
             bound,
         )
     }
@@ -807,13 +818,14 @@ impl Program {
         &self,
         read: &StructType,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
     ) -> impl Iterator<Item = Option<Type>> {
-        let map = read.single_arguments(arguments);
+        let map = read.single_arguments_in(arguments, widths);
         let pack = move |at| {
             let slot = read.generics.iter().position(|generic| {
                 generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
             })?;
-            let types = MemberBinding::pack_types(read, slot, arguments)?;
+            let types = MemberBinding::pack_types(read.taken_in(slot, arguments, widths))?;
             Some(self.passed_on(&types))
         };
         let weight = arguments
@@ -1262,7 +1274,7 @@ impl Structs<'_> {
         let Some(read) = self.struct_type(id) else {
             return ty.clone();
         };
-        let binding = MemberBinding::of(read, arguments)
+        let binding = MemberBinding::of(read, arguments, None)
             .filter(|_| !splits_pack(read, arguments, &|at| self.packs.contains_key(&at)));
         match binding {
             Some(binding) => self.program.specialize_member(&binding, ty),
@@ -2408,12 +2420,13 @@ pub(crate) fn instance_field_agreements(
     program: &Program,
     read: &StructType,
     arguments: &[Argument],
+    widths: Option<&[usize]>,
     diagnostics: &mut Diagnostics,
 ) {
     if read.field_agreements.is_empty() {
         return;
     }
-    let Some(binding) = MemberBinding::of(read, arguments) else {
+    let Some(binding) = MemberBinding::of(read, arguments, widths) else {
         return;
     };
     for agreement in &read.field_agreements {
@@ -2572,6 +2585,10 @@ pub(crate) fn forward_match(
     if allow_unresolved && (crate::constant::unknown(ty) || crate::constant::unknown(expected)) {
         return true;
     }
+    // TYPE-8: forwarding into a box widens in one direction only.
+    if *expected == Type::Scalar(Scalar::Any) {
+        return true;
+    }
     let part = |left: &Type, right: &Type| forward_match(left, right, own, allow_unresolved);
     match (ty, expected) {
         (Type::Nullable(left), Type::Nullable(right)) => part(left, right),
@@ -2672,6 +2689,13 @@ fn unread(constant: &Constant) -> bool {
     constant.value.same(&constant.value) != Some(true)
 }
 
+/// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
+/// once its unknown payload is resolved.
+fn unread_form(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(_) | Type::Delta(_))
+        && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+}
+
 /// Compare the known parts, deciding whether an unresolved constant
 /// can agree according to the kind of comparison.
 fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
@@ -2690,12 +2714,6 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
                     Agreement::AsRead => unread(left) || unread(right),
                     _ => false,
                 })
-    };
-    // An atomic or a delta normalizes once its payload is known (TYPE-9,
-    // TYPE-16): with a part not known it may be another form.
-    let unread_form = |ty: &Type| {
-        matches!(ty, Type::Atomic(_) | Type::Delta(_))
-            && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
     };
     // Two lists of types agree when they are as long as each other and
     // agree place by place.
@@ -2717,17 +2735,20 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             },
             Type::Named {
                 module: other_module,
                 declaration: other_declaration,
                 arguments: other_arguments,
+                widths: other_widths,
                 ..
             },
         ) => {
             module == other_module
                 && declaration == other_declaration
+                && widths == other_widths
                 && arguments.len() == other_arguments.len()
                 && arguments
                     .iter()

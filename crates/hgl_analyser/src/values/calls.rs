@@ -16,6 +16,7 @@ use super::shared_packs::{
 use crate::body::TokenSite;
 use crate::declared::MemberTypes;
 use crate::declared::is_optional;
+use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::DeclarationOperands;
@@ -26,7 +27,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{display_sized_type, open, placed, unsized_at_sized_pattern, whole};
+use super::fit::{display_sized_type, no_context, open, placed, unsized_at_sized_pattern, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
@@ -44,7 +45,7 @@ use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::services::{callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
-    NamedKind, Parameter, Scalar, Signature, Type,
+    NamedKind, Parameter, Scalar, Signature, StructWidths, Type,
 };
 use crate::{codes, error};
 
@@ -450,7 +451,7 @@ impl<'a> Typer<'a> {
         let result_fallback = signature
             .result
             .as_ref()
-            .zip(expected.filter(|ty| !open(ty)))
+            .zip(expected.filter(|ty| !no_context(ty)))
             .and_then(|(result, expected)| {
                 infer_from_place(result, expected, false, generics, &mut found)
             });
@@ -2136,22 +2137,13 @@ impl<'a> Typer<'a> {
             Type::Named {
                 arguments: applied, ..
             },
-        ) = (
-            self.settled_field_types(ty, (arguments, &pending.contextual)),
-            &*ty,
-        )
+        ) = (self.env.program.field_types(ty), &*ty)
         else {
             return false;
-        };
-        // GEN-10d: one whose place the fields do not tell waits.
-        let unplaced = |source: &hir::ContextualArgument| {
-            let slot = arguments[source.position].parameter;
-            slot.is_some_and(|slot| matches!(types[slot], Type::Unknown))
         };
         if arguments
             .iter()
             .any(|argument| waiting_for_part(self, &argument.value))
-            || pending.contextual.iter().any(unplaced)
             || !self.may_reread()
         {
             return false;
@@ -3959,7 +3951,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         module: usize,
         declaration: usize,
-        given: Option<Vec<Argument>>,
+        given: Option<(Vec<Argument>, Option<StructWidths>)>,
         settled: bool,
     ) -> (ExprKind, Type) {
         let program = self.env.program;
@@ -3967,6 +3959,9 @@ impl<'a> Typer<'a> {
         let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
             return self.unread_call(list);
         };
+        // GEN-10d: an expected type can hold a split that its arguments do not.
+        let (given, given_widths) = given.unzip();
+        let given_widths = given_widths.flatten();
         let before = self.results.diagnostics.len();
         if program
             .body_tree
@@ -3984,12 +3979,14 @@ impl<'a> Typer<'a> {
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is
         // then not known, and nothing more is reported of it (ERR-9).
-        let mut reported = given.as_ref().is_some_and(|given| !applies(read, given));
+        let mut reported =
+            given_widths.is_none() && given.as_ref().is_some_and(|given| !applies(read, given));
         let given = given.filter(|_| !reported);
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
         let inferring = given.is_none() && !read.generics.is_empty();
-        let structure = |arguments| Type::Named {
+        let structure = |arguments, widths| Type::Named {
+            widths,
             name: declared.name.clone(),
             module,
             declaration,
@@ -3999,8 +3996,8 @@ impl<'a> Typer<'a> {
         // FN-19: a constructor receives the named entries through its
         // ordinary field binding once the enclosing pack is known.
         if super::pack_entries::spread_operands(list).next().is_some() {
-            let result =
-                (!inferring && !reported).then(|| structure(given.clone().unwrap_or_default()));
+            let result = (!inferring && !reported)
+                .then(|| structure(given.clone().unwrap_or_default(), given_widths.clone()));
             if let Some(call) = self.defer_pack_call(list, result.as_ref(), None) {
                 return call;
             }
@@ -4018,7 +4015,7 @@ impl<'a> Typer<'a> {
             Some(given) => self
                 .env
                 .program
-                .specialized_members(read, given)
+                .specialized_members(read, given, given_widths.as_deref())
                 .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
             None => read
                 .members
@@ -4055,6 +4052,7 @@ impl<'a> Typer<'a> {
         // values are read against it.
         let mut pending = hir::PendingFields::default();
         let mut defaulted = Vec::new();
+        let mut widths = given_widths;
         let (arguments, arguments_of_type) = match given {
             Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
             None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
@@ -4179,6 +4177,10 @@ impl<'a> Typer<'a> {
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is
                 // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
+                let packs: Vec<_> = (type_packs.iter())
+                    .map(|pack| (pack.parameter, pack.types.as_slice()))
+                    .collect();
+                widths = program.inferred_widths(read, &packs);
                 let mut position = 0;
                 let found: Vec<Argument> = found
                     .into_iter()
@@ -4208,13 +4210,15 @@ impl<'a> Typer<'a> {
         let ty = if reported {
             Type::Unknown
         } else {
-            structure(arguments_of_type)
+            structure(arguments_of_type, widths)
         };
         // GEN-3: the struct's `requires` holds with its arguments. Not
         // where something else was reported of the construction
         // (ERR-9).
         if let Type::Named {
-            arguments: applied, ..
+            arguments: applied,
+            widths,
+            ..
         } = &ty
             && self.results.diagnostics.len() == before
         {
@@ -4232,14 +4236,15 @@ impl<'a> Typer<'a> {
             }
             let checked_from = self.results.diagnostics.len();
             self.with_defaulted((module, declaration), &defaulted, |typer| {
-                typer.requires_met(at, (module, declaration), applied);
+                typer.struct_requires_met(
+                    at,
+                    (module, declaration),
+                    applied,
+                    widths.as_deref(),
+                    inferring,
+                );
             });
-            self.defer_provisional_use(
-                (list, at),
-                ((module, declaration), applied),
-                &arguments,
-                checked_from,
-            );
+            self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
         }
         // TST-3: a trace "is stored in no field", bare or inside a
         // value given to one.

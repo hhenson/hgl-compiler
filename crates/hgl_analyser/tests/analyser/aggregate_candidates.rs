@@ -647,7 +647,7 @@ fn an_instance_ranks_a_field_that_takes_its_type_from_its_place() {
                  operator pick<T, U>(a: T, b: U) -> i64\n\
                  impl const fn pick(a: {right}, b: i64) -> i64 => 1\n\
                  impl const fn pick(a: {left}, b: i64) -> i64 => 2\n\
-                 impl const fn pick(a: any, b: str) -> i64 => 3\n\
+                 impl const fn pick(a: {left}, b: str) -> i64 => 3\n\
                  {kind} direct(n: i64) -> i64 => pick({given}, n)\n\
                  {kind} late<T>(t: T) -> i64 requires T in {{i64, str}} => pick({given}, t)\n\
                  {kind} instance(n: i64) -> i64 => late(n)\n"

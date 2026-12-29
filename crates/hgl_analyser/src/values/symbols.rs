@@ -23,7 +23,7 @@ use hgl_source::Span;
 
 use super::call_terms::Wanted;
 use super::call_terms::options_of;
-use super::fit::{open, whole};
+use super::fit::{no_context, open, whole};
 use super::operands::{Read, takes_its_type, ungrouped, written_null};
 use super::operators::{bare_result_parameter, has_generic_configuration_default};
 use super::read_state::ExpressionFit;
@@ -153,7 +153,7 @@ impl<'a> Typer<'a> {
             at,
             rule,
             unjudged,
-            place: expected.filter(|place| !open(place)).cloned(),
+            place: expected.filter(|place| !no_context(place)).cloned(),
         };
         // GEN-7: `-value` under `requires neg_(T) -> T`.
         if !configured
@@ -1190,7 +1190,7 @@ impl<'a> Typer<'a> {
             } else {
                 Type::Unknown
             },
-            place: place.filter(|place| !open(place)).cloned(),
+            place: place.filter(|place| !no_context(place)).cloned(),
         };
         // A nullable operand of `==` or `!=` is a test of presence, or a
         // comparison this pass does not judge. Of any other symbol it
@@ -1215,7 +1215,9 @@ impl<'a> Typer<'a> {
                 || !operand.by_place
                     && match &operand.value.ty {
                         Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
-                        Type::Nullable(_) => equality,
+                        // TYPE-8: mixed box equality compares the exact
+                        // contained types without selecting a payload operator.
+                        Type::Nullable(_) | Type::Scalar(Scalar::Any) => equality,
                         ty => unjudged_operand(ty) || !whole(ty),
                     }
         };
@@ -1510,6 +1512,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: false,
                         spelled: None,
+                        symbolic_place: None,
                     },
                     None => self.give(key, node),
                 })
@@ -1802,7 +1805,7 @@ impl<'a> Typer<'a> {
         }
         if !matches!(value.ty, Type::Result { .. })
             || matches!(other, Type::Result { .. })
-            || open(other)
+            || no_context(other)
         {
             return value;
         }
@@ -1984,6 +1987,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: None,
             spelled: None,
+            symbolic_place: None,
             retried,
             node: Some(node.clone()),
         }
@@ -2011,7 +2015,7 @@ impl<'a> Typer<'a> {
             at,
             rule: "GEN-19",
             unjudged: Type::Unknown,
-            place: expected.filter(|ty| !open(ty)).cloned(),
+            place: expected.filter(|ty| !no_context(ty)).cloned(),
         };
         self.call_symbol(symbol, operator, given)
     }
@@ -2621,7 +2625,7 @@ fn never_null(ty: &Type) -> bool {
     match ty {
         Type::Atomic(inner) | Type::Endpoint(inner) => never_null(inner),
         Type::Nullable(_) | Type::Result { .. } | Type::Expansion { .. } => false,
-        ty => whole(ty) && !open(ty),
+        ty => whole(ty) && !no_context(ty),
     }
 }
 
@@ -2733,7 +2737,10 @@ fn written_beside(node: &SourceUse, other: &Type) -> Option<Type> {
 /// nothing read: a result's T beside an operand that is no result
 /// (ERR-15), else `ty`.
 fn operand_type(ty: &Type, other: &Type) -> Type {
-    if !matches!(ty, Type::Result { .. }) || matches!(other, Type::Result { .. }) || open(other) {
+    if !matches!(ty, Type::Result { .. })
+        || matches!(other, Type::Result { .. })
+        || no_context(other)
+    {
         return ty.clone();
     }
     super::forms::received_type(ty, |_| false).clone()
