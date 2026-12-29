@@ -527,7 +527,8 @@ fn many<T>(values: list<T> = null) -> i64 => 1
 fn window(values: rolling_window<i64, 3> = null) -> i64 => 1
 fn whole(values: atomic<list<i64>> = null) -> i64 => 1
 const fn grouped<T>(value: T = (null)) -> i64 => 1
-const fn omits() -> i64 => grouped<i64>()",
+const fn omits() -> i64 => grouped<i64>()
+fn inner(price: f64, l: atomic<list<i64>?> = null) -> f64 => price",
     );
     assert_eq!(
         checked.summary(),
@@ -539,6 +540,7 @@ const fn omits() -> i64 => grouped<i64>()",
             "m.hgl:10:44 type/type.mismatch UNIT-8",
             "m.hgl:11:38 type/type.mismatch UNIT-8",
             "m.hgl:12:33 type/type.mismatch UNIT-8",
+            "m.hgl:14:46 type/type.mismatch UNIT-8",
         ],
         "{}",
         checked.report
