@@ -335,6 +335,8 @@ impl Emitter<'_> {
             }
             hold => hold,
         };
+        // FN-18: each argument stands in its parameter's slot, those of the
+        // braces included, whatever the order they are written in.
         let joined = |given: Vec<String>| {
             let given = call.order.iter().map(|&index| {
                 // The key, read or held, is checked where the operation is

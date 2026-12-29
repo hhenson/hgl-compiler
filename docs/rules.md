@@ -56,9 +56,7 @@ nothing of its own: another engine implements what the `hgraph` entry says,
 beside what the analyser records. A `lowering` entry names lowering's own
 refusals; one marked defensive is met by no program the analyser is known
 to accept. A `partial` entry says what is left, or points to the other stage's
-entry where that one does. OPS-9, OPS-11, MAP-4 and FN-18 have no `hgraph`
-entry: the target writes them, but none of its Rust or C++ cites them
-(#1988).
+entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
 it checks the two crates and the Rust sources and tests in `runtime/rust`.
