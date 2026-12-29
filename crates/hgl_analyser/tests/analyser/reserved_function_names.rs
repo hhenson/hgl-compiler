@@ -86,7 +86,7 @@ fn a_function_type_rejects_a_repeated_parameter_name() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:2:38 name/name.duplicate UNIT-5",
+            "m.hgl:2:39 name/name.duplicate UNIT-5",
             "m.hgl:5:22 name/name.duplicate UNIT-5",
         ],
         "{}",
