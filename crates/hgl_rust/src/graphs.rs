@@ -455,7 +455,11 @@ impl<'a> Writer<'a> {
         // NUM-11. Validate options before selecting or sharing a body.
         let order = call.evaluation_order();
         for &(slot, input) in &order {
-            let parameter = &signature.parameters[slot];
+            // FN-19: a pack can expand into more inputs than the declaration
+            // has parameters. Unsupported candidates are declined below.
+            let Some(parameter) = signature.parameters.get(slot) else {
+                continue;
+            };
             if name != "eq_" || !parameter.configuration || !natives::is_tolerance(&parameter.name)
             {
                 continue;
@@ -503,7 +507,10 @@ impl<'a> Writer<'a> {
         let mut node = Node::default();
         let mut connections = Vec::with_capacity(call.inputs.len());
         for (slot, input) in order {
-            let parameter = &signature.parameters[slot];
+            let Some(parameter) = signature.parameters.get(slot) else {
+                self.decline(at, format!("the lifted call of `{name}`"));
+                return String::new();
+            };
             let from = match &input.from {
                 Ok(from) => from,
                 Err(unwritten) => {

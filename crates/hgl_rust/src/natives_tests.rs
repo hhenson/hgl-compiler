@@ -337,6 +337,17 @@ fn swapped(x: i64, y: f64) -> i64 {
     );
 }
 
+/// FN-6, FN-19: the three inputs expand a single pack parameter.
+#[test]
+fn a_lifted_pack_is_declined_before_wiring_its_entries() {
+    let (_, said) = module(
+        "module m
+fn chain(a: bool, b: bool, c: bool) -> bool => all_(a, b, c)
+",
+    );
+    assert_eq!(said, ["2: the lifted call of `all_`"]);
+}
+
 /// EXPR-2, ERR-9: both options are unsupported. The first written wins.
 #[test]
 fn a_lifted_call_reports_the_first_written_refusal() {
