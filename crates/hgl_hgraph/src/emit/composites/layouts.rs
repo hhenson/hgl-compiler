@@ -1259,25 +1259,27 @@ impl Emitter<'_> {
         }
         let ancestors = ancestors(program, (self.module, index));
         let mut parents = Vec::new();
+        let mut parent_ids = Vec::new();
         for ancestor in &ancestors {
             self.note_types(ancestor);
             let Some(written) = cpp_type_in(program, ancestor, Some(value)) else {
                 self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&ancestor]));
                 return;
             };
-            // An abstract struct converts to each struct it inherits
-            // from, whose definition its own needs; the arguments it gives
-            // that struct are named, and need none.
-            if is_abstract
-                && let Type::Named {
-                    module,
-                    declaration,
-                    ..
-                } = ancestor
-                && *module == self.module
-                && *declaration != index
+            // TYPE-3: an abstract struct needs its local parents defined
+            // before its conversions. A concrete leaf registers against
+            // each parent, including those declared in other modules.
+            if let Type::Named {
+                module,
+                declaration,
+                ..
+            } = ancestor
             {
-                holds.insert(*declaration);
+                if !is_abstract {
+                    parent_ids.push((*module, *declaration));
+                } else if *module == self.module && *declaration != index {
+                    holds.insert(*declaration);
+                }
             }
             parents.push(written);
         }
@@ -1393,16 +1395,7 @@ impl Emitter<'_> {
             // The module header registers generic leaves once the
             // applications and their type headers are known (assemble).
             if !is_abstract && !bundle.is_empty() && !parents.is_empty() {
-                for ancestor in &ancestors {
-                    if let Type::Named {
-                        module,
-                        declaration,
-                        ..
-                    } = ancestor
-                    {
-                        layout.registration_parents.push((*module, *declaration));
-                    }
-                }
+                layout.registration_parents = parent_ids;
                 if parameters.is_empty() {
                     layout.registration = format!(
                         "inline const auto* const leaf_{index}_ = ::hgraph::value_schema_descriptor<{qualified}>::value_meta();\n"
