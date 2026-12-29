@@ -875,7 +875,7 @@ pub(in crate::values) fn instances_hold(
             if (recheck_told || recheck_resultless) && !recheck_graph && !recheck_endpoints {
                 let paths = chain.paths(program, &root_calls);
                 for report in body_reports.as_slice() {
-                    if recheck_told && diagnostics.as_slice().contains(report) {
+                    if recheck_told && body_already_reported(diagnostics, report) {
                         continue;
                     }
                     emit_instance_report(report.clone(), &paths, diagnostics);
@@ -1604,6 +1604,19 @@ impl InstanceChain<'_> {
             })
             .collect()
     }
+}
+
+/// GEN-7 D1: rereading a rejected list literal can put the concrete
+/// count in the message. Match that TYPE-10 mismatch by its location.
+fn body_already_reported(diagnostics: &Diagnostics, report: &Diagnostic) -> bool {
+    if report.rule != Some("TYPE-10") || report.code != Code::Catalogued(codes::TYPE_MISMATCH) {
+        return diagnostics.as_slice().contains(report);
+    }
+    diagnostics.as_slice().iter().any(|existing| {
+        existing.rule == report.rule
+            && existing.code == report.code
+            && existing.primary == report.primary
+    })
 }
 
 /// What is wrong with the types the body writes in the instance `made`:

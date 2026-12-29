@@ -468,10 +468,7 @@ impl<'a> Typer<'a> {
                           written: &RequirementType<'_>,
                           entries: &[PackEntry]|
          -> Option<bool> {
-            let read = {
-                let typer = typer.borrow();
-                read_requirement(&typer, owner, call, written, (parameters, &map))
-            }?;
+            let read = read_requirement(&typer.borrow(), owner, call, written, (parameters, &map))?;
             let kept = trial
                 .member_reads
                 .filter(|member| member.needs(call, &read));
