@@ -532,6 +532,51 @@ fn meets(
             == expectation.line
 }
 
+/// Reads source text for the unit tests of this crate's modules.
+#[cfg(test)]
+mod test_support {
+    use hgl_analyser::ParsedFile;
+    use hgl_diagnostics::Diagnostics;
+    use hgl_lexer::{lex, literal};
+    use hgl_parser::documentation::parse_examples;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    /// A program of one file, `m.hgl`, with its examples' diagnostics
+    /// kept apart, as a production build reads it (SDOC-6).
+    pub(crate) struct Parsed {
+        pub sources: SourceMap,
+        pub files: Vec<ParsedFile>,
+        /// What the lexer and parser reported for the file.
+        pub front_end: Diagnostics,
+        /// What the parser reported for its documentation examples.
+        pub examples: Diagnostics,
+    }
+
+    impl Parsed {
+        /// Lexes and parses `text`.
+        pub(crate) fn of(text: &str) -> Parsed {
+            let mut sources = SourceMap::new();
+            let file = sources.add("m.hgl", text).unwrap();
+            let limits = Limits::default();
+            let mut front_end = Diagnostics::new();
+            let tokens = lex(&sources, file, &mut front_end);
+            literal::validate_literals(&sources, file, &tokens, &mut front_end);
+            let entry = Entry::SourceFile;
+            let tree = parse(&sources, file, &tokens, entry, limits, &mut front_end);
+            let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
+            let mut examples = Diagnostics::new();
+            parsed.examples = parse_examples(&sources, file, &parsed.root, limits, &mut examples);
+            Parsed {
+                sources,
+                files: vec![parsed],
+                front_end,
+                examples,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod selector_tests {
     use super::matches;

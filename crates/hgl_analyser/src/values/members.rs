@@ -364,7 +364,7 @@ impl Typer<'_> {
     pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
         super::children::read_whole_all_valid(ty)
             || (matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
-                && (self.has_struct_requirement(ty)
+                && (self.requires_struct(ty)
                     || self.declared_type_bound(ty).is_some_and(|types| {
                         !types.is_empty() && types.iter().all(super::children::read_whole_all_valid)
                     })))
@@ -373,16 +373,23 @@ impl Typer<'_> {
     /// GEN-19b, TIME-1: a struct requirement can identify a projection
     /// while its receiver type and field name both await fitting.
     pub(super) fn continues_chain(&self, node: Written<'_>, ty: &Type) -> bool {
-        self.continues_child_chain(node, ty, || self.has_struct_requirement(ty))
+        self.continues_child_chain(node, ty, || self.requires_struct(ty))
     }
 
-    /// GEN-3: a category requirement can prove that a type is a struct.
-    fn has_struct_requirement(&self, ty: &Type) -> bool {
+    /// GEN-3: structural fields are available for every admitted type.
+    pub(super) fn requires_struct(&self, ty: &Type) -> bool {
         super::requirements::category_holds(
             self.env.program,
             ty,
             super::requirements::Categories::ANY_STRUCT,
         ) == Some(true)
+    }
+
+    /// CTRL-12, EXPR-17: naming fields needs only the layout, even
+    /// when a generic requirement establishes it for an input child.
+    pub(super) fn names_fields(&self, node: Written<'_>, ty: &Type) -> bool {
+        self.names_concrete_fields(node, ty)
+            || self.loop_names_only(node) && self.requires_struct(ty)
     }
 
     /// TIME-1: check the child when the projection ends.
@@ -395,7 +402,14 @@ impl Typer<'_> {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
-        self.read_child_leaf(node, value, fit, Self::requires_whole_admission)
+        let names_fields = self.names_fields(node, &value.ty);
+        self.read_child_leaf(
+            node,
+            value,
+            fit,
+            names_fields,
+            Self::requires_whole_admission,
+        )
     }
 
     /// FN-1: only a reread with substituted inputs can need the original
@@ -778,6 +792,7 @@ impl<'a> Typer<'a> {
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind,
             ..
@@ -830,7 +845,7 @@ impl<'a> Typer<'a> {
         // place. A pack takes the arguments its neighbours leave
         // (GEN-10); where they are not known, neither is it.
         let ty = program
-            .specialized_member(read, arguments, member)
+            .specialized_member(read, arguments, widths.as_deref(), member)
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
@@ -996,6 +1011,7 @@ impl<'a> Typer<'a> {
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind: NamedKind::Struct,
             ..
@@ -1014,7 +1030,7 @@ impl<'a> Typer<'a> {
         let specialized = self
             .env
             .program
-            .specialized_member(read, arguments, position)
+            .specialized_member(read, arguments, widths.as_deref(), position)
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let placed_ty = placed(specialized, &own);

@@ -1515,6 +1515,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: false,
                         spelled: None,
+                        symbolic_place: None,
                     },
                     None => self.give(key, node),
                 })
@@ -1982,6 +1983,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: None,
             spelled: None,
+            symbolic_place: None,
             retried,
             node: Some(node.clone()),
         }

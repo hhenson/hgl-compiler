@@ -893,12 +893,12 @@ impl<'a> Typer<'a> {
     /// GEN-7b, GEN-10h: the type of a value bound by a generic field loop
     /// also makes candidate selection depend on the instance's layout.
     pub(super) fn uses_generic_field(&self, given: &[Given], place: Option<&Type>) -> bool {
-        self.flow.field_items().iter().any(|(at, _, _)| {
+        self.flow.fields().iter().any(|field| {
             given
                 .iter()
                 .map(Given::ty)
                 .chain(place)
-                .any(|ty| mentions(ty, &[*at]))
+                .any(|ty| mentions(ty, &[field.at]))
         })
     }
 
@@ -944,7 +944,7 @@ impl<'a> Typer<'a> {
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
-        let own: Vec<_> = self.env.generic_locations();
+        let own = self.stated_for();
         if own.is_empty() {
             return Settled::Elsewhere;
         }
@@ -1067,7 +1067,7 @@ impl<'a> Typer<'a> {
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
-        let own: Vec<_> = self.env.generic_locations();
+        let own = self.stated_for();
         let generic_operands = self.generic_operands(given, &own);
         let evidence_types: Vec<_> = given
             .iter()
@@ -1189,13 +1189,15 @@ impl<'a> Typer<'a> {
             ))
         };
         let can_try = given.iter().all(|given| {
+            let source = given.source();
+            let ungrouped = source.ungrouped();
+            // GEN-7b, EXPR-9: keyed braces take their place from each
+            // candidate, just like bracket and tuple literals.
             !given.by_place
-                || given.source().ungrouped().sequence()
-                || written_tuple(given.source())
-                || !matches!(
-                    self.source_constant(given.source(), None),
-                    Err(Fault::NotConstant)
-                )
+                || ungrouped.sequence()
+                || ungrouped.view().keyed()
+                || written_tuple(source)
+                || !matches!(self.source_constant(source, None), Err(Fault::NotConstant))
         });
         if memberships.is_empty() && uses_member {
             ordinary_trials.push(Vec::new());
@@ -1326,7 +1328,39 @@ impl<'a> Typer<'a> {
             return Settled::Deferred(Type::Unknown);
         }
         if let Some((combination, pack_members, report)) = failed {
-            return self.listed_rejection(&combination, pack_members, report);
+            let mut members = self.members_named(&combination);
+            let reflected = !pack_members.is_empty();
+            members.extend(pack_members.into_iter().map(|((pack, key), ty)| {
+                let name = self
+                    .env
+                    .signature
+                    .generics
+                    .iter()
+                    .find(|generic| generic.at == pack)
+                    .map_or("_", |generic| generic.name.as_str());
+                let key = match key.value {
+                    ConstantValue::Str(name) => format!("{name:?}"),
+                    ConstantValue::Int(index) => index.to_string(),
+                    _ => key.text,
+                };
+                format!("`{name}[{key}]` = `{ty}`")
+            }));
+            if members.is_empty() {
+                return Settled::Rejected(report);
+            }
+            if reflected {
+                return Settled::Rejected(report.with_note(format!(
+                    "for {}, which the declaration's `requires` admits: the body must \
+                     support the call under its stated requirements (GEN-7)",
+                    members.join(" and ")
+                )));
+            }
+            return Settled::Rejected(report.with_note(format!(
+                "for {}, which the declaration's `requires` admits: a membership authorises an \
+                 operation only where each listed member has a candidate for it (GEN-3, \
+                 GEN-7)",
+                members.join(" and ")
+            )));
         }
         if tried == 0 {
             return Settled::Rejected(unsettled(self));
@@ -1409,71 +1443,6 @@ impl<'a> Typer<'a> {
         self.report_basis(name, Basis::Listed);
         self.results.record_selection(record);
         Settled::Deferred(gives)
-    }
-
-    /// GEN-7: identify the admitted arguments and reflected entries
-    /// for which the call failed, if a trial supplied them.
-    fn listed_rejection(
-        &self,
-        combination: &[(Location, Argument)],
-        pack_members: Vec<((Location, Constant), Type)>,
-        report: hgl_diagnostics::Diagnostic,
-    ) -> Settled {
-        let mut members: Vec<String> = combination
-            .iter()
-            .map(|(at, member)| {
-                let generic = self
-                    .env
-                    .signature
-                    .generics
-                    .iter()
-                    .find(|generic| generic.at == *at);
-                let parameter = generic.map_or("_", |generic| generic.name.as_str());
-                if let Argument::Type(ty) = member
-                    && generic.is_some_and(|generic| matches!(generic.kind, GenericKind::Value(_)))
-                {
-                    return format!("`type({parameter})` = `{ty}`");
-                }
-                let member = match member {
-                    Argument::Type(ty) => ty.to_string(),
-                    Argument::Constant(constant) => constant.text.clone(),
-                    Argument::NoResult => "none".to_string(),
-                };
-                format!("`{parameter}` = `{member}`")
-            })
-            .collect();
-        let reflected = !pack_members.is_empty();
-        members.extend(pack_members.into_iter().map(|((pack, key), ty)| {
-            let name = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == pack)
-                .map_or("_", |generic| generic.name.as_str());
-            let key = match key.value {
-                ConstantValue::Str(name) => format!("{name:?}"),
-                ConstantValue::Int(index) => index.to_string(),
-                _ => key.text,
-            };
-            format!("`{name}[{key}]` = `{ty}`")
-        }));
-        if members.is_empty() {
-            return Settled::Rejected(report);
-        }
-        if reflected {
-            return Settled::Rejected(report.with_note(format!(
-                "for {}, which the declaration's `requires` admits: the body must \
-                 support the call under its stated requirements (GEN-7)",
-                members.join(" and ")
-            )));
-        }
-        Settled::Rejected(report.with_note(format!(
-            "for {}, which the declaration's `requires` admits: a membership authorises an \
-             operation only where each listed member has a candidate for it (GEN-3, \
-             GEN-7)",
-            members.join(" and ")
-        )))
     }
 
     /// GEN-17, ERR-9: the operation needs a member whose lookup still waits
@@ -1746,7 +1715,10 @@ impl<'a> Typer<'a> {
                             super::expressions::ExpressionFit::InputPattern,
                         )
                     } else {
-                        self.read_source(given.source(), Some(&Type::Unknown))
+                        // GEN-7: a symbolic request can leave no candidate
+                        // while other parts of this input are closed.
+                        let place = given.symbolic_place.as_ref();
+                        self.read_source(given.source(), place.or(Some(&Type::Unknown)))
                     }
                 } else {
                     given.value
