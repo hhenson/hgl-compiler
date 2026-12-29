@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 hgl_diagnostics.workspace = true
 hgl_analyser.workspace = true
+hgl_value_rules.workspace = true
 petgraph.workspace = true
 
 [dev-dependencies]

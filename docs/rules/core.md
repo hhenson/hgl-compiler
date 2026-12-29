@@ -1412,8 +1412,9 @@ hgraph: done
 
 - Uses the runtime's microsecond cycle resolution and sentinel bounds. Dense traces use
   the same smallest step.
-- An out-of-range start or end fails with `run.bounds` before graph construction,
-  before an entry argument is evaluated, held or not (#2078).
+- A start before the earliest start or an end after the latest end fails with
+  `run.bounds` before graph construction and entry argument evaluation (#2078).
+- A negative length that would end before year 1 still runs zero cycles (#3227).
 
 runner: planned
 
@@ -2389,9 +2390,11 @@ hgraph: partial
 - An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
+- A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
+- Left: a partial update to a nullable struct that has no value fails, but not where a later offer in the same batch removes the key, position or field that holds it. The removal alone is then published (#4117).
 
 ## CSVC-12
 

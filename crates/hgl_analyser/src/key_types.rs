@@ -893,7 +893,10 @@ fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
 }
 
 /// The types `arguments` give the pack at `slot`; `None` where one is none.
-fn type_pack_argument(slot: usize, arguments: &[Argument]) -> Option<crate::hir::TypePackArgument> {
+pub(crate) fn type_pack_argument(
+    slot: usize,
+    arguments: &[Argument],
+) -> Option<crate::hir::TypePackArgument> {
     let types: Option<Vec<Type>> = arguments
         .iter()
         .map(|argument| match argument {
