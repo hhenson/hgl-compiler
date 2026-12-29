@@ -1323,13 +1323,11 @@ impl<'a> Typer<'a> {
         // parameter of a value function, or one declared `const`, takes
         // its entries in order. A connection's fixed list is taken by
         // an unsized input too, and a lifted value function waits for
-        // it whole (FN-12).
+        // it whole (FN-12). An earlier argument that decides the list
+        // type also decides its size (GEN-2b).
         let fixed_list = takes == Takes::Parameters
-            && if self.composes(&value) {
-                slot.any_size
-            } else {
-                slot.listed || slot.constant
-            }
+            && slot.any_size
+            && (self.composes(&value) || slot.listed || slot.constant)
             && self.fixed_list_input(&slot.ty, slot.listed, &value);
         if lifted || fixed_list || (!traced && holds_trace(&value.ty)) {
             value

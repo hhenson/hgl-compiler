@@ -573,6 +573,28 @@ const fn rejected() -> i64 => relay(2.0)",
     assert!(mismatched, "{summary:?}");
 }
 
+/// GEN-2b.5, GEN-5: a typed input that disagrees with a written
+/// generic rules out the operator's candidates.
+#[test]
+fn an_input_that_disagrees_with_a_written_generic_rules_out_the_operator() {
+    let checked = module(
+        "operator g<T>(a: T, b: T) -> T
+impl const fn g<T>(a: T, b: T) -> T => a
+const fn valid() -> f64 => g<f64>(1, 2)
+const fn invalid(n: i64) -> f64 => g<f64>(n, 2)",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
 /// payload type gives both the literal and the null branch their place.
 #[test]

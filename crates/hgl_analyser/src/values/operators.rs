@@ -367,7 +367,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit(public, said, &given) {
+        if !self.written_operator_inputs_fit(name, public, said, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -2604,8 +2604,10 @@ impl<'a> Typer<'a> {
     /// GEN-8 and EXPR-5: a written generic argument fixes the public
     /// parameter types it determines. Fit those arguments before trying
     /// candidates, without changing the readings used to choose one.
+    /// GEN-2b: an input mismatch rules out every candidate.
     fn written_operator_inputs_fit(
         &mut self,
+        name: &TokenSite,
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &[Given],
@@ -2721,7 +2723,26 @@ impl<'a> Typer<'a> {
             self.take_back(mark, false);
         }
         let fits = rejected.is_empty();
-        for diagnostic in rejected {
+        let (mismatches, other): (Vec<_>, Vec<_>) = rejected
+            .into_iter()
+            .partition(|report| report.code.as_str() == codes::TYPE_MISMATCH);
+        if !mismatches.is_empty() {
+            let mut report = error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                Location::new(self.env.file, name.span),
+                format!(
+                    "no candidate of `{}` fits the written type arguments and inputs",
+                    name.text
+                ),
+                "GEN-5",
+            );
+            for mismatch in mismatches {
+                report = report.with_related(mismatch.primary, mismatch.message);
+            }
+            self.results.diagnostics.emit(report);
+        }
+        for diagnostic in other {
             self.results.diagnostics.emit(diagnostic);
         }
         fits
