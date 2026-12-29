@@ -744,6 +744,49 @@ fn pick(open: bool, a: i64, b: i64, const by: i64) -> i64 {
     assert_eq!(selection.branches[1].inputs, at.locals(&["b"]));
 }
 
+/// CTRL-4, CTRL-14, EXPR-3, SVC-23: a deferred arm takes the incoming
+/// port only if a path reads it before replacement or forwards it.
+#[test]
+fn a_deferred_assignment_needs_only_the_binding_it_reads() {
+    for (work, needs_x) in [
+        ("x = if 6 / by > 2 { b } else { c }", false),
+        ("if 6 / by > 2 { x = b } else { x = c }", false),
+        ("if 6 / by > 2 { x = b }", true),
+        ("x = if 6 / by > 2 { x } else { b }", true),
+        ("x = b\n        if 6 / by > 2 { x = x + c }", false),
+        ("if 6 / by > 2 { x = x + b }\n        x = c", true),
+        (
+            "for i in 0..<1 { x = if 6 / by > 2 { b } else { c } }",
+            false,
+        ),
+        (
+            "for i in 0..<by { x = if 6 / by > 2 { b } else { c } }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "module m
+fn pick(open: bool, a: i64, b: i64, c: i64, const by: i64) -> i64 {{
+    var x = a
+    if open {{
+        {work}
+    }} else {{ x = b }}
+    return x
+}}
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let at = At::new(&program, "pick", 1);
+        let (selection, _) = selection(at.lower(1));
+        let x = at.local("x");
+        assert!(selection.captures.inputs.contains(&x), "{work}");
+        let arm = &selection.branches[0];
+        assert!(arm.built.on_activation(), "{work}");
+        assert_eq!(arm.inputs.contains(&x), needs_x, "{work}");
+        assert!(!selection.branches[1].inputs.contains(&x), "{work}");
+    }
+}
+
 /// CTRL-2, CTRL-6, FN-9, ERR-5: a wiring-time switch with a possible miss
 /// defers its temporal arm. A default, covering labels, or a temporal
 /// selector leaves the arm precompiled when its other work is infallible.

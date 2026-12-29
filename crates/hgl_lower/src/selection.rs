@@ -313,7 +313,7 @@ pub struct Selection {
 pub struct Branch {
     /// What selects the branch.
     pub key: Key,
-    /// The shared connection inputs this branch names or forwards
+    /// The shared connection inputs this branch can read or forward
     /// (CTRL-4, CTRL-7). A deferred branch needs these before activation.
     pub inputs: Vec<usize>,
     /// The complete child graph.
@@ -1023,15 +1023,78 @@ fn assigned(
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
 /// when it exists on every path that reaches that boundary.
 fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
+    incoming(var, statements, tail, None) == Incoming::Replaced
+}
+
+/// CTRL-4, CTRL-14: across alternatives a read on any path needs the
+/// input. Otherwise it survives if any continuing path leaves it alone.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Incoming {
+    Replaced,
+    Retained,
+    Read,
+}
+
+impl Incoming {
+    /// Visit later work only while it can still see the incoming value.
+    fn then(self, next: impl FnOnce() -> Self) -> Self {
+        match self {
+            Self::Retained => next(),
+            other => other,
+        }
+    }
+}
+
+/// SVC-23: for an existing binding, stop at the first read or definite
+/// replacement. First-binding checks pass no program and only track writes.
+fn incoming(
+    var: usize,
+    statements: &[Stmt],
+    tail: Option<&Expr>,
+    reads: Option<&Program>,
+) -> Incoming {
+    use Incoming::{Read, Replaced, Retained};
+    use hgl_analyser::ConstInputs;
     use hgl_analyser::hir::{BinaryOperator, Node};
-    let mut bound = false;
+    let expr = |value: &Expr| incoming(var, &[], Some(value), reads);
+    let block = |body: &[Stmt]| incoming(var, body, None, reads);
+    // CTRL-15: only the first pass can read the incoming binding before
+    // a definite write. A possible zero passes also preserves the input.
+    let passes = |sequence: &Expr, body: &[Stmt], tail: Option<&Expr>| {
+        let Some(program) = reads else {
+            return Retained;
+        };
+        let count = crate::references::passes::pass_count(
+            sequence,
+            &|bound| program.range_bound(bound, &[]),
+            &|key| program.collection_key(key, &[]),
+        );
+        let pass = || incoming(var, body, tail, reads);
+        match count {
+            Some(count) if count.required > 0 => pass(),
+            Some(count) if count.optional == 0 => Retained,
+            _ => Retained.max(pass()),
+        }
+    };
+    let mut state = Retained;
     walk_block_nodes_if(statements, tail, &mut |node| {
-        if bound {
+        if state != Retained {
             return false;
         }
-        let binds = |expr: &Expr| binds_on_exit(var, &[], Some(expr));
-        bound = match node {
-            Node::Statement(Stmt::Assign { local, .. }) if *local == var => true,
+        state = match node {
+            // EXPR-3: the RHS, including the old value in a compound
+            // assignment, is evaluated before the new binding takes effect.
+            Node::Statement(Stmt::Assign { local, value, .. }) if *local == var => {
+                if reads.is_some() && expr(value) == Read {
+                    Read
+                } else {
+                    Replaced
+                }
+            }
+            // CTRL-5: a return never forwards a variable to the continuation.
+            Node::Statement(Stmt::Return { value, .. }) if reads.is_some() => {
+                value.as_ref().map_or(Retained, expr).then(|| Replaced)
+            }
             Node::Expression(Expr {
                 kind:
                     ExprKind::If {
@@ -1041,7 +1104,9 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
                         ..
                     },
                 ..
-            }) => binds(condition) || (otherwise.as_deref().is_some_and(binds) && binds(then)),
+            }) => {
+                expr(condition).then(|| expr(then).max(otherwise.as_deref().map_or(Retained, expr)))
+            }
             // EXPR-6: connected Boolean operators are calls in the HIR.
             // A scalar connective can skip its right operand.
             Node::Expression(Expr {
@@ -1053,34 +1118,63 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
                         ..
                     },
                 ..
-            }) => binds(left) || (crate::graphs::always_evaluates_right(*op, left) && binds(right)),
+            }) => expr(left).then(|| {
+                if crate::graphs::always_evaluates_right(*op, left) {
+                    expr(right)
+                } else if reads.is_some() {
+                    Retained.max(expr(right))
+                } else {
+                    Retained
+                }
+            }),
             Node::Statement(Stmt::Switch {
                 selector,
                 cases,
                 default,
                 ..
-            }) => {
+            }) => expr(selector).then(|| {
                 // An unmatched selector fails and cannot reach the exit (CTRL-6).
-                binds(selector)
-                    || ((!cases.is_empty() || default.is_some())
-                        && cases
-                            .iter()
-                            .all(|case| binds_on_exit(var, &case.body, None))
-                        && default
-                            .as_ref()
-                            .is_none_or(|body| binds_on_exit(var, body, None)))
+                cases
+                    .iter()
+                    .map(|case| case.body.as_slice())
+                    .chain(default.as_deref())
+                    .map(block)
+                    .max()
+                    .unwrap_or(Retained)
+            }),
+            Node::Statement(Stmt::For { sequence, body, .. }) => {
+                expr(sequence).then(|| passes(sequence, body, None))
             }
-            Node::Statement(Stmt::For { sequence, .. }) => binds(sequence),
             Node::Expression(Expr {
-                kind: ExprKind::ListComprehension { sequence, .. },
+                kind:
+                    ExprKind::ListComprehension {
+                        sequence, entry, ..
+                    },
                 ..
-            }) => binds(sequence),
-            Node::Statement(Stmt::While { condition, .. }) => condition.as_ref().is_some_and(binds),
+            }) => expr(sequence).then(|| passes(sequence, &[], Some(entry))),
+            Node::Statement(Stmt::While {
+                condition, body, ..
+            }) => condition.as_ref().map_or(Retained, expr).then(|| {
+                if reads.is_some() {
+                    Retained.max(block(body))
+                } else {
+                    Retained
+                }
+            }),
+            Node::Expression(value) if reads.is_some() => {
+                if value.local_read() == Some(var)
+                    || crate::graphs::anonymous_captures(value).contains(&var)
+                {
+                    Read
+                } else {
+                    return true;
+                }
+            }
             _ => return true,
         };
         false
     });
-    bound
+    state
 }
 
 /// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
@@ -1295,7 +1389,8 @@ fn selection(
             );
             // Even a first binding confined to this arm needs local storage.
             let mut declares: Vec<_> = writes
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|var| !bound.contains(var))
                 .collect();
             // The continuation owns its ordinary variables and can rebind
@@ -1310,17 +1405,29 @@ fn selection(
                 );
             }
             let (body, sources) = child(site, (&captures, &built), &branch, &gives, at);
-            // CTRL-4: an unchanged variable can be an implicit output
-            // even when the branch never mentions it.
+            // CTRL-4: the final local can be a replacement. Only a path
+            // that keeps its incoming binding forwards the original port.
             let inputs = captures
                 .inputs
                 .iter()
                 .copied()
                 .filter(|input| {
-                    named.contains(input)
-                        || sources.iter().any(
-                            |source| matches!(source, Operand::Local { local } if local == input),
-                        )
+                    let forwarded = sources
+                        .iter()
+                        .any(|source| matches!(source, Operand::Local { local } if local == input));
+                    if !writes.contains(input) {
+                        return named.contains(input) || forwarded;
+                    }
+                    match incoming(
+                        *input,
+                        &branch.statements,
+                        branch.value.as_ref(),
+                        Some(program),
+                    ) {
+                        Incoming::Read => true,
+                        Incoming::Retained => forwarded,
+                        Incoming::Replaced => false,
+                    }
                 })
                 .collect();
             Branch {

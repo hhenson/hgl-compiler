@@ -409,8 +409,9 @@ the selected side of the feedback (SVC-53).
 When a run checks timing or cycles at construction, `SelectionReads`
 records which captures ordinary choices use in eager branches in both
 adaptors and the entry (CTRL-1, SVC-23, SVC-39). A deferred sibling
-keeps the inputs it names or forwards, leaving the other slots available
-for filtering (CTRL-4, CTRL-7, FN-9). Each eager branch
+keeps inputs it can read before replacement or forward unchanged. A
+write alone requires a boundary slot but leaves its incoming connection
+available for filtering (CTRL-4, CTRL-7, CTRL-14, FN-9). Each eager branch
 records the incoming endpoints of a variable so a read after rebinding
 counts only if it still reads an incoming endpoint (CTRL-14). An unused
 slot in the shared boundary gets a silent port. Each actual input still

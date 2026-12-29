@@ -255,6 +255,34 @@ test an_eager_branch_skips_its_capture_beside_a_deferred_branch {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
+# CTRL-4, CTRL-14, SVC-23. The deferred branch replaces x on every
+# path. Only the eager branch can forward its incoming key count.
+adaptor mixed_variable{on: bool, by: i64 = 2} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    scaled = table(10)
+    var x = n
+    if enabled() {
+        if !on { x = one() }
+    } else {
+        x = if 6 / by > 2 { fallback } else { counting() }
+    }
+    joined = x
+    changes = n
+}
+
+test the_eager_arm_forwards_the_variable {
+    bind mixed_variable{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test both_arms_replace_the_variable {
+    bind mixed_variable{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
 # SVC-39. Only the entry can close the path from keys through the
 # channel's send and the feed back to the subscription key.
 channel wire(send: i64)
@@ -297,4 +325,4 @@ test an_inner_choice_alone_can_leave_out_a_cycle {
     assert eval optional_client(y: [1]) == [10]
 }
 
-# eval-run: compiler, 17 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# eval-run: compiler, 19 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
