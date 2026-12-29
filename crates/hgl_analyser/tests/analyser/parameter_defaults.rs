@@ -1171,7 +1171,7 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
         ),
         (plain.to_string(), candidate("", "a == 0"), None),
         (public("b != 1 || a == 0"), simple.clone(), rejects),
-        (public("a == 0 || b != 1"), simple.clone(), None),
+        (public("a == 0 || b != 1"), simple, None),
         // GEN-6g: the public-only default is read before the
         // candidate's own guard refuses it.
         (
@@ -1185,7 +1185,6 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
             "impl const fn wide<T, const a: i64, const b: i64>(x: T) -> i64 => b\n".to_string(),
             rejects,
         ),
-        (public("b != 1 && T in {str}"), simple.clone(), rejects),
         // EXPR-6: the public guard skips both the right operand
         // and the candidate guard, even though both mention b.
         (
@@ -1203,6 +1202,35 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
             checked.summary(),
             Vec::from_iter(expected),
             "{operator}{candidate}{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2d, GEN-5, EXPR-6: the public type guard refuses the call.
+/// Only a default read before that refusal can fail. Keep the candidate
+/// generic so its declaration admits the operator's str input (GEN-6).
+#[test]
+fn a_public_type_refusal_preserves_only_earlier_reads() {
+    for (guard, expected) in [
+        (
+            "b != 1 && T in {str}",
+            "type/generic.argument_constant GEN-8",
+        ),
+        (
+            "T in {str} && b != 1",
+            "operator/operator.no_candidate GEN-5",
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator wide<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 requires {guard}\n\
+             impl const fn wide<T, const a: i64>(x: T) -> i64 => 1\n\
+             const fn u() -> i64 => wide(1, a: 0)\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:4:24 {expected}")],
+            "{guard}: {}",
             checked.report
         );
     }
