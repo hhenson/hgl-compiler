@@ -73,14 +73,16 @@ pub(super) fn may_compete(
             }))
 }
 
-/// Whether a constructor or a call that takes its type from its place, which is
-/// `value` or stands in it, has a list alone (GEN-2b, GEN-2e).
+/// Whether a constructor, or a call that takes its type from its place, which is
+/// `value` or stands in it, has a list alone (GEN-2b, GEN-2e). A dictionary's
+/// entries are read again as its own types, and a constructor there no longer
+/// tells whether it takes its type from its place.
 fn has_placed_sequence(program: &Program, value: &Expr) -> bool {
     let listed = |ty: &Type| ty.any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false);
     let mut found = false;
     value.walk_nodes(&mut |part| {
-        found |= matches!(part, Node::Expression(part)
-            if listed(&part.ty) && adapts(program, part));
+        found |= matches!(part, Node::Expression(part) if listed(&part.ty)
+            && (matches!(part.kind, ExprKind::Construct { .. }) || adapts(program, part)));
     });
     found
 }
@@ -140,7 +142,7 @@ pub(super) struct CandidateGroup<'g, 's> {
     /// The readings of each candidate that R1 and R2 leave, apart. None
     /// where a candidate that is not told could still be one (GEN-5i).
     survivors: &'g [Vec<Reading>],
-    /// The lists that brackets make at an `any`.
+    /// The readings that brackets have alone, which they keep at an `any`.
     lists: &'g [Reading],
 }
 
@@ -253,25 +255,40 @@ fn supply(program: &Program, arg: &Given, ty: &Type, lists: &[Reading], out: &mu
         collect(node, ty, lists, out);
     }
     let alone = arg.alone.as_ref().unwrap_or(&arg.value.ty);
-    collect_placed(program, (&arg.value, alone), node, ty, out);
+    collect_placed(program, (&arg.value, alone), node, ty, lists, out);
 }
 
 /// GEN-2b, GEN-2e, GEN-5g: the readings that `ty` supplies to the sequences in
 /// the fields of a constructor, or the arguments of a call, that takes its type
-/// from its place, and is `value` or stands in it.
+/// from its place, and is `value` or stands in it. An `any` leaves each part
+/// the reading of `lists`, which it has alone (EXPR-9).
 fn collect_placed(
     program: &Program,
     (value, alone): (&Expr, &Type),
     node: Written<'_>,
     ty: &Type,
+    lists: &[Reading],
     out: &mut Vec<Reading>,
 ) {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
+    let any = matches!(ty, Type::Scalar(Scalar::Any));
     let mut part = |value: &Expr, node: Written<'_>, ty: &Type| {
-        collect_placed(program, (value, &value.ty), node, ty, out);
+        collect_placed(program, (value, &value.ty), node, ty, lists, out);
     };
     match &value.kind {
+        ExprKind::Tuple(entries) | ExprKind::Sequence(entries) if any => {
+            for (value, node) in entries.iter().zip(node.entries()) {
+                part(value, node, ty);
+            }
+        }
+        ExprKind::Pairs(entries) if any => {
+            for ((key, value), pair) in entries.iter().zip(node.entries()) {
+                for (own, node) in [key, value].into_iter().zip(pair.entries()) {
+                    part(own, node, ty);
+                }
+            }
+        }
         ExprKind::Tuple(entries) => {
             if let Type::Tuple(types) = ty
                 && entries.len() == types.len()
@@ -308,8 +325,6 @@ fn collect_placed(
         ExprKind::Construct { arguments, .. } | ExprKind::Call { arguments, .. }
             if adapts(program, value) || !matches!(value.kind, ExprKind::Call { .. }) =>
         {
-            // EXPR-9: an `any` takes it with the lists it has alone.
-            let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
             let places = |ty: &Type| -> Vec<Option<Type>> {
                 if matches!(value.kind, ExprKind::Call { .. }) {
                     return call_places(program, value, ty);
@@ -320,7 +335,11 @@ fn collect_placed(
                 arguments.iter().map(place).collect()
             };
             let owns = places(alone);
-            let types = if any(ty) { owns.clone() } else { places(ty) };
+            let types = if any {
+                vec![Some(ty.clone()); arguments.len()]
+            } else {
+                places(ty)
+            };
             let nodes: Vec<_> = node.arguments().map(|(_, node)| node).collect();
             if nodes.len() != arguments.len() {
                 return;
@@ -331,9 +350,8 @@ fn collect_placed(
                 let Some(Some(ty)) = types.get(index) else {
                     continue;
                 };
-                let ty = if any(ty) { &own } else { ty };
-                collect(node, ty, &[], out);
-                collect_placed(program, (&argument.value, &own), node, ty, out);
+                collect(node, ty, lists, out);
+                collect_placed(program, (&argument.value, &own), node, ty, lists, out);
             }
         }
         _ => {}
@@ -577,7 +595,9 @@ fn any_pair<'a>(
 impl<'a> Typer<'a> {
     /// EXPR-9: the lists that written sequences make of their entries, pairs
     /// among them, where a candidate takes them as an `any`. Brackets whose
-    /// entries give no list, `[]` and `[1, "a"]`, are none.
+    /// entries give no list, `[]` and `[1, "a"]`, are none. Those in the fields
+    /// of a constructor or the arguments of a call keep the reading they have
+    /// there with nothing expected (GEN-2b, GEN-2e).
     fn default_lists(
         &mut self,
         candidates: &[Candidate<'a>],
@@ -590,6 +610,26 @@ impl<'a> Typer<'a> {
         }
         let mut sources = Vec::new();
         let mut defaults = std::collections::HashMap::new();
+        let mut lists = Vec::new();
+        for arg in given {
+            if let Some(node) = arg.operand(self.env.program) {
+                let program = self.env.program;
+                let alone = arg.alone.as_ref().unwrap_or(&arg.value.ty);
+                let mut own = Vec::new();
+                collect_placed(program, (&arg.value, alone), node, alone, &[], &mut own);
+                // GEN-5g, condition 6, as below.
+                let mut fixed = Vec::new();
+                if let Some(public) = &arg.explicit {
+                    supply(program, arg, public, &[], &mut fixed);
+                }
+                lists.extend(own.into_iter().filter(|own| {
+                    whole(&own.ty)
+                        && !fixed
+                            .iter()
+                            .any(|read| !read.list() && read.source.site() == own.source.site())
+                }));
+            }
+        }
         for arg in given.iter().filter(|arg| arg.by_place) {
             let Some(node) = arg.operand(self.env.program) else {
                 continue;
@@ -624,7 +664,6 @@ impl<'a> Typer<'a> {
             }
         }
         let any = Type::Scalar(Scalar::Any);
-        let mut lists = Vec::new();
         for source in sources {
             if let Some(ty) = defaults.remove(&source.at()) {
                 lists.push(Reading { source, ty });

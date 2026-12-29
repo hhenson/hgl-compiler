@@ -519,6 +519,38 @@ fn brackets_in_a_constructor_are_a_list_before_other_arguments_rank() {
             "Box<tuple<set<i64>, set<i64>>>",
             "Box(value: pair([1], [2]))",
         ),
+        // EXPR-9: brackets below an `any` are the list they are alone.
+        ("tuple<any>", "tuple<set<i64>>", "keep(([1],))"),
+        (
+            "Box<tuple<any>>",
+            "Box<tuple<set<i64>>>",
+            "Box(value: ([1],))",
+        ),
+        (
+            "tuple<any, set<i64>>",
+            "tuple<set<i64>, set<i64>>",
+            "pair([1], [2])",
+        ),
+        ("list<any>", "list<set<i64>>", "keep([[1], [2]])"),
+        (
+            "tuple<any>",
+            "tuple<Box<set<i64>>>",
+            "keep((Box(value: [1]),))",
+        ),
+        (
+            "tuple<any>",
+            "tuple<list<Box<set<i64>>>>",
+            "keep(([Box(value: [1])],))",
+        ),
+        ("any", "tuple<Box<set<i64>>>", "(Box(value: [1]),)"),
+        ("any", "list<Box<set<i64>>>", "[Box(value: [1])]"),
+        ("any", "set<Box<set<i64>>>", "{Box(value: [1]),}"),
+        (
+            "tuple<any>",
+            "tuple<dict<str, Box<set<i64>>>>",
+            "keep(({\"a\": Box(value: [1])},))",
+        ),
+        ("tuple<any>", "tuple<dict<str, i64>>", "keep(([\"a\": 1],))"),
     ] {
         let checked = module(&format!(
             "struct Box<T> {{ value: T }}\n\
@@ -559,6 +591,12 @@ fn fields_read_otherwise_by_each_candidate_are_ambiguous() {
         ("two([1], [2])", &["operator/operator.ambiguous"]),
         ("Duo(a: [1], b: {2,})", &[]),
         ("two([1], {2,})", &[]),
+        ("two(([1],), ([2],))", &["operator/operator.ambiguous"]),
+        // Braces are a set, and the list of the first is preferred.
+        (
+            "two(([1],), ({2,},))",
+            &["local:warning/operator.sequence_reading"],
+        ),
     ] {
         let checked = module(&format!(
             "struct Duo<A, B> {{\n    a: A\n    b: B\n}}\n\
@@ -566,6 +604,8 @@ fn fields_read_otherwise_by_each_candidate_are_ambiguous() {
              operator cross<T>(d: T) -> i64\n\
              impl const fn cross(d: Duo<list<i64>, set<i64>>) -> i64 => 1\n\
              impl const fn cross(d: Duo<set<i64>, list<i64>>) -> i64 => 2\n\
+             impl const fn cross(d: Duo<tuple<any>, tuple<set<i64>>>) -> i64 => 3\n\
+             impl const fn cross(d: Duo<tuple<set<i64>>, tuple<any>>) -> i64 => 4\n\
              const fn call() -> i64 => cross({given})\n"
         ));
         let found: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
@@ -675,4 +715,49 @@ fn a_constructor_is_compared_apart_from_its_fields() {
         selected(&checked, "calls"),
         ["outer(Box<Side>)", "parent(Child<i64?>)"]
     );
+}
+
+/// EXPR-9, GEN-5g: brackets in the constructors and calls of a dictionary's
+/// entries are a list, below an `any` too.
+#[test]
+fn brackets_in_a_dictionarys_entries_are_a_list() {
+    for (list, set, given) in [
+        (
+            "any",
+            "dict<str, Box<set<i64>>>",
+            "{\"a\": Box(value: [1])}",
+        ),
+        (
+            "any",
+            "tuple<dict<str, Box<set<i64>>>>",
+            "({\"a\": Box(value: [1])},)",
+        ),
+        ("any", "dict<str, set<i64>>", "{\"a\": keep([1])}"),
+        ("any", "dict<str, set<i64>>", "{\"a\": [1]}"),
+        (
+            "dict<str, any>",
+            "dict<str, Box<set<i64>>>",
+            "{\"a\": Box(value: [1])}",
+        ),
+        (
+            "dict<str, list<i64>>",
+            "dict<str, set<i64>>",
+            "{\"a\": keep([1])}",
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Box<T> {{ value: T }}\n\
+             const fn keep<T>(x: T) -> T => x\n\
+             operator pick<T, U>(a: T, b: U) -> i64\n\
+             impl const fn pick(a: {set}, b: i64) -> i64 => 1\n\
+             impl const fn pick(a: {list}, b: i64?) -> i64 => 2\n\
+             const fn direct() -> i64 => pick({given}, 3)\n"
+        ));
+        assert!(!checked.rejected, "{given}: {}", checked.report);
+        assert_eq!(
+            selected(&checked, "direct"),
+            [format!("pick({list}, i64?)")],
+            "{given}"
+        );
+    }
 }
