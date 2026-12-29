@@ -95,7 +95,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
-| `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
+| `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R`. It holds no `state`, `cache` or hook: `node.in_value_function` there, `node.in_composition` where a `fn` is expected | [FN-17][fn] |
 | `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
 | `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
 | `passes(filled<i64, str>, (3, "east"))` | An operator as a callback with the types of its pack written. They stand where its input spreads the pack, here `cells: tuple<...Ts>` | [FN-17][fn], [GEN-8][gen], [GEN-10][gen] |
@@ -194,6 +194,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `for size in sizes { total += size }` | In value code, each member of a list or a set | [CTRL-12][ctrl] |
 | `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
 | `for name in row { if T is i64 && name == "bid" { return row.bid } }` | The field name is constant in each pass. The instance checks only the branch selected for that field. | [CTRL-15][ctrl], [CTRL-16][ctrl], [GEN-7j][gen] |
+| `[for name in row: name]`, `[for name, value in row: value]` | A list in field order. Every pass must give the same entry type. | [EXPR-17][expr], [CTRL-12][ctrl] |
 | `for name in row { if name == Key { return row.bid } }` | Where `Key` is a generic value parameter of type `str`, the instance compares it with each field name and checks the selected branch. | [CTRL-16][ctrl], [GEN-7j][gen] |
 | `for k in arg_keys(Ps) { total += position<k>() }` | Each positional pack key is a constant `i64` that can supply a generic value argument. | [CTRL-16][ctrl], [GEN-8][gen], [GEN-17][gen] |
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
@@ -290,7 +291,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | Get | Rule |
 | --- | --- | --- |
 | `module sheet.tests` | [This manifest](cheat-sheet/hgl.toml) includes `tests.hgl` through `source = ["."]`. Each `source` or `tests` entry must resolve to a directory within the manifest's tree, even through links. For one file, use `hgl check tests.hgl` | LIB-6, LIB-12 |
-| `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. The [JSON report](architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
+| `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. An `assert` outside a test's own statements, in a helper say, is `assert.position`. The [JSON report](architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
@@ -298,6 +299,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
+| `eval paced(square, 3)` | An entry may take a function, named or written there. `--arg` replaces its other arguments only | [RUN-1][run], [FN-1][fn] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
 | `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A constructor in a trace takes ordinary field values. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
@@ -374,6 +376,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
 | `requires posts == gaps + 1`, `list<i64, gaps + 1>`, `posts_for(widths)` | One size computed from another. In the body a `list<i64, posts>` is a `list<i64, gaps + 1>`. A call that gives only `gaps` binds `posts`; it does not work `gaps` out from `posts` | none | [GEN-3c][gen], [GEN-7][gen] |
+| `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind`. Running a size that such a constant gives is **not yet** supported ([#240][i240]) | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `instantiate same<i64>`, `instantiate same<_>` | The concrete instance is made without a call. `_` keeps its slot open. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
@@ -474,6 +477,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [c718]: https://github.com/hhenson/hgl_core/issues/718
 [c744]: https://github.com/hhenson/hgl_core/issues/744
 [c745]: https://github.com/hhenson/hgl_core/issues/745
+[i240]: https://github.com/hhenson/hgl-compiler/issues/240
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1042]: https://github.com/hhenson/hgl-compiler/issues/1042

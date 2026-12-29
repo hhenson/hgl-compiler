@@ -637,9 +637,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Hand-wired selections follow integer keys through loss and recovery.
+- Hand-wired selections follow keys of any type through loss and recovery.
   A node can read a missing child as an invalid input (#3860).
-- Other key types in references and generated selection remain open.
+- Generated selection remains open.
 
 ## IDX-7
 
@@ -1054,8 +1054,8 @@ hgraph: partial
 hgl-rust: partial
 
 - An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
-- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. A saved position expires when a list shrinks past it. See `graph::refs`, `graph::selections` and `table::endpoint`.
-- Left: references to entries by keys of another type (#3724), and generated code.
+- Hand-wired references name an entry of a dictionary by its table, slot and generation, whatever type its keys have (#3724). A saved position expires when a list shrinks past it. See `graph::refs`, `graph::keys`, `graph::selections` and `table::endpoint`.
+- Left: generated code.
 
 ## END-11
 
@@ -1893,10 +1893,9 @@ hgraph: partial
 - The hgraph target gives primitive fields to pinned fmt with compiled specifiers. It emits checked chrono directives with fractional truncation on `%S`, `%T` and `%[S]`, duration totals and padding on the whole field.
 - Boolean width and alignment without the zero flag use the pinned fmt formatter.
 - A `str` at `{:?}` uses the same HGL literal writer as a string inside a collection (FMT-5).
-- Plain string fields measure width and precision in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
+- Plain string fields and temporal fields measure width (and string precision) in Unicode code points. A default `f64` field applies its sign and layout to its FMT-5 text, including with zero or absent width. Both NaN signs start from `nan` (OPS-6).
 - A width or a precision has at most ten digits, zeros before it among them, as fmt reads it; one with more rejects with `format.specifier`.
 - Left: the alternate `#` form of an `f64` with neither a letter nor a precision, and width or precision combined with `?`. Where an `f` precision asks for more than 767 digits, counted from the first that is not zero, the text has too few of them, and so with `#` and `g` for a number below 1: fmt 12.1 makes 767 at most.
-- Open: what the width of a temporal field counts where a wide character stands between its directives, as in `{:>5%H時}`. fmt pads that field and counts `時` as two, and `hgl_value_rules` counts it as one. FMT-4 says that a width counts characters for a `str` alone (hhenson/hgl_core#883).
 
 ## FMT-5
 
@@ -2394,7 +2393,7 @@ hgraph: partial
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
 - `emit/channels.rs` writes what uses it for a native adaptor.
-- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
+- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Where every call is a `conflate`, it merges the arrivals of the earlier cycles as they arrive, by `arrivals.h`, and holds one made in the cycle beside them: of a scalar or an atomic the last alone, and of a structured type what the deltas come to. A delta that stays separate above does here too, and is held until the call takes it.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
 - Left: a partial update to a nullable struct that has no value fails, but not where a later offer in the same batch removes the key, position or field that holds it. The removal alone is then published (#4117).
 

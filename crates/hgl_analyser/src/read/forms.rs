@@ -8,6 +8,7 @@ use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeC
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
 use crate::constant::{Fault, Followed, LEFT_OUT, Typed, reads_left_out_offset};
+use crate::program::{Binding, LocalKind};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
     WrittenType,
@@ -665,6 +666,21 @@ impl Reader<'_> {
         Type::list(element, size)
     }
 
+    /// GEN-17, CTRL-16: a key's type is unknown until its pass. Keep
+    /// arithmetic such as `0 - k` symbolic so TYPE-10 can check each size.
+    fn size_uses_pack_key(&self, used: Use, read: &Typed) -> bool {
+        read.ty().is_none()
+            && walk::references(self.body(), used).any(|reference| {
+                matches!(
+                    self.binding(reference),
+                    Some(Binding::Local {
+                        at,
+                        kind: LocalKind::PackKey | LocalKind::PackIterationKey,
+                    }) if read.value.names_one_of(&[*at])
+                )
+            })
+    }
+
     /// TYPE-10: "fixed sizes are nonnegative constants. `unbounded` is
     /// the size sentinel."
     fn list_size(&mut self, used: Use) -> Constant {
@@ -676,12 +692,26 @@ impl Reader<'_> {
         }
         let count = Type::Scalar(Scalar::I64);
         let read = self.typed_list_size(used);
+        if self.size_calls(used, &read) {
+            self.report_size_call(
+                used,
+                codes::LIST_SIZE,
+                "a list's size is a compile-time count, and this has a call in it",
+                "TYPE-10",
+            );
+            self.note_values_in(used);
+            return Constant {
+                text: self.text(used),
+                value: ConstantValue::Unknown,
+            };
+        }
         // Operator expressions (`date + tenor`, `duration // i64`) whose
         // fallback type is not `i64` may resolve to a user candidate in the
         // expected count context during `values`.
         let deferred_operator = matches!(
             &read,
             Ok(read) if read.defers_to_expected_operator(Some(&count))
+                && !self.size_uses_pack_key(used, read)
         );
         let problem = match &read {
             Ok(Typed {
@@ -738,10 +768,41 @@ impl Reader<'_> {
             && reads_left_out_offset(self.program, (self.owner, used), &Followed::default())
     }
 
+    /// UNIT-13: true where the size `used`, read as `read`, has a call
+    /// written in it. One whose reading was reported, as for a callee that
+    /// nothing binds, says nothing more (ERR-9).
+    fn size_calls(&self, used: Use, read: &Result<Typed, Fault>) -> bool {
+        !matches!(read, Err(Fault::Reported)) && super::writes_call(self.body(), used)
+    }
+
+    /// Reports the size `used`, which has a call written in it (UNIT-13).
+    fn report_size_call(
+        &mut self,
+        used: Use,
+        code: &'static str,
+        problem: &str,
+        rule: &'static str,
+    ) {
+        self.diagnostics.emit(
+            error(
+                Category::Type,
+                code,
+                self.location(used),
+                problem.to_string(),
+                rule,
+            )
+            .with_note(
+                "a constant may hold what a call gives, and the size may name it: \
+                 `const SIZE: i64 = ...` (UNIT-13)",
+            ),
+        );
+    }
+
     /// ERR-9: a size is a required constant, so one whose evaluation
     /// fails is reported, as `what` under `rule`, and has no value to be
     /// a count or within bounds. One this compiler does not work out for
-    /// another reason, as a call (#240), is not. True when it reports.
+    /// another reason, as a constant that a call gives (#240), is not.
+    /// True when it reports.
     fn size_fails(&mut self, used: Use, read: &Typed, (what, rule): (&str, &'static str)) -> bool {
         if !read.evaluation_failed() {
             return false;
@@ -856,11 +917,11 @@ impl Reader<'_> {
         // A size is a tick count or a duration: either is read as it is.
         let maximum_read = self.typed_constant(maximum_node, None);
         let minimum_read = minimum_node.map(|node| self.typed_constant(node, None));
-        // One whose evaluation fails is reported below, and says nothing
-        // more (ERR-9).
+        // One whose evaluation fails, or with a call in it, is reported
+        // below, and says nothing more (ERR-9).
         let mut size = |node: Use, read: &Result<Typed, Fault>| {
             let mut size = self.held(node, read.clone(), None, None);
-            if read.as_ref().is_ok_and(Typed::evaluation_failed) {
+            if read.as_ref().is_ok_and(Typed::evaluation_failed) || self.size_calls(node, read) {
                 size.value = ConstantValue::Unknown;
             }
             size
@@ -990,7 +1051,19 @@ impl Reader<'_> {
 
     /// The kind of one size of a window; `None`, with a report, when it
     /// is neither a tick count nor a duration, or its evaluation fails.
+    /// One with a call written in it (UNIT-13) is reported too, and its
+    /// kind is unknown: the other size is still held to its own bounds.
     fn size_kind(&mut self, node: Use, read: &Result<Typed, Fault>) -> Option<SizeKind> {
+        if self.size_calls(node, read) {
+            self.report_size_call(
+                node,
+                codes::ROLLING_WINDOW_SIZE_KIND,
+                "a window's size is a compile-time tick count or duration, and this has a \
+                 call in it",
+                "TYPE-11",
+            );
+            return Some(SizeKind::Unknown);
+        }
         let Ok(read) = read else {
             return Some(SizeKind::Unknown);
         };

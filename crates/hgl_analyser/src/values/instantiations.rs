@@ -412,18 +412,18 @@ fn with_defaults(
     found.into_iter().collect()
 }
 
-/// CTRL-16, GEN-7j: the branches of `callee` that a request which gives `map`
-/// and `packs` does not select, or leaves open, of those that a test of a type
-/// selects. A parameter that it leaves out has what a call gives it (GEN-2d).
-pub(crate) fn branches_left_out(
+/// CTRL-16, GEN-7j: check branch keys with the request's completed
+/// arguments (GEN-2d) and return the branches to skip in the body check.
+pub(crate) fn check_branch_keys(
     program: &Program,
     callee: (usize, usize),
     map: &[(Location, &Argument)],
     packs: &PackTypes<'_>,
+    diagnostics: &mut Diagnostics,
 ) -> Vec<Site> {
     let completed = completed(program, callee, map);
     let map: Vec<_> = completed.iter().map(|(at, given)| (*at, given)).collect();
-    super::requirements::branches_left_out(program, callee, &map, packs)
+    super::requirements::check_branch_keys(program, callee, &map, packs, diagnostics)
 }
 
 /// GEN-2d: `map` with what a call that writes the same arguments takes for the
@@ -1461,12 +1461,14 @@ fn wild_any_as_unknown(ty: &Type) -> Type {
         Type::Atomic(inner) => Type::Atomic(Box::new(wild_any_as_unknown(inner))),
         Type::Delta(inner) => Type::Delta(Box::new(wild_any_as_unknown(inner))),
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,
@@ -1705,17 +1707,20 @@ fn types_match_exact(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) ->
                 module: c_mod,
                 declaration: c_decl,
                 arguments: c_args,
+                widths: c_widths,
                 ..
             },
             Type::Named {
                 module: r_mod,
                 declaration: r_decl,
                 arguments: r_args,
+                widths: r_widths,
                 ..
             },
         ) => {
             c_mod == r_mod
                 && c_decl == r_decl
+                && c_widths == r_widths
                 && c_args.len() == r_args.len()
                 && c_args.iter().zip(r_args).all(|(c, r)| match (c, r) {
                     (Argument::Type(ct), Argument::Type(rt)) => {
