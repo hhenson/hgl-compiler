@@ -67,6 +67,18 @@ fn an_evaluation_reports_its_net_change() {
     assert_eq!(at(place, 5, &|_| {}), (News::None, vec![], vec![]));
 }
 
+/// MAP-10. Removing a held key also works when its entry has no value.
+#[test]
+fn removing_a_key_with_no_value() {
+    let mut place = Stamped::never(Dict::<i64, i64>::default());
+    let slot = Evaluation::new(&mut place, 1).edit().table.enter(7).unwrap();
+    assert_eq!(place.inside().slots().member(&7), Some(slot));
+    assert!(place.inside().value(slot).is_none());
+
+    Evaluation::new(&mut place, 2).remove(7);
+    assert_eq!(place.inside().slots().member(&7), None);
+}
+
 /// TIME-9: with no key it is valid, once it was published.
 #[test]
 fn an_empty_dictionary_is_valid() {
