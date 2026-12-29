@@ -190,9 +190,13 @@ impl PreviousBuild {
 
     /// The complete case inventory for an active snapshot, even if only
     /// some of its test executables were built.
-    pub(super) fn test_inventory(&self, key: &str) -> Option<&[TestCase]> {
+    pub(super) fn test_inventory(&self, key: &str) -> Option<&Program> {
         if self.active && self.stamp.key == key && self.stamp.has_case_sites() {
-            self.stamp.program.tests.as_deref()
+            self.stamp
+                .program
+                .tests
+                .as_ref()
+                .map(|_| &self.stamp.program)
         } else {
             None
         }
@@ -701,6 +705,7 @@ impl Stamp {
                 units: Vec::new(),
                 applications: Vec::new(),
                 tests: None,
+                warnings: Default::default(),
             },
         });
         let names: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -773,7 +778,8 @@ pub(super) fn key(
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
-    add(b"hgl program build v1");
+    // Older builds have no saved warnings. Keep their artifact inventory.
+    add(b"hgl program build v2");
     add(env!("CARGO_PKG_VERSION").as_bytes());
     add(compiler()?.as_bytes());
     add(toolchain.as_bytes());
@@ -883,6 +889,7 @@ mod tests {
             units: vec![],
             applications: vec![],
             tests: None,
+            warnings: Default::default(),
         };
         let save = |wrapper: Option<&str>| {
             let history = PreviousBuild::read(&workspace);

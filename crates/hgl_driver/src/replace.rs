@@ -34,7 +34,9 @@
 
 use hgl_analyser::hir::{Argument, ExprKind};
 use hgl_analyser::written::WrittenView;
-use hgl_analyser::{Argument as GenericArgument, Detail, ParsedFile, Program, RUN_CONFIG, Type};
+use hgl_analyser::{
+    Argument as GenericArgument, Detail, ImportKind, ParsedFile, Program, RUN_CONFIG, Type,
+};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, SyntaxKind, SyntaxNode};
@@ -320,21 +322,21 @@ impl EntryCall {
 /// `.sell` is a member of the `Side` the call made `T`, and `3` the
 /// `f64` it made it (EXPR-5).
 ///
-/// The text is each argument as a message writes it, which the
-/// application's file may have no name for, or another meaning for:
-/// the caller checks that the application reads as it did with the
-/// text written, before it relies on it.
+/// Named types use the application's imports (UNIT-2). The caller checks
+/// that the application reads as it did with the text written, before
+/// relying on a spelling that may be unavailable or shadowed.
 pub(crate) fn inferred_generics(
     files: &[ParsedFile],
     program: &Program,
     path: &str,
 ) -> Option<(u32, String)> {
-    let run = program
-        .modules
+    let application = program.modules.iter().find(|module| module.path == path)?;
+    let run = application.run_body.as_ref()?;
+    let imports = &application
+        .files
         .iter()
-        .find(|module| module.path == path)?
-        .run_body
-        .as_ref()?;
+        .find(|file| file.file == run.call.at.file)?
+        .imports;
     let entry = EntryCall::of(program, path)?;
     if entry.generics.is_empty() {
         return None;
@@ -358,7 +360,22 @@ pub(crate) fn inferred_generics(
     let written: Vec<String> = entry
         .generics
         .iter()
-        .map(|given| given.to_string())
+        .map(|given| {
+            let mut written = given.to_string();
+            if let GenericArgument::Type(Type::Named { name, module, .. }) = given
+                && !imports.iter().any(|import| {
+                    import.module == Some(*module)
+                        && import.kind == ImportKind::Selective
+                        && import.name == *name
+                })
+                && let Some(alias) = imports.iter().find(|import| {
+                    import.module == Some(*module) && import.kind == ImportKind::Alias
+                })
+            {
+                written.insert_str(0, &format!("{}::", alias.name));
+            }
+            written
+        })
         .collect();
     Some((
         u32::from(name.text_range().end()),

@@ -19,6 +19,7 @@ mod tests;
 mod workspace;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+use hgl_driver::outln;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
@@ -71,16 +72,16 @@ impl TargetDriver for HglRust {
         });
         if rejected {
             progress::end();
-            println!("nothing written: the program is rejected");
+            outln!("nothing written: the program is rejected");
             return print_diagnostics(sources, diagnostics);
         }
         let output = hgl_rust::transpile(&lowered, &mut diagnostics);
         progress::end();
         if diagnostics.has_errors() {
-            println!("nothing written: the {TARGET} target does not write all of the program yet");
+            outln!("nothing written: the {TARGET} target does not write all of the program yet");
         } else {
             match Workspace::open(Some(out), &[]).and_then(|workspace| workspace.write(&output)) {
-                Ok(files) => println!(
+                Ok(files) => outln!(
                     "wrote {} for {TARGET} to {}",
                     count(files, "file"),
                     out.display()
@@ -189,6 +190,7 @@ fn test(
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };
+    hgl_driver::report::Warnings::new(&sources, &prepared.report.surviving).show()?;
     if let Some(shown) = hgl_driver::report::checked_selection(
         &sources,
         &mut prepared.report,

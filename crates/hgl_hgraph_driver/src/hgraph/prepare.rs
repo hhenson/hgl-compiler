@@ -8,6 +8,7 @@
 //! its own directory, and a fetched one is never changed (LIB-11). No C++
 //! compiler and no SDK is needed.
 
+use hgl_driver::outln;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write as _};
@@ -133,11 +134,11 @@ pub(super) fn run(
     if !mine.is_empty() && can_write {
         failed |= !write(project, &mine);
     } else if !failed {
-        println!("nothing to prepare for {}", hgl_hgraph::TARGET);
+        outln!("nothing to prepare for {}", hgl_hgraph::TARGET);
     }
     let (unneeded, unread) = unneeded(project, &mine);
     for path in unneeded {
-        println!("unneeded   {path}");
+        outln!("unneeded   {path}");
         eprintln!(
             "hgl: {path}: its module declares no native this header is written for. It is left \
              in place"
@@ -192,7 +193,7 @@ fn write(project: &Project<'_>, providers: &[Provider]) -> bool {
             Outcome::Unchanged => "unchanged",
             Outcome::Refused(_) => "refused",
         };
-        println!("{word:<10} {}", shown(path));
+        outln!("{word:<10} {}", shown(path));
         if let Outcome::Refused(why) = outcome {
             eprintln!("hgl: {}: {why}", shown(path));
             good = false;

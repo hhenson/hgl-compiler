@@ -49,7 +49,7 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::denied::{self, Denied};
 use hgl_analyser::{ParsedFile, Program, analyse_for_rejections};
-use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_parser::SyntaxNode;
 use hgl_source::{FileId, SourceFile, SourceMap};
 use serde::{Deserialize, Serialize};
@@ -385,7 +385,7 @@ fn prepare_cases(
         problems: discovery.problems.clone(),
         ..Report::default()
     };
-    for diagnostic in errors(&discovery.surviving_front_end) {
+    for diagnostic in discovery.surviving_front_end.as_slice() {
         report.surviving.emit(diagnostic.clone());
     }
 
@@ -395,7 +395,7 @@ fn prepare_cases(
     let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
     // Asked whatever else is wrong, so that every call is reported.
     denied::check(&program, denied, &mut surviving);
-    for diagnostic in errors(&surviving) {
+    for diagnostic in surviving.as_slice() {
         report.surviving.emit(diagnostic.clone());
     }
 
@@ -498,15 +498,6 @@ fn prepare_cases(
         report,
         program: Some(program),
     }
-}
-
-/// The errors among `diagnostics`. A warning does not reject source
-/// (ERR-1), so it is no part of a rejection.
-fn errors(diagnostics: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
-    diagnostics
-        .as_slice()
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == Severity::Error)
 }
 
 /// TST-13: an error meets an annotation when category, code, file and
