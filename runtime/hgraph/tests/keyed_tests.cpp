@@ -266,6 +266,30 @@ TEST_CASE("an invalidated dictionary is empty and not valid, and a whole one mak
           });
 }
 
+using SplitReferences = hgraph::TSD<str, hgraph::TS<hgraph::TimeSeriesReference>>;
+
+struct ReadSplitReferences {
+    static constexpr auto name = "test::read_split_references";
+    static inline std::vector<std::pair<bool, bool>> seen;
+
+    static void eval(hgraph::In<"split", SplitReferences, hgraph::InputValidity::Unchecked> split) {
+        const hgraph::TSDInputView& entries = split;
+        seen.emplace_back(entries.valid(), entries.empty());
+    }
+};
+
+TEST_CASE("a reference split distinguishes invalidation from an empty publication (MAP-7, SET-1, TIME-7)") {
+    ReadSplitReferences::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto commands = replayed(wiring, Dense<i64>{1, 4, 5, 1, 4, 1});
+        const auto book = hgraph::wire<WriteBook>(wiring, commands);
+        const auto split = hglrt::map_split_references(wiring, book.erased());
+        hgraph::wire<ReadSplitReferences>(wiring, hgraph::Port<SplitReferences>{wiring, split});
+    });
+    CHECK(ReadSplitReferences::seen == std::vector<std::pair<bool, bool>>{
+        {true, false}, {false, true}, {true, true}, {true, false}, {false, true}, {true, false}});
+}
+
 // ---- A dictionary whose values are nullable ---------------------------------
 
 using OptionalBook = hglrt::dict<str, std::optional<i64>>;

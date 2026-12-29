@@ -219,6 +219,98 @@ using NullableTaggedTS = hgraph::TS<hgraph::Optional<t::Tagged>>;
 using NullableNestedTS = hgraph::TS<hgraph::Optional<t::NestedTagged>>;
 using NullableEnvelopeTS = hgraph::TS<hgraph::Optional<t::Envelope>>;
 
+using TaggedBook = hgraph::TSD<i64, NullableTaggedTS>;
+using TaggedChange = hglrt::delta_t<std::optional<t::Tagged>>;
+static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<TaggedBook>::value);
+// TIME-7, TYPE-16: the same ordered writes are needed inside another dictionary.
+using NestedTaggedBook = hgraph::TSD<i64, TaggedBook>;
+static_assert(hglrt::keyed_detail::needs_ordered_writes<NestedTaggedBook>::value);
+static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<NestedTaggedBook>::value);
+
+TEST_CASE("a keyed nullable tuple encodes its positions in schema order (TYPE-14, TYPE-16)") {
+    using Pair = std::tuple<i64, bool>;
+    using Entry = hglrt::keyed_form<hgraph::TS<hgraph::Optional<Pair>>>;
+    const hglrt::delta_t<Pair> positions{{7, true}};
+    const auto encoded = Entry::change(hglrt::delta_t<std::optional<Pair>>{positions});
+    const auto optional = encoded.view().as_optional();
+    REQUIRE(optional.has_value());
+    CHECK(optional.value().checked_as<Pair>() == Pair{7, true});
+}
+
+struct WriteTaggedBook {
+    static constexpr auto name = "test::write_tagged_book";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        using Book = hglrt::keyed_form<TaggedBook>;
+        if (step.value() == 1) {
+            hglrt::publish(out, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
+        } else {
+            const TaggedChange change = step.value() == 2 ? TaggedChange{t::d_::Tagged{.bid = 20}} : TaggedChange{};
+            hglrt::publish(out, Book::delta_type{{{1, change}}, {}});
+        }
+    }
+};
+
+struct ReadTaggedBook {
+    static constexpr auto name = "test::read_tagged_book";
+    static inline std::vector<std::optional<t::Tagged>> seen;
+
+    static void eval(hgraph::In<"book", TaggedBook> book) {
+        using Entry = hglrt::keyed_form<NullableTaggedTS>;
+        const auto held = hglrt::checked_whole(hglrt::keyed_child(book, 1));
+        seen.push_back(held);
+        // TYPE-14, TYPE-15, TYPE-16: the payload has optional fields with
+        // hgraph's layout. Both conversions must round-trip the whole value.
+        const auto whole = Entry::whole(held);
+        const auto change = Entry::change(hglrt::keyed_entry_delta(book, 1));
+        for (const auto* encoded : {&whole, &change}) {
+            const auto optional = encoded->view().as_optional();
+            REQUIRE(optional.has_value() == held.has_value());
+            if (held) {
+                CHECK(optional.value().checked_as<t::Tagged>() == *held);
+            }
+        }
+    }
+};
+
+struct WriteTaggedEvaluation {
+    static constexpr auto name = "test::write_tagged_evaluation";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        using Book = hglrt::keyed_form<TaggedBook>;
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
+            if (step.value() == 1) {
+                hglrt::publish(evaluation, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
+            } else {
+                const TaggedChange tag{t::d_::Tagged{.tag = hglrt::nullable_delta<i64, i64>{7}}};
+                hglrt::publish(evaluation, Book::delta_type{{{1, tag}}, {}});
+            }
+            const TaggedChange bid{t::d_::Tagged{.bid = step.value() * 20}};
+            hglrt::publish(evaluation, Book::delta_type{{{1, bid}}, {}});
+        });
+    }
+};
+
+TEST_CASE("keyed evaluation keeps earlier nullable struct writes in the same cycle (TIME-7, TYPE-16)") {
+    ReadTaggedBook::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{1, 2});
+        hgraph::wire<ReadTaggedBook>(wiring, hgraph::wire<WriteTaggedEvaluation>(wiring, steps));
+    });
+    CHECK(ReadTaggedBook::seen == std::vector<std::optional<t::Tagged>>{
+        t::Tagged{20, 42, hglrt::str{"hi"}}, t::Tagged{40, 7, hglrt::str{"hi"}}});
+}
+
+TEST_CASE("a keyed nullable struct preserves omitted fields and publishes null (TYPE-14, TYPE-15, TYPE-16)") {
+    ReadTaggedBook::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{1, 2, 3});
+        hgraph::wire<ReadTaggedBook>(wiring, hgraph::wire<WriteTaggedBook>(wiring, steps));
+    });
+    CHECK(ReadTaggedBook::seen == std::vector<std::optional<t::Tagged>>{
+        t::Tagged{10, 42, hglrt::str{"hi"}}, t::Tagged{20, 42, hglrt::str{"hi"}}, std::nullopt});
+}
+
 struct InitializeNullableTagged {
     static constexpr auto name = "test::initialize_nullable_tagged";
 

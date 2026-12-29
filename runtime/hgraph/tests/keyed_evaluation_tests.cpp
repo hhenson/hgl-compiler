@@ -27,6 +27,19 @@ using hglrt_test::start;
 
 using hglrt_test::replayed;
 
+/// TYPE-3: only the held pointer is needed to select the abstract value path.
+struct AbstractEntry {
+    hglrt::shared_held<hglrt::held_value> held_;
+};
+
+// TIME-7, END-5: publishing an abstract leaf through its own publisher
+// still allows staging to cancel removal and restoration of an empty row.
+using AbstractRow = hgraph::TSD<i64, hgraph::TS<AbstractEntry>>;
+using AbstractRows = hgraph::TSD<i64, AbstractRow>;
+static_assert(hglrt::keyed_detail::published_by_parts<AbstractRows>::value);
+static_assert(hglrt::keyed_detail::is_staged_keyed_collection<AbstractRows>::value);
+static_assert(!hglrt::keyed_detail::needs_ordered_writes<AbstractRows>::value);
+
 // ---- Staged KeyedEvaluation: all_valid within, one net change after (TIME-7) -
 
 struct StagedBookStep {
