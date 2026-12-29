@@ -196,6 +196,8 @@ hgl-rust: partial
 
 - A hand-wired map member reads the current cycle's split inputs at stop
   (MAP-7, #3796). Emitting these hooks remains open.
+- A hand-wired node starts with activity only for its declared inputs
+  (END-5, TIME-9). See `graph::activity`.
 
 ## TIME-6
 
@@ -407,6 +409,7 @@ hgl-rust: partial
 - Scalar whole-input queries use `valid`, `modified` and the lowered activity
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
+- The engine confines `is_active` to the node's input positions (TIME-5).
 - Left: switched activity, composite views, timers and other endpoint operations.
 - A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct never ticks. An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
 - Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, struct inputs and results of nodes, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
@@ -427,6 +430,9 @@ lowering: partial
 hgraph: partial
 
 - A growing-list selector observes index invalidation and publishes an empty designation. A valid index resumes selection (EXPR-7, TIME-1).
+- Dropping a silent dictionary clears vacant list sizes and warming windows
+  before removing keys. Saved references see the loss in the removal cycle
+  (END-10, TYPE-16, EXPR-7). See `list_endpoints_tests.cpp`.
 - A dictionary selector publishes the same empty designation for an invalid
   key and a missing entry. It drops the dictionary and pending child watches
   on key loss and samples the selected entry on recovery (IDX-6, #2170).

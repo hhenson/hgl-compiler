@@ -351,6 +351,20 @@ fn swapped(x: i64, y: f64) -> i64 {
     );
 }
 
+/// EXPR-2, ERR-9: both options are unsupported. The first written wins.
+#[test]
+fn a_lifted_call_reports_the_first_written_refusal() {
+    let (_, said) = module(
+        "module m
+fn f(x: f64, y: f64) -> bool => eq_{rel: 0.1, abs: 0.5}(rhs: y, lhs: x)
+",
+    );
+    assert_eq!(
+        said,
+        ["2: the lifted call of `eq_` with a nondefault `rel`"]
+    );
+}
+
 /// A crate depends on the arithmetic where it names it, and has the function that
 /// makes a failure where a node can fail. A place in another part of the module names
 /// its file (UNIT-1).

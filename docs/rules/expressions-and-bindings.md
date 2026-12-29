@@ -49,6 +49,8 @@ hgl-rust: partial
   arguments reach the native in parameter order after any ordered evaluations.
   The release tests cover two failing operands in positional and named calls
   and skip both operands in an untaken arm.
+- Lifted native calls visit operands in written order for the first refusal
+  (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Left: HGL function calls and passing places.
 
 ## EXPR-3

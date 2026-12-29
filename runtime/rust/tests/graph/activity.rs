@@ -183,6 +183,10 @@ impl Piece for Counts {
         out: &mut Out<'_, i64>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
+        // END-5, TIME-5, TIME-9. Only the declared input starts active.
+        assert!(self.activity.is_active(0));
+        assert!(!self.activity.is_active(1));
+        assert!(!self.activity.is_active(15));
         self.activity.passivate(0);
         self.ran += 1;
         out.write(self.ran);

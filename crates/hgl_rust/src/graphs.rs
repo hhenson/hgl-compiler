@@ -453,7 +453,9 @@ impl<'a> Writer<'a> {
     ) -> String {
         let call = &lifted.call;
         // NUM-11. Validate options before selecting or sharing a body.
-        for (parameter, input) in signature.parameters.iter().zip(&call.inputs) {
+        let order = call.evaluation_order();
+        for &(slot, input) in &order {
+            let parameter = &signature.parameters[slot];
             if name != "eq_" || !parameter.configuration || !natives::is_tolerance(&parameter.name)
             {
                 continue;
@@ -496,8 +498,12 @@ impl<'a> Writer<'a> {
                 format!("the lifted call of `{name}`, which reads what its connections hold"),
             );
         }
+        // EXPR-2, ERR-9: the first refusal follows the written arguments.
+        // Keep the connections in parameter order for the native body.
         let mut node = Node::default();
-        for (parameter, input) in signature.parameters.iter().zip(&call.inputs) {
+        let mut connections = Vec::with_capacity(call.inputs.len());
+        for (slot, input) in order {
+            let parameter = &signature.parameters[slot];
             let from = match &input.from {
                 Ok(from) => from,
                 Err(unwritten) => {
@@ -537,11 +543,14 @@ impl<'a> Writer<'a> {
                             ),
                         );
                     }
-                    node.inputs.push(natives::Given {
-                        name: &parameter.name,
-                        ty,
-                        from,
-                    });
+                    connections.push((
+                        slot,
+                        natives::Given {
+                            name: &parameter.name,
+                            ty,
+                            from,
+                        },
+                    ));
                 }
                 // One operand at least is a connection, and no entry has a third.
                 Some(None) if node.constant.is_none() => {
@@ -567,6 +576,8 @@ impl<'a> Writer<'a> {
                 ),
             }
         }
+        connections.sort_by_key(|(slot, _)| *slot);
+        node.inputs = connections.into_iter().map(|(_, given)| given).collect();
         let ty = format!("{}{}", names::type_name(name), self.node_count);
         self.node_count += 1;
         self.piece.engine.extend(natives::ENGINE);

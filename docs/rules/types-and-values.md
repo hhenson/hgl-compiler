@@ -67,6 +67,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine checks date, time, datetime, civil datetime and duration layouts against their scalar domains. Zoned values remain open.
+- The same datetime range applies to clock estimates and dated wall-clock
+  wakes (CAP-3, CAP-4, CAP-8).
 
 ## TYPE-3
 

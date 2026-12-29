@@ -180,7 +180,7 @@ impl<P: Piece> Record<P> {
                         "a node with a `Piece::SWITCHED` gives its `Piece::activity`"
                     );
                     if let Some(activity) = activity {
-                        activity.starts(P::PASSIVE, P::SWITCHED);
+                        activity.starts::<P>();
                     }
                     let out = Stamped::never(P::Out::default());
                     start.make(*at, Node { out, own });
@@ -219,7 +219,7 @@ impl<P: Piece> Record<P> {
                 }
                 #[cfg(test)]
                 crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
-                    let active = !crate::activity::bits(P::PASSIVE);
+                    let active = crate::activity::initial::<P>();
                     P::In::woke(links, &inputs, reader, active) || is_due(own)
                 });
                 if let Some(activity) = own.activity() {

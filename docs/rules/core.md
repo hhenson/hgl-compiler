@@ -1154,6 +1154,11 @@ hgraph: done
 - Supplies the evaluation clock and its four distinct observations, including the cycle
   interval.
 
+hgl-rust: partial
+
+- The hand-wired engine checks `clock.now` against the datetime domain (TYPE-2).
+  Emitting clock reads remains open.
+
 ## CAP-4
 
 analyser: done
@@ -1172,6 +1177,11 @@ hgraph: done
   evaluation when asked at the current time in `start`. Logs the node's
   display name and the requested time on its first drop, then counts later
   drops at stop (TIME-8).
+
+hgl-rust: partial
+
+- A dated wall-clock request checks the clock and the resulting wake before
+  replacing a pending wake (TYPE-2). Emitting scheduler calls remains open.
 
 ## CAP-5
 
@@ -1270,6 +1280,12 @@ hgraph: planned
 - The meanings of the clock's, the scheduler's and the logger's members are the engine's, reached
   through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
   examples of core's comments run them once examples run as tests (#458).
+
+hgl-rust: partial
+
+- The engine reads UTC in real time and adds elapsed cycle time in simulation.
+  UTC fractions before 1970 round down to the preceding microsecond.
+  See `graph::given` and `given::tests`. Generated capability access remains open.
 
 ## CAP-9
 

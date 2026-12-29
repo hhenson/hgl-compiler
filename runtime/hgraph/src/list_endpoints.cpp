@@ -145,6 +145,8 @@ bool has_dictionary(const hgraph::TSValueTypeMetaData& schema) {
     }
 }
 
+void clear_dropped(const hgraph::TSOutputView& part);
+
 /// Clears any silent keys and key set on a dictionary (at any depth) that
 /// holds no valid value, where hgraph's `invalidate` skips its contents
 /// (SET-1, MAP-1, TIME-10, END-10).
@@ -158,9 +160,14 @@ void clear_silent_dictionaries(const hgraph::TSOutputView& part) {
         const bool silent = !part.valid();
         std::vector<hgraph::Value> keys;
         for (const auto key : entries.keys()) {
-            clear_silent_dictionaries(entries.at(key));
             if (silent) {
+                // TIME-10, END-10, TYPE-16. A saved reference can read this
+                // slot until cycle end. Clear vacant sizes and warming windows
+                // while the entry is still reachable through the dictionary.
+                clear_dropped(entries.at(key));
                 keys.emplace_back(key);
+            } else {
+                clear_silent_dictionaries(entries.at(key));
             }
         }
         if (!silent) {

@@ -839,6 +839,58 @@ TEST_CASE("a dropped dictionary position clears its entries and key set (TIME-10
     CHECK(dropped_keys_seen == std::vector<bool>{true, false});
 }
 
+using ListBook = hgraph::TSD<i64, Growing>;
+using ListBooks = hgraph::TSL<ListBook>;
+
+struct DropSilentBook {
+    static constexpr auto name = "test::drop_silent_book";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<ListBooks> out) {
+        using Delta = hglrt::endpoint_read<ListBooks>::delta_type;
+        if (step.value() == 0) {
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.updated = {{0, 7}}}}}}}}});
+        } else if (step.value() == 1) {
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.removed = {0}}}}}}}});
+        } else {
+            hglrt::publish(out, Delta{.size_modified = 0});
+        }
+    }
+};
+
+struct SaveVacantList {
+    static constexpr auto name = "test::save_vacant_list";
+
+    static void eval(hgraph::In<"once", hgraph::TS<i64>>,
+                     hgraph::In<"books", ListBooks, hgraph::InputActivity::Passive> books,
+                     hgraph::Out<hgraph::REF<Growing>> out) {
+        const hgraph::Value key{i64{1}};
+        const auto book = books.base().indexed_child_at(0);
+        out.set(book.as_dict().at(key.view()).reference());
+    }
+};
+
+struct ReadVacantList {
+    static constexpr auto name = "test::read_vacant_list";
+    static inline std::vector<std::size_t> sizes;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"xs", Growing, hgraph::InputValidity::Unchecked> xs) {
+        sizes.push_back(xs.size());
+    }
+};
+
+TEST_CASE("a saved list loses its vacant extent on silent key removal (TIME-10, END-10, TYPE-16, EXPR-7)") {
+    ReadVacantList::sizes.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
+        const auto books = hgraph::wire<DropSilentBook>(wiring, steps);
+        const auto saved =
+            hgraph::wire<SaveVacantList>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Growing>();
+        hgraph::wire<ReadVacantList>(wiring, steps, saved);
+    });
+    CHECK(ReadVacantList::sizes == std::vector<std::size_t>{1, 1, 0});
+}
+
 using EmptyRow = hgraph::TSL<hgraph::TS<i64>, 0>;
 using EmptyRows = hgraph::TSL<EmptyRow>;
 using EmptyRowsDelta = hglrt::endpoint_read<EmptyRows>::delta_type;
