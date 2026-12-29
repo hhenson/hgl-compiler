@@ -306,7 +306,7 @@ struct TestArgs {
     #[arg(long, conflicts_with = "integration_only")]
     integration: bool,
 
-    /// Run only integration tests and the rejection cases they own.
+    /// Run integration tests, their rejection cases, and declaration-owned rejection cases.
     #[arg(long)]
     integration_only: bool,
 

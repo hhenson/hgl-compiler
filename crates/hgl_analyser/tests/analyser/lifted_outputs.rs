@@ -90,6 +90,34 @@ fn a_value_function_takes_the_value_of_an_operators_connection() {
     }
 }
 
+/// GEN-5c and GEN-19b: both spellings bind the bare result parameter
+/// to the list the place expects. An explicit window result can be lifted.
+#[test]
+fn a_member_call_binds_its_result_parameter_before_lifting() {
+    let declarations = r#"
+enum Side { buy, sell }
+impl fn getattr_(value: Side, const name: str) -> rolling_window<f64, 3> { when {} }
+"#;
+    for caller in [
+        "fn direct(side: Side) -> f64 => total(side.prices)",
+        "fn direct(side: Side) -> f64 => total(getattr_(side, \"prices\"))",
+    ] {
+        let checked = module(&format!("{declarations}{caller}"));
+        let judged = checked.judged();
+        assert_eq!(judged.len(), 1, "{caller}\n{}", checked.report);
+        assert!(
+            judged[0].contains("operator/operator.no_candidate"),
+            "{caller}\n{}",
+            checked.report
+        );
+    }
+    let explicit = module(&format!(
+        "{declarations}fn explicit(side: Side) -> f64 =>
+    total(getattr_<Side, rolling_window<f64, 3>>(side, \"prices\"))"
+    ));
+    assert!(explicit.summary().is_empty(), "{}", explicit.report);
+}
+
 /// GEN-5c, condition 6: "A type parameter that the place binds ... is the
 /// type so bound, and a candidate that gives an `atomic` or a window for it
 /// does not meet the request." Nor does a place that lifting does not serve

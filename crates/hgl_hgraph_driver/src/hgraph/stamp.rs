@@ -62,6 +62,9 @@ pub(super) struct Stamp {
     /// editing one never invalidates build reuse.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retained_artifacts: Vec<Artifact>,
+    /// The manifest and generated files verified before a warm export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    export_inputs: Vec<Artifact>,
     /// Older stamps can still supply artifact digests. The compiler
     /// executable is part of the key, so they cannot give a cache hit.
     #[serde(default)]
@@ -77,6 +80,8 @@ struct StampRef<'a> {
     artifacts: &'a [Artifact],
     #[serde(skip_serializing_if = "<[Artifact]>::is_empty")]
     retained_artifacts: &'a [Artifact],
+    #[serde(skip_serializing_if = "<[Artifact]>::is_empty")]
+    export_inputs: &'a [Artifact],
     coverage: &'a Coverage,
     program: &'a Program,
 }
@@ -108,19 +113,24 @@ impl PreviousBuild {
     /// handle (used by `providers` when walking a workspace reached through a
     /// symlink).
     pub(super) fn read_dir(directory: &Path) -> Option<Self> {
-        let earlier = Stamp::read_dir(directory, PREVIOUS);
-        if let Some(stamp) = Stamp::read_dir(directory, FILE) {
-            return Some(Self {
+        Self::read_checked(directory).ok().flatten()
+    }
+
+    /// Report I/O failures before a build or clean can discard ownership.
+    pub(super) fn read_checked(directory: &Path) -> io::Result<Option<Self>> {
+        let earlier = Stamp::read_checked(directory, PREVIOUS)?;
+        if let Some(stamp) = Stamp::read_checked(directory, FILE)? {
+            return Ok(Some(Self {
                 stamp,
                 earlier,
                 active: true,
-            });
+            }));
         }
-        earlier.map(|stamp| Self {
+        Ok(earlier.map(|stamp| Self {
             stamp,
             earlier: None,
             active: false,
-        })
+        }))
     }
 
     /// All regular-file stamps present in the workspace, newest first.
@@ -131,9 +141,29 @@ impl PreviousBuild {
     /// Checks an independently discovered workspace file against the newest
     /// stamp entry recorded for `relative` across the workspace's stamps.
     pub(super) fn matches_artifact(&self, directory: &Path, relative: &str) -> bool {
-        self.stamps()
+        self.check_artifact(directory, relative).unwrap_or(false)
+    }
+
+    /// Check recorded ownership, reporting read failures to clean.
+    pub(super) fn check_artifact(&self, directory: &Path, relative: &str) -> io::Result<bool> {
+        match self
+            .stamps()
             .find_map(|stamp| stamp.recorded_artifact(relative))
-            .is_some_and(|artifact| artifact.matches(directory))
+        {
+            Some(artifact) => artifact.check(directory),
+            None => Ok(false),
+        }
+    }
+
+    /// A warm export needs the stamped manifest and its generated inputs.
+    pub(super) fn can_export(&self, workspace: &Workspace) -> bool {
+        self.active
+            && !self.stamp.export_inputs.is_empty()
+            && self
+                .stamp
+                .export_inputs
+                .iter()
+                .all(|input| input.matches(&workspace.directory))
     }
 
     /// Only a current stamp vouches for an executable that can run now.
@@ -260,6 +290,7 @@ impl PreviousBuild {
                     key: &build.stamp.key,
                     artifacts: &build.stamp.artifacts,
                     retained_artifacts: &merged_retained,
+                    export_inputs: &build.stamp.export_inputs,
                     coverage: &build.stamp.coverage,
                     program: &build.stamp.program,
                 })
@@ -288,39 +319,94 @@ struct Artifact {
 
 impl Artifact {
     fn digest(directory: &Path, name: &str) -> Option<blake3::Hash> {
+        Self::read_digest(directory, name).ok().flatten()
+    }
+
+    fn read_digest(directory: &Path, name: &str) -> io::Result<Option<blake3::Hash>> {
         let path = Path::new(name);
         if !path
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
         {
-            return None;
+            return Ok(None);
         }
-        let path = directory.join(path);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
-        }
-        file_digest(&path).ok()
+        read_regular(&directory.join(path), file_digest)
+    }
+
+    fn check(&self, directory: &Path) -> io::Result<bool> {
+        Ok(Self::read_digest(directory, &self.path)?
+            .is_some_and(|hash| hash.to_hex().as_str() == self.digest))
     }
 
     fn matches(&self, directory: &Path) -> bool {
-        Self::digest(directory, &self.path)
-            .is_some_and(|hash| hash.to_hex().as_str() == self.digest)
+        self.check(directory).unwrap_or(false)
     }
+
+    fn matches_build(&self, directory: &Path) -> bool {
+        self.matches(directory) && runnable(directory, &self.path)
+    }
+}
+
+fn read_regular<T>(
+    path: &Path,
+    read: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let result = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => read(path).map(Some),
+        Ok(_) => return Ok(None),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        )),
+        Ok(value) => Ok(value),
+    }
+}
+
+#[cfg(unix)]
+fn runnable(directory: &Path, name: &str) -> bool {
+    if !name.starts_with("bin/") && !name.starts_with("run/") {
+        return true;
+    }
+    let path = directory.join(name);
+    fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) && executable(&path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn executable(path: &Path) -> bool {
+    use nix::unistd::{AccessFlags, access};
+
+    access(path, AccessFlags::X_OK).is_ok()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn runnable(_: &Path, _: &str) -> bool {
+    true
 }
 
 impl Stamp {
     fn read(workspace: &Workspace, name: &str) -> Option<Self> {
-        Self::read_dir(&workspace.directory, name)
+        Self::read_checked(&workspace.directory, name)
+            .ok()
+            .flatten()
     }
 
-    fn read_dir(directory: &Path, name: &str) -> Option<Self> {
-        let path = directory.join(name);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
-        }
-        let bytes = fs::read(&path).ok()?;
-        let stamp: Stamp = serde_json::from_slice(&bytes).ok()?;
-        (stamp.version == VERSION).then_some(stamp)
+    fn read_checked(directory: &Path, name: &str) -> io::Result<Option<Self>> {
+        let bytes = read_regular(&directory.join(name), |path| fs::read(path))?;
+        Ok(bytes
+            .and_then(|bytes| serde_json::from_slice::<Stamp>(&bytes).ok())
+            .filter(|stamp| stamp.version == VERSION))
     }
 
     fn recorded_artifact(&self, relative: &str) -> Option<&Artifact> {
@@ -416,7 +502,7 @@ impl Stamp {
             .iter()
             .map(|artifact| {
                 artifact
-                    .matches(&workspace.directory)
+                    .matches_build(&workspace.directory)
                     .then_some(artifact.path.as_str())
             })
             .collect()
@@ -437,7 +523,7 @@ impl Stamp {
         for path in paths {
             if !known
                 .get(path.as_str())
-                .is_some_and(|a| a.matches(&workspace.directory))
+                .is_some_and(|a| a.matches_build(&workspace.directory))
             {
                 remove(&workspace.directory.join(path))?;
             }
@@ -446,6 +532,7 @@ impl Stamp {
     }
 
     /// Reads the artifacts Ninja built or checked before publishing them.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn describe(
         workspace: &Workspace,
         key: &str,
@@ -454,6 +541,8 @@ impl Stamp {
         coverage: &Coverage,
         previous: Option<&Self>,
         history: Option<&PreviousBuild>,
+        output: &hgl_hgraph::Output,
+        core_wrapper: Option<&str>,
     ) -> Result<String, String> {
         // A partial build keeps earlier, still verified artifacts of the
         // same source snapshot. A different key gets a fresh inventory.
@@ -463,7 +552,8 @@ impl Stamp {
             .into_iter()
             .flat_map(|previous| &previous.artifacts)
             .filter(|artifact| {
-                !new.contains(artifact.path.as_str()) && artifact.matches(&workspace.directory)
+                !new.contains(artifact.path.as_str())
+                    && artifact.matches_build(&workspace.directory)
             })
             .cloned()
             .collect();
@@ -474,6 +564,9 @@ impl Stamp {
                     .ok_or_else(|| format!("the build did not produce {path}"))?
                     .to_hex()
                     .to_string();
+                if !runnable(&workspace.directory, &path) {
+                    return Err(format!("the build did not produce a runnable {path}"));
+                }
                 Ok(Artifact { path, digest })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -494,11 +587,29 @@ impl Stamp {
             }
         }
 
+        let mut export_inputs = Vec::new();
+        if matches!(coverage, Coverage::Full) {
+            export_inputs = std::iter::once(super::build::MANIFEST)
+                .chain(core_wrapper)
+                .chain(output.files.iter().map(|file| file.path.as_str()))
+                .map(|path| {
+                    let digest = Artifact::digest(&workspace.directory, path)?
+                        .to_hex()
+                        .to_string();
+                    Some(Artifact {
+                        path: path.to_string(),
+                        digest,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
+        }
         serde_json::to_string(&StampRef {
             version: VERSION,
             key,
             artifacts: &retained,
             retained_artifacts: &retained_artifacts,
+            export_inputs: &export_inputs,
             coverage,
             program,
         })
@@ -536,6 +647,7 @@ impl Stamp {
             key: String::new(),
             artifacts: Vec::new(),
             retained_artifacts: Vec::new(),
+            export_inputs: Vec::new(),
             coverage: Coverage::Full,
             program: Program {
                 units: Vec::new(),
@@ -672,7 +784,10 @@ pub(super) fn key(
 
 /// The source name written into the generated debug line mappings.
 pub(super) fn debug_source_path(name: &str) -> String {
-    if name.starts_with('<') {
+    if hgl_analyser::CORE_FILES
+        .iter()
+        .any(|(file, _)| *file == name)
+    {
         return name.to_string();
     }
     std::path::absolute(name).map_or_else(|_| name.to_string(), |path| path.display().to_string())
