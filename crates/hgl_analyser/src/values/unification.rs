@@ -470,7 +470,7 @@ pub(super) fn binding_pattern(value: &ConstantValue) -> &ConstantValue {
 
 pub(super) fn binds_value(value: &ConstantValue, at: Location) -> bool {
     match binding_pattern(value) {
-        ConstantValue::Boxed(_, value) => binds_value(value, at),
+        ConstantValue::Boxed(_, value, _) => binds_value(value, at),
         ConstantValue::Parameter { at: slot, .. } => *slot == at,
         ConstantValue::List(items) | ConstantValue::Tuple(items) => {
             items.iter().any(|item| binds_value(item, at))
@@ -506,7 +506,7 @@ fn infer_value(
         (ConstantValue::Parameter { at, .. }, _) => {
             find(*at, Argument::Constant(actual.clone()), generics, found);
         }
-        (ConstantValue::Boxed(a, pattern), ConstantValue::Boxed(b, value)) if a == b => {
+        (ConstantValue::Boxed(a, pattern, _), ConstantValue::Boxed(b, value, _)) if a == b => {
             let payload = Constant {
                 text: value.key().unwrap_or_else(|| actual.text.clone()),
                 value: (**value).clone(),

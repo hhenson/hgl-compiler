@@ -252,7 +252,7 @@ enum Open {
 
 /// TYPE-14: after substitution a lifted nullable may turn out to be
 /// absent. Only a nullable held whole can have a null inside the box.
-fn box_value(ty: Box<Type>, value: ConstantValue) -> ConstantValue {
+pub(crate) fn box_value(ty: Box<Type>, value: ConstantValue, lifted: bool) -> ConstantValue {
     if *ty == Type::Scalar(Scalar::Any)
         || matches!(
             value,
@@ -265,7 +265,17 @@ fn box_value(ty: Box<Type>, value: ConstantValue) -> ConstantValue {
     {
         return value;
     }
-    ConstantValue::Boxed(ty, Box::new(value))
+    // TYPE-14: only an unresolved lift can still yield an absent box.
+    // A substitution can supply a known literal or a non-nullable name.
+    let lifted = lifted
+        && matches!(
+            value,
+            ConstantValue::Named { nullable: true, .. }
+                | ConstantValue::Entry(..)
+                | ConstantValue::Field(..)
+                | ConstantValue::Parameter { .. }
+        );
+    ConstantValue::Boxed(ty, Box::new(value), lifted)
 }
 
 impl Typed {
@@ -281,7 +291,8 @@ impl Typed {
             && let Some(ty) = &self.ty
         {
             let payload = if optional { non_null(ty) } else { ty };
-            self.value = box_value(Box::new(payload.clone()), self.value);
+            let lifted = optional && matches!(ty, Type::Nullable(_));
+            self.value = box_value(Box::new(payload.clone()), self.value, lifted);
         }
         self
     }
@@ -3224,7 +3235,7 @@ fn needs_evaluation(value: &ConstantValue) -> bool {
         | V::Binary(..)
         | V::Field(..)
         | V::Entry(..) => true,
-        V::Boxed(_, value) => needs_evaluation(value),
+        V::Boxed(_, value, _) => needs_evaluation(value),
         V::List(values) | V::Tuple(values) => values.iter().any(needs_evaluation),
         _ => false,
     }
@@ -3241,21 +3252,11 @@ pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
     }
     // TYPE-8, GEN-5k: lifting a present box and reading it back is
     // identity, even when the payload itself still needs evaluation.
-    // A whole nullable is boxed as T?, whereas a lift from T? to any?
-    // stores T and must still check the source's presence.
+    // EXPR-7: an entry or field can have either kind of source.
+    // Use the conversion recorded while its declared type was available.
     let present = match &value {
         ConstantValue::Named { nullable, .. } => !nullable,
-        ConstantValue::Boxed(payload, source) => {
-            matches!(**payload, Type::Nullable(_))
-                || matches!(
-                    **source,
-                    ConstantValue::Named {
-                        nullable: false,
-                        ..
-                    } | ConstantValue::List(_)
-                        | ConstantValue::Tuple(_)
-                )
-        }
+        ConstantValue::Boxed(_, _, lifted) => !lifted,
         _ => false,
     };
     if !present
@@ -3681,7 +3682,7 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         }
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
-        ConstantValue::Boxed(ty, value) => !type_has_deferred_query(ty) && worked_out(value),
+        ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && worked_out(value),
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
@@ -3699,7 +3700,7 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
 /// Whether a constant is an unknown placeholder or holds one in a list or tuple.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::BoxRead(_, value) | ConstantValue::Boxed(_, value) => {
+        ConstantValue::BoxRead(_, value) | ConstantValue::Boxed(_, value, _) => {
             contains_unknown(value)
         }
         ConstantValue::Unknown => true,
@@ -3889,7 +3890,7 @@ pub(crate) fn fails_when_given(
             fails_when_given(from, given)
                 || *required && matches!(from.substituted(given), ConstantValue::Null)
         }
-        ConstantValue::Boxed(_, from) | ConstantValue::Field(from, _) => {
+        ConstantValue::Boxed(_, from, _) | ConstantValue::Field(from, _) => {
             fails_when_given(from, given)
         }
         // EXPR-7: an index outside a list "fails where it is evaluated".
@@ -3942,7 +3943,7 @@ impl ConstantValue {
                 | ConstantValue::Tenor(_)
                 | ConstantValue::Temporal(_)
                 | ConstantValue::Member(_) => true,
-                ConstantValue::Boxed(_, value) => known(value),
+                ConstantValue::Boxed(_, value, _) => known(value),
                 ConstantValue::List(items) | ConstantValue::Tuple(items) => items.iter().all(known),
                 _ => false,
             }
@@ -4017,11 +4018,11 @@ impl ConstantValue {
         let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
         match self {
             ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
-            ConstantValue::Boxed(ty, value) => {
+            ConstantValue::Boxed(ty, value, lifted) => {
                 let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
                     return ConstantValue::Unevaluated;
                 };
-                box_value(ty, part(value))
+                box_value(ty, part(value), *lifted)
             }
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),

@@ -495,7 +495,7 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             // Two tests may each declare the name (TST-1).
             Some(owner.qualified_declaration_name(&declared.name, declared.test_owner))
         }
-        ConstantValue::Boxed(ty, value) => Some(format!(
+        ConstantValue::Boxed(ty, value, _) => Some(format!(
             "any<{}>({})",
             canonical(program, ty)?,
             declared_text(program, value)?

@@ -214,7 +214,7 @@ fn constant_expr_kind(
             let inner = constant_expr(program, value, Type::Scalar(hgl_analyser::Scalar::Any), at)?;
             Some(ExprKind::NullableValue(Box::new(inner)))
         }
-        ConstantValue::Boxed(payload, value) => {
+        ConstantValue::Boxed(payload, value, _) => {
             let inner = Expr {
                 kind: constant_expr_kind(program, value, payload, at)?,
                 ty: (**payload).clone(),

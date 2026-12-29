@@ -862,7 +862,9 @@ impl Eq for Constant {}
 pub enum ConstantValue {
     /// TYPE-8, GEN-5k: a present box holds the exact source type, even
     /// when its value is null. An absent optional box is simply Null.
-    Boxed(Box<Type>, Box<ConstantValue>),
+    /// The last field records a pending lift from T? to any? (TYPE-14).
+    /// Its payload type is T, just as for a whole box of a T.
+    Boxed(Box<Type>, Box<ConstantValue>, bool),
     /// TYPE-8, ERR-12: a deferred read of an existing box. True for a
     /// required read (`any`), false for `any?`. A required read survives
     /// forwarding to an optional parameter before use or comparison.

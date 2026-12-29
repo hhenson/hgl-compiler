@@ -76,7 +76,7 @@ pub fn plain_value_type(ty: &Type) -> bool {
 pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> bool) -> bool {
     let nested = |value: &ConstantValue| contains_query(value, matches);
     match value {
-        ConstantValue::Boxed(ty, value) => {
+        ConstantValue::Boxed(ty, value, _) => {
             nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
         }
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
@@ -257,7 +257,7 @@ impl ConstantValue {
             ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
             (left, right) if left.symbolic_form() || right.symbolic_form() => None,
             // TYPE-8: only like payload types compare their values (UNIT-13).
-            (V::Boxed(a, left), V::Boxed(b, right)) => {
+            (V::Boxed(a, left, _), V::Boxed(b, right, _)) => {
                 if a != b && a.identity()? != b.identity()? {
                     Some(false)
                 } else {
@@ -327,7 +327,7 @@ impl ConstantValue {
 /// True when `value` names a generic value parameter, at any depth.
 pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Boxed(_, value) => symbolic(value),
+        ConstantValue::Boxed(_, value, _) => symbolic(value),
         ConstantValue::Parameter { .. } => true,
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
@@ -440,7 +440,7 @@ impl ConstantValue {
             )
         };
         Some(match self {
-            V::Boxed(ty, value) => format!("any<{}>({})", ty.identity()?, value.key()?),
+            V::Boxed(ty, value, _) => format!("any<{}>({})", ty.identity()?, value.key()?),
             V::Type(ty) => format!("type({})", ty.identity()?),
             V::Int(value) => value.to_string(),
             // `0.0` and `-0.0` are one value (NUM-4); `{:?}` writes a
@@ -612,7 +612,7 @@ impl ConstantValue {
     fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
         match self {
             ConstantValue::Parameter { at, .. } => named(*at),
-            ConstantValue::Boxed(ty, value) => {
+            ConstantValue::Boxed(ty, value, _) => {
                 mentions_where(ty, named) || value.names_where(named)
             }
             ConstantValue::Type(ty) => mentions_where(ty, named),
@@ -723,7 +723,7 @@ fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 // module identity remains in ConstantValue::key for equality.
 fn value_spelling(value: &ConstantValue) -> Option<String> {
     Some(match value {
-        ConstantValue::Boxed(_, value) => value_spelling(value)?,
+        ConstantValue::Boxed(_, value, _) => value_spelling(value)?,
         ConstantValue::Type(ty) => ty.canonical_spelling(),
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
         ConstantValue::Member(member) => match &member.of {

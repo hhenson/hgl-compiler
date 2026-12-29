@@ -612,7 +612,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
     let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
-        ConstantValue::Boxed(ty, value) => {
+        ConstantValue::Boxed(ty, value, _) => {
             sum(&mut [weight_with(ty, sizes), constant_weight(value)].into_iter())
         }
         ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
@@ -1234,7 +1234,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
             ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
                 1 + parts.iter().map(length).sum::<usize>()
             }
-            ConstantValue::Boxed(ty, value) => 2 + length_within(ty) + length(value),
+            ConstantValue::Boxed(ty, value, _) => 2 + length_within(ty) + length(value),
             ConstantValue::Type(ty) => 2 + length_within(ty),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 let of = |(_, argument): &(Location, Argument)| match argument {
@@ -1486,13 +1486,14 @@ fn with_simplest_parts(
             let values = simplest_each(values, rules, room)?;
             values.map(ConstantValue::Tuple)
         }
-        ConstantValue::Boxed(ty, value) => {
+        ConstantValue::Boxed(ty, value, lifted) => {
             let new_ty = placed_type(ty, rules, room)?;
             let new_value = simplest_within(value, rules, room)?;
             (new_ty.is_some() || new_value.is_some()).then(|| {
-                ConstantValue::Boxed(
+                crate::constant::box_value(
                     new_ty.map(Box::new).unwrap_or_else(|| ty.clone()),
-                    new_value.map(Box::new).unwrap_or_else(|| value.clone()),
+                    new_value.unwrap_or_else(|| (**value).clone()),
+                    *lifted,
                 )
             })
         }

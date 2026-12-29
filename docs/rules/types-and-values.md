@@ -244,6 +244,8 @@ analyser: partial
   identity and reconstruct that type when read (GEN-5k, GEN-8).
   Lifting a present box to `any?` and reading it back preserves its
   instance identity, including when the box holds a nullable value.
+  A call's field or entry retains whether it was boxed whole or lifted
+  from a nullable source. Only the lift can yield an absent box (TYPE-14).
   Deferred comparisons keep each operand's required or optional read,
   including a call's fields and entries. Forwarding an absent optional
   box through a required parameter still raises `value.null` when read,

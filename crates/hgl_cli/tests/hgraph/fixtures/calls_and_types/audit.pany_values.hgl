@@ -362,6 +362,40 @@ test present_box_identity {
     assert raises("value.null") { relay_value<MISSING_BOX>() }
 }
 
+# EXPR-7, TYPE-14, GEN-5k, ERR-12: whole projections retain their
+# identity. A lift of a nullable field or entry still checks presence.
+struct NumberFields {
+    n: i64
+    maybe: i64?
+}
+const fn numbers() -> list<i64> => [3]
+const fn optional_numbers() -> list<i64?> => [null, 3]
+const fn number_fields() -> NumberFields => NumberFields(n: 3, maybe: null)
+const NS: list<i64> = numbers()
+const OPTIONAL_NS: list<i64?> = optional_numbers()
+const FIELDS: NumberFields = number_fields()
+const ENTRY_BOX: any = NS[0]
+const FIELD_BOX: any = FIELDS.n
+const ENTRY_AGAIN: any? = ENTRY_BOX
+const FIELD_AGAIN: any? = FIELD_BOX
+const ABSENT_ENTRY: any? = OPTIONAL_NS[0]
+const PRESENT_ENTRY: any? = OPTIONAL_NS[1]
+const ABSENT_FIELD: any? = FIELDS.maybe
+
+test projected_box_identity {
+    let entry = Tag<ENTRY_BOX>(v: 1)
+    let member_tag = Tag<FIELD_BOX>(v: 1)
+    assert type(entry) == type(Tag<ENTRY_AGAIN>(v: 1))
+    assert type(member_tag) == type(Tag<FIELD_AGAIN>(v: 1))
+    assert unpack(entry) == 3
+    assert unpack(member_tag) == 3
+    assert optional_value<ABSENT_ENTRY>() == null
+    assert optional_value<ABSENT_FIELD>() == null
+    assert take_box<PRESENT_ENTRY>() == 3
+    assert raises("value.null") { relay_value<ABSENT_ENTRY>() }
+    assert raises("value.null") { relay_value<ABSENT_FIELD>() }
+}
+
 test boxed_layout_arguments {
     let holder = TagHolder<1>(t: Tag<1>(v: 2))
     let called = Tag<CALLED>(v: 3)

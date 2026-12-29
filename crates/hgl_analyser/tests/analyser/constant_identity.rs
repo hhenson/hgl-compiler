@@ -630,3 +630,26 @@ fn present_boxes_survive_optional_round_trips() {
         &[],
     );
 }
+
+/// EXPR-7, GEN-5k: a call's non-nullable projections are present boxes
+/// even though their values cannot be folded.
+#[test]
+fn projected_boxes_keep_their_instance_after_lifting() {
+    expect(
+        concat!(
+            "struct Tag<const N: any> { v: i64 }\n",
+            "struct Record { n: i64 }\n",
+            "const fn numbers() -> list<i64> => [3]\n",
+            "const fn make_record() -> Record => Record(n: 3)\n",
+            "const NS: list<i64> = numbers()\n",
+            "const R: Record = make_record()\n",
+            "const A: any = NS[0]\n",
+            "const B: any = R.n\n",
+            "const OPTIONAL_A: any? = A\n",
+            "const OPTIONAL_B: any? = B\n",
+            "const fn item(x: Tag<OPTIONAL_A>) -> Tag<A> => x\n",
+            "const fn member(x: Tag<OPTIONAL_B>) -> Tag<B> => x\n",
+        ),
+        &[],
+    );
+}

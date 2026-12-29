@@ -7,7 +7,7 @@ use crate::types::{Argument, ConstantValue, Type};
 /// Whether `value` is worked out, and names no parameter.
 pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Boxed(ty, value) => known_type(ty) && resolved_default_constant(value),
+        ConstantValue::Boxed(ty, value, _) => known_type(ty) && resolved_default_constant(value),
         ConstantValue::Member(member) => member.of.is_some(),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().all(resolved_default_constant)
@@ -77,7 +77,7 @@ fn known_type(ty: &Type) -> bool {
 /// ([`all_known`]).
 pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Boxed(ty, value) => known_type(ty) && known_constant(value),
+        ConstantValue::Boxed(ty, value, _) => known_type(ty) && known_constant(value),
         ConstantValue::Type(ty) => known_type(ty),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().all(known_constant)
@@ -98,7 +98,7 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Boxed(_, operand)
+        | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }

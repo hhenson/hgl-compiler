@@ -1114,7 +1114,7 @@ impl Program {
             | ConstantValue::Entry(..)
             | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
             ConstantValue::BoxRead(..) => Some(self.box_operand(value, at)?),
-            ConstantValue::Boxed(payload, value) => self.lifted_box(payload, value, at),
+            ConstantValue::Boxed(payload, value, true) => self.lifted_box(payload, value, at),
             _ => None,
         };
         if let Type::Nullable(payload) = ty {
@@ -1173,7 +1173,7 @@ impl Program {
             }
             // TYPE-8, GEN-5k: reconstruct the typed payload before boxing
             // it. In particular a nullable needs its own NullableValue.
-            ConstantValue::Boxed(payload, value) if *ty == Type::Scalar(Scalar::Any) => {
+            ConstantValue::Boxed(payload, value, _) if *ty == Type::Scalar(Scalar::Any) => {
                 Some(ExprKind::Widen(Box::new(element(value, payload)?)))
             }
             // TYPE-7: a member is known by its name, and the enum is
