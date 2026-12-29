@@ -664,6 +664,7 @@ impl<'a> Defaults<'a> {
             module,
             declaration,
             arguments,
+            widths,
             ..
         } = &value.ty
         else {
@@ -682,12 +683,20 @@ impl<'a> Defaults<'a> {
             return;
         };
         let owner = (*module, *declaration);
-        if !self.within_limit(program, owner, (arguments, &[]), value.at, diagnostics) {
+        let owner_packs =
+            crate::key_types::retained_packs(program, owner, arguments, widths.as_deref());
+        if !self.within_limit(
+            program,
+            owner,
+            (arguments, &owner_packs),
+            value.at,
+            diagnostics,
+        ) {
             return;
         }
         for (slot, field) in omitted {
             let expected = program.resolve_instance_type(types[slot].clone());
-            let Some(applied) = program
+            let Some((applied, split)) = program
                 .field_arguments(field, &value.ty)
                 .filter(|_| whole(&expected) && !names_parameter(&expected))
             else {
@@ -698,24 +707,37 @@ impl<'a> Defaults<'a> {
             };
             // A generic body's construction is checked in each instance.
             let own = generic_locations(program, (field.module, field.declaration));
-            if !default_arguments_settled(default, &own, &applied, &[]) {
+            let Detail::Struct(structure) =
+                &program.modules[field.module].details[field.declaration]
+            else {
+                continue;
+            };
+            let packs = crate::key_types::applied_packs(structure, &applied, split.as_deref());
+            let slotted = structure.slotted_in(&applied, split.as_deref());
+            if !default_arguments_settled(default, &own, &slotted, &packs) {
                 continue;
             }
             let used = DefaultUse {
                 owner: (field.module, field.declaration),
-                generics: applied.clone(),
-                type_packs: Vec::new(),
+                generics: slotted.into_owned(),
+                type_packs: packs,
                 expected: expected.clone(),
             };
             if !self.first_use(default.value.at, used) {
                 continue;
             }
             let mut reports = Diagnostics::new();
-            let read = program.read_field_default(field, &applied, &expected, &mut reports);
+            let read = program.read_field_default(
+                field,
+                &applied,
+                split.as_deref(),
+                &expected,
+                &mut reports,
+            );
             let containing = self.containing_default.clone();
             let path = || {
                 MakingPath::new(
-                    MakingCall::new(program, owner, arguments, &[], value.at),
+                    MakingCall::new(program, owner, arguments, &owner_packs, value.at),
                     containing.clone(),
                 )
             };
@@ -1107,6 +1129,7 @@ impl Program {
         &self,
         field: FieldRef,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
         expected: &Type,
         reports: &mut Diagnostics,
     ) -> Option<DefaultExpr> {
@@ -1117,8 +1140,8 @@ impl Program {
         };
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
-        let map = read.single_arguments(arguments);
-        let type_packs = crate::key_types::struct_packs(read, arguments);
+        let map = read.single_arguments_in(arguments, widths);
+        let type_packs = crate::key_types::applied_packs(read, arguments, widths);
         let packs = crate::pack_types::PackTypes::new(&read.generics, &type_packs);
         let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
         let active = !map.is_empty() || !type_packs.is_empty();

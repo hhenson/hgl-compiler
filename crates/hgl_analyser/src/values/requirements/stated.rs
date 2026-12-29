@@ -6,14 +6,15 @@
 //! condition: what the body states of a T holds for the callee, and lets it
 //! be given where an S is expected (GEN-7d).
 
+use super::fields::FieldCondition;
 use super::options::written_options;
 use super::{
     Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
     forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
     requires_holds, strip_null_where_resolved,
 };
-use crate::body::Site;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
+use crate::body::{Site, TokenSite};
 use crate::constant::ConstantSubstitution;
 use crate::constant::Scope;
 use crate::declared::MemberTypes;
@@ -44,6 +45,8 @@ struct Given<'g> {
     generics: &'g [Argument],
     type_packs: &'g [TypePackArgument],
     names: Vec<(Location, Argument)>,
+    /// A universal binder on the caller's side and the field it describes.
+    field: Option<(Location, &'g Argument)>,
 }
 
 /// GEN-7c, GEN-39b.7: match the Boolean structure and relations of two
@@ -132,11 +135,13 @@ fn matching_term(
 ) -> bool {
     if callee.constraint_set() && own.constraint_set() {
         let (members, own): (Vec<_>, Vec<_>) = (callee.parts().collect(), own.parts().collect());
+        // GEN-3: order within a set is immaterial. Keep the linear
+        // path for matching lists, then compare in both directions.
+        let same = |a: &SourceUse, b: &SourceUse| matching_term(a, b, term);
         return members.len() == own.len()
-            && members
-                .iter()
-                .zip(&own)
-                .all(|(member, own)| matching_term(member, own, term));
+            && (members.iter().zip(&own).all(|(a, b)| same(a, b))
+                || members.iter().all(|a| own.iter().any(|b| same(a, b)))
+                    && own.iter().all(|b| members.iter().any(|a| same(a, b))));
     }
     if callee.category_operand() && own.category_operand() {
         return super::Categories::written(callee) == super::Categories::written(own);
@@ -300,7 +305,35 @@ impl Typer<'_> {
             type_packs: &[],
             constants: &self.constants,
         };
-        declared_requirement(&scope, own, &arguments, &[]) != Some(false)
+        if declared_requirement(&scope, own, &arguments, &[]) == Some(false) {
+            return false;
+        }
+        // GEN-10h: S itself may still be open. Its selected field has a
+        // concrete trial type, so judge the each body with that type.
+        for field in self.flow.fields() {
+            let Type::Parameter { at: subject, .. } = &field.over else {
+                continue;
+            };
+            let Some((_, Argument::Type(ty))) = trial.iter().find(|(at, _)| *at == field.at) else {
+                continue;
+            };
+            let Some(condition) = self.env.declaration.written_condition(program) else {
+                continue;
+            };
+            for fact in self.field_conditions(&condition, *subject) {
+                if declared_condition_with_field(
+                    &scope,
+                    own,
+                    (&arguments, &[]),
+                    &fact.term,
+                    Some((&fact.name, ty)),
+                ) == Some(false)
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The parts of `condition`, the `requires` of `callee`, that the body's
@@ -337,6 +370,7 @@ impl Typer<'_> {
             generics,
             type_packs,
             names: Vec::new(),
+            field: None,
         };
         let mut left = vec![condition.condition_term()];
         while let Some(part) = left.pop() {
@@ -346,9 +380,10 @@ impl Typer<'_> {
                 .predicate_pair()
                 .is_some_and(|(a, b)| a.type_query_operand() != b.type_query_operand());
             if !of_a_value
-                && conjuncts
+                && (conjuncts
                     .iter()
                     .any(|own| self.same_condition(&part, own, &given))
+                    || self.stated_for_field(&part, &own, &given))
             {
                 stated.push(part.site());
             } else if matches!(
@@ -359,6 +394,45 @@ impl Typer<'_> {
             }
         }
         stated
+    }
+
+    /// GEN-7c, GEN-10h: a directly stated predicate needs no finite
+    /// domain. Replace only the binder of this loop's own subject.
+    fn stated_for_field(&self, part: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        self.flow.fields().iter().any(|field| {
+            let Type::Parameter { at, .. } = &field.over else {
+                return false;
+            };
+            let selected = Argument::Type(field.ty());
+            self.field_conditions(own, *at).iter().any(|fact| {
+                let placed = Given {
+                    field: Some((fact.at(), &selected)),
+                    ..given.clone()
+                };
+                self.same_condition(part, &fact.term, &placed)
+            })
+        })
+    }
+
+    /// Compare alternatives using the right arm's name for both field types.
+    pub(super) fn same_field_condition(
+        &self,
+        left: &FieldCondition,
+        right: &FieldCondition,
+    ) -> bool {
+        let ty = Type::Parameter {
+            at: right.at(),
+            name: right.name.text.to_string(),
+        };
+        let given = Given {
+            program: self.env.program,
+            parameters: &[],
+            generics: &[],
+            type_packs: &[],
+            names: vec![(left.at(), Argument::Type(ty))],
+            field: None,
+        };
+        self.same_condition(&left.term, &right.term, &given)
     }
 
     /// Whether `callee`, a condition of the callee, is `own`, one of the
@@ -529,6 +603,13 @@ impl Typer<'_> {
             return None;
         }
         let ty = given.placed(written, &self.env.signature.generics);
+        let selected;
+        let own = if let Some(field) = given.field {
+            selected = substitute_within(own, &[field]);
+            &selected
+        } else {
+            own
+        };
         Some(whole(&ty) && whole(own) && same_type(&ty, own) == Some(true))
     }
 
@@ -609,7 +690,7 @@ impl Typer<'_> {
     /// conjuncts relate. Empty where it bounds none, or where a group has
     /// more than can be tried: that proves nothing. `None` where a group has
     /// no combination left.
-    pub(super) fn trials_stated(&self) -> Option<Vec<Vec<Trial>>> {
+    pub(in crate::values) fn trials_stated(&self) -> Option<Vec<Vec<Trial>>> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Some(Vec::new());
         };
@@ -618,13 +699,15 @@ impl Typer<'_> {
             return None;
         }
         let generics = &self.env.signature.generics;
+        let mut links = self.parameter_links(&condition, generics);
+        domains.link_trial_parameters(&mut links);
         let mut memberships = domains.memberships();
         let mut groups = Vec::new();
         let mut too_many = false;
         // GEN-3b.5: each independent group must admit a combination.
         // Check them separately so their trial counts do not multiply.
         while let Some(&(seed, _)) = memberships.last() {
-            let group = self.related_parameters(&condition, generics, [seed]);
+            let group = links.related([seed]);
             // extract_if moves this group out, leaving the others for later.
             let members: Vec<_> = memberships
                 .extract_if(.., |(of, _)| group.contains(of))
@@ -1382,8 +1465,20 @@ pub(in crate::values) fn declared_requirement(
 pub(in crate::values) fn declared_condition(
     scope: &Scope,
     owner: (usize, usize),
+    given: (&[Argument], &[TypePackArgument]),
+    condition: &SourceUse,
+) -> Option<bool> {
+    declared_condition_with_field(scope, owner, given, condition, None)
+}
+
+/// GEN-10h: a field trial binds the quantified type in the same
+/// declaration scope that dispatch uses for a standalone condition.
+fn declared_condition_with_field(
+    scope: &Scope,
+    owner: (usize, usize),
     (arguments, type_packs): (&[Argument], &[TypePackArgument]),
     condition: &SourceUse,
+    field: Option<(&TokenSite, &Type)>,
 ) -> Option<bool> {
     requires_holds(
         scope.program,
@@ -1391,6 +1486,7 @@ pub(in crate::values) fn declared_condition(
         arguments,
         condition,
         &Told {
+            field,
             stated: &[],
             value_types: &[],
             used_value_type: None,
@@ -1405,6 +1501,7 @@ pub(in crate::values) fn declared_condition(
             },
             callable: &|_| None,
             quantified: &|_, _, _| None,
+            field_category: &|_, _| None,
             unvalued: &std::cell::Cell::new(None),
             open_alternatives: true,
             type_packs,

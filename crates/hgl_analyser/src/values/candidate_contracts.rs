@@ -25,6 +25,7 @@ use crate::{codes, error};
 
 use super::forms::index_collection;
 use super::forms::is_row;
+use super::places::owner_shape;
 use super::requirements::declared_condition;
 use super::tables::BareReaders;
 
@@ -420,12 +421,18 @@ fn excluded_shape(
 /// `name` whose first parameter is a `first`, with the code and the rule
 /// that reject it: the type's members or its brackets are the language's
 /// own, or those of the T of a `T?` or a `result<T, E>` are, any number of
-/// them deep (GEN-19e). `None` for any other type, a type parameter alone
-/// among them, and for any other operator.
+/// them deep (GEN-19e). An `atomic<T>` is read as its T is (GEN-19,
+/// condition 6; GEN-19d, condition 1). `None` for any other type, a type
+/// parameter alone among them, and for any other operator.
 fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str, String)> {
-    let mut read = first;
-    while let Type::Nullable(inner) | Type::Result { value: inner, .. } = read {
-        read = inner;
+    let mut read = owner_shape(first);
+    if name == "slice" {
+        // A slice reads an atomic only directly around its row, which
+        // `is_row` sees through.
+        read = first;
+        while let Type::Nullable(inner) | Type::Result { value: inner, .. } = read {
+            read = inner;
+        }
     }
     match name {
         "getattr_" | "setattr_" if language_members(read) => Some((
