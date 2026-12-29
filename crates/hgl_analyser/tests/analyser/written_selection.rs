@@ -1206,10 +1206,14 @@ fn a_listed_result_can_be_the_calls_only_generic_dependency() {
 /// including as an optional field, but a result payload cannot.
 #[test]
 fn listed_structs_check_the_positions_of_substituted_fields() {
-    for (field, expected) in [
-        ("result<V, error>", "rolling_window<f64, 3>"),
-        ("V", "Boxed<rolling_window<f64, 3>>"),
-        ("V?", "Boxed<rolling_window<f64, 3>>"),
+    let window = "rolling_window<f64, 3>";
+    let atomic = "atomic<list<i64>>";
+    for (field, argument, expected) in [
+        ("result<V, error>", window, window),
+        ("V", window, "Boxed<rolling_window<f64, 3>>"),
+        ("V?", window, "Boxed<rolling_window<f64, 3>>"),
+        ("atomic<V>", atomic, atomic),
+        ("atomic<V>", "list<i64>", "Boxed<list<i64>>"),
     ] {
         let checked = accepted(&format!(
             "struct Boxed<V> {{ item: {field} }}\n\
@@ -1217,7 +1221,7 @@ fn listed_structs_check_the_positions_of_substituted_fields() {
              native fn window_of<E>(price: f64) -> E\n\
              impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
              fn bound(price: f64) -> i64 {{\n\
-             \x20   let kept = read<rolling_window<f64, 3>>(price)\n    return 0\n}}\n"
+             \x20   let kept = read<{argument}>(price)\n    return 0\n}}\n"
         ));
         assert_eq!(locals(&checked, "bound")[1], format!("kept: {expected}"));
     }

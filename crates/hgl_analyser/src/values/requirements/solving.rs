@@ -1619,7 +1619,10 @@ impl<'a> Typer<'a> {
             unfit,
             ..
         } = self.output_requested(operator, public, found, &supplied, said);
-        if unfit.is_some() {
+        if let Some(failure) = unfit {
+            if matches!(failure, crate::values::requests::Unfit::StorageLimit) {
+                self.solver.note_requirement_limit();
+            }
             return None;
         }
         // With `operator count<T, const mode: i64 = 0>(value: T) -> i64`,

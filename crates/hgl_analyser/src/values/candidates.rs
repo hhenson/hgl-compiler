@@ -3531,15 +3531,15 @@ impl<'a> Typer<'a> {
                 .map(|slot| slot.as_ref().map(argument_in_place))
                 .collect::<Vec<_>>()
         });
+        let Ok(among) =
+            super::requirements::projected_results(program, &selecting.result_sets, &in_place)
+        else {
+            return AtInstance::Rejected(crate::key_types::storage_limit(selecting.name));
+        };
         let wanted = Wanted {
             said: said.as_deref(),
             place: place.as_ref(),
-            // GEN-3, GEN-7: substitution can make symbolic alternatives equal.
-            among: intersect_results(selecting.result_sets.iter().map(|set| {
-                set.iter()
-                    .filter_map(|ty| super::held::listed_output(program, ty, &in_place))
-                    .collect()
-            })),
+            among,
             explicit_result: selecting.explicit_result,
             lifted: (selecting.lifted.as_ref()).map(|lifted| lifted.project(in_place)),
             callback: None,

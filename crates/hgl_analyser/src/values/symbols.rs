@@ -2281,7 +2281,7 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, symbol.form), symbol.unjudged);
             }
             if said {
-                let sets = requested.result_sets;
+                let sets = Ok(requested.result_sets);
                 (requested.place, sets, requested.call_generics)
             } else {
                 (
@@ -2296,6 +2296,12 @@ impl<'a> Typer<'a> {
                 self.listed_sets(operator, public, &[], &own_generics, None),
                 Vec::new(),
             )
+        };
+        let Ok(result_sets) = result_sets else {
+            self.results
+                .diagnostics
+                .emit(crate::key_types::storage_limit(symbol.at));
+            return (self.unselected(given, symbol.form), symbol.unjudged);
         };
         // GEN-5c condition 6: as a named call's place is.
         let lifted = (symbol.place.as_ref())

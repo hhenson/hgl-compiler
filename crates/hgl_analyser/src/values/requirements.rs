@@ -124,6 +124,7 @@ use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
 use crate::type_facts::plain_value_type;
+use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
@@ -138,6 +139,26 @@ pub(super) fn intersect_results(sets: impl Iterator<Item = Vec<Type>>) -> Option
         common.retain(|ty| set.contains(ty));
         common
     })
+}
+
+/// GEN-3, GEN-7: substitution can make symbolic alternatives equal.
+/// An exhausted walk cannot establish an intersection (GEN-13).
+pub(super) fn projected_results(
+    program: &Program,
+    sets: &[Vec<Type>],
+    project: &impl Fn(&Type) -> Type,
+) -> Result<Option<Vec<Type>>, TypeStorageLimit> {
+    let mut projected = Vec::new();
+    for set in sets {
+        let mut types = Vec::new();
+        for written in set {
+            if let Some(ty) = super::held::listed_output(program, written, project)? {
+                types.push(ty);
+            }
+        }
+        projected.push(types);
+    }
+    Ok(intersect_results(projected.into_iter()))
 }
 
 /// The operands of a `requires`.
@@ -480,18 +501,21 @@ impl<'a> Typer<'a> {
         member: &SourceUse,
         map: &[(Location, &Argument)],
         own: &[Location],
-    ) -> Option<(&Type, Option<Type>)> {
+    ) -> Result<Option<(&Type, Option<Type>)>, TypeStorageLimit> {
         if !member.source_type() {
-            return None;
+            return Ok(None);
         }
-        let written = &(self.env.program).written_of(member.owner, member.used)?.ty;
+        let Some(source) = self.env.program.written_of(member.owner, member.used) else {
+            return Ok(None);
+        };
+        let written = &source.ty;
         let ty = super::held::listed_output(self.env.program, written, &|part| {
             placed(substitute_within(part, map), own)
-        });
+        })?;
         if ty.as_ref().is_some_and(|ty| !whole(ty)) {
-            return None;
+            return Ok(None);
         }
-        Some((written, ty))
+        Ok(Some((written, ty)))
     }
 
     /// The types an operator's requirement admits for its result, with
@@ -511,9 +535,9 @@ impl<'a> Typer<'a> {
         map: &[(Location, &Argument)],
         own: &[Location],
         origins: Option<&mut super::reports::ResultOrigins>,
-    ) -> Option<Vec<Type>> {
-        let sets = self.listed_sets(operator, public, map, own, origins);
-        intersect_results(sets.into_iter())
+    ) -> Result<Option<Vec<Type>>, TypeStorageLimit> {
+        let sets = self.listed_sets(operator, public, map, own, origins)?;
+        Ok(intersect_results(sets.into_iter()))
     }
 
     /// GEN-7: retain separate memberships for replay. Two alternatives
@@ -525,16 +549,19 @@ impl<'a> Typer<'a> {
         map: &[(Location, &Argument)],
         own: &[Location],
         mut origins: Option<&mut super::reports::ResultOrigins>,
-    ) -> Vec<Vec<Type>> {
+    ) -> Result<Vec<Vec<Type>>, TypeStorageLimit> {
         let sets = self
             .result_memberships(operator, public)
             .unwrap_or_default();
         // An incomplete set contributes neither types nor origins.
-        let types_of = |set: &SourceUse| -> Option<Vec<Type>> {
+        let mut complete = Vec::new();
+        'sets: for set in &sets {
             let mut types = Vec::new();
             let mut slots = Vec::new();
             for member in set.parts() {
-                let (written, ty) = self.listed_type(&member, map, own)?;
+                let Some((written, ty)) = self.listed_type(&member, map, own)? else {
+                    continue 'sets;
+                };
                 let Some(ty) = ty else { continue };
                 if origins.is_some() {
                     slots.push(super::requests::output_parameter(public, written));
@@ -544,9 +571,9 @@ impl<'a> Typer<'a> {
             if let Some(origins) = origins.as_deref_mut() {
                 origins.record(&types, slots);
             }
-            Some(types)
-        };
-        sets.iter().filter_map(types_of).collect()
+            complete.push(types);
+        }
+        Ok(complete)
     }
 
     /// Reports a `requires` that does not hold where a function is

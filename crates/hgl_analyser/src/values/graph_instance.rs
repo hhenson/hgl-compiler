@@ -348,8 +348,9 @@ impl GraphDestinations {
             || !self.unsettled_indices.is_empty()
             || !self.unsettled_iterations.is_empty()
         {
+            let mut matched = HashSet::new();
             hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
-                self.fit_destination(&mut typer, node, &rejected);
+                self.fit_destination(&mut typer, node, &rejected, &mut matched);
             });
             record(program, body, true);
         }
@@ -396,6 +397,7 @@ impl GraphDestinations {
         typer: &mut Typer<'_>,
         node: NodeMut<'_>,
         rejected: &HashSet<Location>,
+        matched: &mut HashSet<usize>,
     ) {
         if let NodeMut::Expression(value) = &node
             && self.projections.contains(&value.at)
@@ -688,7 +690,7 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                self.check_key(typer, ty, *at);
+                self.check_key(typer, ty, *at, matched);
                 let Type::Set(element) = &*ty else {
                     unreachable!()
                 };
@@ -707,7 +709,7 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                self.check_key(typer, ty, *at);
+                self.check_key(typer, ty, *at, matched);
                 let Type::Dict { key, value } = &*ty else {
                     unreachable!("the pattern names a dictionary");
                 };
@@ -1030,7 +1032,13 @@ impl GraphDestinations {
     }
 
     /// EXPR-9, TYPE-1: check the key once its type has settled.
-    fn check_key(&self, typer: &mut Typer<'_>, ty: &Type, at: Location) {
+    fn check_key(
+        &self,
+        typer: &mut Typer<'_>,
+        ty: &Type,
+        at: Location,
+        matched: &mut HashSet<usize>,
+    ) {
         if !self.unsettled_keys.contains(&at) {
             return;
         }
@@ -1041,12 +1049,17 @@ impl GraphDestinations {
         if literal.is_empty() {
             return;
         }
-        let reported = typer.results.diagnostics.as_slice().iter().any(|call| {
-            !call.related.is_empty() && crate::key_types::call_key_already_reported(call, &literal)
-        });
-        if !reported {
-            typer.results.diagnostics.emit(literal.remove(0));
+        // ERR-9: two literals in a single tuple can have identical bad
+        // keys. Each earlier report accounts for just one occurrence.
+        for (index, call) in typer.results.diagnostics.as_slice().iter().enumerate() {
+            if !call.related.is_empty()
+                && crate::key_types::call_key_already_reported(call, &literal)
+                && matched.insert(index)
+            {
+                return;
+            }
         }
+        typer.results.diagnostics.emit(literal.remove(0));
     }
 
     /// TYPE-5: the selected struct type supplies each constructor field's type.

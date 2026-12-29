@@ -98,8 +98,10 @@ impl Requested {
     }
 }
 
-/// A generic value default the operator call cannot take.
+/// A request that cannot be completed for this operator call.
 pub(super) enum Unfit {
+    /// GEN-13: a listed result exceeded the type storage bound.
+    StorageLimit,
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
     /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
@@ -113,9 +115,10 @@ pub(super) enum Unfit {
 }
 
 impl Unfit {
-    /// Report the failed default at the operator call.
+    /// Report the failed request at the operator call.
     pub(super) fn diagnostic(&self, public: &Signature, at: Location) -> Diagnostic {
         match self {
+            Self::StorageLimit => crate::key_types::storage_limit(at),
             Self::Unresolved { generic } => {
                 let parameter = &public.generics[*generic].name;
                 error(
@@ -380,8 +383,9 @@ impl<'a> Typer<'a> {
                 let members = set.parts();
                 members
                     .filter_map(|member| match self.listed_type(&member, &map, &own) {
-                        Some((_, ty)) => ty.map(Some),
-                        None => Some(None),
+                        Ok(Some((_, ty))) => ty.map(Some),
+                        // The actual request reports a bound. This probe waits.
+                        Ok(None) | Err(_) => Some(None),
                     })
                     .collect()
             })
@@ -604,13 +608,15 @@ impl<'a> Typer<'a> {
         // requirements". Where its requirement says what its result may
         // be, a candidate's result is one of those.
         let mut origins = ResultOrigins::default();
-        let result_sets = self.listed_sets(
+        let Ok(result_sets) = self.listed_sets(
             operator,
             public,
             &map,
             &own_generics,
             (said && self.results.reports().is_some()).then_some(&mut origins),
-        );
+        ) else {
+            return Requested::rejected(Unfit::StorageLimit);
+        };
         // GEN-6g: a candidate can take the default of any parameter.
         let keeps_call_arguments = public
             .parameters

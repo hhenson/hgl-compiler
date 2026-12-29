@@ -13,14 +13,15 @@ use crate::types::{
 };
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
 use crate::type_facts::stays_atomic;
+use crate::type_values::TypeStorageLimit;
 
 /// The type of the value a connection of type `ty` holds, read whole.
 /// TYPE-9, TYPE-11: an `atomic<V>` inside it is its V, and a window the
@@ -106,8 +107,9 @@ pub(super) fn listed_output(
     program: &Program,
     written: &Type,
     project: &impl Fn(&Type) -> Type,
-) -> Option<Type> {
+) -> Result<Option<Type>, TypeStorageLimit> {
     let ty = project(written);
+    let limited = Cell::new(false);
     let invalid = |part: &Type| match part {
         Type::Result { value, error } => {
             non_ordinary(program, value) || non_ordinary(program, error)
@@ -120,7 +122,10 @@ pub(super) fn listed_output(
         Type::Set(key) | Type::Dict { key, .. } => {
             non_ordinary(program, key)
                 || matches!(key.as_ref(), Type::Nullable(_))
-                || program.holds_unstable_float(key).unwrap_or(false)
+                || program.holds_unstable_float(key).unwrap_or_else(|_| {
+                    limited.set(true);
+                    true
+                })
         }
         _ => false,
     };
@@ -129,21 +134,64 @@ pub(super) fn listed_output(
     let signal = ty.any_part_within(&is_signal, &|_| false, &|part| {
         !matches!(part, Type::Function(_))
     });
-    if signal || invalid_listed_part(program, &ty, &invalid) {
-        return None;
+    if signal || nested_atomic(written, project) {
+        return Ok(None);
     }
-    // TYPE-9: substitution normalizes an atomic of an atomic to the
-    // inner type, so check the written wrapper's payload separately.
-    let nested_atomic = |part: &Type| {
+    let invalid = invalid_listed_part(program, &ty, &invalid)?;
+    if limited.get() {
+        return Err(TypeStorageLimit);
+    }
+    Ok((!invalid).then_some(ty))
+}
+
+/// TYPE-9: substitution collapses nested atomics. Project the written
+/// payload on its own before the outer wrapper can disappear.
+fn nested_atomic(written: &Type, project: &impl Fn(&Type) -> Type) -> bool {
+    let nested = |part: &Type| {
         matches!(part, Type::Atomic(inner)
             if matches!(project(inner), Type::Atomic(payload) if stays_atomic(&payload)))
     };
-    (!written.any_part(&nested_atomic, &|_| false)).then_some(ty)
+    written.any_part(&nested, &|_| false)
+}
+
+/// GEN-13: the two field walks share the bound on a struct's identity.
+fn struct_key(ty: &Type) -> Option<(Id, String, &[Argument])> {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let id = (*module, *declaration);
+    let key = bounded_instance_key(id, arguments, &[], &[])?;
+    Some((id, key, arguments))
+}
+
+#[derive(Default)]
+struct ListedInstances(HashMap<Id, HashSet<String>>);
+
+impl ListedInstances {
+    /// GEN-13d: only distinct applications of one declaration count together.
+    fn enter(&mut self, id: Id, key: String) -> Result<bool, TypeStorageLimit> {
+        let instances = self.0.entry(id).or_default();
+        let fresh = instances.insert(key);
+        if instances.len() > crate::INSTANCES {
+            return Err(TypeStorageLimit);
+        }
+        Ok(fresh)
+    }
 }
 
 /// GEN-1a, TYPE-12: apply the ordinary-position checks inside substituted
 /// fields, including inherited ones. A temporal field itself is legal.
-fn invalid_listed_part(program: &Program, ty: &Type, invalid: &dyn Fn(&Type) -> bool) -> bool {
+fn invalid_listed_part(
+    program: &Program,
+    ty: &Type,
+    invalid: &dyn Fn(&Type) -> bool,
+) -> Result<bool, TypeStorageLimit> {
     let pending = RefCell::new(Vec::new());
     let visit = |part: &Type| {
         if plain_struct(part) {
@@ -152,39 +200,37 @@ fn invalid_listed_part(program: &Program, ty: &Type, invalid: &dyn Fn(&Type) -> 
         invalid(part)
     };
     if ty.any_part(&visit, &|_| false) {
-        return true;
+        return Ok(true);
     }
     // TYPE-6, GEN-13: recursive fields can return to a previous instance
     // or grow through their type arguments. Bound both the keys and walk.
-    let mut seen = HashSet::new();
+    let mut seen = ListedInstances::default();
     loop {
-        let Some(structure) = pending.borrow_mut().pop() else {
-            return false;
+        let Some(application) = pending.borrow_mut().pop() else {
+            return Ok(false);
         };
-        let Type::Named {
-            module,
-            declaration,
-            arguments,
-            ..
-        } = &structure
-        else {
-            continue;
-        };
-        let id = (*module, *declaration);
-        let Some(key) = bounded_instance_key(id, arguments, &[], &[]) else {
-            continue;
-        };
-        if !seen.insert(key) || seen.len() > crate::INSTANCES {
+        let (id, key, arguments) = struct_key(&application).ok_or(TypeStorageLimit)?;
+        if !seen.enter(id, key)? {
             continue;
         }
-        for field in program.field_types(&structure).unwrap_or_default() {
+        if let Some(read) = structure(program, id) {
+            let project = |inner: &Type| {
+                program
+                    .checked_struct_type(read, arguments, inner)
+                    .unwrap_or(Type::Unknown)
+            };
+            if read.members.iter().any(|m| nested_atomic(&m.ty, &project)) {
+                return Ok(true);
+            }
+        }
+        for field in program.field_types(&application).unwrap_or_default() {
             // TYPE-14: only the outer question mark can mark omission.
             let value = match &field {
                 Type::Nullable(inner) => inner.as_ref(),
                 other => other,
             };
             if is_signal(value) || value.any_part(&visit, &|_| false) {
-                return true;
+                return Ok(true);
             }
         }
     }
@@ -313,16 +359,7 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
     loop {
         let structure = structs.borrow().get(next).cloned()?;
         next += 1;
-        let Type::Named {
-            module,
-            declaration,
-            arguments,
-            ..
-        } = &structure
-        else {
-            continue;
-        };
-        if bounded_instance_key((*module, *declaration), arguments, &[], &[]).is_none() {
+        if struct_key(&structure).is_none() {
             continue;
         }
         let fields = program.field_types(&structure).unwrap_or_default();
@@ -627,4 +664,20 @@ pub(super) fn trace_pack_type(trace: &Type) -> Option<&Type> {
         Type::Delta(payload) => payload,
         publication => publication,
     })
+}
+
+/// GEN-13: long chains of distinct declarations and repeated applications
+/// do not exhaust the budget of a later declaration.
+#[test]
+fn listed_fields_count_instances_per_declaration() {
+    let mut seen = ListedInstances::default();
+    for index in 0..=crate::INSTANCES {
+        assert_eq!(seen.enter((0, index), String::new()), Ok(true));
+    }
+    let id = (1, 0);
+    for index in 0..crate::INSTANCES {
+        assert_eq!(seen.enter(id, index.to_string()), Ok(true));
+    }
+    assert_eq!(seen.enter(id, "0".to_owned()), Ok(false));
+    assert_eq!(seen.enter(id, "extra".to_owned()), Err(TypeStorageLimit));
 }

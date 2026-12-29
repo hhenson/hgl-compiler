@@ -798,6 +798,20 @@ fn late_graph_keys_in_sibling_fields() {
     );
 }
 
+/// ERR-9, GEN-7: two literals in one argument can have the same bad key.
+#[test]
+fn late_graph_keys_in_one_tuple_field() {
+    let checked = late_graph(
+        "struct PairOfSets<V> { pair: tuple<set<V>, set<V>> }\n\
+         const fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(PairOfSets(pair: ({1, x}, {x, 1})))",
+    );
+    let codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
+    assert_eq!(codes, ["type/key.unstable"; 2], "{}", checked.report);
+}
+
 /// GEN-2b, TYPE-10: only a written or expected type can accept another size.
 #[test]
 fn late_graph_inferred_size() {
