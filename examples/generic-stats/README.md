@@ -851,11 +851,12 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:287 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:296 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
+passed   executable  examples.generic_stats::totals_of_nonempty_batches
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
@@ -877,7 +878,7 @@ passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 24 passed, 0 failed, 0 not run
+executable cases: 25 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
