@@ -1494,7 +1494,10 @@ fn a_nodes_condition_cannot_read_its_schedule() {
         )]);
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         assert_eq!(checked.findings[0].code, "phase/endpoint.argument");
-        assert_eq!(checked.findings[0].primary, format!("scheduled({argument})"));
+        assert_eq!(
+            checked.findings[0].primary,
+            format!("scheduled({argument})")
+        );
     }
 }
 

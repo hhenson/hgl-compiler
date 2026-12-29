@@ -436,8 +436,14 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
 #[test]
 fn computed_pack_guards_cannot_read_runtime_values() {
     let cases = [
-        ("const fn", "one(...{for k in arg_keys(Ts): if pos(c) { 1 }})"),
-        ("const fn", "one(...{for k in arg_keys(Ts): if flag.on { 1 }})"),
+        (
+            "const fn",
+            "one(...{for k in arg_keys(Ts): if pos(c) { 1 }})",
+        ),
+        (
+            "const fn",
+            "one(...{for k in arg_keys(Ts): if flag.on { 1 }})",
+        ),
         (
             "const fn",
             "one(...{for k in arg_keys(Ts): if (if c > 0 { true } else { false }) { 1 }})",

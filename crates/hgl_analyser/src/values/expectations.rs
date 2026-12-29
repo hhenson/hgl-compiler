@@ -106,7 +106,13 @@ impl Typer<'_> {
                 Some(_) => Type::Unknown,
                 None => parameter.ty.clone(),
             };
-            let local = self.declare(&parameter.name, parameter.at, LocalKind::Parameter, ty, true);
+            let local = self.declare(
+                &parameter.name,
+                parameter.at,
+                LocalKind::Parameter,
+                ty,
+                true,
+            );
             if graph && !parameter.constant && !matches!(parameter.ty, Type::Function(_)) {
                 self.flow.settle_category(local, ValueCategory::Connection);
             }
