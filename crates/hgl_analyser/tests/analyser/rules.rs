@@ -1288,7 +1288,6 @@ fn native_parts_match_dependent_constraints() {
                 "native const fn opposite<T, U>(a: T, b: U) -> i64 requires T == U\n",
                 "native const fn changed<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U\n",
                 "native const fn fixed<T, U>(a: T, b: U) -> i64 requires T == U\n",
-                "native const fn singleton<T>(a: T) -> i64 requires T == i64\n",
                 "operator pick<T, U>(a: T, b: U) -> i64\n",
                 "native impl const fn pick<T, U>(a: T, b: U) -> i64 requires T == U\n",
             ),
@@ -1303,7 +1302,6 @@ fn native_parts_match_dependent_constraints() {
                 "native const fn opposite<A, B>(a: A, b: B) -> i64 requires B != A {}\n",
                 "native const fn changed<A, B, C>(a: A, b: B, c: C) -> i64 requires C == A {}\n",
                 "native const fn fixed<A, B>(a: A, b: B) -> i64 requires A == i64 {}\n",
-                "native const fn singleton<A>(a: A) -> i64 requires A in {i64} {}\n",
                 "native impl const fn pick<A, B>(a: A, b: B) -> i64 requires A != B {}\n",
             ),
         ),
@@ -1316,7 +1314,50 @@ fn native_parts_match_dependent_constraints() {
             "provider.hgl:5:17 name/native.signature NATIVE-2",
             "provider.hgl:6:17 name/native.signature NATIVE-2",
             "provider.hgl:7:17 name/native.signature NATIVE-2",
-            "provider.hgl:9:22 name/native.signature NATIVE-2",
+            "provider.hgl:8:22 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-3c: equality can bind the result type while membership
+/// tests an already resolved subject. GEN-3c.4 and UNIT-13: NaN fails N == N.
+#[test]
+fn native_parts_preserve_binding_and_float_equality() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn fixed<T>() -> T requires T == i64\n",
+                "native const fn bounded<T>() -> T requires T in {i64}\n",
+                "native const fn finite<const N: f64>() -> i64 requires N == N\n",
+                "native const fn unrestricted<const N: f64>() -> i64\n",
+                "native const fn repeated<const N: f64>() -> i64 requires N == N\n",
+                "native const fn reflexive<T>(x: T) -> T requires T == T\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn fixed<A>() -> A requires A in {i64} {}\n",
+                "native const fn bounded<A>() -> A requires i64 == A {}\n",
+                "native const fn finite<const M: f64>() -> i64 {}\n",
+                "native const fn unrestricted<const M: f64>() -> i64 requires M == M {}\n",
+                "native const fn repeated<const M: f64>() -> i64 requires M == M {}\n",
+                "native const fn reflexive<A>(x: A) -> A {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report

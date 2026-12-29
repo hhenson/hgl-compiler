@@ -843,10 +843,11 @@ test reads_a_fill_side_member {
 }
 ```
 
-### Checking a native spread
+### Checking a native signature
 
-The spread in ticks uses a bid and an ask of the same type. The declaration
-in [spread.hgl](spread.hgl) makes that restriction explicit ([GEN-3][generics]).
+This two-file fixture checks a native signature. The declaration in
+[spread.hgl](spread.hgl) requires the bid and ask to have the same type
+([GEN-3][generics]).
 
 ```hgl
 export native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U
@@ -860,7 +861,8 @@ native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}
 ```
 
 The project check covers both files. Removing the part's `requires`
-gives `native.signature`. The executable tests use the statistics module.
+gives `native.signature`. The empty braces mark the provider part.
+The fixture supplies no C++ body or call to `spread`.
 
 ## Run it
 
