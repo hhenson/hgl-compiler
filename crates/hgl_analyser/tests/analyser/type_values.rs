@@ -2465,14 +2465,14 @@ fn relay<T>(x: i64, const v: T) -> i64 => place(x, v)
     for (body, fits, fails, primary) in [
         (
             value,
-            "const fn run() -> i64 => relay(\"s\")\n",
-            "const fn run() -> i64 => relay(2)\n",
+            "const fn used() -> i64 => relay(\"s\")\n",
+            "const fn used() -> i64 => relay(2)\n",
             "relay(2)",
         ),
         (
             graph,
-            "fn run(x: i64) -> i64 => relay(x, \"s\")\n",
-            "fn run(x: i64) -> i64 => relay(x, 2)\n",
+            "fn used(x: i64) -> i64 => relay(x, \"s\")\n",
+            "fn used(x: i64) -> i64 => relay(x, 2)\n",
             "relay(x, 2)",
         ),
     ] {
