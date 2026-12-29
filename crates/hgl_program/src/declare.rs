@@ -216,6 +216,19 @@ fn check_reserved_names(module: &Module, diagnostics: &mut Diagnostics) {
                 "TYPE-18",
             ));
         }
+        // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
+        if declaration.name == "type"
+            && (declaration.kind.binding_role().is_some()
+                || declaration.kind == DeclarationKind::Operator)
+        {
+            diagnostics.emit(error(
+                Category::Name,
+                codes::NAME_RESERVED,
+                declaration.at,
+                "the name `type` is reserved for the type query `type(x)`".to_string(),
+                "UNIT-10",
+            ));
+        }
         if declaration.name == name && declaration.kind.binding_role().is_some() {
             diagnostics.emit(error(
                 Category::Name,
@@ -960,23 +973,25 @@ pub(crate) fn bind_test_declarations(
                 .lookup(name)
                 .find(|declaration| declaration.is_public())
         });
-        let imported = module.files[declaration.file]
-            .imports
+        // UNIT-12 reserves imported names across the entire module.
+        let imported = module
+            .files
             .iter()
+            .flat_map(|file| &file.imports)
             .find(|import| &import.name == name);
-        if let Some(first) = imported
-            .map(|import| import.at)
-            .or_else(|| visible.map(|decl| decl.at))
-        {
+        let conflict = imported
+            .map(|import| (import.at, "this name is already imported by the module"))
+            .or_else(|| visible.map(|decl| (decl.at, "this name is already visible to the test")));
+        if let Some((first, related)) = conflict {
             diagnostics.emit(
                 error(
                     Category::Name,
                     codes::NAME_DUPLICATE,
                     declaration.at,
-                    format!("`{name}` takes a name test `{}` already sees", test.name),
+                    format!("`{name}` cannot be declared in test `{}`", test.name),
                     "TST-2",
                 )
-                .with_related(first, "this name is already visible to the test"),
+                .with_related(first, related),
             );
             continue;
         }

@@ -160,6 +160,16 @@ fn check_names_in_files(module: &Module, diagnostics: &mut Diagnostics) {
     for file in &module.files {
         let mut first: HashMap<&str, Location> = HashMap::new();
         for import in &file.imports {
+            // UNIT-15: an alias cannot take the name of the activation form.
+            if import.kind == ImportKind::Alias && import.name == "scheduled" {
+                diagnostics.emit(error(
+                    Category::Name,
+                    codes::NAME_DUPLICATE,
+                    import.at,
+                    "the alias `scheduled` takes the name of an activation form".to_string(),
+                    "UNIT-15",
+                ));
+            }
             match first.get(import.name.as_str()) {
                 Some(&earlier) => diagnostics.emit(
                     error(

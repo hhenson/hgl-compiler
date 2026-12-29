@@ -1274,7 +1274,7 @@ impl<'a> Resolver<'a> {
                 } else {
                     LocalKind::Parameter
                 };
-                self.bind(parameter.at, name, kind);
+                self.bind_parameter(parameter, name, kind);
             }
         }
         for default in law_defaults {
@@ -1904,6 +1904,10 @@ impl<'a> Resolver<'a> {
                         }
                     }
                 }
+                Primitive::Type(TypeConstructor::Function(_)) => {
+                    self.check_function_type_names(inputs);
+                    self.inputs(inputs, within);
+                }
                 // `Ps[arg]` in a type: both names are looked up (GEN-17).
                 Primitive::Type(TypeConstructor::PackMember) => {
                     self.pack_member(term, inputs);
@@ -1954,6 +1958,40 @@ impl<'a> Resolver<'a> {
                 Primitive::Capability => self.inject(inputs, parent == Parent::LeadingStep, within),
                 _ => self.inputs(inputs, within),
             },
+        }
+    }
+
+    /// A function type has a signature's parameter names without lexical
+    /// bindings. Each written name must be unique (FN-17, UNIT-5).
+    fn check_function_type_names(&mut self, inputs: &[Input]) {
+        use std::collections::hash_map::Entry;
+
+        let mut names = HashMap::new();
+        for input in inputs {
+            let InputRole::Param(Some(name), _) = &input.role else {
+                continue;
+            };
+            let at = self.at(name);
+            match names.entry(name.text.as_ref()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(at);
+                }
+                Entry::Occupied(entry) => {
+                    self.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::NAME_DUPLICATE,
+                            at,
+                            format!(
+                                "`{}` is already a parameter of this function type",
+                                name.text
+                            ),
+                            "UNIT-5",
+                        )
+                        .with_related(*entry.get(), "first named here"),
+                    );
+                }
+            }
         }
     }
 
@@ -2600,7 +2638,7 @@ impl<'a> Resolver<'a> {
             let store = self.store;
             let origin = store.owner(self.owner()).origin(parameter.at);
             if let Some(name) = origin_identifiers(origin).next() {
-                self.bind(parameter.at, name, LocalKind::Parameter);
+                self.bind_parameter(parameter, name, LocalKind::Parameter);
             }
         }
         self.walk(body, Parent::Other, within);
@@ -2827,6 +2865,31 @@ impl<'a> Resolver<'a> {
     }
 
     // ---- Binding ----
+
+    /// A function-typed parameter cannot take the type query's name (UNIT-12).
+    fn bind_parameter(&mut self, parameter: &Binder, name: &TokenSite, kind: LocalKind) {
+        if name.text.as_ref() == "type"
+            && parameter.annotation.is_some_and(|annotation| {
+                let body = self.body();
+                matches!(
+                    body.term(own(body, annotation).term),
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Type(TypeConstructor::Function(_))),
+                        ..
+                    }
+                )
+            })
+        {
+            self.diagnostics.emit(error(
+                Category::Name,
+                codes::NAME_DUPLICATE,
+                self.at(name),
+                "a function-typed parameter cannot take the type query's name `type`".to_string(),
+                "UNIT-12",
+            ));
+        }
+        self.bind(parameter.at, name, kind);
+    }
 
     /// Adds a binding if enclosing lexical scopes leave the name free (UNIT-12).
     fn bind(&mut self, origin: OriginId, token: &TokenSite, kind: LocalKind) {
