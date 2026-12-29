@@ -160,7 +160,7 @@ fn fitted_pattern(supplied: &Type, pattern: &Type, expression: Option<&Expr>) ->
         .or_else(|| {
             // ERR-14: a result slot can take a checked child whole. Its list
             // extents are still known even if the public pattern omits them.
-            if matches!(pattern, Type::Result { error, .. } if **error == Type::Error) {
+            if matches!(not_null(Some(pattern)), Some(Type::Result { error, .. }) if **error == Type::Error) {
                 checked_child_result(expression?).and_then(|result| matching(&result.ty))
             } else {
                 None
@@ -260,9 +260,11 @@ impl<'a> Typer<'a> {
         let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
-        let bound = (!self.admits(expected, &value.ty))
-            .then(|| self.destination_bound(expected))
-            .flatten();
+        // ERR-12, ERR-15: try the type as written before its singleton bound.
+        let bound = (!self.admits(expected, &value.ty)
+            && self.taken(expected, &value.ty).is_none())
+        .then(|| self.destination_bound(expected))
+        .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
         let payload = self.wired_atomic(expected, &value);
         let expected = payload.as_ref().unwrap_or(expected);
@@ -270,6 +272,26 @@ impl<'a> Typer<'a> {
             self.record_result_read(&value, Some((expected, what)));
         }
         let value = self.endpoint_read_form(value, expected);
+        // TYPE-8, GEN-5k: keep a whole nullable distinct from widening
+        // its payload at an any? place. A delta of any is any (TYPE-16).
+        let any = Type::Scalar(Scalar::Any);
+        let optional_box = |ty: &Type| matches!(ty, Type::Nullable(t) if **t == any);
+        let boxes = *expected == any || matches!(expected, Type::Delta(of) if optional_box(of));
+        // GEN-7, ERR-12: only the instance can distinguish a direct box,
+        // a whole nullable box and a checked read of an `any?`.
+        if boxes && open_slot(&value.ty) {
+            self.results.defer_type_fit();
+            return value;
+        }
+        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+            return Expr {
+                at: value.at,
+                kind: ExprKind::Widen(Box::new(value)),
+                ty: any,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
         if is_integer_literal(&value) && accepts_float(expected) {
             let at = value.at;
             let mut widened = Expr {
@@ -402,17 +424,27 @@ impl<'a> Typer<'a> {
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
     pub(super) fn endpoint_read_form(&mut self, value: Expr, expected: &Type) -> Expr {
-        let nullable = matches!(expected, Type::Nullable(payload)
-            if !matches!(value.ty, Type::Nullable(_)) && self.admits(payload, &value.ty));
-        let result_type = match expected {
-            Type::Result {
-                value: success,
-                error,
-            } if **error == Type::Error && self.admits(success, &value.ty) => expected.clone(),
-            _ if nullable => Type::Result {
-                value: Box::new(value.ty.clone()),
-                error: Box::new(Type::Error),
-            },
+        // ERR-15: an outer nullable can hold the entire checked result.
+        let (result_type, nullable) = match not_null(Some(expected)) {
+            Some(
+                result @ Type::Result {
+                    value: success,
+                    error,
+                },
+            ) if **error == Type::Error && self.admits(success, &value.ty) => {
+                (result.clone(), false)
+            }
+            _ if matches!(expected, Type::Nullable(payload)
+                if !matches!(value.ty, Type::Nullable(_)) && self.admits(payload, &value.ty)) =>
+            {
+                (
+                    Type::Result {
+                        value: Box::new(value.ty.clone()),
+                        error: Box::new(Type::Error),
+                    },
+                    true,
+                )
+            }
             _ => return value,
         };
         let taken = nullable && self.takes_nullable_form(&value);
@@ -624,30 +656,22 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
-    /// `expected` and `ty` with each generic value parameter the
-    /// declaration's `requires` equates put in place as what it is equal
-    /// to. `None` where neither names one. GEN-7, D1: the body is judged
-    /// with "each generic parameter standing for what the `requires` says
-    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
-    /// are one type there, and under `requires n == m` so are a
-    /// `list<i64, n>` and a `list<i64, m>`.
+    /// `expected` and `ty` with one constant in the place of each that the
+    /// declaration's `requires` says is the same. `None` where that changes
+    /// neither. GEN-7, D1: the body is judged with "each generic parameter
+    /// standing for what the `requires` says of it": under `requires n == 3`
+    /// a `list<i64, n>` and a `list<i64, 3>` are one type there, under
+    /// `requires n == m` so are a `list<i64, n>` and a `list<i64, m>`, and
+    /// under `requires n == m + 1` a `list<i64, n>` and a `list<i64, m + 1>`.
     fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
         let equated = self.flow.equated();
-        if equated.is_empty() {
-            return None;
-        }
-        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
-        let names =
-            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
-        if !names(expected) && !names(ty) {
-            return None;
-        }
-        let map: Vec<(Location, &Argument)> = equated
-            .iter()
-            .map(|(at, argument)| (*at, argument))
-            .collect();
-        let mut expected = substitute_within(expected, &map);
-        let mut ty = substitute_within(ty, &map);
+        let (mut expected, mut ty) = match (equated.placed_in(expected), equated.placed_in(ty)) {
+            (None, None) => return None,
+            (placed, other) => (
+                placed.unwrap_or_else(|| expected.clone()),
+                other.unwrap_or_else(|| ty.clone()),
+            ),
+        };
         super::pack_lengths::normalize_pack_members(self.env.program, &mut expected);
         super::pack_lengths::normalize_pack_members(self.env.program, &mut ty);
         Some((expected, ty))
@@ -657,17 +681,15 @@ impl<'a> Typer<'a> {
     /// `requires` of its declaration in place as [`Typer::as_required`] puts
     /// it in a type: 3 for `n + 1` under `requires n == 2`.
     pub(super) fn required_size(&self, size: &Constant) -> ConstantValue {
-        if self.flow.equated().is_empty() {
-            return size.value.clone();
+        let mut sized = Type::list(Type::Unknown, Some(size.clone()));
+        // As in [`Typer::admits`], until no equality applies.
+        while let Some((placed, _)) = self.as_required(&sized, &Type::Unknown) {
+            sized = placed;
         }
-        let sized = Type::list(Type::Unknown, Some(size.clone()));
-        match self.as_required(&sized, &Type::Unknown) {
-            Some((
-                Type::List {
-                    size: Some(size), ..
-                },
-                _,
-            )) => size.value,
+        match sized {
+            Type::List {
+                size: Some(size), ..
+            } => size.value,
             _ => size.value.clone(),
         }
     }
@@ -678,7 +700,13 @@ impl<'a> Typer<'a> {
     /// inherits from is expected; or a generic parameter that the `requires`
     /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
-        if open(expected) || open(ty) || agree(expected, ty) {
+        // TYPE-8, EXPR-5: boxing widens in one direction only. An any?
+        // must first be read at an any place (ERR-12). A different
+        // nullable can itself be the exact contained type (GEN-5k).
+        if *expected == Type::Scalar(Scalar::Any) {
+            return !matches!(ty, Type::Nullable(inner) if **inner == *expected);
+        }
+        if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
             return true;
         }
         // GEN-10: a forwarded pack bounded to no type is no place in a tuple.
@@ -706,8 +734,8 @@ impl<'a> Typer<'a> {
             return true;
         }
         // GEN-7: a constant the `requires` equates with another is that
-        // one. A type so rewritten names none of them, or one further
-        // along, so the second reading ends.
+        // one. A type so rewritten holds none that is rewritten again, so
+        // the second reading ends.
         if let Some((expected, ty)) = self.as_required(expected, ty) {
             return self.admits(&expected, &ty);
         }
@@ -1757,9 +1785,8 @@ pub(super) fn whole(ty: &Type) -> bool {
     !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
 }
 
-/// True when nothing can be said against a value of this type: it is
-/// not known, or it is `any`, whose typing is for a later pass
-/// (TYPE-8).
+/// An unknown type or a box that gives no contextual payload type.
+/// Use `admits` for directional value conformance (TYPE-8).
 pub(super) fn open(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
 }

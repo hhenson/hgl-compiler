@@ -30,6 +30,7 @@
 use super::Emitter;
 use super::equality::Written;
 use super::forms::Family;
+use super::given::{Given, HeldBack};
 use super::graphs::{Printer, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, OUT, Role};
@@ -310,6 +311,14 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let program = self.program;
         let origin = lifted.call.callee.declaration();
+        let given = match self.given_arguments(lifted) {
+            Ok(given) => given,
+            Err(refused) => return Some(refused),
+        };
+        let (lifted, given) = match &given {
+            Some((lifted, given)) => (lifted, given.as_slice()),
+            None => (lifted, [].as_slice()),
+        };
         let body = &lifted.body;
         let result = lifted.result.as_ref();
         let mut roles = Vec::new();
@@ -330,6 +339,7 @@ impl Emitter<'_> {
         let mut bindings = String::new();
         let indent = INDENT.repeat(2);
         let mut unique = false;
+        let mut held_back = Vec::new();
         // UNIT-12: `eval` names and labels its parameters as the body it
         // holds reads them, two that share a name apart (FN-14, #3053).
         let mut lifted_scope = Scope::cold(program, body);
@@ -432,7 +442,17 @@ impl Emitter<'_> {
                         }
                     }
                     labels.push(None);
-                    printer.supply(self, scope, &input.from)
+                    let mut port = printer.supply(self, scope, &input.from);
+                    if given.get(id) == Some(&Given::Whole) && admit.fallback.is_some() {
+                        port = Printer::hold(self, scope, "whole", "auto", port);
+                        let held = HeldBack::of(self, id, &port, at, &indent);
+                        admission.push_str(&held.admission);
+                        held_back.push(held);
+                    }
+                    match given.get(id) {
+                        Some(given) => given.wired(self, port, at),
+                        None => port,
+                    }
                 }
                 None => {
                     let ty = &local.ty;
@@ -457,6 +477,11 @@ impl Emitter<'_> {
             } else {
                 argument
             });
+        }
+        for held in held_back {
+            parameters.push(held.parameter);
+            wired.push(held.port);
+            labels.push(None);
         }
         let schema = match result {
             Some(result) => {

@@ -276,6 +276,28 @@ impl Checked {
         assert_eq!(codes, expected, "{}", self.report);
     }
 
+    /// Asserts that the errors are `calls` ambiguous operator calls and
+    /// nothing else (GEN-5). Warnings are left out.
+    #[track_caller]
+    pub fn assert_ambiguous(&self, calls: usize) {
+        let errors: Vec<_> = self
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .filter(|code| {
+                // A code of the compiler alone is written `local:warning/...`.
+                let code = code.strip_prefix("local:").unwrap_or(code);
+                !code.starts_with("warning/")
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            vec!["operator/operator.ambiguous"; calls],
+            "{}",
+            self.report
+        );
+    }
+
     /// The names module `path` is waiting on the prelude for.
     pub fn prelude_names(&self, path: &str) -> Vec<&str> {
         self.program

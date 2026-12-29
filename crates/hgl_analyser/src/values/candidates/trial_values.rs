@@ -1,5 +1,6 @@
 //! The arguments of a selected call as a membership trial reads them (GEN-7,
-//! EXPR-5). Part of [`super`].
+//! EXPR-5), and what a call says of a candidate's `requires` (GEN-6). Part of
+//! [`super`].
 
 use super::*;
 use crate::values::call_terms::SelectingTerms;
@@ -55,5 +56,78 @@ impl Typer<'_> {
             values.push(value);
         }
         selected.then_some(values)
+    }
+
+    /// GEN-6, GEN-7b, GEN-18: what a call says of `condition`, the `requires`
+    /// of the candidate at `at`, beyond its generic arguments. The candidate
+    /// as taken has the signature `signature`.
+    pub(super) fn guard_facts(
+        &mut self,
+        (candidate, signature, at): (&Declaration, &Signature, (usize, usize)),
+        (operator, public): (&Declaration, &Signature),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        (given, bound): (&[Given], &[Place]),
+        condition: &SourceUse,
+    ) -> GuardFacts {
+        let program = self.env.program;
+        let mut declared = vec![None; signature.parameters.len()];
+        for (parameter, index) in public
+            .parameters
+            .iter()
+            .zip(public.candidate_parameters(signature))
+        {
+            if let Some(index) = index {
+                declared[index] = Some(parameter);
+            }
+        }
+        let laws = self.candidate_laws(at, signature, condition, given, bound);
+        // GEN-7b: what the body states of its own parameters, `N != 0`,
+        // holds of a candidate that asks the same of them (#778).
+        let stated = self.stated_parts(at, (generics, type_packs), condition);
+        // GEN-6: the value an option parameter has at this call: what the
+        // call gives it, or its default, the candidate's and then, for one
+        // of the operator's own parameters, the operator's. `None` when it
+        // is no constant this pass reads. Generic value parameters are
+        // supplied through `generics` in `requires_told_with_options`.
+        let option_names = condition_option_names(program, condition, &signature.parameters);
+        let mut options: Vec<crate::values::requirements::CandidateOption> = Vec::new();
+        for name in &option_names {
+            let Some(index) = signature
+                .parameters
+                .iter()
+                .position(|parameter| parameter.name == *name)
+            else {
+                continue;
+            };
+            let ty = &signature.parameters[index].ty;
+            let argument = bound
+                .iter()
+                .position(|&place| place == Place::Parameter(index));
+            let value = if let Some(position) = argument {
+                self.option_constant(&given[position], Some(ty))
+                    .and_then(Result::ok)
+            } else {
+                // A default and the file it is written in: the candidate's,
+                // or else the operator's.
+                let default =
+                    default_at(program, candidate, &signature.parameters[index]).or_else(|| {
+                        declared[index]
+                            .and_then(|parameter| default_at(program, operator, parameter))
+                    });
+                match default {
+                    Some(default) => self.read_value(default.view(), Some(ty)).ok(),
+                    // Written `T?` and left out: it is null.
+                    None => Some(ConstantValue::Null),
+                }
+            };
+            if let Some(value) = value {
+                options.push((name.clone(), ty.clone(), value));
+            }
+        }
+        GuardFacts {
+            laws,
+            stated,
+            options,
+        }
     }
 }

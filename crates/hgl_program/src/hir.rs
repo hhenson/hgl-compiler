@@ -1195,7 +1195,8 @@ pub enum ExprKind {
         right: Box<Expr>,
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
-    /// is wanted (EXPR-5, NUM-1). The source writes nothing for it.
+    /// is wanted (EXPR-5, NUM-1), or a whole nullable boxed as `any`
+    /// (TYPE-8, GEN-5k). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -1859,20 +1860,40 @@ pub struct ServiceOptions {
 }
 
 impl ServiceOptions {
+    /// Values carried through a function parameter, in hidden slot order
+    /// (SVC-3a item 3, MESH-9, FN-17).
+    pub fn captured_values(&self) -> impl Iterator<Item = &Expr> {
+        self.timeout
+            .iter()
+            .chain(self.mesh.iter().map(|(_, value)| value))
+    }
+
+    /// Names and mutable values of the captured options, in hidden slot order.
+    pub fn captured_options_mut(&mut self) -> impl Iterator<Item = (&str, &mut Expr)> {
+        Self::named_captures_mut(&mut self.timeout, &mut self.mesh)
+    }
+
+    /// Iterates over the captures with field borrows separate from the path.
+    fn named_captures_mut<'a>(
+        timeout: &'a mut Option<Expr>,
+        mesh: &'a mut [(String, Expr)],
+    ) -> impl Iterator<Item = (&'a str, &'a mut Expr)> {
+        timeout
+            .iter_mut()
+            .map(|value| (crate::program::REQUEST_TIMEOUT, value))
+            .chain(mesh.iter_mut().map(|(name, value)| (name.as_str(), value)))
+    }
+
     /// The options, in the order an instance takes them.
     fn values(&self) -> impl Iterator<Item = &Expr> {
-        self.path
-            .iter()
-            .chain(&self.timeout)
-            .chain(self.mesh.iter().map(|(_, value)| value))
+        self.path.iter().chain(self.captured_values())
     }
 
     /// [`ServiceOptions::values`], each of which may be changed.
     fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.path
-            .iter_mut()
-            .chain(&mut self.timeout)
-            .chain(self.mesh.iter_mut().map(|(_, value)| value))
+        self.path.iter_mut().chain(
+            Self::named_captures_mut(&mut self.timeout, &mut self.mesh).map(|(_, value)| value),
+        )
     }
 }
 
