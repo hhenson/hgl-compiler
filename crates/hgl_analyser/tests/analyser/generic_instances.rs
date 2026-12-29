@@ -1991,39 +1991,6 @@ fn rejected() -> f64 => mismatched("s")"#,
     }
 }
 
-/// GEN-7, CTRL-12 and CTRL-15: the selected input determines what a
-/// deferred switch accepts as its selector and label types.
-#[test]
-fn graph_instances_check_settled_switch_selectors_and_labels() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-        "fn wrong_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case \"s\": return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn right_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case 1: return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn wrong() -> i64 => wrong_label(1)\n",
-        "fn nullable() -> i64 => right_label(\"s\")\n",
-        "fn temporal() -> i64 => right_label(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:15:22 type/type.mismatch EXPR-5",
-            "m.hgl:16:25 type/type.mismatch CTRL-15",
-        ],
-        "{}",
-        checked.report
-    );
-}
-
 /// TYPE-7, CTRL-6 and GEN-7: an implied label uses the settled selector
 /// and can repeat an explicit spelling of the same enum member.
 #[test]

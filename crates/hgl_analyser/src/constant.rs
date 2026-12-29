@@ -2134,14 +2134,22 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         return Err(Fault::Reported);
     }
     let given = value(given, None, scope)?;
-    // "that is an `i64` or a `str`": one known to be of another type, a
-    // `const A: i64? = 0` among them (TYPE-14), constructs no member
-    // here.
-    let input = |scalar: Scalar| Some(Type::Scalar(scalar));
-    if given.ty.as_ref().is_some_and(|known| {
-        !unknown(known) && given.ty != input(Scalar::I64) && given.ty != input(Scalar::Str)
-    }) {
-        return Ok(Typed::unevaluated(Some(ty)));
+    // TYPE-7, ERR-12: a nullable number or name constructs the same
+    // member as its payload. A known null fails the read.
+    let input = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::Str));
+    if let Some(known) = &given.ty
+        && !unknown(known)
+        && !input(known)
+    {
+        if !matches!(known, Type::Nullable(payload) if input(payload)) {
+            return Ok(Typed::unevaluated(Some(ty)));
+        }
+        if matches!(given.value, ConstantValue::Null) {
+            return Ok(Typed {
+                failed: true,
+                ..Typed::unevaluated(Some(ty))
+            });
+        }
     }
     let given = given.value;
     let Some(members) = members(scope.program, of) else {
@@ -3584,7 +3592,8 @@ pub(crate) fn skipping(operator: BinaryOperator) -> Option<bool> {
 /// TYPE-7: the name of the one of `members` that an enum constructed from
 /// `from` is: "`Side(1)` is the member whose number is 1, and
 /// `Side("buy")` the member of that exact name". `Some(None)` where it
-/// names none, and `None` where that is not known.
+/// names no member or the ERR-12 read fails on null, and `None` where
+/// the member is not known.
 fn constructed<'m>(
     members: &'m [(String, Option<i64>)],
     from: &ConstantValue,
@@ -3594,6 +3603,7 @@ fn constructed<'m>(
             members.iter().find(|(_, value)| *value == Some(*number))
         }
         ConstantValue::Str(text) => members.iter().find(|(name, _)| name == text),
+        ConstantValue::Null => return Some(None),
         _ => return None,
     };
     Some(named.map(|(name, _)| name.as_str()))
@@ -3690,7 +3700,7 @@ pub(crate) fn fails_when_given(
                     parts::Selected::Outside
                 )
         }
-        // TYPE-7: an enum constructed from what names none of its members.
+        // TYPE-7, ERR-12: the constructor fails on a missing member or null.
         ConstantValue::Constructed { from, members, .. } => {
             fails_when_given(from, given)
                 || matches!(constructed(members, &from.substituted(given)), Some(None))

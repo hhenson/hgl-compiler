@@ -31,6 +31,7 @@ analyser: partial
 - A nullable type the call writes for an operator's result that is a type parameter is given whole to a generic candidate whose result is one: `get<i64?>(...)` gives core's candidate an `i64?`
 - A nullable place leaves a bare result parameter for the inputs, a written type, or a solvable equality to decide (GEN-3, GEN-8). A fallible dictionary read resolves its success type from the dictionary. A plain value place can decide a store read's success type (CAP-6, ERR-15).
 - A nullable temporal result preserves an unresolved bare call result when checking a publication. A call whose declared result has a delta shape can still take the publication's delta context (TIME-7).
+- A place written as `T` reads `T?` or `result<T, error>` under a singleton requirement as it does under a wider one (ERR-12, ERR-15).
 - A plain result place can resolve the success type of a fallible generic call and let a bare parameter read the success of a result argument (ERR-15).
 - A generic value parameter takes its default where nothing else says what it is: a function's and a candidate's at a call, a struct's where it is named bare or constructed, an operator's in the output requested
 - A bare struct application binds positive value equalities before taking defaults and again after the defaults supply more values. Defaults can name later parameters. A cycle left unresolved gives `generic.unresolved` (GEN-2d.2–4). Binding from a positive `any` in a bare application remains open (#4057).
