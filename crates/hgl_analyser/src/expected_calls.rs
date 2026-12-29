@@ -50,9 +50,10 @@ use crate::known_constants::{
 };
 use crate::ordinary::{self, Ask};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
-use crate::types::{Detail, FieldRef, Parameter, Type};
+use crate::types::{Detail, Parameter, Type};
 use crate::values::{
     BranchTables, CallPackInputs, InstanceRequests, MakingCall, emit_labeled_instance_report,
+    omitted_fields,
 };
 
 /// A declaration: its module and its place there.
@@ -751,11 +752,9 @@ impl Check<'_> {
                     }
                 }
             }
-            (ExprKind::Construct { arguments, .. }, _) => {
-                for (slot, field, ty) in omitted_fields(program, call, arguments) {
-                    if let Some(DefaultValue::Specialized(default)) =
-                        applied_field_default(program, field, &call.ty, &ty)
-                    {
+            (ExprKind::Construct { .. }, _) => {
+                for (slot, default) in left_to_defaults(program, call) {
+                    if let DefaultValue::Specialized(default) = default {
                         defaults.push((slot, default.value));
                     }
                 }
@@ -873,18 +872,15 @@ fn within(inner: Location, outer: Location) -> bool {
         && inner.span.end <= outer.span.end
 }
 
-/// TYPE-5: the fields that `made`, a constructor given `arguments`, leaves to
-/// a default: each its position, the default's place and the field's type.
-fn omitted_fields(
-    program: &Program,
-    made: &Expr,
-    arguments: &[Argument],
-) -> Vec<(usize, FieldRef, Type)> {
+/// TYPE-5: the default of each field that the constructor `made` leaves out,
+/// as the struct it applies has it, with the field's position.
+fn left_to_defaults<'p>(program: &'p Program, made: &Expr) -> Vec<(usize, DefaultValue<'p>)> {
     let fields = fields_of(program, &made.ty).unwrap_or_default();
-    let fields = fields.into_iter().enumerate();
-    fields
-        .filter(|(slot, _)| !arguments.iter().any(|given| given.parameter == Some(*slot)))
-        .filter_map(|(slot, (member, ty))| Some((slot, member.default?, ty)))
+    omitted_fields(program, made)
+        .filter_map(|(slot, field)| {
+            let (_, ty) = fields.get(slot)?;
+            Some((slot, applied_field_default(program, field, &made.ty, ty)?))
+        })
         .collect()
 }
 
@@ -927,14 +923,10 @@ impl Scan<'_> {
             ExprKind::Construct {
                 module,
                 declaration,
-                arguments,
                 ..
             } => {
-                let program = self.program;
-                for (slot, field, ty) in omitted_fields(program, part, arguments) {
-                    if let Some(default) = applied_field_default(program, field, &part.ty, &ty) {
-                        self.default(((*module, *declaration), slot), default);
-                    }
+                for (slot, default) in left_to_defaults(self.program, part) {
+                    self.default(((*module, *declaration), slot), default);
                 }
             }
             _ => {}
