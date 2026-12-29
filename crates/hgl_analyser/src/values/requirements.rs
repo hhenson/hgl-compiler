@@ -55,7 +55,7 @@ pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
 pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
-pub(in crate::values) use pack_keys::only_names;
+pub(in crate::values) use pack_keys::{declared_at, only_names};
 pub(super) use solving::{
     strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
@@ -500,7 +500,13 @@ impl<'a> Typer<'a> {
                 if origins.is_some() {
                     slots.push(super::requests::output_parameter(public, written));
                 }
-                types.push(ty?);
+                let ty = ty?;
+                // GEN-1a: an alternative that is no type asks nothing.
+                if super::held::result_of_a_connection(self.env.program, &ty) {
+                    slots.pop();
+                    continue;
+                }
+                types.push(ty);
             }
             if let Some(origins) = origins.as_deref_mut() {
                 origins.record(&types, slots);
@@ -926,6 +932,11 @@ impl<'a> Typer<'a> {
         }
         let program = self.env.program;
         let own: Vec<_> = self.env.generic_locations();
+        // GEN-7c: one entry stands for a pack passed on, which cannot refute
+        // what the body states of two, `!(each T { each X { X == T } })`.
+        let given = (generics, type_packs);
+        let states = || !(self.stated_parts(callee, given, &condition)).is_empty();
+        let held = held.filter(|held| *held || !packs_pass_on(type_packs, &own) || !states());
         let report = match held {
             Some(true) => {
                 self.leave_provisional(provisional, &condition, at);

@@ -1809,6 +1809,25 @@ fn an_each_of_a_pack_with_an_entry_states_the_any() {
             false,
         ),
         (pair("each", "any"), pair("each", "each"), "{1:*}", true),
+        // `(i64, str)` has the second and not the first.
+        (
+            format!("!({})", pair("each", "any")),
+            format!("!({})", pair("each", "each")),
+            "{1:*}",
+            false,
+        ),
+        (
+            format!("!({})", pair("each", "each")),
+            format!("!({})", pair("each", "each")),
+            "{1:*}",
+            true,
+        ),
+        (
+            "any T in types(P) { !(T == i64) }".to_string(),
+            "each T in types(P) { !(T == i64) }".to_string(),
+            "{1:*}",
+            true,
+        ),
     ] {
         for (open, close) in [("", ""), ("{", "}")] {
             let (asked, stated) = (asked.replace("(P)", "(Ts)"), stated.replace("(P)", "(Us)"));
@@ -1832,7 +1851,17 @@ fn witnesses_that_do_not_depend_on_each_other_are_found_apart() {
         ("C != 0", "{16}", true),
         ("A != 0 && B != 0 && C != 0", "{16}", true),
         ("A == 15 && B == 15 && C == 15", "{16}", true),
-        ("A != B && B != C && A != C", "{16}", true),
+        // GEN-3c.3: three keys that differ are not each the first.
+        ("A != B && B != C && A != C", "{16}", false),
+        ("A != 0 && B != A", "{16}", true),
+        ("A != 0 && B != A", "{2:*}", true),
+        ("A != 0 && B != 0 && A != B", "{16}", false),
+        ("A == B && A != 0", "{16}", true),
+        ("A + 1 == 2", "{2:*}", true),
+        ("A + 1 == 1 && B != A", "{2}", true),
+        ("A + B == 2", "{2}", true),
+        // `(0, 2)` and `(2, 0)` come in with a third entry.
+        ("A + B == 2", "{2:*}", false),
         ("A != 0 && B == 90 && C != A", "{100}", true),
         ("A == 16", "{16}", false),
         ("C == 16", "{16}", false),
@@ -1856,6 +1885,81 @@ fn witnesses_that_do_not_depend_on_each_other_are_found_apart() {
         let read = check(&[("m.hgl", &source)]);
         assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
     }
+}
+
+#[test]
+fn a_witness_is_the_one_that_an_instance_takes() {
+    // GEN-3c.3, GEN-10b.5: where the `any`s take different entries, a call binds
+    // none. `[i64], ["a"], {"b": "c"}` first gives the pair of `K` below so.
+    let one = "any T in types(Ts) { T == dict<K, V> }";
+    let two = "any T in types(Ts) { T == list<K> } && any U in types(Ts) { U == dict<K, V> }";
+    let stated = " requires any T in types(Us) { T == list<i64> } && any U in types(Us) { U == dict<i64, str> }";
+    for (asked, relay, holds) in [
+        // GEN-10b.3: an entry binds one parameter.
+        (one.to_string(), "...Us|{1: \"a\"}, ...xs", false),
+        (
+            format!("{one} && K == i64"),
+            "...Us|{1: \"a\"}, ...xs",
+            true,
+        ),
+        (two.to_string(), "...Us|[1], {1: \"a\"}, ...xs", true),
+        (two.to_string(), "...Us|{1: \"a\"}, [1], ...xs", true),
+        (two.to_string(), "...Us|[1], ...xs, {1: \"a\"}", true),
+        (
+            format!("{two} && V == str"),
+            "...Us|[\"b\"], [1], {1: \"a\"}, {\"b\": \"c\"}, ...xs",
+            false,
+        ),
+        (
+            format!("{two} && V == str"),
+            "...Us|[\"b\"], [1], {\"b\": \"c\"}, {1: \"a\"}, ...xs",
+            true,
+        ),
+    ] {
+        let (own, call) = relay.split_once('|').unwrap();
+        let source = format!(
+            "module m\nconst fn need<K, V, ...Ts>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn relay<{own}>(xs: ...Us) -> i64 => need({call})\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+        // The same call with no pack.
+        let call = call.replace(", ...xs", "");
+        let source = format!(
+            "module m\nconst fn need<K, V, ...Ts>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn used() -> i64 => need({call})\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+    // A member of the body's pack that is first for both.
+    for (more, bounds, holds) in [
+        ("T == S", "{1:*}", true),
+        ("T == S", "", false),
+        ("T != S", "{2}", false),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<T, S, ...Ts>(xs: ...Ts) -> i64 requires \
+             any X in types(Ts) {{ X == T }} && any Y in types(Ts) {{ Y == S }} && {more} => 1\n\
+             const fn relay<...Us{bounds}>(xs: ...Us) -> i64 => need(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+    // Which list and which table are first only an instance says.
+    let asked = two.replace("V", "str");
+    let source = format!(
+        "module m\nconst fn need<K, ...Ts>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+         const fn relay<...Us>(xs: ...Us) -> i64{stated} => need(...xs)\n"
+    );
+    let read = check(&[("m.hgl", &source)]);
+    assert!(read.rejected, "{source}");
+    // A written entry is tried before 256 members that may be anything.
+    let source = "module m\nstruct Point { x: i64 }\n\
+        const fn need<M, ...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T == M } && M in struct => 1\n\
+        const fn relay<...Us{256}>(xs: ...Us) -> i64 => need(Point(x: 1), ...xs)\n";
+    let read = check(&[("m.hgl", source)]);
+    assert!(!read.rejected, "{}", read.report);
 }
 
 #[test]

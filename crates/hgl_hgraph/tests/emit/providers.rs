@@ -1226,11 +1226,12 @@ fn only_a_whole_first_line_is_the_mark() {
 /// provider link it.
 #[test]
 fn a_call_is_of_the_providers_function() {
-    let (_, program, mut diagnostics) = analysed(&[
+    let (sources, program, mut diagnostics) = analysed(&[
         (
             "words.hgl",
             "module demo.words\n\
              export native const fn trim(value: str, by: i64 = 1) -> str\n\
+             const fn unused() -> bool => false\n\
              native fn later(value: i64) -> i64\n\
              native const fn many(values: ...i64) -> i64\n",
         ),
@@ -1254,12 +1255,22 @@ fn a_call_is_of_the_providers_function() {
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );
-    let name = |_| "m.hgl".to_string();
     let files = ProviderFiles {
         root: &|_| Ok("/lib/native/hgraph".to_string()),
         ..kept()
     };
-    let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
+    // NATIVE-7: a direct provider call has no generated HGL wrapper.
+    // The provider and its check must survive without a library unit.
+    let output = hgl_hgraph::transpile_project(
+        &lowered,
+        &|_, line| Some(("m.hgl".to_string(), line)),
+        files,
+        hgl_hgraph::Entries::All,
+        false,
+        &|at| sources.file(at.file).name() == "words.hgl",
+        &mut diagnostics,
+    );
+    assert!(output.units.iter().all(|unit| unit.module != "demo.words"));
     assert_eq!(diagnostics.as_slice().len(), before, "{diagnostics:?}");
 
     let [native] = output.providers.as_slice() else {
@@ -1299,10 +1310,13 @@ fn a_call_is_of_the_providers_function() {
 
     // RUN-1, NATIVE-7: debug links include even unrelated providers
     // without pulling in other test modules.
-    let debug = hgl_hgraph::transpile_for_debugger(
+    let debug = hgl_hgraph::transpile_project(
         &lowered,
         &|_, line| Some(("m.hgl".to_string(), line)),
         files,
+        hgl_hgraph::Entries::All,
+        true,
+        &|at| sources.file(at.file).name() == "words.hgl",
         &mut diagnostics,
     );
     assert_eq!(debug.executables.len(), 2);
@@ -1701,6 +1715,103 @@ fn a_header_of_an_earlier_format_leaves_a_native_type_out() {
     assert!(!said.is_empty());
     let why = "(a source root given has no hgl.toml";
     assert!(said.iter().all(|said| said.contains(why)), "{said:?}");
+}
+
+/// TST-2, TYPE-3, NATIVE-6: the only use of the library's property
+/// functions is through a test descendant of a production parent.
+#[test]
+fn a_test_leaf_keeps_its_native_dependency_out_of_production() {
+    check_leaf_provider(true);
+}
+
+/// NATIVE-7: a production leaf can also be registered by a header alone.
+#[test]
+fn a_production_leaf_links_its_native_field_provider() {
+    check_leaf_provider(false);
+}
+
+fn check_leaf_provider(test_only: bool) {
+    let leaf = "struct Round : Shape { stream: Wire }";
+    let declaration = if test_only {
+        format!("test {{\n    {leaf}\n}}")
+    } else {
+        leaf.to_string()
+    };
+    let cases = format!("module cases\nuse base::{{Shape}}\nuse wires::{{Wire}}\n{declaration}\n");
+    let (sources, program, mut diagnostics) = analysed(&[
+        (
+            "base.hgl",
+            "module base\nexport abstract struct Shape { id: i64 }\n",
+        ),
+        (
+            "wires.hgl",
+            "module wires\nexport native type Wire { number: i64 }\n",
+        ),
+        ("cases.hgl", &cases),
+        (
+            "consumer.hgl",
+            r#"module consumer
+use base::{Shape}
+struct Probe { item: Shape? = null }
+test check_shape { assert Probe().item == null }
+"#,
+        ),
+        (
+            "main.hgl",
+            r#"application live
+fn present(const values: list<i64>) -> i64 {
+    for value in values { yield 1s: value }
+}
+eval present(values: [1])
+"#,
+        ),
+    ]);
+    let lowered = hgl_lower::lower(
+        &program,
+        hgl_hgraph::CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let output = hgl_hgraph::transpile_project(
+        &lowered,
+        &|_, _| None,
+        kept(),
+        hgl_hgraph::Entries::All,
+        false,
+        &|at| sources.file(at.file).name() == "wires.hgl",
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    assert!(output.applications[0].blocked.is_none());
+    let wires = output
+        .units
+        .iter()
+        .find(|unit| unit.module == "wires")
+        .unwrap();
+    assert_eq!(wires.test_only, test_only);
+    assert_eq!(output.executables[0].providers, [0]);
+    assert_eq!(output.providers[0].provider.module, "wires");
+    assert!(output.applications[0].providers.is_empty());
+    assert!(!output.units.iter().any(|unit| unit.module == "cases"));
+    let text = |path: &str| {
+        &output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("missing {path}"))
+            .text
+    };
+    assert!(text("modules/mod-cases.h").contains("type-cases.h"));
+    assert!(text("modules/type-cases.h").contains("Round_hgl>::value_meta()"));
+    if test_only {
+        let consumer = text("modules/test-mod-consumer.cpp");
+        assert!(consumer.contains("mod-cases.h"), "{consumer}");
+        for path in ["modules/mod-base.h", "modules/mod-consumer.h"] {
+            assert!(!text(path).contains("cases.h"), "{}", text(path));
+        }
+    } else {
+        assert!(text("modules/mod-consumer.h").contains("type-cases.h"));
+    }
 }
 
 /// NATIVE-6, TYPE-9: a native type is a scalar of a struct's bundle, alone and

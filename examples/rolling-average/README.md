@@ -17,6 +17,8 @@ reader may also want to know which reading left.
   ([TYPE-11][types]).
 - A node that publishes to a window: each value it returns is an arrival
   ([TYPE-11][types]).
+- A window whose type and sizes a call writes, by a generic candidate of
+  `convert` ([GEN-8][generics], [TYPE-11][types]).
 - A window of values that can be null ([TYPE-11][types]).
 - A dictionary with a separate rolling window for each sensor
   ([TYPE-11][types], [TYPE-12][types]).
@@ -78,6 +80,28 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 ```hgl
 test the_average_waits_for_two_readings {
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
+}
+```
+
+One generic candidate of core's `convert` makes a window of any type and
+sizes. The call writes them ([GEN-8][generics]), and the `let` needs no
+type:
+
+```hgl
+impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
+    when { return value }
+}
+
+/** The mean of the last four readings, from the second reading on. */
+export fn average_of_four(reading: f64) -> f64 {
+    let readings = convert<rolling_window<f64, 4, 2>>(reading)
+    return mean_of(readings)
+}
+```
+
+```hgl
+test a_call_writes_the_sizes_of_its_window {
+    assert eval average_of_four(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 2.5, 4.25]
 }
 ```
 
@@ -288,8 +312,9 @@ passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_
 passed   executable  examples.rolling_average::the_reader_says_how_many_readings_count
 passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
 passed   executable  examples.rolling_average::each_sensor_warms_up_independently
+passed   executable  examples.rolling_average::a_call_writes_the_sizes_of_its_window
 rejection cases: 0 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+executable cases: 10 passed, 0 failed, 0 not run
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts

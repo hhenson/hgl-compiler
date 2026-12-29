@@ -223,7 +223,7 @@ pub(super) fn name_relation(
 }
 
 /// Where the pack that `name` refers to is declared.
-pub(super) fn declared_at(program: &Program, name: &SourceUse) -> Option<Location> {
+pub(in crate::values) fn declared_at(program: &Program, name: &SourceUse) -> Option<Location> {
     match program.binding_of(name.owner, name.used)? {
         Binding::Local { at, .. } => Some(*at),
         _ => None,
@@ -325,6 +325,8 @@ fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
 pub(in crate::values) struct GivenPack {
     /// The fewest types an instance gives it.
     pub(in crate::values) fewest: u64,
+    /// The most, where there is a most.
+    pub(in crate::values) most: Option<u64>,
     /// The keys it is stated to have.
     pub(in crate::values) keys: Vec<ConstantValue>,
 }
@@ -339,6 +341,7 @@ impl Typer<'_> {
         });
         GivenPack {
             fewest: stated.fewest,
+            most: stated.most,
             keys: keys.collect(),
         }
     }

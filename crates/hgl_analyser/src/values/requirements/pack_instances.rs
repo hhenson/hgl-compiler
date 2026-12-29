@@ -434,12 +434,16 @@ fn reach(
         } else {
             operands.push(right);
         }
+        // A number worked out from no key, `A + 1 == 2`, is one in each length.
+        let keyed = operands.iter().any(|one| names_key(program, one));
         for operand in operands {
             if let Some(read) = program.written_of(operand.owner, operand.used) {
                 sized(&read.ty);
             } else if operand.bare_name().is_none() && names_key(program, &operand) {
                 computed.set(true);
-            } else if let Some(value) = (place.constant)(&operand, None) {
+            } else if let Some(value) = (place.constant)(&operand, None)
+                && (keyed || matches!(value, ConstantValue::Int(_)))
+            {
                 constant(&value);
             }
         }

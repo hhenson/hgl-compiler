@@ -15,6 +15,7 @@ use crate::wire::{Builder, Run, Unwritten};
 mod check;
 mod conditions;
 mod copies;
+mod dispatch;
 mod flow;
 mod golden;
 mod graph_bodies;

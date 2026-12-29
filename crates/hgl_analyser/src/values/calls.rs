@@ -1303,6 +1303,7 @@ impl<'a> Typer<'a> {
             (at, name.text.as_ref()),
             (module, declaration),
             (&own, &resolved, &type_packs),
+            &arguments,
         );
         self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
@@ -1935,7 +1936,12 @@ impl<'a> Typer<'a> {
         }
         self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
         let callee = (*module, *declaration);
-        self.instance_parts((call.at, &declared.name), callee, (&own, &resolved, &packs));
+        self.instance_parts(
+            (call.at, &declared.name),
+            callee,
+            (&own, &resolved, &packs),
+            arguments,
+        );
         self.call_timeout((call.at, callee), arguments, &resolved);
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
