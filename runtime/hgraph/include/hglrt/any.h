@@ -411,6 +411,9 @@ inline constexpr bool equality_reaches = trait_reach<true>(
     &trait_node_holder<eq_tag, From>::value,
     [](const trait_node& node) { return node.id == trait_type_id<To>(); });
 
+// Within a cycle there is no child-first order. A wrapper may still
+// need its argument's operator (including a missing or deleted one).
+// These dependencies only go from a specialization to its arguments.
 template <class Owner, class T>
 struct equality_argument : std::false_type {};
 
@@ -431,26 +434,17 @@ template <template <class, auto...> class F, class Arg, auto... Values, class T>
 struct equality_argument<F<Arg, Values...>, T>
     : std::bool_constant<std::same_as<typename equality_payload<Arg>::type, T>> {};
 
-template <class T>
-consteval bool equality_operator_ready() {
-    using dependencies = eq_dependency_tag<T>;
-    if constexpr (trait_reach<false>(&trait_node_holder<dependencies, T>::value)) {
-        return std::equality_comparable<T>;
-    } else {
-        return false;
-    }
-}
-
+// Walk the whole cycle with trait_reach's visited set. Only recurse into
+// a separate operator check for an outgoing edge or a stored argument.
 template <class Owner, class T>
 struct trait_node_holder<eq_dependency_tag<Owner>, T> {
     static constexpr bool in_cycle = equality_reaches<T, Owner>;
     static constexpr bool ready = [] {
-        if constexpr (!in_cycle) {
+        if constexpr (!in_cycle || equality_argument<Owner, T>::value) {
             return trait_base<eq_operator_tag, T>::value;
-        } else if constexpr (equality_argument<Owner, T>::value) {
-            return equality_operator_ready<T>();
+        } else {
+            return true;
         }
-        return true;
     }();
 
     static constexpr std::span<const trait_node* const> children() {
@@ -465,8 +459,15 @@ struct trait_node_holder<eq_dependency_tag<Owner>, T> {
 };
 
 template <class T>
-struct trait_base<eq_operator_tag, T>
-    : std::bool_constant<equality_operator_ready<T>()> {};
+struct trait_base<eq_operator_tag, T> {
+    static constexpr bool value = [] {
+        if constexpr (trait_reach<false>(&trait_node_holder<eq_dependency_tag<T>, T>::value)) {
+            return std::equality_comparable<T>;
+        } else {
+            return false;
+        }
+    }();
+};
 
 /// TYPE-1, TYPE-8: skip the operator walk entirely if any reachable leaf
 /// lacks equality or any stored key lacks a hash.

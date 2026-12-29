@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 using namespace hglrt_any_test;
@@ -498,7 +499,6 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // TYPE-6, TYPE-8: enter the cycle through each wrapper before the missing operator.
     check_missing_equality(IndexedChecked<ParameterAncestor, 1>{ParameterAncestor{}});
     check_missing_equality(DerefChecked<hglrt::recursive<ParameterAncestor>>{ParameterAncestor{}});
-
     using Indexed = IndexedChecked<i64, 1>;
     using Deref = DerefChecked<hglrt::recursive<i64>>;
     CHECK(any{Indexed{1}} == any{Indexed{1}});
