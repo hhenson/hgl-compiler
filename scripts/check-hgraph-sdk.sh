@@ -122,15 +122,18 @@ if [[ $mode = --integration ]]; then
     [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
     LC_ALL=C sort "$integration" > "$results/expected"
     LC_ALL=C sort -cu "$results/expected"
+    # Finish reading the list before spawning workers that inherit stdin.
+    names=()
+    while IFS= read -r name; do names+=("$name"); done < "$results/expected"
     status=0
     # Each case gets the entire native job grant and its own elapsed time.
-    while IFS= read -r name; do
+    for name in "${names[@]}"; do
         check_run "$results/log" 1 --exact -- "$name" || {
             failure=$?
             [[ $stop -eq 0 ]] || exit "$stop"
             if [[ $status -eq 0 ]]; then status=$failure; fi
         }
-    done < "$results/expected"
+    done
     [[ $status -eq 0 ]] || exit "$status"
 elif [[ $mode != --full ]]; then
     # Exact filters do not order libtest. Run the independent runtime
