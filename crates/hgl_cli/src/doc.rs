@@ -127,7 +127,7 @@ fn write_json(
         document(&mut output)?;
         output.flush()
     } else {
-        let mut output = BufWriter::new(io::stdout().lock());
+        let mut output = BufWriter::new(hgl_driver::stdout::lock());
         document(&mut output)?;
         output.flush()
     }

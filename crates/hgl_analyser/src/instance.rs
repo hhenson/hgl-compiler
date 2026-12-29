@@ -1054,6 +1054,27 @@ impl Program {
         }
     }
 
+    /// OPS-2, ERR-12: reconstruct each read at its own declared type.
+    /// A parameter read as any must still check for absence, even if
+    /// the other side of the comparison is optional.
+    pub(crate) fn comparison_box(&self, value: &ConstantValue, at: Location) -> Option<Box<Expr>> {
+        let (required, source) = match value {
+            ConstantValue::BoxRead(required, source) => (*required, source.as_ref()),
+            _ => (false, value),
+        };
+        let mut ty = Type::Scalar(Scalar::Any);
+        if !required {
+            ty = Type::Nullable(Box::new(ty));
+        }
+        Some(Box::new(Expr {
+            kind: self.constant(source, &ty, at)?,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        }))
+    }
+
     /// TYPE-14: lift a named nullable before deciding whether the
     /// destination also requires a null read (ERR-12).
     pub(crate) fn lifted_box(
@@ -1141,15 +1162,12 @@ impl Program {
             })
         };
         match value {
-            // OPS-2, TYPE-14: reconstruct both operands at the optional
-            // box type so that absence and a boxed null stay distinct.
             ConstantValue::Binary(..) if *ty == Type::Scalar(Scalar::Bool) => {
                 let (operator, left, right) = value.boxed_comparison(self)?;
-                let optional = Type::Nullable(Box::new(Type::Scalar(Scalar::Any)));
                 Some(ExprKind::Binary {
                     operator,
-                    left: Box::new(element(left, &optional)?),
-                    right: Box::new(element(right, &optional)?),
+                    left: self.comparison_box(left, at)?,
+                    right: self.comparison_box(right, at)?,
                     test_candidates: None,
                 })
             }

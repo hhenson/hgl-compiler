@@ -40,7 +40,8 @@ pub(crate) fn too_large(ty: &Type) -> bool {
 fn value_parts(value: &ConstantValue) -> usize {
     1 + match value {
         ConstantValue::Str(text) => text.len(),
-        ConstantValue::Boxed(_, operand)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Boxed(_, operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }

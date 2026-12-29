@@ -286,6 +286,32 @@ const fn get_flag<const B: bool>() -> bool => B
 const WHOLE_I: any = ABSENT_NUMBER
 const WHOLE_S: any = ABSENT_TEXT
 
+# GEN-8, ERR-12: forwarding through any requires a read even when
+# the same source is also compared as any? in this program.
+const fn forward_box<const X: any>() -> bool => get_flag<(X == 1)>()
+const fn forward_optional<const X: any?>() -> bool => get_flag<(X == 1)>()
+
+test forwarded_comparison_reads {
+    assert !get_flag<(LIFTED_I == 1)>()
+    assert !forward_optional<LIFTED_I>()
+    assert raises("value.null") { forward_box<LIFTED_I>() }
+    assert !forward_box<LIFTED_PRESENT>()
+    assert forward_box<1>()
+}
+
+# EXPR-7, TYPE-8: reads of a call's entries and fields use their declared types.
+const fn make_items() -> list<any> => [1, 1.0]
+const ITEMS: list<any> = make_items()
+const fn make_holder() -> Holder => Holder(v: 1)
+const CALLED_HOLDER: Holder = make_holder()
+
+test projected_call_comparisons {
+    assert get_flag<(ITEMS[0] == 1)>()
+    assert get_flag<(ITEMS[0] != ITEMS[1])>()
+    assert get_flag<(CALLED_HOLDER.v == ITEMS[0])>()
+    assert get_flag<(CALLED_HOLDER.o == null)>()
+}
+
 test lifted_call_boxes {
     assert LIFTED_I == LIFTED_S
     assert get_flag<(LIFTED_I == LIFTED_S)>()

@@ -80,7 +80,8 @@ pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) ->
             nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
         }
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
-        ConstantValue::Unary(_, operand)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => nested(operand),
@@ -211,6 +212,9 @@ impl ConstantValue {
                     ..
                 },
             ) => ((module, declaration) == (other_module, other_declaration)).then_some(true),
+            (V::BoxRead(a, left), V::BoxRead(b, right)) if a == b => {
+                alike(left.compared(right, floats))
+            }
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
                 if operator == other_operator =>
             {
@@ -309,6 +313,7 @@ impl ConstantValue {
             V::Parameter { .. }
                 | V::Named { .. }
                 | V::Constructed { .. }
+                | V::BoxRead(..)
                 | V::Unary(..)
                 | V::Binary(..)
                 | V::Field(..)
@@ -324,7 +329,8 @@ pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Boxed(_, value) => symbolic(value),
         ConstantValue::Parameter { .. } => true,
-        ConstantValue::Unary(_, operand)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => symbolic(operand),
@@ -473,6 +479,7 @@ impl ConstantValue {
             V::Parameter { .. }
             | V::Named { .. }
             | V::Constructed { .. }
+            | V::BoxRead(..)
             | V::Unary(..)
             | V::Binary(..)
             | V::Field(..)
@@ -616,7 +623,8 @@ impl ConstantValue {
                     Argument::NoResult => false,
                 })
             }
-            ConstantValue::Unary(_, operand)
+            ConstantValue::BoxRead(_, operand)
+            | ConstantValue::Unary(_, operand)
             | ConstantValue::Field(operand, _)
             | ConstantValue::Octets { read: operand, .. }
             | ConstantValue::Constructed { from: operand, .. } => operand.names_where(named),

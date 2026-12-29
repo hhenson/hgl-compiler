@@ -625,6 +625,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         ConstantValue::Constructed { from: part, .. }
         | ConstantValue::Field(part, _)
         | ConstantValue::Octets { read: part, .. }
+        | ConstantValue::BoxRead(_, part)
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
         ConstantValue::Binary(_, first, second)
         | ConstantValue::Entry(first, second)
@@ -1223,7 +1224,8 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
             return 1;
         }
         match value {
-            ConstantValue::Unary(_, part)
+            ConstantValue::BoxRead(_, part)
+            | ConstantValue::Unary(_, part)
             | ConstantValue::Field(part, _)
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
             ConstantValue::Binary(_, first, second)
@@ -1409,6 +1411,8 @@ fn with_simplest_parts(
     }
     let boxed = |operand: Cow<'_, ConstantValue>| Box::new(operand.into_owned());
     Ok(match value {
+        ConstantValue::BoxRead(required, value) => simplest_within(value, rules, room)?
+            .map(|value| crate::constant::box_read(*required, value)),
         ConstantValue::Unary(operator, operand) => {
             let (operand, true) = simplest_operand(operand, rules, room)? else {
                 return Ok(None);

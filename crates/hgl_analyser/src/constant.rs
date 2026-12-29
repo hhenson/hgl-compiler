@@ -283,6 +283,19 @@ impl Typed {
         self
     }
 
+    /// TYPE-8, EXPR-7: the declared type of a projection or parameter
+    /// determines its read before the other operand supplies any context.
+    fn comparison_operand(mut self, optional: bool) -> Self {
+        if let Some(ty) = &self.ty
+            && ty.is_any_box()
+        {
+            self.value = box_read(!matches!(ty, Type::Nullable(_)), self.value);
+            self
+        } else {
+            self.boxed(optional)
+        }
+    }
+
     fn is_box(&self) -> bool {
         matches!(self.value, ConstantValue::Boxed(..))
             || self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
@@ -2899,8 +2912,8 @@ fn equated(
         let optional = [&left, &right]
             .iter()
             .any(|read| read.is_box() && nullable(read));
-        left = left.boxed(optional);
-        right = right.boxed(optional);
+        left = left.comparison_operand(optional);
+        right = right.comparison_operand(optional);
     }
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's
@@ -3185,6 +3198,38 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
     worked_out.unwrap_or(V::Unevaluated)
 }
 
+// A value is symbolic where any part of it is: `[N] == [1]` is
+// worked out once `N` is given its value.
+fn needs_evaluation(value: &ConstantValue) -> bool {
+    use ConstantValue as V;
+    match value {
+        V::BoxRead(..)
+        | V::Parameter { .. }
+        | V::Named { .. }
+        | V::Constructed { .. }
+        | V::Unary(..)
+        | V::Binary(..)
+        | V::Field(..)
+        | V::Entry(..) => true,
+        V::Boxed(_, value) => needs_evaluation(value),
+        V::List(values) | V::Tuple(values) => values.iter().any(needs_evaluation),
+        _ => false,
+    }
+}
+
+/// GEN-8, ERR-12: an already concrete box can be compared directly.
+/// A symbolic source may still need a required read at execution.
+pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
+    if required && matches!(value, ConstantValue::Null) {
+        return ConstantValue::Unevaluated;
+    }
+    if needs_evaluation(&value) && (required || !matches!(value, ConstantValue::Boxed(..))) {
+        ConstantValue::BoxRead(required, Box::new(value))
+    } else {
+        value
+    }
+}
+
 /// `left op right`, worked out where it can be: core's own arithmetic
 /// on two constants (NUM-1, NUM-3, OPS-1, TEN-2). One that names a
 /// generic value parameter is held as the expression it is, and worked
@@ -3196,22 +3241,6 @@ pub(crate) fn combined(
 ) -> ConstantValue {
     use BinaryOperator as Op;
     use ConstantValue as V;
-    // A value is symbolic where any part of it is: `[N] == [1]` is
-    // worked out once `N` is given its value.
-    fn needs_evaluation(value: &ConstantValue) -> bool {
-        match value {
-            V::Parameter { .. }
-            | V::Named { .. }
-            | V::Constructed { .. }
-            | V::Unary(..)
-            | V::Binary(..)
-            | V::Field(..)
-            | V::Entry(..) => true,
-            V::Boxed(_, value) => needs_evaluation(value),
-            V::List(values) | V::Tuple(values) => values.iter().any(needs_evaluation),
-            _ => false,
-        }
-    }
     // EXPR-6: "Boolean connectives short-circuit left to right": the
     // right operand of `false &&` and of `true ||` is not needed where
     // it is a parameter or a constant not yet given its value, which
@@ -3616,7 +3645,8 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Boxed(ty, value) => !type_has_deferred_query(ty) && worked_out(value),
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
-        ConstantValue::Unary(_, operand)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => worked_out(operand),
@@ -3631,7 +3661,9 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
 /// Whether a constant is an unknown placeholder or holds one in a list or tuple.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Boxed(_, value) => contains_unknown(value),
+        ConstantValue::BoxRead(_, value) | ConstantValue::Boxed(_, value) => {
+            contains_unknown(value)
+        }
         ConstantValue::Unknown => true,
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().any(contains_unknown)
@@ -3815,6 +3847,10 @@ pub(crate) fn fails_when_given(
                     ConstantValue::Int(_) | ConstantValue::Duration(_) | ConstantValue::Tenor(_)
                 )
         }
+        ConstantValue::BoxRead(required, from) => {
+            fails_when_given(from, given)
+                || *required && matches!(from.substituted(given), ConstantValue::Null)
+        }
         ConstantValue::Boxed(_, from) | ConstantValue::Field(from, _) => {
             fails_when_given(from, given)
         }
@@ -3942,6 +3978,7 @@ impl ConstantValue {
         let part = |value: &ConstantValue| value.placed(given, descriptor, held);
         let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
         match self {
+            ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
             ConstantValue::Boxed(ty, value) => {
                 let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
                     return ConstantValue::Unevaluated;

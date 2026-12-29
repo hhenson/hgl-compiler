@@ -2,6 +2,7 @@
 //! Rejection owners are left out of the program, and each rejection case
 //! is checked first (TST-13, [`crate::checked`]).
 
+use crate::outln;
 use std::process::ExitCode;
 
 use hgl_analyser::denied::{self, Denied};
@@ -60,6 +61,8 @@ pub struct PreparedProgram {
     pub parsed: Vec<ParsedFile>,
     /// Lexer and parser diagnostics for the parsed files.
     pub front_end: Diagnostics,
+    /// Diagnostics from the final successful check.
+    pub diagnostics: Diagnostics,
     /// The analysed program for the target.
     pub program: Program,
     /// The application selected for the command, when one was needed.
@@ -119,7 +122,7 @@ pub fn prepare_program(
     if diagnostics.has_errors() {
         if running && !debug {
             crate::progress::end();
-            println!("not run: the program is rejected");
+            outln!("not run: the program is rejected");
         }
         return Err(report(&sources, diagnostics));
     }
@@ -240,10 +243,11 @@ pub fn prepare_program(
         if found.has_errors() {
             if running && !debug {
                 crate::progress::end();
-                println!("not run: the program is rejected with the replacements given");
+                outln!("not run: the program is rejected with the replacements given");
             }
             return Err(report(&sources, found));
         }
+        diagnostics = found;
         // "a constant checked against the type it replaces": the types
         // of the entry's parameters are those of the entry the
         // application calls, with the generic arguments its call comes
@@ -253,7 +257,7 @@ pub fn prepare_program(
         if replaced != written {
             if running && !debug {
                 crate::progress::end();
-                println!("not run: the program is rejected with the replacements given");
+                outln!("not run: the program is rejected with the replacements given");
             }
             let replaced_as = replaced
                 .as_ref()
@@ -277,6 +281,7 @@ pub fn prepare_program(
         sources,
         parsed,
         front_end,
+        diagnostics,
         program,
         chosen,
         original_source,

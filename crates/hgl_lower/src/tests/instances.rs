@@ -983,3 +983,35 @@ fn held(x: atomic<Shape>) -> bool => probe<atomic<Shape>>(x)
         );
     }
 }
+
+/// GEN-8, ERR-12: the same source reaches two Boolean instances. Only
+/// the comparison through the required parameter reads the payload.
+#[test]
+fn deferred_comparisons_keep_the_required_box_read() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn missing() -> i64? => null
+const I: i64? = missing()
+const LIFTED: any? = I
+const fn flag<const B: bool>() -> bool => B
+const fn forward<const X: any>() -> bool => flag<(X == 1)>()
+const fn direct() -> bool => flag<(LIFTED == 1)>()
+const fn required() -> bool => forward<LIFTED>()
+"#,
+    )]);
+    let module = program.module_index("m").unwrap();
+    let flag = declaration(&program.modules[module], "flag");
+    let instances = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    let flags = instances.declared(module, flag);
+    assert_eq!(flags.len(), 2);
+    let mut reads = Vec::new();
+    for instance in flags {
+        let ExprKind::Binary { left, .. } = &returned(&instance.body).kind else {
+            panic!("expected a materialized comparison");
+        };
+        reads.push(matches!(left.kind, ExprKind::NullRead { .. }));
+    }
+    reads.sort();
+    assert_eq!(reads, [false, true]);
+}

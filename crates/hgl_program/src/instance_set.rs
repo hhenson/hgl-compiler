@@ -434,7 +434,7 @@ impl ConstantValue {
             return None;
         };
         let operand = |value: &Self| match value {
-            Self::Boxed(..) | Self::Null => true,
+            Self::Boxed(..) | Self::BoxRead(..) | Self::Null => true,
             Self::Named {
                 module,
                 declaration,
@@ -466,6 +466,10 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             .map(|texts| texts.join(", "))
     };
     match value {
+        ConstantValue::BoxRead(required, value) => {
+            let read = if *required { "any" } else { "any?" };
+            Some(format!("{read}({})", declared_text(program, value)?))
+        }
         ConstantValue::Binary(..) => {
             let (operator, left, right) = value.boxed_comparison(program)?;
             let operation = if operator == hir::BinaryOperator::Equal {
