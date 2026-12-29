@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::common::cases::{Suite, check_results};
+use super::cases::{Suite, check_results};
 use super::{argument, hgl_in, sdk_named, text};
 
 /// TST-12 to TST-15, TST-17: account for every parsed case, even one

@@ -537,7 +537,11 @@ fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
         let program = packed_name(check);
         println!("     Running check-lists ({program})");
         let mut command = Command::new(directory.join(&program));
-        command.current_dir(crate_dir(root, check.krate));
+        // cargo run supplies the tool's manifest directory, which would
+        // override each local harness's own compiled path (#2548).
+        command
+            .current_dir(crate_dir(root, check.krate))
+            .env_remove("CARGO_MANIFEST_DIR");
         passed &= run(command, check.tests.to_vec())?;
     }
     Ok(passed)

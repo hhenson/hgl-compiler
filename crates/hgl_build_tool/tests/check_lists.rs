@@ -105,6 +105,37 @@ mod sources {
         for name do echo "test $name ... ok"; done
     "#;
 
+    /// #2548: cargo run sets the tool's manifest directory. Each local
+    /// prebuilt harness needs its own compiled fallback instead.
+    #[test]
+    fn prebuilt_checks_do_not_inherit_the_tools_manifest() {
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path();
+        let manifest = root.join("crates/hgl_build_tool");
+        fs::create_dir_all(&manifest).unwrap();
+        for (krate, target) in [
+            ("hgl_analyser", "analyser_declarations"),
+            ("hgl_cli", "check"),
+        ] {
+            fs::create_dir(root.join("crates").join(krate)).unwrap();
+            script(
+                &root.join(format!("{krate}-test-{target}")),
+                &format!(
+                    r#"test -z "${{CARGO_MANIFEST_DIR+x}}"
+{PASS}"#
+                ),
+            );
+        }
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"))
+            .env_remove("HGL_TEST_ROOT")
+            .env("CARGO_MANIFEST_DIR", manifest)
+            .args(["check-lists", "--pins", "--programs"])
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     #[test]
     fn without_git_mixed_targets_stay_with_their_packages() {
         let tree = tempfile::tempdir().unwrap();

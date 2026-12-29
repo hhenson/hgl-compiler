@@ -9,11 +9,6 @@
 // every unused one would be a warning in that file's build.
 #![allow(dead_code)]
 
-pub mod cases;
-pub mod checked;
-pub mod markdown;
-pub mod rules;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
