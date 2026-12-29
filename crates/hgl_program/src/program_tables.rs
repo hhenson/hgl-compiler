@@ -824,6 +824,10 @@ pub struct Given {
     /// operator's type pack. The operator's `requires` reads it,
     /// whatever a candidate takes the argument as.
     pub spelled: Option<Type>,
+    /// GEN-7: what the call's symbolic place says of this input, known only
+    /// in the private read of a generic default. Without a candidate, the
+    /// written argument is read again there and keeps its closed parts.
+    pub symbolic_place: Option<Type>,
     /// True when that reading has been taken back, the argument being
     /// read again as the selected candidate's parameter: `value` is
     /// then not what stands.

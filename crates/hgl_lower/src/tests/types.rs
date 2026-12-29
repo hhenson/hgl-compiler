@@ -230,6 +230,34 @@ fn read(leaf: Leaf<i64>, mid: Mid<i64?>, base: Base<list<i64?>>, other: Base<lis
     assert!(!inherits(&program, leaf, &args[3].ty));
 }
 
+/// TYPE-3, GEN-10d: lowering projects the same parent as the field reader.
+#[test]
+fn inferred_packs_give_the_parent_only_the_first_sequence() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+        abstract struct Base<...Ts> { left: tuple<...Ts> }
+        struct Child<...As, ...Ps> : Base<...As> { right: tuple<...Ps> }
+        const fn make() -> bool {
+            let child = Child(left: (true,), right: (1, 1.5))
+            return true
+        }
+        fn read(one: Base<bool>, two: Base<bool, i64>) {}
+        ",
+    )]);
+    let unit = program.module("m").unwrap();
+    let body = unit.bodies[declaration(unit, "make")].as_ref().unwrap();
+    let child = &body
+        .locals
+        .iter()
+        .find(|local| local.name == "child")
+        .unwrap()
+        .ty;
+    let args = &signature(&program, "m", "read").parameters;
+    assert!(inherits(&program, child, &args[0].ty));
+    assert!(!inherits(&program, child, &args[1].ty));
+}
+
 /// TYPE-9, TYPE-11, TYPE-16: a window publishes an arrival, an atomic
 /// publishes its whole payload, and a list publishes its own delta.
 #[test]
