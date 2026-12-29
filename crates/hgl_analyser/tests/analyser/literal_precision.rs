@@ -271,7 +271,12 @@ impl const fn pick(a: any, b: i64) -> i64 => 2
 const fn calls(n: i64) -> i64 => pick(Box(value: 1), n)
 "#,
     );
-    assert_eq!(errors, ["operator/operator.ambiguous"], "{}", checked.report);
+    assert_eq!(
+        errors,
+        ["operator/operator.ambiguous"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5h.4: a shared integer place makes no difference, whether it is
