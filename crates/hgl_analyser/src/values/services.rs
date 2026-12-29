@@ -325,6 +325,7 @@ impl<'a> Typer<'a> {
                 (at, &served.name),
                 interface,
                 (&own, &given.generics, &given.type_packs),
+                &[],
             );
             // ERR-9: one report for one `serves`.
             if self.results.diagnostics.len() != reported {
@@ -380,6 +381,7 @@ impl<'a> Typer<'a> {
         (at, name): (Location, &str),
         id: Id,
         (own, given, type_packs): (&[Location], &[Argument], &[TypePackArgument]),
+        arguments: &[crate::hir::Argument],
     ) {
         let program = self.env.program;
         let Some(signature) = signature_of(program, id) else {
@@ -397,6 +399,7 @@ impl<'a> Typer<'a> {
             (at, name),
             signature,
             (own, given, type_packs),
+            arguments,
             self.results.diagnostics,
         );
         services::instance_parameter(

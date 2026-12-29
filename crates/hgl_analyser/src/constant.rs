@@ -354,21 +354,24 @@ impl Fault {
 
     /// EXPR-9: report a duplicate at the later member, with the first
     /// written member as its related location.
-    pub(crate) fn set_duplicate_report(&self) -> Option<Diagnostic> {
+    fn set_duplicate_report(&self) -> Option<Diagnostic> {
         let Self::DuplicateSetMember { first, again } = *self else {
             return None;
         };
-        Some(
-            crate::error(
-                Category::Type,
-                codes::SET_DUPLICATE_MEMBER,
-                again,
-                "this member of the set is the same constant as an earlier member".to_string(),
-                "EXPR-9",
-            )
-            .with_related(first, "the first member"),
-        )
+        Some(duplicate_set_member(first, again))
     }
+}
+
+/// EXPR-9: the same repeated member can be found by constant and expression reads.
+pub(crate) fn duplicate_set_member(first: Location, again: Location) -> Diagnostic {
+    crate::error(
+        Category::Type,
+        codes::SET_DUPLICATE_MEMBER,
+        again,
+        "this member of the set is the same constant as an earlier member".to_string(),
+        "EXPR-9",
+    )
+    .with_related(first, "first written here")
 }
 
 /// What a constant read as `read` is, for a message: `an \`i64\``,

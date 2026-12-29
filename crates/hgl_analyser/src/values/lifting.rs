@@ -549,7 +549,9 @@ pub(super) fn report_instance_checks(
     message: &str,
 ) {
     for report in reports.as_slice() {
-        if diagnostics.as_slice().contains(report) {
+        if diagnostics.as_slice().contains(report)
+            || crate::key_types::call_key_already_reported(report, diagnostics)
+        {
             continue;
         }
         for &root in from {
