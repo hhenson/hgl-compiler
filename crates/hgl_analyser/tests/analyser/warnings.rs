@@ -692,6 +692,26 @@ const fn use_it() -> i64 => selected(1)
     assert_eq!(checked.findings[0].primary, "n + 1");
 }
 
+/// ERR-10, FN-7, FN-20, GEN-7: a successful expectation retains the
+/// callback typed in its selected generic branch.
+#[test]
+fn a_callback_in_an_instance_expectation_drops_its_tail() {
+    let checked = lines(
+        r#"const fn run_void(f: const fn(i64)) { f(1) }
+const fn selected<T>(x: T) -> i64
+    expect {
+        if T is i64 {
+            run_void(fn(n: i64) { n + 1 }) #! warning/statement.no_effect ERR-10
+        }
+        true
+    } raises "numeric.out_of_range"
+=> if T is i64 { 1 } else { 0 }
+const USED: i64 = selected(1)
+"#,
+    );
+    assert_eq!(checked.findings[0].primary, "n + 1");
+}
+
 /// ERR-10, CTRL-5: the `return` in an anonymous function that is written and
 /// not called is no effect of the statement it stands in. One that is called
 /// stands in a call. Where the function itself is checked, that it is read as

@@ -238,6 +238,11 @@ fn void_functions(program: &Program) -> HashMap<Location, bool> {
     // GEN-7: a selected branch can be typed only in a concrete instance.
     for instance in program.instances().instances() {
         hir::walk_statements(&instance.body().statements, &mut read);
+        if let Some(expected) = instance.expectations() {
+            for line in &expected.lines {
+                line.condition.walk(&mut read);
+            }
+        }
     }
     void
 }
