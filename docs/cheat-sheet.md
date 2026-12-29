@@ -292,7 +292,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | --- | --- | --- |
 | `module sheet.tests` | [This manifest](cheat-sheet/hgl.toml) includes `tests.hgl` through `source = ["."]`. Each `source` or `tests` entry must resolve to a directory within the manifest's tree, even through links. For one file, use `hgl check tests.hgl` | LIB-6, LIB-12 |
 | `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. An `assert` outside a test's own statements, in a helper say, is `assert.position`. The [JSON report](architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
-| `test imported_helper { const fn costed() -> i64 => 1 }` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. | [UNIT-12][unit], [TST-2][tst] |
+| `const fn costed() -> i64 => 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. | [UNIT-12][unit], [TST-2][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
