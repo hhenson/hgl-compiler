@@ -11,6 +11,7 @@ use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
 };
+use crate::declared::{same_type, substitute_within};
 use crate::layout_queries::LayoutChecks;
 use crate::values::control::StatementSource;
 use crate::values::operands::DeclarationOperands;
@@ -128,7 +129,18 @@ impl<'a> Typer<'a> {
                 result,
                 reference: self.env.signature.reference,
                 inputs: &inputs,
-                type_arguments: &types,
+                relay_matches: &|input, place| {
+                    let input = if types.is_empty() {
+                        input
+                    } else {
+                        substitute_within(&input, &types)
+                    };
+                    // TIME-7: an unresolved element may still match, but it
+                    // cannot turn a list into an atomic list.
+                    let may_match = |ty: &Type| same_type(&input, ty) != Some(false);
+                    may_match(place)
+                        || matches!(place, Type::Nullable(payload) if may_match(payload))
+                },
                 entry: &|read| {
                     self.pack_endpoint_selection(read)
                         .and_then(|entry| inputs.get(&entry.pack).cloned())
@@ -186,9 +198,7 @@ impl<'a> Typer<'a> {
                     Some(packs) if !packs.bindings().is_empty() => packs
                         .project(&parameter.ty, values)
                         .unwrap_or(Type::Unknown),
-                    _ if !values.is_empty() => {
-                        crate::declared::substitute_within(&parameter.ty, values)
-                    }
+                    _ if !values.is_empty() => substitute_within(&parameter.ty, values),
                     _ => parameter.ty.clone(),
                 };
                 Some((local, ty))
