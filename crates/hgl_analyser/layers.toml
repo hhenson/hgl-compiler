@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 84
 functions_over_400 = 2
-largest_cycle = 103
-largest_cycle_without_doors = 54
+largest_cycle = 105
+largest_cycle_without_doors = 56
 modes_writers = 1
 program_writers = 21
 results_writers = 1
@@ -216,6 +216,8 @@ results_writers = 1
 "formatting" = 10
 # 11 Typing: expressions
 "values/expressions" = 11
+"values/traces" = 11
+"values/publications" = 11
 "values/attribute_reads" = 11
 "values/call_reads" = 11
 "values/callback_targets" = 11
@@ -298,7 +300,7 @@ results_writers = 1
 [exceptions."values/expressions"]
 "instance" = 2
 "values/control" = 10
-"values/evals" = 6
+"values/evals" = 2
 "values/node" = 1
 
 [exceptions."values/forwarded_packs"]

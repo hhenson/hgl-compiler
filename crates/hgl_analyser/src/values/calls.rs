@@ -27,7 +27,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{display_sized_type, open, placed, unsized_at_sized_pattern, whole};
+use super::fit::{display_sized_type, no_context, open, placed, unsized_at_sized_pattern, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
@@ -451,7 +451,7 @@ impl<'a> Typer<'a> {
         let result_fallback = signature
             .result
             .as_ref()
-            .zip(expected.filter(|ty| !open(ty)))
+            .zip(expected.filter(|ty| !no_context(ty)))
             .and_then(|(result, expected)| {
                 infer_from_place(result, expected, false, generics, &mut found)
             });
