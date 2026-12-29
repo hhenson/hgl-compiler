@@ -1,0 +1,19 @@
+module given.shapes
+
+# The structs of TIME-9a's cases, and the graph that asks for one.
+
+export abstract struct Shape { name: str }
+
+export abstract struct Flat : Shape { sides: i64 }
+
+export struct Round : Shape { radius: f64 }
+
+export struct Square : Shape { side: f64 }
+
+export struct Tile : Flat { edge: f64 }
+
+export fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
