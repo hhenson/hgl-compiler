@@ -452,8 +452,7 @@ pub(crate) fn output(
             let test_leaves = applied_leaves(
                 program,
                 written,
-                test_consumers()
-                    .chain(used.iter().flat_map(|used| used_pieces(written, used))),
+                test_consumers().chain(used.iter().flat_map(|used| used_pieces(written, used))),
                 generic_leaves.iter().copied(),
                 &leaves,
                 &mut test_named,
@@ -960,12 +959,18 @@ fn applied_leaves<'a>(
                     named.extend(piece.types.iter().map(|(module, _)| *module));
                     // GEN-13: a constant argument can spell an enum from
                     // the originating piece's own module.
-                    named.extend(piece.reach.uses.iter().filter_map(|(module, declaration, _)| {
-                        (program.modules[*module].declarations[*declaration].kind
-                            == DeclarationKind::Enum
-                            && written[*module].declarations[*declaration].is_type)
-                            .then_some(*module)
-                    }));
+                    named.extend(
+                        piece
+                            .reach
+                            .uses
+                            .iter()
+                            .filter_map(|(module, declaration, _)| {
+                                (program.modules[*module].declarations[*declaration].kind
+                                    == DeclarationKind::Enum
+                                    && written[*module].declarations[*declaration].is_type)
+                                    .then_some(*module)
+                            }),
+                    );
                     // NATIVE-7: substitution can introduce native fields
                     // through an argument the leaf template never names.
                     hgl_lower::types::walk_types(parent, &mut |ty| {

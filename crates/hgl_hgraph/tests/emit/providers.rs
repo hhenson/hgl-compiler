@@ -1914,10 +1914,12 @@ eval present(probe: Probe())
             !test_only,
             "{production}"
         );
-        assert!(!output
-            .files
-            .iter()
-            .any(|file| file.path == "modules/test-leaves-consumer.h"));
+        assert!(
+            !output
+                .files
+                .iter()
+                .any(|file| file.path == "modules/test-leaves-consumer.h")
+        );
         assert_eq!(output.providers[0].provider.module, "wires");
         assert_eq!(output.executables[0].providers, [0]);
         if test_only {
