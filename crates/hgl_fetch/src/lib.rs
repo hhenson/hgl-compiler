@@ -408,16 +408,17 @@ fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
         {
             use std::os::unix::fs::PermissionsExt;
 
-            match fs::symlink_metadata(file) {
+            let permissions = match fs::symlink_metadata(file) {
                 Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
                 Ok(_) => None,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    // A new lock follows the same umask as other project files.
-                    builder.permissions(fs::Permissions::from_mode(0o666));
-                    None
-                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
+            };
+            if permissions.is_none() {
+                // A new regular lock follows the same umask as other project files.
+                builder.permissions(fs::Permissions::from_mode(0o666));
             }
+            permissions
         }
         #[cfg(not(unix))]
         None

@@ -582,15 +582,17 @@ fn a_denied_cache_lookup_does_not_hide_old_headers() {
     fs::remove_file(dir.join(STUB)).unwrap();
     prepare_with(dir, cache, &[], 2);
     fs::remove_file(dir.join(HEADER)).unwrap();
-    std::os::unix::fs::symlink("locked/.", dir.join("alias")).unwrap();
-    let dot = prepare_with(dir, Path::new("alias"), &[], 2);
+    for (alias, target) in [("dot", "locked/."), ("dot-slash", "locked/.//")] {
+        std::os::unix::fs::symlink(target, dir.join(alias)).unwrap();
+        let dot = prepare_with(dir, Path::new(alias), &[], 2);
+        assert!(!dir.join(HEADER).exists());
+        assert!(!dir.join(STUB).exists());
+        assert!(
+            text(&dot.stderr).contains("cannot resolve the library cache"),
+            "{target}: {dot:?}"
+        );
+    }
     fs::set_permissions(&locked, permissions).unwrap();
-    assert!(!dir.join(HEADER).exists());
-    assert!(!dir.join(STUB).exists());
-    assert!(
-        text(&dot.stderr).contains("cannot resolve the library cache"),
-        "{dot:?}"
-    );
     assert!(text(&output.stderr).contains("locked"), "{output:?}");
     assert!(
         text(&output.stdout).contains(&format!("unneeded   {HEADER}")),

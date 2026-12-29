@@ -7,14 +7,19 @@ use std::path::{Component, Path, PathBuf};
 /// The trailing name that `components` drops from a directory lookup.
 fn directory_suffix(path: &Path) -> Option<&'static str> {
     let bytes = path.as_os_str().as_encoded_bytes();
-    let (bytes, suffix) = match bytes.strip_suffix(b".") {
-        Some(prefix) => (prefix, "."),
-        None => (bytes, ""),
-    };
-    bytes
-        .last()
-        .filter(|&&last| std::path::is_separator(last.into()))
-        .map(|_| suffix)
+    let is_separator = |&byte: &u8| std::path::is_separator(byte.into());
+    let mut trimmed = bytes;
+    while let Some((_, prefix)) = trimmed.split_last().filter(|(last, _)| is_separator(last)) {
+        trimmed = prefix;
+    }
+    if trimmed
+        .strip_suffix(b".")
+        .and_then(|prefix| prefix.last())
+        .is_some_and(is_separator)
+    {
+        return Some(".");
+    }
+    (trimmed.len() != bytes.len()).then_some("")
 }
 
 /// Resolve each link before processing the next component. The caller

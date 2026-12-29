@@ -604,6 +604,14 @@ fn fetch_keeps_a_shared_lock_readable() {
         assert_eq!(world.lock().libraries.len(), libraries);
         assert_eq!(mode(&lock), permissions);
     }
+
+    fs::remove_file(&lock).unwrap();
+    let missing = world.project().join("missing.lock");
+    std::os::unix::fs::symlink(&missing, &lock).unwrap();
+    assert_status(&world.fetch(&[]), 0);
+    assert!(fs::symlink_metadata(&lock).unwrap().is_file());
+    assert_eq!(mode(&lock), mode(&world.project().join("hgl.toml")));
+    assert!(!missing.exists());
 }
 
 /// Item 8: no such address is one message with the library, the address
