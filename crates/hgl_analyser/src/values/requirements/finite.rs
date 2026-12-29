@@ -10,6 +10,7 @@ use super::{
 use crate::body::terms::Predicate;
 use crate::constant::ConstantSubstitution;
 use crate::declared::{names_parameter, same_type, substitute_within};
+use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
 use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
@@ -18,11 +19,29 @@ use crate::values::fit::whole;
 use crate::values::inference::mentions;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::{SourceUse, operands::ungrouped};
+use crate::values::read_flow::nullable_payload;
+use crate::values::{Fact, SourceUse, operands::ungrouped};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 
 impl Typer<'_> {
+    /// ERR-12, TYPE-14: a guard proves presence only for a nullable value.
+    pub(in crate::values) fn null_tests(&self, condition: &Expr) -> (Vec<Fact>, Vec<Fact>) {
+        let nullable = |ty: &Type| nullable_payload(self.omission_removed(ty)).is_some();
+        self.null_tests_with(condition, nullable)
+    }
+
+    /// ERR-12, TYPE-14: read a local under the declaration's bounds,
+    /// including when capturing a type query.
+    pub(in crate::values) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
+        let ty = &self.flow.locals()[local].ty;
+        let present = self.flow.proves_presence(local);
+        if present && let Some(read) = nullable_payload(self.omission_removed(ty)) {
+            return (read, true);
+        }
+        (Cow::Borrowed(ty), present)
+    }
+
     /// TYPE-9, TYPE-14, GEN-7d: a generic input whose admitted shapes are
     /// all non-ordinary has an omission marker, including during checking
     /// of the generic body.

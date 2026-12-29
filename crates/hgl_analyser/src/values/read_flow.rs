@@ -754,21 +754,10 @@ pub(super) fn nullable_payload(ty: &Type) -> Option<Cow<'_, Type>> {
 }
 
 impl Flow {
-    /// ERR-12: the type visible at this read and whether the path proves
-    /// presence. A generic graph can have that proof before it knows the type.
-    pub(super) fn local_read_type<'t>(
-        &'t self,
-        local: LocalId,
-        remove_omission: impl FnOnce(&'t Type) -> &'t Type,
-    ) -> (Cow<'t, Type>, bool) {
+    /// ERR-12: whether the path proves the local is present.
+    pub(super) fn proves_presence(&self, local: LocalId) -> bool {
         // EXPR-34: "A null is no S".
-        let present =
-            self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some();
-        let ty = &self.locals[local].ty;
-        if present && let Some(read) = nullable_payload(remove_omission(ty)) {
-            return (read, true);
-        }
-        (Cow::Borrowed(ty), present)
+        self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some()
     }
 
     /// EXPR-34: the struct that tests have proved `local` holds here.

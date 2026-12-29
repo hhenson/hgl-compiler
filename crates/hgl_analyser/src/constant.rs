@@ -1992,6 +1992,14 @@ fn member_of(of: EnumOf, name: &str) -> ConstantValue {
     })
 }
 
+/// Every member of the enum `of`, as constants. `None` before they are read.
+pub(crate) fn enum_values(program: &Program, of: (usize, usize)) -> Option<Vec<ConstantValue>> {
+    let values = members(program, of)?
+        .iter()
+        .map(|member| member_of(enum_of(program, of), &member.name));
+    Some(values.collect())
+}
+
 /// The member of the enum `of` named `name` (TYPE-7).
 fn member_named(program: &Program, of: (usize, usize), name: &str) -> Result<ConstantValue, Fault> {
     match members(program, of) {

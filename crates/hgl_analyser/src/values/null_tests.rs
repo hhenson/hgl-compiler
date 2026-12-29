@@ -2,14 +2,12 @@
 //! holds and where it does not (ERR-3, ERR-12, TIME-4; layer 9). Part of the
 //! typing pass ([`super`]).
 
-use super::read_flow::nullable_payload;
 use super::{Fact, Typer, children};
 use crate::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::LocalKind;
 use crate::types::Type;
-use std::borrow::Cow;
 
 /// The immutable name a tag or null test can prove. An inferred child
 /// binding keeps its identity through an endpoint read (ERR-3, ERR-12, ERR-14).
@@ -30,13 +28,6 @@ pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
 }
 
 impl<'a> Typer<'a> {
-    /// ERR-12, TYPE-14: read a local using the omission rules established
-    /// by the declaration's bounds, including when capturing a type query.
-    pub(super) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
-        self.flow
-            .local_read_type(local, |ty| self.omission_removed(ty))
-    }
-
     /// An ordinary binding may still be unknown where a generic
     /// graph is read. Keep its null test until this instance is known.
     pub(super) fn deferred_presence(&self, local: LocalId) -> bool {
@@ -49,7 +40,11 @@ impl<'a> Typer<'a> {
     /// ERR-12: "An immutable nullable parameter or local may be tested
     /// directly against null." A `var` may be given a null after its
     /// test, and so is proved nothing of.
-    pub(super) fn null_tests(&self, condition: &Expr) -> (Vec<Fact>, Vec<Fact>) {
+    pub(super) fn null_tests_with(
+        &self,
+        condition: &Expr,
+        nullable: impl Fn(&Type) -> bool,
+    ) -> (Vec<Fact>, Vec<Fact>) {
         // ERR-12, ERR-3: "An immutable ... binding, a `let`, a
         // parameter, or an iteration binding".
         let immutable = |local: LocalId| {
@@ -67,8 +62,7 @@ impl<'a> Typer<'a> {
         let refinable = |local: LocalId| {
             let ty = payload(local);
             immutable(local)
-                && (nullable_payload(self.omission_removed(ty)).is_some()
-                    || matches!(ty, Type::Unknown) && self.deferred_presence(local))
+                && (nullable(ty) || matches!(ty, Type::Unknown) && self.deferred_presence(local))
         };
         // ERR-3: "In composition a test of a connection is an ordinary
         // lifted call (FN-6): it gives a connection of `bool` and no
