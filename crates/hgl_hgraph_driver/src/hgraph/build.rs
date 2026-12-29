@@ -532,8 +532,8 @@ impl Workspace {
                 .check(&self.directory.join(name), "build output")
         };
         self.inputs.check(&self.manifest(), "build manifest")?;
-        if plan.core_pch.is_some() {
-            check(CORE_WRAPPER)?;
+        if let Some(wrapper) = plan.core_wrapper() {
+            check(wrapper)?;
         }
         for provider in &output.providers {
             check(&inputs_path(provider))?;
@@ -596,9 +596,9 @@ impl Workspace {
         generated?;
         recorded?;
         providers.write_inputs(&self.directory, files)?;
-        if plan.core_pch.is_some() {
+        if let Some(wrapper) = plan.core_wrapper() {
             write_if_changed(
-                &self.directory.join(CORE_WRAPPER),
+                &self.directory.join(wrapper),
                 &format!(
                     "{}\n#include \"mod-core.h\"\n",
                     hgl_hgraph::GENERATED_HEADER
@@ -690,6 +690,11 @@ pub(super) struct BuildPlan {
 }
 
 impl BuildPlan {
+    /// The generated header referenced by compilation commands when Core PCH is enabled.
+    pub(super) fn core_wrapper(&self) -> Option<&'static str> {
+        self.core_pch.as_ref().map(|_| CORE_WRAPPER)
+    }
+
     /// Every production unit and provider, plus the requested executables.
     pub(super) fn program(output: &Output, tests: bool) -> Self {
         let mut targets: Vec<_> = output

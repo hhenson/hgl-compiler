@@ -395,6 +395,7 @@ impl BuildSession {
         )?;
         let previous = self.previous.as_ref().map(|previous| &previous.stamp);
         let jobs = self.jobs.as_deref();
+        let core_wrapper = plan.core_wrapper();
         let artifacts = self
             .workspace
             .build(ninja, plan, providers, jobs, previous, interrupt);
@@ -425,6 +426,7 @@ impl BuildSession {
             previous,
             history.as_ref().or(self.previous.as_ref()),
             output,
+            core_wrapper,
         )?;
         interrupt.finish()?;
         Stamp::save(&self.workspace, &stamp)?;

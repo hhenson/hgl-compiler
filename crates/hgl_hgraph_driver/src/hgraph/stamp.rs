@@ -368,12 +368,25 @@ fn read_regular<T>(
 
 #[cfg(unix)]
 fn runnable(directory: &Path, name: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-
     if !name.starts_with("bin/") && !name.starts_with("run/") {
         return true;
     }
-    fs::symlink_metadata(directory.join(name))
+    let path = directory.join(name);
+    fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) && executable(&path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn executable(path: &Path) -> bool {
+    use nix::unistd::{AccessFlags, access};
+
+    access(path, AccessFlags::X_OK).is_ok()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
@@ -529,6 +542,7 @@ impl Stamp {
         previous: Option<&Self>,
         history: Option<&PreviousBuild>,
         output: &hgl_hgraph::Output,
+        core_wrapper: Option<&str>,
     ) -> Result<String, String> {
         // A partial build keeps earlier, still verified artifacts of the
         // same source snapshot. A different key gets a fresh inventory.
@@ -546,13 +560,13 @@ impl Stamp {
         let artifacts = artifacts
             .into_iter()
             .map(|path| {
-                if !runnable(&workspace.directory, &path) {
-                    return Err(format!("the build did not produce a runnable {path}"));
-                }
                 let digest = Artifact::digest(&workspace.directory, &path)
                     .ok_or_else(|| format!("the build did not produce {path}"))?
                     .to_hex()
                     .to_string();
+                if !runnable(&workspace.directory, &path) {
+                    return Err(format!("the build did not produce a runnable {path}"));
+                }
                 Ok(Artifact { path, digest })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -576,6 +590,7 @@ impl Stamp {
         let mut export_inputs = Vec::new();
         if matches!(coverage, Coverage::Full) {
             export_inputs = std::iter::once(super::build::MANIFEST)
+                .chain(core_wrapper)
                 .chain(output.files.iter().map(|file| file.path.as_str()))
                 .map(|path| {
                     let digest = Artifact::digest(&workspace.directory, path)?

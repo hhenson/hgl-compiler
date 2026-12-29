@@ -1325,6 +1325,42 @@ fn core_pch_follows_generic_instances() {
     assert_eq!(run(), cold - 1, "a transitive type header changed");
     assert_ne!(fs::read(types).unwrap(), old_types);
     assert_eq!(fs::read(core).unwrap(), declarations);
+
+    let export = || -> Value {
+        let output = ninja
+            .hgl(&[
+                "build",
+                "--out",
+                &argument(&ninja.workspace),
+                "--tests",
+                "--compile-commands",
+                "--format",
+                "json",
+            ])
+            .current_dir(&project)
+            .env("HGL_NO_PCH", "false")
+            .output()
+            .unwrap();
+        serde_json::from_str(&success(output)).unwrap()
+    };
+    export();
+    let database = ninja.workspace.join("compile_commands.json");
+    let commands = ninja_database(&ninja, &database);
+    assert!(commands.contains("-include modules/mod-core.pch.h"));
+    assert_eq!(export()["reused"], true);
+
+    let wrapper = ninja.workspace.join("modules/mod-core.pch.h");
+    let original = fs::read(&wrapper).unwrap();
+    fs::remove_file(&wrapper).unwrap();
+    assert_eq!(export()["reused"], false);
+    assert_eq!(fs::read(&wrapper).unwrap(), original);
+    assert_eq!(ninja_database(&ninja, &database), commands);
+
+    fs::write(&wrapper, "// edited wrapper\n").unwrap();
+    assert_eq!(export()["reused"], false);
+    assert_eq!(fs::read(wrapper).unwrap(), original);
+    assert_eq!(ninja_database(&ninja, &database), commands);
+    assert_eq!(export()["reused"], true);
 }
 
 fn success(output: Output) -> String {
@@ -1607,7 +1643,17 @@ fn run_and_test_repair_rewritten_workspace_artifacts() {
         assert!(invoke().contains(expected));
         assert_eq!(ninja.calls(), 4);
 
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o655)).unwrap();
+        // A privileged test runner can execute with only the group or other bit.
+        if Command::new("/bin/test")
+            .arg("-x")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+        {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
         reject();
         assert!(invoke().contains(expected));
         assert_ne!(fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0);
