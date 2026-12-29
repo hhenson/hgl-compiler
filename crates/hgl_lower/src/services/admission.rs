@@ -135,6 +135,8 @@ impl Admission {
                 sends: Vec::new(),
                 entry: Sites::default(),
                 order: Vec::new(),
+                composition: Vec::new(),
+                hosts: Vec::new(),
             },
             failures: Vec::new(),
             failed: false,
@@ -715,12 +717,28 @@ impl Step<'_, '_, '_> {
                     at: place(unmade.at),
                     ..*unmade
                 }));
-            for call in &sites.calls {
-                if seen.insert(call.body)
-                    && let Some(sites) = self.shared.sites.get(&call.body)
+            // MESH-8, SVC-11: follow every implementation laid out in this
+            // run, even when the entry supplies just one concrete key.
+            let mut follow = |body, at| {
+                if seen.insert(body)
+                    && let Some(sites) = self.shared.sites.get(&body)
                     && !sites.reaches_nothing()
                 {
-                    waiting.push_back((sites, Some(place(call.at))));
+                    waiting.push_back((sites, Some(place(at))));
+                }
+            };
+            for call in &sites.calls {
+                follow(call.body, call.at);
+            }
+            let view = (self.run.module, self.run.test);
+            let asks = sites.asks.iter().map(|ask| (ask.at, &ask.chosen));
+            let dispatches = sites.dispatched.iter().map(|(at, chosen)| (*at, chosen));
+            for (at, chosen) in asks.chain(dispatches) {
+                for body in crate::meshes::choices(program, view, chosen)
+                    .into_iter()
+                    .flatten()
+                {
+                    follow(body, at);
                 }
             }
         }

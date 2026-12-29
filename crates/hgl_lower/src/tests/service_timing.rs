@@ -2232,3 +2232,62 @@ fn a_value_that_a_call_changes_decides_no_feedback() {
         );
     }
 }
+
+/// SVC-23 item 1, MESH-3. Even a mesh that ignores the key carries
+/// dependence from the argument to the result in the adaptor's body.
+#[test]
+fn an_ask_is_a_step_from_the_key_to_the_result() {
+    fed_back(
+        "mesh quote(id: i64) -> result<i64, error> => ok(1)
+adaptor x serves s1 { s1 = known(read(quote(count_of(s1.keys)))) }",
+        &["s1.keys"],
+    );
+}
+
+/// MESH-3 items 3–4, MESH-8 item 2, TIME-2. The request reaches
+/// echo_sent through wire. It closes a cycle through a live mesh result
+/// but cannot close one through the outside key's feedback.
+#[test]
+fn only_the_live_result_connects_the_host_in_the_current_cycle() {
+    for (key, result, cycle) in [("y", "echo_sent()", true), ("echo_sent()", "id", false)] {
+        let client = format!("    return ask(read(price({key}))).request");
+        let source = spied(&client)
+            + &format!("mesh price(id: i64) -> result<i64, error> => ok({result})\n");
+        let found = reports(&[("m.hgl", &source)]);
+        if cycle {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                found[0].starts_with(CYCLE) && found[0].contains("host of price"),
+                "{found:?}"
+            );
+        } else {
+            assert!(found.is_empty(), "{found:?}");
+        }
+    }
+}
+
+/// MESH-5, MESH-8, SVC-53. A host publishes to an adaptor that sends
+/// on a channel. What that channel's provider reads comes after the host.
+#[test]
+fn a_publication_and_a_read_in_joined_meshes_share_one_rank() {
+    let adaptors = "publish audit(event: i64)
+fn events_of(events: dict<requestor_id, i64>) -> i64 { when valid(events) { return 1 } }
+adaptor journal serves audit { wire(events_of(audit.event)) }
+adaptor spy serves wire, a {
+    wire = 0
+    a = wire.send + 1
+}
+mesh first(id: i64) -> result<i64, error> {
+    audit(id)
+    return second(id)
+}
+mesh second(id: i64) -> result<i64, error> => ok(a())
+fn entry(y: i64) -> i64 => read(first(y))";
+    let source = text(adaptors, "journal, spy", "entry([1])");
+    let found = failures(&[("m.hgl", &source)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(CYCLE) && found[0].contains("host of first, second"),
+        "{found:?}"
+    );
+}

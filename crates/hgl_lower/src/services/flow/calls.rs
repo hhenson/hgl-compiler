@@ -4,7 +4,7 @@
 use hgl_analyser::hir::{
     AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, LocalId, ValueCategory,
 };
-use hgl_analyser::{Detail, InterfaceKind, Phase, Type};
+use hgl_analyser::{DeclarationKind, Detail, InterfaceKind, Phase, Type};
 use hgl_diagnostics::Location;
 
 use super::super::{bodies::Named, omitted_null};
@@ -163,6 +163,17 @@ impl<'a> Flows<'a> {
         };
         let (program, instances) = (self.program, self.instances);
         let owner = &program.modules[module];
+        // MESH-8, SVC-23 item 1: an outside ask behaves like a subscribe
+        // even if the implementation ignores the key. Connections cuts the
+        // send at its feedback and reads the host directly (MESH-3).
+        if owner.declarations[declaration].kind == DeclarationKind::Mesh {
+            return self.service(
+                ((module, declaration), InterfaceKind::Subscribe, at),
+                callee,
+                (arguments, given),
+                path,
+            );
+        }
         let graph = owner.phases.get(declaration).copied().flatten() == Some(Phase::Graph);
         if !graph {
             return self.native(arguments, &given, path);
@@ -522,10 +533,12 @@ fn enter(exit: Option<Exit>, flows: &Flows<'_>, path: &mut Path) -> Shape {
         let kind = flows.program.modules[flows.calls[call.0].interface.0].declarations
             [flows.calls[call.0].interface.1]
             .kind;
-        if matches!(
-            kind.interface(),
-            Some(InterfaceKind::Feed | InterfaceKind::Subscribe | InterfaceKind::Request)
-        ) {
+        if kind == DeclarationKind::Mesh
+            || matches!(
+                kind.interface(),
+                Some(InterfaceKind::Feed | InterfaceKind::Subscribe | InterfaceKind::Request)
+            )
+        {
             state.read(&Flow::of(Source::Given(call)));
         }
     }

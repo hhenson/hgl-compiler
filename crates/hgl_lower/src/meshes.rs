@@ -20,7 +20,7 @@
 //!
 //! Not decided here: the values of options and how many instances they make
 //! (`graph.instance_limit`), which are known as the graph is wired, and the
-//! admission, the feedbacks and the order of a host (#3902).
+//! timing of a host, which the service plan determines (MESH-8).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -33,7 +33,7 @@ use hgl_analyser::{
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use petgraph::unionfind::UnionFind;
 
-use crate::services::{AskPath, AskSite, BodyId, Id, Root, Services, Sites};
+use crate::services::{AskPath, AskSite, BodyId, Delivery, Id, Root, Services, Sites};
 use crate::wire::Ask;
 
 /// An application's module and `None`, or the module of a test and its place
@@ -126,6 +126,22 @@ pub struct Group {
     pub asked: BTreeSet<usize>,
     /// An implementation of one of them asks a mesh in line.
     pub in_line: bool,
+    /// Service instances called by any implementation, with a call site
+    /// for each (MESH-8, conditions 2–4).
+    pub clients: BTreeMap<usize, Location>,
+}
+
+impl Group {
+    /// Name the entire host in cycle reports, including the meshes
+    /// that are only asked in line (MESH-8).
+    pub(crate) fn description(&self, program: &Program) -> String {
+        let names = self.meshes.iter().map(|&(module, declaration)| {
+            program.modules[module].declarations[declaration]
+                .name
+                .as_str()
+        });
+        format!("the host of {}", names.collect::<Vec<_>>().join(", "))
+    }
 }
 
 /// Where the graph that an ask stands in is composed (MESH-3).
@@ -148,6 +164,15 @@ impl<'a> Stands<'a> {
     /// other is a request.
     pub fn in_line(self) -> bool {
         matches!(self, Self::Member { .. })
+    }
+
+    /// MESH-3: both taking and releasing a key cross the same feedback.
+    /// Reading a live result is always direct.
+    pub fn key_delivery(self) -> Delivery {
+        match self {
+            Self::Member { .. } => Delivery::Direct,
+            Self::Outside => Delivery::FedBack,
+        }
     }
 
     /// The path of the instance of `mesh` that an ask here is for, which writes
@@ -190,6 +215,19 @@ fn body_of(target: &DispatchTarget, body: ChosenBody) -> Option<BodyId> {
         ChosenBody::Instance(position) => Some(BodyId::Instance(position)),
         ChosenBody::Unmade => None,
     }
+}
+
+/// GEN-39c, GEN-40: admission and host layout follow the same choices.
+pub(crate) fn choices(program: &Program, view: View, chosen: &[Chosen]) -> Vec<Option<BodyId>> {
+    let Some(chosen) = in_view(program, view, chosen) else {
+        return vec![None];
+    };
+    program.dispatch_tables[chosen.table]
+        .implementations()
+        .into_iter()
+        .zip(&chosen.bodies)
+        .map(|(target, &body)| body_of(target, body))
+        .collect()
 }
 
 impl Meshes {
@@ -263,11 +301,16 @@ impl Meshes {
     /// MESH-10: warns, at the function that a run statement takes, of each mesh
     /// that it calls where no mesh asks that one in line and it asks none. A
     /// test may ask one so, and is not warned of.
-    pub(crate) fn warn(&self, program: &Program, diagnostics: &mut Diagnostics) {
+    pub(crate) fn warn(
+        &self,
+        program: &Program,
+        services: &Services,
+        diagnostics: &mut Diagnostics,
+    ) {
         for run in &self.runs {
             let (module, None) = run.view else { continue };
             // What is not known may ask the mesh in line.
-            if run.unknown {
+            if run.unknown || services.refused(run.at).is_some() {
                 continue;
             }
             let Some(at) = entry_name(program, module) else {
@@ -324,6 +367,7 @@ fn acknowledged(program: &Program, module: usize) -> bool {
 struct Asked {
     /// The meshes, by number.
     meshes: BTreeSet<usize>,
+    clients: BTreeMap<usize, Location>,
     /// A part of it is not known.
     unknown: bool,
 }
@@ -356,6 +400,7 @@ impl Laying<'_> {
         // MESH-2, condition 4: each implementation that a key can take is laid
         // out, whichever keys come.
         let mut in_line: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        let mut clients: BTreeMap<usize, BTreeMap<usize, Location>> = BTreeMap::new();
         let mut waiting = outside.clone();
         while let Some(number) = waiting.pop_first() {
             let mut asked = BTreeSet::new();
@@ -369,6 +414,7 @@ impl Laying<'_> {
                     let found = self.asks(sites);
                     unknown |= found.unknown;
                     asked.extend(found.meshes);
+                    clients.entry(number).or_default().extend(found.clients);
                 }
             }
             let new = asked
@@ -382,7 +428,7 @@ impl Laying<'_> {
             at: root.at,
             entry: entry.meshes,
             outside,
-            groups: self.groups(&in_line),
+            groups: self.groups(&in_line, clients),
             in_line,
             unknown,
         }
@@ -405,16 +451,13 @@ impl Laying<'_> {
                     None => asked.unknown = true,
                 }
             }
-            let calls = sites.calls.iter().map(|call| call.body);
-            let mut bodies: Vec<BodyId> = calls.filter(|&body| !self.of_mesh(body)).collect();
-            for chosen in &sites.dispatched {
-                let Some(chosen) = in_view(self.program, self.view, chosen) else {
-                    asked.unknown = true;
-                    continue;
-                };
-                let table = &self.program.dispatch_tables[chosen.table];
-                for (target, &body) in table.implementations().into_iter().zip(&chosen.bodies) {
-                    match body_of(target, body) {
+            for client in &sites.clients {
+                asked.clients.insert(client.instance, client.at);
+            }
+            let mut bodies: Vec<_> = sites.calls.iter().map(|call| call.body).collect();
+            for (_, chosen) in &sites.dispatched {
+                for body in choices(self.program, self.view, chosen) {
+                    match body {
                         Some(body) => bodies.push(body),
                         None => asked.unknown = true,
                     }
@@ -429,15 +472,6 @@ impl Laying<'_> {
             }
         }
         asked
-    }
-
-    /// True for the default block of a mesh, which an ask does not compose.
-    fn of_mesh(&self, body: BodyId) -> bool {
-        let (module, declaration) = match body {
-            BodyId::Declared(id) => id,
-            BodyId::Instance(position) => self.made.instances()[position].key.declaration,
-        };
-        self.program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
     }
 
     /// The number of the mesh that an ask with `chosen` is of in this program,
@@ -501,7 +535,11 @@ impl Laying<'_> {
     /// MESH-8, condition 1: the meshes that are joined, by who asks whom in
     /// line. All generic arguments of a mesh are of one, as its host has all
     /// its instances.
-    fn groups(&self, in_line: &BTreeMap<usize, BTreeSet<usize>>) -> Vec<Group> {
+    fn groups(
+        &self,
+        in_line: &BTreeMap<usize, BTreeSet<usize>>,
+        mut clients: BTreeMap<usize, BTreeMap<usize, Location>>,
+    ) -> Vec<Group> {
         let mesh = |number: usize| self.meshes.all[number].mesh;
         let declared: BTreeSet<Id> = in_line.keys().map(|&number| mesh(number)).collect();
         let declared: Vec<Id> = declared.into_iter().collect();
@@ -530,6 +568,7 @@ impl Laying<'_> {
                     meshes: BTreeSet::new(),
                     asked: BTreeSet::new(),
                     in_line: false,
+                    clients: BTreeMap::new(),
                 };
                 found.push((root, group));
                 found.len() - 1
@@ -537,6 +576,9 @@ impl Laying<'_> {
             let group = &mut found[known].1;
             group.meshes.insert(declared[place]);
             group.asked.insert(number);
+            if let Some(calls) = clients.remove(&number) {
+                group.clients.extend(calls);
+            }
             group.in_line |= !asked.is_empty();
         }
         found.into_iter().map(|(_, group)| group).collect()
