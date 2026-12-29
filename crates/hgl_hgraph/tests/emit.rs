@@ -17,6 +17,7 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
@@ -2100,17 +2101,25 @@ fn windows_are_written() {
     }
 }
 
+/// The two arrival-delta checks inspect the same emitted program.
+fn window_trace() -> &'static Emitted {
+    static EMITTED: LazyLock<Emitted> = LazyLock::new(|| {
+        emit_with(
+            &[(
+                "demo.window_trace.hgl",
+                include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
+            )],
+            &hgl_hgraph::runtime::provides,
+        )
+    });
+    &EMITTED
+}
+
 /// TST-16, TYPE-11, TYPE-16, CEVAL-4: the store, eval and value helper
 /// agree on the arrival type even though a window holds a list.
 #[test]
 fn a_dictionary_trace_keeps_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted
@@ -2136,13 +2145,7 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
 /// their eval, their written traces and each written cell (#2072).
 #[test]
 fn list_and_tuple_traces_keep_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted

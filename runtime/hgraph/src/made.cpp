@@ -205,12 +205,14 @@ struct ChosenLeaf {
 
     static void eval(hgraph::In<"choose", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> choose,
                      hgraph::In<"fields", hgraph::TSL<Field, 2>, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
                      hgraph::Scalar<"missing", hgraph::Int> missing, hgraph::State<hgraph::Int> previous,
                      hgraph::Out<hgraph::TSL<Field, 1>> out) {
         const i64 at = choose.valid() && choose.value() ? 1 : 0;
         const auto target = out.base().indexed_child_at(0);
         if (missing.value() == at) {
             keyed_detail::withdraw_entry(target);
+            keyed_detail::drop_left_parts(target);
         } else {
             write_child(target, fields.base().indexed_child_at(static_cast<std::size_t>(at)), previous.get() != at);
         }
@@ -219,15 +221,19 @@ struct ChosenLeaf {
 };
 } // namespace
 
-hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const hgraph::WiringPortRef& condition,
+hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const GivenChoice& condition,
                                  const hgraph::WiringPortRef* before, const hgraph::WiringPortRef* after) {
     const auto& field = before ? *before : *after;
     const auto* pair = hgraph::TypeRegistry::instance().tsl(field.schema, 2);
     std::vector<hgraph::WiringPortRef> children{before ? *before : field, after ? *after : field};
     const auto inputs = hgraph::WiringPortRef::structural_source(pair, std::move(children));
     const i64 missing = !before ? 0 : !after ? 1 : -1;
-    const auto selected = hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition},
-                                                   hgraph::Port<void>{wiring, inputs}, missing);
+    const auto& wake = condition.keys && keyed_detail::holds_dictionary(*field.schema)
+                           ? *condition.keys
+                           : condition.selector;
+    const auto selected = hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition.selector},
+                                                   hgraph::Port<void>{wiring, inputs}, hgraph::Port<void>{wiring, wake},
+                                                   missing);
     return projected_child(selected.erased(), 0, field.schema, "hglrt: selected field is not bound");
 }
 

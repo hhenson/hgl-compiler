@@ -446,6 +446,16 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
     facts.parts = std::make_shared<const GivenParts>(std::move(parts));
     facts.open_parts = original.parts() == nullptr ? !original.stands_for_none() : original.facts()->open_parts;
     const auto fixed = moving ? std::optional<K>{} : std::optional<K>{*key};
+    facts.candidates = [fixed, old = original.facts(), value = part.given()](
+                           const hgraph::ValueView& name, std::vector<GivenSource>& into) {
+        const bool replaces = fixed && name.valid() && name.template checked_as<K>() == *fixed;
+        if (!replaces) {
+            part_candidates(old, name, into);
+        }
+        if (!fixed || replaces) {
+            into.push_back(value);
+        }
+    };
     facts.lookup = [fixed, open = facts.open_parts, old = original.given(), value = part.given(),
                     index = selector.erased()](hgraph::Wiring& wiring, const hgraph::ValueView& name,
                                                const Reach& reach) -> std::optional<GivenSource> {
@@ -463,7 +473,10 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         const hgraph::Port<S> parent{wiring, reach ? reach(old.source) : old.source};
         const hgraph::Port<Key> key_port{wiring, reach ? reach(index) : index};
         const auto here = hgraph::wire<WritesHere<S, Key>>(wiring, parent, key_port, configured<K>{wanted});
-        return choose_given(wiring, hgraph::schema_descriptor<V>::ts_meta(), here.erased(), prior, incoming());
+        const auto next = incoming();
+        const auto choice = key_ticks::watch_choice<V>(wiring, {here.erased(), std::nullopt},
+                                                      prior ? &prior->source : nullptr, &next.source);
+        return choose_given(wiring, hgraph::schema_descriptor<V>::ts_meta(), choice, prior, next);
     };
     made.set_facts(std::move(facts));
 }

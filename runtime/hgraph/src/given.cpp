@@ -316,7 +316,7 @@ std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFacts
     return std::nullopt;
 }
 
-GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const WiringPortRef& condition,
+GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenChoice& condition,
                          const std::optional<GivenSource>& before, const std::optional<GivenSource>& after) {
     SelectedStruct selected{declared};
     if (before) {
@@ -347,6 +347,10 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
     const auto* schema = common && carries(before) && carries(after) ? common : declared;
     GivenSource made;
     if (const auto count = child_count(schema)) {
+        const auto choice = schema == common
+                                ? struct_wiring(common).watch_keys(wiring, condition, before ? &before->source : nullptr,
+                                                                  after ? &after->source : nullptr)
+                                : condition;
         std::vector<GivenSource> children;
         children.reserve(count);
         for (std::size_t at = 0; at < count; ++at) {
@@ -356,7 +360,7 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
                 }
                 return given_child(*source, at, schema);
             };
-            children.push_back(choose_given(wiring, child_schema(schema, at), condition, child(before), child(after)));
+            children.push_back(choose_given(wiring, child_schema(schema, at), choice, child(before), child(after)));
         }
         made = structural_given(schema, std::move(children));
     } else {
@@ -388,6 +392,14 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
         include(before);
         include(after);
         facts.parts = std::make_shared<const GivenParts>(std::move(parts));
+        facts.candidates = [before, after](const hgraph::ValueView& key, std::vector<GivenSource>& into) {
+            if (before) {
+                part_candidates(before->facts, key, into);
+            }
+            if (after) {
+                part_candidates(after->facts, key, into);
+            }
+        };
         facts.lookup = [condition, before, after, element = schema->element_ts()](
                            hgraph::Wiring& here, const hgraph::ValueView& key,
                            const Reach& reach) -> std::optional<GivenSource> {
@@ -408,7 +420,14 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
             if (unknown || (!left && !right)) {
                 return std::nullopt;
             }
-            return choose_given(here, element, reach ? reach(condition) : condition, left, right);
+            auto choice = condition;
+            if (reach) {
+                choice.selector = reach(condition.selector);
+                if (condition.keys) {
+                    choice.keys = reach(*condition.keys);
+                }
+            }
+            return choose_given(here, element, choice, left, right);
         };
     }
     if (facts.none || facts.known || facts.parts) {
@@ -492,12 +511,101 @@ void check_whole(const WiringPortRef& own, std::source_location where) {
     }
 }
 
-bool is_whole(const GivenSource& given) {
-    if (!given.facts || !given.facts->parts) {
-        return !open_source(given.source);
+void part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into) {
+    if (!facts || facts->none || !facts->parts) {
+        return;
     }
-    return !given.facts->open_parts &&
-           std::ranges::all_of(*given.facts->parts, [](const auto& part) { return is_whole(part.second); });
+    if (facts->candidates) {
+        facts->candidates(key, into);
+    } else if (key.valid()) {
+        for (const auto& [name, part] : *facts->parts) {
+            if (name.equals(key)) {
+                into.push_back(part);
+            }
+        }
+    }
+}
+
+namespace {
+/// TIME-9a.1–3: join alternatives at the same position. Different keys
+/// can have different concrete structs, even in a nested collection.
+bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {
+    SelectedStruct selected{declared};
+    for (const auto& source : sources) {
+        selected.take(source);
+    }
+    if (selected.none()) {
+        return true;
+    }
+    const auto* schema = selected.common() ? selected.common() : declared;
+    if (is_abstract(schema)) {
+        return false;
+    }
+    if (!open_schema(schema)) {
+        return true;
+    }
+    if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
+        const auto whole_at = [&](const hgraph::ValueView& key) {
+            std::vector<GivenSource> parts;
+            for (const auto& source : sources) {
+                part_candidates(source.facts, key, parts);
+            }
+            return whole_selection(schema->element_ts(), parts);
+        };
+        bool checked_unnamed = false;
+        for (const auto& source : sources) {
+            const auto& facts = source.facts;
+            if (facts && facts->none) {
+                continue;
+            }
+            if (!facts || !facts->parts || facts->open_parts) {
+                return false;
+            }
+            for (const auto& [name, part] : *facts->parts) {
+                if (sources.size() == 1 && !facts->candidates) {
+                    if (!whole_selection(schema->element_ts(), {part})) {
+                        return false;
+                    }
+                } else if (name.has_value()) {
+                    if (!whole_at(name.view())) {
+                        return false;
+                    }
+                } else if (!checked_unnamed) {
+                    if (!whole_at(hgraph::ValueView{})) {
+                        return false;
+                    }
+                    checked_unnamed = true;
+                }
+            }
+        }
+        return true;
+    }
+    for (std::size_t at = 0; at < child_count(schema); ++at) {
+        const auto* child = child_schema(schema, at);
+        if (is_struct(schema) && child->kind == TSTypeKind::TSW) {
+            return false;
+        }
+        if (open_schema(child)) {
+            std::vector<GivenSource> parts;
+            for (const auto& source : sources) {
+                if (!source.facts || !source.facts->none) {
+                    if (source.source.schema != schema && schema != declared) {
+                        return false;
+                    }
+                    parts.push_back(given_child(source, at, schema));
+                }
+            }
+            if (!whole_selection(child, parts)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+} // namespace
+
+bool is_whole(const GivenSource& given) {
+    return whole_selection(given.source.schema, {given});
 }
 
 void register_struct_wiring(const SchemaMeta* schema, StructWiring wiring) {

@@ -107,6 +107,18 @@ fn moved_end(row: list<Shape>, round: Round, square: Square) -> f64 {
 # moving write, including inside a field or an entry of another collection.
 struct Box { shape: Shape }
 
+fn moved_length(key: str, round: Round, square: Square) -> i64 {
+    var book: dict<str, Shape> = {"x": round}
+    book[key] = square
+    return len(book)
+}
+
+fn moved_box_length(key: str, round: Round, square: Square) -> i64 {
+    var boxes: dict<str, Box> = {"x": Box(shape: round)}
+    boxes[key] = Box(shape: square)
+    return len(boxes)
+}
+
 fn moved_radius(key: str, first: Round, second: Round) -> f64 {
     var book: dict<str, Shape> = {"x": first}
     book[key] = second
@@ -196,6 +208,8 @@ test shape_held {
     assert raises("struct.unknown") {
         eval moved_end(row: [[round], [round, round]], round: [round], square: [square])
     }
+    assert eval moved_length(key: ["x", "y", "x"], round: [round], square: [square]) == [1, 2, 1]
+    assert eval moved_box_length(key: ["x", "y"], round: [round], square: [square]) == [1, 2]
     assert eval fixed_key(round: [round], square: [square]) == [2.0]
     assert eval fixed_end(row: [[round]], square: [square]) == [0.0]
 }
@@ -215,4 +229,58 @@ test concrete_fields_after_writes {
     assert eval after_write(book: [other], round: [a]) == [2]
 }
 
-# eval-run: compiler, 2 tests: TIME-9a's example including moving and fixed writes #3967 #4054
+# SET-1: a mapped child can own a key without ever publishing a value.
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+
+fn inner(row: dict<i64, i64>) -> dict<i64, i64> => map(later, row)
+
+struct ItemBox {
+    shape: Shape
+    items: dict<i64, i64>
+}
+
+fn item_keys(key: str, round: Round, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> {
+    var boxes: dict<str, ItemBox> = {"x": ItemBox(shape: round, items: inner(a))}
+    boxes[key] = ItemBox(shape: round, items: inner(b))
+    return keys(boxes["x"].items)
+}
+
+fn new_keys(key: str, round: Round, row: dict<i64, i64>) -> set<i64> {
+    var boxes: dict<str, ItemBox> = {"x": ItemBox(shape: round, items: row)}
+    boxes[key] = ItemBox(shape: round, items: inner(row))
+    return keys(boxes["y"].items)
+}
+
+struct RowsBox {
+    shape: Shape
+    rows: dict<str, dict<i64, i64>>
+}
+
+fn row_keys(key: str, round: Round, original: dict<str, dict<i64, i64>>,
+            rows: dict<str, dict<i64, i64>>) -> set<i64> {
+    var boxes: dict<str, RowsBox> = {"x": RowsBox(shape: round, rows: original)}
+    boxes[key] = RowsBox(shape: round, rows: map(inner, rows))
+    return keys(boxes["x"].rows["a"])
+}
+
+test silent_keys_after_writes {
+    let round = Round(name: "a", radius: 2.0)
+    assert eval item_keys(
+        key: ["x", _], round: [round], a: [{9: 0}],
+        b: [{1: 0}, delta<dict<i64, i64>>(updated: {3: 0})],
+    ) == [{1,}, delta<set<i64>>(added: {3,})]
+    assert eval item_keys(
+        key: ["y", _], round: [round], b: [{9: 0}],
+        a: [{1: 0, 4: 5}, delta<dict<i64, i64>>(removed: {1,})],
+    ) == [{1, 4}, delta<set<i64>>(removed: {1,})]
+    assert eval new_keys(key: ["y", "x", "y"], round: [round], row: [{1: 0}])
+        == [{1,}, delta<set<i64>>(removed: {1,}), delta<set<i64>>(added: {1,})]
+    assert eval row_keys(
+        key: ["x", _], round: [round], original: [{"a": {9: 0}}], rows: [{"a": {1: 0}},
+            delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})],
+    ) == [{1,}, delta<set<i64>>(added: {3,})]
+}
+
+# eval-run: compiler, 3 tests: TIME-9a's example including moving and fixed writes #3967 #4054

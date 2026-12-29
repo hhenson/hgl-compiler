@@ -217,6 +217,12 @@ void check_whole(const hgraph::WiringPortRef& own, std::source_location where);
 /// element has a whole value.
 bool is_whole(const GivenSource& given);
 
+/// SET-1: a field copied from either source must also see silent key changes.
+struct GivenChoice {
+    hgraph::WiringPortRef selector;
+    std::optional<hgraph::WiringPortRef> keys;
+};
+
 /// What is wired for a struct known only as its graph is built.
 struct StructWiring {
     /// A connection of it that never ticks.
@@ -224,6 +230,9 @@ struct StructWiring {
     /// A connection of `atomic<A>`, `A` an abstract struct it inherits from, of
     /// each whole value of it.
     hgraph::WiringPortRef (*whole)(hgraph::Wiring&, const hgraph::WiringPortRef&, const std::type_info& as);
+    /// Include key changes of fields introduced by this concrete struct.
+    GivenChoice (*watch_keys)(hgraph::Wiring&, const GivenChoice&, const hgraph::WiringPortRef*,
+                              const hgraph::WiringPortRef*);
     /// A connection of `bool`: whether it is valid and has no whole value.
     hgraph::WiringPortRef (*held_back)(hgraph::Wiring&, const hgraph::WiringPortRef&);
 };
@@ -258,6 +267,9 @@ struct GivenFacts {
     Reach reach{};
     /// Other parts may come from a collection of unknown contents.
     bool open_parts = false;
+    /// TIME-9a.3: enumerate the possible producers at one key without
+    /// wiring a read. An empty key asks about positions not named explicitly.
+    std::function<void(const hgraph::ValueView&, std::vector<GivenSource>&)> candidates{};
     /// A fixed read after a moving write needs the concrete fields of the
     /// current source. Wire them only for the keys the graph actually reads.
     std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
@@ -270,17 +282,20 @@ GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach);
 /// The connection given for one of the parts of `facts`.
 GivenSource given_part(const GivenFacts& facts, const GivenSource& part);
 
+/// Append the sources that can supply one part of a collection.
+void part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into);
+
 /// TIME-9a.1: resolve a named part, including the result of earlier writes.
 std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFactsRef& facts,
                                         const hgraph::ValueView& key);
 
 /// A missing alternative contributes no struct and supplies no value.
 /// Join the concrete sources of each field and nested collection separately.
-GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const hgraph::WiringPortRef& condition,
+GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenChoice& condition,
                          const std::optional<GivenSource>& before, const std::optional<GivenSource>& after);
 
 /// Follow the selected producer of one leaf of a structural connection.
-hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const hgraph::WiringPortRef& condition,
+hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const GivenChoice& condition,
                                  const hgraph::WiringPortRef* before, const hgraph::WiringPortRef* after);
 
 /// `source` as a port of `S` keeps it.

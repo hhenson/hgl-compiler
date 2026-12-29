@@ -148,6 +148,7 @@ void register_given() {
                  }(std::type_identity<typename parents<T>::type>{});
                  return whole;
              },
+             key_ticks::watch_choice<S>,
              [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own) {
                  return hgraph::wire<HeldBack<S>>(wiring, hgraph::Port<S>{wiring, own}).erased();
              }});
