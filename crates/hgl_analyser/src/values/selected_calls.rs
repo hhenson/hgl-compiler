@@ -1188,13 +1188,15 @@ impl<'a> Typer<'a> {
             ))
         };
         let can_try = given.iter().all(|given| {
+            let source = given.source();
+            let ungrouped = source.ungrouped();
+            // GEN-7b, EXPR-9: keyed braces take their place from each
+            // candidate, just like bracket and tuple literals.
             !given.by_place
-                || given.source().ungrouped().sequence()
-                || written_tuple(given.source())
-                || !matches!(
-                    self.source_constant(given.source(), None),
-                    Err(Fault::NotConstant)
-                )
+                || ungrouped.sequence()
+                || ungrouped.view().keyed()
+                || written_tuple(source)
+                || !matches!(self.source_constant(source, None), Err(Fault::NotConstant))
         });
         let mut ordinary_trials = domains.ordinary_trials(&memberships);
         if memberships.is_empty() && uses_member {
