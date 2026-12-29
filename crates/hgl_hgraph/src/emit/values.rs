@@ -164,7 +164,10 @@ impl Emitter<'_> {
         // Calls request this overload after checking every use of the list.
         if let [parameter] = signature.parameters.as_slice()
             && !parameter.var
-            && let Type::List { element, size: None } = &parameter.ty
+            && let Type::List {
+                element,
+                size: None,
+            } = &parameter.ty
             && let Some(element) = self.named_type(element)
         {
             let library = runtime::NAMESPACE;
