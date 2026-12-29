@@ -1,0 +1,4 @@
+fixtures::integration
+an_interrupt_of_hgl_alone_stops_a_run_in_real_time
+services::services_run_in_real_time_on_the_sdk
+channels::native_adaptors_run_in_real_time_on_the_sdk
