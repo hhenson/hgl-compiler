@@ -538,7 +538,9 @@ const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
     for prefix in ["", "<i64>"] {
         let relay = source.replace("PREFIX", prefix);
         let valid = relay.replace("KEY", "side");
-        accepts(&format!("{valid}test t {{ assert relay((10,), side: 20) }}"));
+        accepts(&format!(
+            "{valid}test t {{ assert relay((10,), side: 20) }}"
+        ));
         rejects_with(
             &relay.replace("KEY", "other"),
             "operator/operator.no_candidate",
