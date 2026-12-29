@@ -6,6 +6,7 @@ use super::*;
 
 struct Responses {
     run: Value,
+    trees: BTreeMap<&'static str, String>,
     jobs: Vec<Value>,
     artifacts: Vec<Value>,
 }
@@ -15,6 +16,7 @@ impl Default for Responses {
         Self {
             run: json!({ "id": 2, "head_sha": "same", "head_branch": "main", "event": "push",
                 "status": "in_progress", "run_attempt": 3 }),
+            trees: BTreeMap::new(),
             jobs: REQUIRED
                 .into_iter()
                 .map(|name| json!({ "name": name, "conclusion": "success" }))
@@ -28,31 +30,44 @@ impl Default for Responses {
 }
 
 impl Responses {
-    fn verified_run(&self) -> Option<(u64, u64, u64)> {
-        verified_run("test/project", "same", "1", |endpoint, key, fields| {
-            assert_eq!(fields.last(), Some(&("per_page", "100")));
-            let relative = endpoint
-                .strip_prefix("repos/test/project/actions/")
-                .unwrap();
-            Ok(match (relative, key) {
-                ("workflows/release.yml/runs", "workflow_runs") => {
-                    assert_eq!(
-                        fields,
-                        [
-                            ("branch", "main"),
-                            ("event", "push"),
-                            ("head_sha", "same"),
-                            ("per_page", "100")
-                        ]
-                    );
-                    vec![self.run.clone()]
-                }
-                ("runs/2/attempts/3/jobs", "jobs") => self.jobs.clone(),
-                ("runs/2/artifacts", "artifacts") => self.artifacts.clone(),
-                _ => panic!("unexpected list: {endpoint}/{key}"),
-            })
-        })
+    fn verified_run(&self) -> Option<String> {
+        verified_run(
+            "test/project",
+            "same",
+            "1",
+            |endpoint, key, fields| {
+                assert_eq!(fields.last(), Some(&("per_page", "100")));
+                let relative = endpoint
+                    .strip_prefix("repos/test/project/actions/")
+                    .unwrap();
+                Ok(match (relative, key) {
+                    ("workflows/release.yml/runs", "workflow_runs") => {
+                        assert_eq!(fields[..2], [("branch", "main"), ("event", "push")]);
+                        match fields[2] {
+                            ("head_sha", "same") if self.run["head_sha"] != "same" => {
+                                return Ok(vec![]);
+                            }
+                            ("head_sha", "same") | ("status", "success") => {}
+                            _ => panic!("unexpected filter"),
+                        }
+                        vec![self.run.clone()]
+                    }
+                    ("runs/2/attempts/3/jobs", "jobs") => self.jobs.clone(),
+                    ("runs/2/artifacts", "artifacts") => self.artifacts.clone(),
+                    _ => panic!("unexpected list: {endpoint}/{key}"),
+                })
+            },
+            |repository, commit| {
+                assert_eq!(repository, "test/project");
+                assert_ne!(
+                    self.run["head_sha"], "same",
+                    "exact reuse needs no tree lookup"
+                );
+                Ok(self.trees.get(commit).cloned())
+            },
+        )
         .unwrap()
+        .map(|run| run.outputs("same"))
     }
 }
 
@@ -68,9 +83,54 @@ fn workspace_test_does_not_gate_verification_reuse() {
         fixture
             .jobs
             .push(json!({ "name": "hgraph-macos", "conclusion": outcome }));
-        assert_eq!(fixture.verified_run(), Some((2, 10, 11)));
+        assert_eq!(
+            fixture.verified_run().unwrap(),
+            "run-id=2\nartifact-id=10\nlinux-artifact-id=11\ntag-commit=same\nbuild-commit=same"
+        );
         fixture.jobs.pop();
     }
+}
+
+#[test]
+fn the_tree_must_belong_to_the_requested_commit() {
+    let sha = "a".repeat(40);
+    let mut object = json!({ "sha": "merge", "tree": { "sha": sha } });
+    assert_eq!(root_tree(&object, "merge"), Some(sha));
+    assert_eq!(root_tree(&object, "other"), None);
+    for invalid in [Value::Null, json!(""), json!("z".repeat(40))] {
+        object["tree"]["sha"] = invalid;
+        assert_eq!(root_tree(&object, "merge"), None);
+    }
+}
+
+#[test]
+fn a_successful_main_merge_can_supply_the_tag_bundles() {
+    let mut fixture = Responses::default();
+    fixture.run["head_sha"] = json!("merge");
+    fixture.run["status"] = json!("completed");
+    fixture.run["conclusion"] = json!("success");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.trees.insert("same", "tree".into());
+    assert_eq!(fixture.verified_run(), None);
+    fixture.trees.insert("merge", "changed-submodule".into());
+    assert_eq!(fixture.verified_run(), None);
+    fixture.trees.insert("merge", "tree".into());
+    assert_eq!(
+        fixture.verified_run().unwrap(),
+        "run-id=2\nartifact-id=10\nlinux-artifact-id=11\ntag-commit=same\nbuild-commit=merge"
+    );
+
+    fixture.run["conclusion"] = json!("failure");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.run["conclusion"] = json!("success");
+    fixture.run["status"] = json!("in_progress");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.run["status"] = json!("completed");
+    fixture.jobs[0]["conclusion"] = json!("failure");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.jobs[0]["conclusion"] = json!("success");
+    fixture.artifacts[0]["expired"] = json!(true);
+    assert_eq!(fixture.verified_run(), None);
 }
 
 #[test]
