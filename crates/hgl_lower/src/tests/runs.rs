@@ -112,8 +112,9 @@ feed fee() -> i64
 adaptor fees{amount: i64} serves fee { fee = amount }
 test other {
     bind fees{amount: 9} at "other"
-    let bounds = [0s, 1s]
-    assert eval{start: bounds[0], length: bounds[1]} fee{path: "other"}() == [0s: 9]
+    let starts = [@2026-01-05T09:30:00Z]
+    let lengths = [1s]
+    assert eval{start: starts[0], length: lengths[0]} fee{path: "other"}() == [0s: 9]
 }"#,
     )]);
     let mut diagnostics = Diagnostics::new();

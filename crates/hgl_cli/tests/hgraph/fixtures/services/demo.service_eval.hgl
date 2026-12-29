@@ -25,8 +25,9 @@ test a_feed {
     assert eval fee() == [7]
     assert eval fee{path: "other"}() == [9]
     # EXPR-2, SVC-3: two fallible bounds sequence the run without holding the path.
-    let bounds = [0s, 1s]
-    assert eval{start: bounds[0], length: bounds[1]} fee{path: "other"}() == [0s: 9]
+    let starts = [@2026-01-05T09:30:00Z]
+    let lengths = [1s]
+    assert eval{start: starts[0], length: lengths[0]} fee{path: "other"}() == [0s: 9]
 }
 
 publish audit(divisor: i64)
