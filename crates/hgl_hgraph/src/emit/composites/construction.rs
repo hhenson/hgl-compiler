@@ -671,6 +671,10 @@ impl Emitter<'_> {
                 scope.read = true;
                 Some((String::new(), scope.local(*local)))
             }
+            ExprKind::NullRead { value, raise, .. } => {
+                let (steps, written) = self.held_place(scope, value)?;
+                Some((steps, self.nullable_place(*raise, &written, place.at)))
+            }
             ExprKind::Field { base, member } => {
                 let (steps, written) = self.held_place(scope, base)?;
                 Some((steps, self.field_place(&base.ty, written, *member)?))

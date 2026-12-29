@@ -598,7 +598,13 @@ analyser: partial
 - An element of a `str` or a `bytes`, and in a graph one of a window, is read-only: assigning it, compound or not, or giving it to a `var` parameter is `binding.immutable` (GEN-20b, #2935). Tests: `element_reads`.
 - A date or clock property is never assigned: a write to one, compound or not, or one given to a `var` parameter is `binding.immutable`, and a name that is none is `member.unknown` (GEN-20b, TYPE-2, #2499). Tests: `date_parts`. Pinned Core declares no `setattr_`, so a written call of it is `name.unknown`.
 - Assigning a member of a type with no members, or passing it to a `var` parameter, rejects at the member name (#2267). A plain assignment asks only for a setter. Core declares no `setattr_` that writes back a value read by a candidate of `getattr_`. Tested in `value_code`.
+- GEN-20g admits a field or index reached through a nullable place for assignment or a `var` argument. A place reached through a result's implicit payload read reports `binding.immutable`. Tests include `result_receivers_are_read_only`.
 - Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
+
+hgraph: partial
+
+- GEN-20g checks nullable receivers while looking up a writable place, after the right side or the call's arguments. It keeps the payload writable at every depth. Tests include `examples.assignment_through`.
+- Left: named setters and writes through nullable connections.
 
 ## GEN-21
 

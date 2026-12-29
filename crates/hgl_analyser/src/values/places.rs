@@ -101,11 +101,14 @@ impl Typer<'_> {
                     }
                     at = base;
                 }
-                // The implicit read of a nullable or a result base is no
-                // new place (ERR-12, ERR-15).
-                ExprKind::NullRead { .. } | ExprKind::Raised { .. } | ExprKind::OrNull { .. } => {
-                    at = Self::place_base(at)?
+                // GEN-20g: an implicit result read is as read-only as .value.
+                ExprKind::Raised { .. } | ExprKind::OrNull { .. } if !std::ptr::eq(at, place) => {
+                    return Some(("a `result`".to_string(), "GEN-20g"));
                 }
+                ExprKind::NullRead { .. }
+                | ExprKind::Raised { .. }
+                | ExprKind::OrNull { .. }
+                | ExprKind::ProvedStruct(_) => at = Self::place_base(at)?,
                 _ => return None,
             }
         }
@@ -150,33 +153,38 @@ impl Typer<'_> {
     /// read-only and reads nothing, so it is reported once, as
     /// `binding.immutable`, and the guard's report
     /// (`result.required_variant`) for each such payload along the place
-    /// is taken back. A read in an index expression of the place is not
+    /// is taken back, as is a propagation report for an implicit result
+    /// read (GEN-20g). A read in an index expression of the place is not
     /// along it and keeps its report. The place was read after the first
     /// `from` diagnostics, and none of those is looked at.
     pub(super) fn retract_unproven_reads(&mut self, from: usize, place: &Expr) {
         let mut payloads = Vec::new();
+        let mut raised = Vec::new();
         let mut along = place;
         loop {
-            if matches!(along.kind, ExprKind::Payload { .. }) {
-                payloads.push(along.at);
+            match &along.kind {
+                ExprKind::Payload { .. } => payloads.push(along.at),
+                ExprKind::Raised { result, .. } => raised.push(result.at),
+                _ => {}
             }
             match Self::place_base(along) {
                 Some(base) => along = base,
                 None => break,
             }
         }
-        if payloads.is_empty() {
+        if payloads.is_empty() && raised.is_empty() {
             return;
         }
-        // Each report of an unproven payload that ends where one of
-        // `payloads` does.
         self.results.retract_diagnostics(from, |report, _| {
-            report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
+            (report.code == hgl_diagnostics::Code::Catalogued(codes::RESULT_REQUIRED_VARIANT)
                 && payloads.iter().any(|payload| {
                     report.primary.file == payload.file
                         && report.primary.span.start >= payload.span.start
                         && report.primary.span.end == payload.span.end
-                })
+                }))
+                || (report.code
+                    == hgl_diagnostics::Code::Catalogued(codes::RESULT_PROPAGATION_TYPE)
+                    && raised.contains(&report.primary))
         });
     }
 }

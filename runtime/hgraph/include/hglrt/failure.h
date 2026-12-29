@@ -209,11 +209,21 @@ T require_non_null(std::optional<T> held,
 }
 
 /// What the place `held` of a nullable holds, to be written where it is, as
-/// `data += piece` does (EXPR-3): a null raises `value.null` (ERR-12).
-template <class T>
-T& non_null_place(std::optional<T>& held, std::source_location where = std::source_location::current()) {
-    if (!held) {
+/// `data += piece` does (EXPR-3, GEN-20g): a null raises `value.null` (ERR-12).
+/// Both std::optional and recursive<T> provide mutable payload access.
+template <class Nullable>
+auto& non_null_place(Nullable& held, std::source_location where = std::source_location::current()) {
+    if (!held.has_value()) {
         fail(codes::null_read, "a null value was read", where);
+    }
+    return *held;
+}
+
+/// GEN-20g, ERR-12: mutable payload access in a fallible value function.
+template <class Nullable>
+auto& propagate_non_null_place(Nullable& held) {
+    if (!held.has_value()) {
+        throw return_error<error>{make_error("a null value was read", std::string{codes::null_read})};
     }
     return *held;
 }

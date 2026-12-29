@@ -390,6 +390,8 @@ hgraph: partial
 - Gives a dictionary's entry as `hglrt::entry_at`, which fails with
   `value.missing_key` where the key is not there; beside an argument that runs
   statements, the key is held and the entry taken at the call.
+- Checks nullable receivers of a `var` argument after argument evaluation
+  (GEN-20g). Tests include `examples.assignment_through`.
 - Left: C++ declines a call that assigns a place inside an expression (#774).
 
 ## FN-16

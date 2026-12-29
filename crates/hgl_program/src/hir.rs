@@ -3355,16 +3355,46 @@ impl Expr {
     /// The root of a place, such as `book` in `book.orders[0]`, even when
     /// a field's position awaits its instance (GEN-7, FN-15).
     /// A struct proof preserves the binding's place (EXPR-34, FN-15).
+    /// GEN-20g permits a projection through an ordinary nullable place.
     pub fn place_root(&self) -> &Expr {
         let mut root = self;
-        while let ExprKind::Field { base, .. }
-        | ExprKind::DeferredMember { base, .. }
-        | ExprKind::Index { base, .. }
-        | ExprKind::ProvedStruct(base) = &root.kind
-        {
+        while let Some(base) = root.projection_base() {
             root = base;
+            while let Some(value) = root.ordinary_nullable_base() {
+                root = value;
+            }
         }
         root
+    }
+
+    /// Whether looking up this place checks a nullable receiver (GEN-20g).
+    pub fn has_nullable_receiver(&self) -> bool {
+        let mut part = self;
+        while let Some(base) = part.projection_base() {
+            if base.ordinary_nullable_base().is_some() {
+                return true;
+            }
+            part = base;
+        }
+        false
+    }
+
+    fn ordinary_nullable_base(&self) -> Option<&Expr> {
+        match &self.kind {
+            // A reader of a nullable connection belongs to GEN-21c.
+            ExprKind::NullRead { value, raise, .. } if *raise != Raise::Reader => Some(value),
+            _ => None,
+        }
+    }
+
+    fn projection_base(&self) -> Option<&Expr> {
+        match &self.kind {
+            ExprKind::Field { base, .. }
+            | ExprKind::DeferredMember { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::ProvedStruct(base) => Some(base),
+            _ => None,
+        }
     }
 }
 
