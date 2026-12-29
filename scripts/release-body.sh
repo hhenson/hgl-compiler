@@ -5,7 +5,7 @@
 # with the GitHub CLI signed in. The release workflow publishes with it; to
 # replace a published body:
 #
-#   scripts/release-body.sh VERSION | gh release edit VERSION --notes-file -
+#   scripts/release-body.sh VERSION > FILE && gh release edit VERSION --notes-file FILE
 #
 # Usage: scripts/release-body.sh VERSION [REPOSITORY]
 #

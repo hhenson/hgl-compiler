@@ -59,6 +59,7 @@ sdk_tests! {
     the_rolling_average_example_runs_as_shown: "examples/rolling-average/README.md";
     the_positions_example_runs_as_shown: "examples/positions/README.md";
     the_order_validation_example_runs_as_shown: "examples/order-validation/README.md";
+    the_order_side_replay_example_runs_as_shown: "examples/order-side-replay/README.md";
     the_order_lifecycle_example_runs_as_shown: "examples/order-lifecycle/README.md";
     the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
     the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
