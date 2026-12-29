@@ -2628,6 +2628,80 @@ fn boxes_in_braces_are_told_apart_by_the_type_they_contain() {
     );
 }
 
+/// TYPE-8, UNIT-13: braces with one box are refused too where the constant
+/// would lose the type in it: the nulls of an `i64?` and of a `str?` would
+/// make one instance. So for a key, a dictionary's value, and a box in a list
+/// or a tuple, read before or after the type of the place is known.
+#[test]
+fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
+    let shared = concat!(
+        "const NONE_I: i64? = null\n",
+        "const SOME_I: i64? = 1\n",
+        "const BOX: any = NONE_I\n",
+        "const ONE: any = 1\n",
+        "const ROW: list<any> = [NONE_I]\n",
+        "enum Side { buy, sell }\n",
+        "const fn bag<const S: set<any>>() -> i64 => 1\n",
+        "const fn book<const D: dict<str, any>>() -> i64 => 1\n",
+        "const fn keyed<const D: dict<any, i64>>() -> i64 => 1\n",
+        "const fn rows<const D: dict<str, list<any>>>() -> i64 => 1\n",
+        "const fn pairs<const S: set<tuple<any, i64>>>() -> i64 => 1\n",
+        "const fn open<T, const D: dict<str, T>>(x: T) -> i64 => 1\n",
+        "struct Held<const S: set<any>> { v: i64 }\n",
+        "const fn members<T, const S: set<T>>(x: T) -> i64 => 1\n",
+        "const fn lists<T, const L: list<set<T>>>(x: T) -> i64 => 1\n",
+        "const NAMED: set<any> = {NONE_I,}\n",
+    );
+    let told = concat!(
+        "bag<{1, 1.0, \"a\", true, Side.buy}>() + bag<{ONE,}>() + bag<{[1], (1, \"a\")}>()",
+        " + book<{\"a\": 1, \"b\": ONE}>() + keyed<{1: 1, \"a\": 2}>()",
+        " + rows<{\"a\": [1, \"b\"], \"b\": []}>() + pairs<{(1, 1), (\"a\", 1)}>()",
+        " + open(x, D: {\"a\": 1})",
+    );
+    let inferred = concat!(
+        "members(x, S: {1, \"a\"}) + lists(x, L: [{1,}])",
+        " + members(y, S: {NONE_I,})",
+    );
+    expect(
+        &format!(
+            "{shared}const fn a(x: any) -> i64 => {told}\n\
+             const fn e(x: any, y: i64) -> i64 => {inferred}\n\
+             const fn b<const N: i64>() -> i64 => bag<{{N, \"a\"}}>()\n\
+             const fn c() -> i64 => b<3>()\n\
+             const fn d(x: Held<{{1,}}>) -> Held<{{ONE,}}> => x\n"
+        ),
+        &[],
+    );
+    for call in [
+        "bag<{NONE_I,}>()",
+        "bag<{SOME_I,}>()",
+        "bag<{BOX,}>()",
+        "bag<NAMED>()",
+        "bag(S: {NONE_I,})",
+        "book<{\"a\": NONE_I}>()",
+        "keyed<{NONE_I: 1}>()",
+        "rows<{\"a\": [NONE_I]}>()",
+        "rows<{\"a\": ROW}>()",
+        "pairs<{(NONE_I, 1),}>()",
+        "open(x, D: {\"a\": NONE_I})",
+        "open(x, D: {\"a\": BOX})",
+        "members(x, S: {NONE_I,})",
+        "lists(x, L: [{NONE_I,}])",
+    ] {
+        let checked = module(&format!("{shared}const fn a(x: any) -> i64 => {call}\n"));
+        assert_eq!(
+            found(&checked),
+            ["18 generic.argument_constant"],
+            "{call}: {}",
+            checked.report
+        );
+    }
+    let checked = module(&format!(
+        "{shared}const fn a(x: Held<{{NONE_I,}}>) -> i64 => 1\n"
+    ));
+    assert_eq!(found(&checked), ["18 generic.argument_constant"]);
+}
+
 /// GEN-7, D1: what the `requires` equates is one in braces too, as it is in
 /// a list: `Bag<{N, 9}>` is a `Bag<{M, 9}>` under `N == M`.
 #[test]

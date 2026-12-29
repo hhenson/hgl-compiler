@@ -716,8 +716,21 @@ impl<'a> Typer<'a> {
                         Some(&place),
                     )
                 } else {
-                    self.source_constant(node, Some(&expected))
-                        .unwrap_or(ConstantValue::Unknown)
+                    let read = self.source_constant(node, Some(&expected));
+                    // GEN-8, TYPE-8: what was a constant before its place had
+                    // a type can be none in it: braces of `T` hold boxes once
+                    // the call gives `any` for `T`.
+                    if self.results.diagnostics.len() == reported
+                        && (read.as_ref())
+                            .is_ok_and(|value| !crate::constant::has_deferred_type_query(value))
+                        && matches!(&found[*index], Some(Argument::Constant(constant))
+                            if crate::constant::worked_out(&constant.value))
+                        && let Some(why) = self.not_constant(&read, node.view(), Some(&expected))
+                    {
+                        let name = format!("`{}`", generics[*index].name);
+                        self.results.diagnostics.emit(why.report(node.at(), &name));
+                    }
+                    read.unwrap_or(ConstantValue::Unknown)
                 };
                 found[*index] = Some(Argument::Constant(Constant {
                     text: constant_text(node),

@@ -230,6 +230,9 @@ pub(crate) struct Typed {
     ty: Option<Type>,
     /// TYPE-8: retain the contained type across names of boxed constants.
     boxed: Option<String>,
+    /// TYPE-8: true where a box in it, or it as one, contains a type that
+    /// its value does not tell ([`Typed::tells_boxes`]).
+    untold: bool,
     /// How its place may still give it a type.
     open: Open,
     /// Of a list or a tuple read with no type expected of its elements:
@@ -289,6 +292,47 @@ impl Typed {
         })
     }
 
+    /// TYPE-8: whether the constant that `fit` makes of it at `place` tells
+    /// the type in each box there. A [`ConstantValue`] holds none: the null of
+    /// an `i64?` and that of a `str?` are one `null` in it.
+    fn tells_boxes(&self, place: &Type, program: &Program) -> bool {
+        if self.untold {
+            return false;
+        }
+        let sides = |sides: &[&Type]| {
+            let mut parts = self.parts.iter().zip(sides);
+            parts.all(|(part, side)| part.tells_boxes(side, program))
+        };
+        let each = |of: &Type| self.parts.iter().all(|part| part.tells_boxes(of, program));
+        match non_null(place) {
+            Type::Scalar(Scalar::Any) => {
+                let Some(contained) = self.contained_at(place) else {
+                    // An absent box contains nothing.
+                    return matches!(self.value, ConstantValue::Null);
+                };
+                // A value of one of these types is of no other, also where a
+                // generic argument is still to give it.
+                let settled = self.boxed.is_none()
+                    && match &self.ty {
+                        Some(Type::Scalar(scalar)) => *scalar != Scalar::Any,
+                        Some(Type::Named { kind, .. }) => *kind == NamedKind::Enum,
+                        _ => false,
+                    };
+                settled
+                    || matches!(self.value, ConstantValue::Named { .. })
+                    || given_type(program, &self.value).and_then(|ty| ty.identity())
+                        == Some(contained)
+            }
+            Type::List { element, .. } | Type::Set(element) => each(element),
+            Type::Tuple(elements) => sides(&elements.iter().collect::<Vec<_>>()),
+            Type::Dict { key, value } => {
+                let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
+                each(&entry)
+            }
+            _ => true,
+        }
+    }
+
     fn is_box(&self) -> bool {
         self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
     }
@@ -337,6 +381,7 @@ impl Typed {
             parts: Vec::new(),
             place: None,
             boxed: None,
+            untold: false,
             failed: false,
             invalid_operands: false,
         }
@@ -868,8 +913,10 @@ fn refitted(
     let mut written = Written::default();
     let (mut values, mut places) = (Vec::new(), Vec::new());
     let mut repeated = None;
+    let mut told = true;
     for part in parts {
         let (contained, place) = (kind.contained(&part, of), part.place);
+        told &= part.tells_boxes(of, program);
         let value = fit(part, Some(of), program)?;
         if let Some(again) = place {
             if let Some(first) = written.repeats(contained, kind.of(&value), again) {
@@ -881,6 +928,7 @@ fn refitted(
     }
     match repeated {
         Some(fault) => Err(fault),
+        None if !told => Ok(ConstantValue::Unevaluated),
         None => Ok(kind.told_apart(values, places, Some(of))),
     }
 }
@@ -2038,6 +2086,7 @@ fn constant_expression(
         .as_ref()
         .ok()
         .and_then(|read| read.contained_at(ty.as_ref()?));
+    let untold = matches!((&read, &ty), (Ok(read), Some(ty)) if !read.tells_boxes(ty, program));
     match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
@@ -2068,6 +2117,7 @@ fn constant_expression(
             }
             Ok(value) => Ok(Typed {
                 boxed,
+                untold,
                 ..Typed::of(value, ty)
             }),
             Err(Fault::NotConstant) => Ok(named(ty)),
@@ -2553,9 +2603,11 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
+    let mut untold = false;
     for entry in written_inputs(at) {
         let read = placed_value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
+        untold |= element.is_some_and(|element| !read.tells_boxes(element, scope.program));
         types.push(read.ty.clone());
         values.push(match element {
             Some(element) => fit(read, Some(element), scope.program)?,
@@ -2577,6 +2629,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     Ok(Typed {
         parts,
         failed,
+        untold,
         open: if held { Open::Brackets } else { Open::No },
         ..Typed::of(
             ConstantValue::List(values),
@@ -2603,6 +2656,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     let mut written = Written::default();
     let mut fault = None;
     let mut entries = Vec::new();
+    let mut told = true;
     for entry in written_inputs(at) {
         let entry = at.to(entry.value);
         let used = match kind {
@@ -2623,6 +2677,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                     return Ok((own, side));
                 };
                 let contained = side.contained_at(expected);
+                told &= side.tells_boxes(expected, scope.program);
                 let failed = side.failed;
                 let mut value = fit(side, Some(expected), scope.program)?;
                 if holds_brackets(&value, expected) {
@@ -2679,7 +2734,12 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     };
     let values = parts.iter().map(|part| part.value.clone()).collect();
     let places = parts.iter().filter_map(|part| part.place).collect();
-    let value = kind.told_apart(values, places, sides[0]);
+    // UNIT-13: braces that hold different boxes are not taken for one constant.
+    let value = if told {
+        kind.told_apart(values, places, sides[0])
+    } else {
+        ConstantValue::Unevaluated
+    };
     Ok(Typed {
         parts: if expected.is_none() {
             parts
@@ -2795,10 +2855,12 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
+    let mut untold = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
         let read = placed_value(*entry, element, scope)?;
         failed |= read.failed;
+        untold |= element.is_some_and(|element| !read.tells_boxes(element, scope.program));
         types.push(read.ty.clone());
         if element.is_none() {
             parts.push(read.clone());
@@ -2818,6 +2880,7 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     Ok(Typed {
         parts,
         failed,
+        untold,
         ..Typed::of(ConstantValue::Tuple(values), Some(ty))
     })
 }
@@ -2974,6 +3037,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         parts: Vec::new(),
         place: None,
         boxed: None,
+        untold: false,
         failed: read.failed || fails,
         invalid_operands,
     })
@@ -3233,6 +3297,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         parts: Vec::new(),
         place: None,
         boxed: None,
+        untold: false,
         failed,
         invalid_operands,
     }
