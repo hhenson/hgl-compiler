@@ -40,11 +40,11 @@ use super::statements::Scope;
 use super::types::{Declaring, cpp_type_in_with, enum_member, enum_name};
 use crate::runtime;
 
-pub(crate) use self::layouts::Layout;
 use self::layouts::struct_delta_type;
 pub(super) use self::layouts::{
-    Keeps, has_delta, indirect_payload, integer_expression, names_pack, struct_type,
+    Keeps, has_delta, indirect_payload, integer_expression, names_pack, nominal_layout, struct_type,
 };
+pub(crate) use self::layouts::{Layout, specialized_leaf};
 pub(super) use hgl_lower::types::parent_structs as abstract_structs;
 
 mod collections;

@@ -864,6 +864,8 @@ fn an_instantiate_request_checks_its_target_and_written_arguments() {
             "m.hgl:6:20 type/generic.argument_kind GEN-14",
             "m.hgl:7:13 type/generic.argument_count GEN-8",
             "m.hgl:8:13 type/generic.invalid_application GEN-8",
+            "m.hgl:9:27 operator/operator.no_candidate GEN-8",
+            "m.hgl:9:40 operator/operator.no_candidate GEN-8",
             "m.hgl:10:19 type/generic.argument_kind GEN-14",
             "m.hgl:11:13 name/name.unknown UNIT-10",
         ]
@@ -921,6 +923,12 @@ fn an_instantiate_request_checks_dependent_value_types_in_any_order() {
         "instantiate tagged<i64, (1, \"ok\")>, tagged<_, (\"wrong\", \"ok\")>\n",
         "instantiate maybe<i64, \"wrong\">\n",
         "instantiate maybe<i64, null>, maybe<i64, 1>, maybe<_, \"wrong\">\n",
+        "impl const fn width<T, const Factors: list<T>>(value: T) -> i64 => 0\n",
+        "impl const fn width_rev<const Factors: list<T>, T>(value: T) -> i64 => 0\n",
+        "impl const fn fixed_list<T, const N: i64, const Items: list<T, N>>(x: T) -> i64 => 0\n",
+        "impl const fn fixed_list_rev<const Items: list<T, N>, T, const N: i64>(x: T) -> i64 => 0\n",
+        "impl const fn tagged<T, const Pair: tuple<T, str>>(x: T) -> i64 => 0\n",
+        "impl const fn maybe<T, const Fallback: T?>(x: T) -> i64 => 0\n",
     ));
     assert_eq!(
         checked.summary(),

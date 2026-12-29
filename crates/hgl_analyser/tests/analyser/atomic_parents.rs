@@ -15,6 +15,282 @@ const SHAPES: &str = concat!(
     "struct Round : Solid { r: f64 }\n",
 );
 
+/// GEN-41: R6 chooses the nearer parent under `atomic`, independent of
+/// declaration order. R5 still gives the exact candidate priority.
+#[test]
+fn nearer_atomic_parent_wins_after_exactness() {
+    let checked = module(&format!(
+        "{SHAPES}\
+operator tag<T>(a: T) -> i64
+impl fn tag(a: atomic<Shape>) -> i64 {{ when {{ return 1 }} }}
+impl fn tag(a: atomic<Solid>) -> i64 {{ when {{ return 2 }} }}
+fn nearer(r: atomic<Round>) -> i64 => tag(r)
+
+operator exact<T, U>(a: T, b: U) -> i64
+impl fn exact(a: atomic<Solid>, b: i64) -> i64 {{ when {{ return 1 }} }}
+impl fn exact<B>(a: atomic<Round>, b: B) -> i64 {{ when {{ return 2 }} }}
+fn unchanged(r: atomic<Round>) -> i64 => exact(r, 1)
+
+operator mixed<T>(a: T) -> i64
+impl fn mixed(a: atomic<Shape>) -> i64 {{ when {{ return 1 }} }}
+impl const fn mixed(a: Solid) -> i64 => 2
+fn lifted_nearer(r: atomic<Round>) -> i64 => mixed(r)
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(selected(&checked, "nearer"), ["tag(atomic<Solid>)"]);
+    assert_eq!(selected(&checked, "unchanged"), ["exact(atomic<Round>, B)"]);
+    assert_eq!(selected(&checked, "lifted_nearer"), ["lifted mixed(Solid)"]);
+}
+
+/// GEN-41: parent distance compares instantiated types. A written-out
+/// parent still outranks a nearer parent with a generic parameter.
+#[test]
+fn generic_parent_specificity_uses_the_call_bindings() {
+    let checked = module(
+        "abstract struct Shape { name: str }
+abstract struct Sized<S> : Shape { size: S }
+abstract struct Sided<A> : Sized<A> { sides: A }
+struct Tile : Sided<i64> {}
+
+operator kind<T, U>(key: U, value: T) -> str
+impl const fn kind<A>(key: A, value: Sided<A>) -> str => \"near\"
+impl const fn kind<B>(key: B, value: Sized<B>) -> str => \"far\"
+const fn nearer(value: Tile) -> str => kind(1, value)
+
+operator written<T, U>(key: U, value: T) -> str
+impl const fn written<A>(key: A, value: Sided<A>) -> str => \"near\"
+impl const fn written<B>(key: B, value: Shape) -> str => \"written\"
+const fn fully_written(value: Tile) -> str => written(1, value)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(selected(&checked, "nearer"), ["kind(A, Sided<A>)"]);
+    assert_eq!(selected(&checked, "fully_written"), ["written(B, Shape)"]);
+}
+
+/// GEN-41, GEN-5e: unrelated parents tie at their parameter. A nearer
+/// parent and another parameter can trade specificity without a winner.
+#[test]
+fn parent_specificity_combines_with_the_other_parameters() {
+    let checked = module(
+        "abstract struct Shape { name: str }
+abstract struct Flat : Shape { sides: i64 }
+abstract struct Priced { price: f64 }
+struct Tile : Flat, Priced {}
+
+operator tied<T>(value: T) -> str
+impl const fn tied(value: Flat) -> str => \"flat\"
+impl const fn tied(value: Priced) -> str => \"priced\"
+const fn unrelated(value: Tile) -> str => tied(value)
+
+operator other<T, U>(value: T, key: U) -> str
+impl const fn other<B>(value: Flat, key: B) -> str => \"flat\"
+impl const fn other(value: Priced, key: i64) -> str => \"priced\"
+const fn breaks_tie(value: Tile) -> str => other(value, 1)
+
+operator opposed<T, U>(value: T, key: U) -> str
+impl const fn opposed<B>(value: Flat, key: B) -> str => \"near\"
+impl const fn opposed(value: Shape, key: i64) -> str => \"far\"
+const fn conflict(value: Tile) -> str => opposed(value, 1)
+",
+    );
+    let findings = checked.summary();
+    assert_eq!(findings.len(), 2, "{}", checked.report);
+    assert!(
+        findings
+            .iter()
+            .all(|line| line.contains("operator.ambiguous")),
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "breaks_tie"), ["other(Priced, i64)"]);
+}
+
+/// GEN-41, GEN-5e (hgl_spec#671): each candidate outranks the next on
+/// one parameter. All three reach the ambiguity in any declaration order.
+#[test]
+fn a_cycle_of_parent_preferences_leaves_the_call_ambiguous() {
+    let parents = "abstract struct XFar {}
+abstract struct XNear : XFar {}
+abstract struct XOther {}
+struct X : XNear, XOther {}
+abstract struct YFar {}
+abstract struct YNear : YFar {}
+abstract struct YOther {}
+struct Y : YNear, YOther {}
+abstract struct ZFar {}
+abstract struct ZNear : ZFar {}
+abstract struct ZOther {}
+struct Z : ZNear, ZOther {}
+operator pick<A, B, C>(x: A, y: B, z: C) -> i64";
+    let candidates = [
+        "impl const fn pick(x: XNear, y: YOther, z: ZFar) -> i64 => 1",
+        "impl const fn pick(x: XFar, y: YNear, z: ZOther) -> i64 => 2",
+        "impl const fn pick(x: XOther, y: YFar, z: ZNear) -> i64 => 3",
+    ];
+    let call = "const fn choose(x: X, y: Y, z: Z) -> i64 => pick(x, y, z)";
+    for [first, second, third] in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let checked = module(
+            &[
+                parents,
+                candidates[first],
+                candidates[second],
+                candidates[third],
+                call,
+            ]
+            .join("\n"),
+        );
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(
+            checked.findings[0].code, "operator/operator.ambiguous",
+            "{}",
+            checked.report
+        );
+        assert!(
+            checked
+                .report
+                .contains("3 value candidates of operator `pick`"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5l.2, GEN-5e.3, GEN-41: opposing widenings in written tuple
+/// entries make the call ambiguous at R5.
+#[test]
+fn crossed_tuple_widenings_precede_parent_specificity() {
+    let checked = module(
+        "abstract struct Shape {}
+abstract struct Flat : Shape {}
+struct Square : Flat {}
+operator pick<T, P>(s: T, pair: P) -> i64
+impl const fn pick(s: Flat, pair: tuple<i64?, i64>) -> i64 => 1
+impl const fn pick(s: Shape, pair: tuple<i64, i64?>) -> i64 => 2
+const fn call(s: Square) -> i64 => pick(s, (1, 2))
+",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+}
+
+/// GEN-5l.2, GEN-5e.3, GEN-41: a list entry can cross the widening
+/// preference of its enclosing tuple's other entry in either order.
+#[test]
+fn crossed_tuple_and_list_widenings_precede_parent_specificity() {
+    let parents = "abstract struct Shape {}
+abstract struct Flat : Shape {}
+struct Square : Flat {}
+operator pick<T, P>(s: T, pair: P) -> i64";
+    let flat = "impl const fn pick(s: Flat, pair: tuple<i64?, list<i64>>) -> i64 => 1";
+    let shape = "impl const fn pick(s: Shape, pair: tuple<i64, list<i64?>>) -> i64 => 2";
+    let call = "const fn call(s: Square) -> i64 => pick(s, (1, [2]))";
+    for [first, second] in [[flat, shape], [shape, flat]] {
+        let checked = module(&[parents, first, second, call].join("\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+    }
+}
+
+/// GEN-5l.2 and GEN-5e.3: a dictionary value can widen in the opposite
+/// direction from an entry in a sibling list.
+#[test]
+fn crossed_list_and_dictionary_widenings_are_ambiguous() {
+    let operator = "operator pick<P>(pair: P) -> i64";
+    let left = "impl const fn pick(pair: tuple<list<i64?>, dict<i64, i64>>) -> i64 => 1";
+    let right = "impl const fn pick(pair: tuple<list<i64>, dict<i64, i64?>>) -> i64 => 2";
+    let call = "const fn call() -> i64 => pick(([1], [2: 3]))";
+    for [first, second] in [[left, right], [right, left]] {
+        let checked = module(&[operator, first, second, call].join("\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+    }
+}
+
+/// GEN-5l.2, GEN-5l.6 and GEN-5e.3: a contextual member in a list
+/// compares its nullable and nonnullable places like a direct argument.
+#[test]
+fn crossed_list_and_contextual_member_widenings_are_ambiguous() {
+    let declarations = "enum Color { red, green }
+operator shade<P>(pair: P) -> i64";
+    let left = "impl const fn shade(pair: tuple<list<i64?>, list<Color>>) -> i64 => 1";
+    let right = "impl const fn shade(pair: tuple<list<i64>, list<Color?>>) -> i64 => 2";
+    let call = "const fn colors() -> i64 => shade(([1], [.red]))";
+    for [first, second] in [[left, right], [right, left]] {
+        let checked = module(&[declarations, first, second, call].join("\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+    }
+}
+
+/// GEN-41 and TYPE-14: contextual literals with no struct to widen
+/// give neither candidate a nearer parent.
+#[test]
+fn parent_specificity_needs_an_actual_struct_to_widen() {
+    let checked = module(
+        "abstract struct Shape {}
+abstract struct Flat : Shape {}
+struct Square : Flat {}
+operator optional<T>(x: T) -> i64
+impl const fn optional(x: Flat?) -> i64 => 1
+impl const fn optional(x: Shape?) -> i64 => 2
+const fn nothing() -> i64 => optional(null)
+
+operator listed<T>(x: T) -> i64
+impl const fn listed(x: list<Flat>) -> i64 => 1
+impl const fn listed(x: list<Shape>) -> i64 => 2
+const fn empty() -> i64 => listed([])
+const fn with_element(x: Square) -> i64 => listed([x])
+",
+    );
+    let errors: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.starts_with("operator/"))
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        errors,
+        ["operator/operator.ambiguous", "operator/operator.ambiguous"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "with_element"), ["listed(list<Flat>)"]);
+}
+
+/// GEN-5e.4 and GEN-41: the fourth candidate outranks each generic
+/// parent candidate, whose preferences among themselves form a cycle.
+#[test]
+fn an_outright_r6_winner_survives_a_cycle_among_the_losers() {
+    let parents = "abstract struct Far<T> { far: T }
+abstract struct Near<T> : Far<T> {}
+abstract struct Other<T> { other: T }
+struct Leaf : Near<i64>, Other<i64> {}
+operator pick<T, A, B, C>(key: T, a: A, b: B, c: C) -> i64";
+    let cycle = "impl const fn pick<T>(key: T, a: Near<T>, b: Other<T>, c: Far<T>) -> i64 => 1
+impl const fn pick<T>(key: T, a: Far<T>, b: Near<T>, c: Other<T>) -> i64 => 2
+impl const fn pick<T>(key: T, a: Other<T>, b: Far<T>, c: Near<T>) -> i64 => 3";
+    let winner =
+        "impl const fn pick(key: i64, a: Near<i64>, b: Near<i64>, c: Near<i64>) -> i64 => 4";
+    let call = "const fn choose(x: Leaf) -> i64 => pick(1, x, x, x)";
+    for [first, second] in [[winner, cycle], [cycle, winner]] {
+        let checked = module(&[parents, first, second, call].join("\n"));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(
+            selected(&checked, "choose"),
+            ["pick(i64, Near<i64>, Near<i64>, Near<i64>)"]
+        );
+    }
+}
+
 /// TYPE-3: "A struct is a value where an abstract struct it inherits from
 /// is expected, through any number of parents": the whole struct an atomic
 /// connection carries is one, at a node, a graph, a result, an annotated

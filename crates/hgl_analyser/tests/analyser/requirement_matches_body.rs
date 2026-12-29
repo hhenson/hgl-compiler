@@ -145,11 +145,25 @@ fn a_use_with_other_options_than_stated_is_warned_of() {
             "const fn listed<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool && T in {i64, f64} => a =={abs: 0.1} b",
             "@suppress_warning(\"requires.incomplete\")",
             "const fn quiet<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a =={abs: 0.1} b",
+            // Conditions 3 and 4: only the matching form is used.
+            "const fn near_plain<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool && eq_{abs: f64}(T, T) -> bool => a =={abs: 0.1} b",
+            "const fn exact_plain<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool && eq_{abs: f64}(T, T) -> bool => a == b",
         ],
         &[
             "m.hgl:2:70 warning/requires.incomplete GEN-16i",
             "m.hgl:3:80 warning/requires.incomplete GEN-16i",
+            "m.hgl:9:53 warning/requires.unused GEN-16i",
+            "m.hgl:10:75 warning/requires.unused GEN-16i",
         ],
+    );
+    assert_eq!(
+        checked
+            .report
+            .matches("another requirement covers this use with the options it supplies")
+            .count(),
+        2,
+        "{}",
+        checked.report
     );
     for named in [
         "leaves out its option `abs`",

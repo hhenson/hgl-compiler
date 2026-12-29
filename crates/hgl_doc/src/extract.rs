@@ -337,6 +337,8 @@ fn kind(declaration: DeclarationKind) -> &'static str {
         DeclarationKind::NativeFunction(_) => "nativeFunction",
         DeclarationKind::NativeImplementation(_) => "nativeImplementation",
         DeclarationKind::Operator => "operator",
+        DeclarationKind::Dispatch => "dispatch",
+        DeclarationKind::Mesh => "mesh",
         DeclarationKind::Implementation(..) => "candidate",
         DeclarationKind::NativeCandidate(..) => "nativeCandidate",
         DeclarationKind::NativeCandidateImplementation(_) => "nativeCandidateImplementation",

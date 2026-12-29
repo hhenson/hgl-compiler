@@ -46,13 +46,9 @@ pub(super) struct Flow {
     unrolled_range_bindings: Vec<LocalId>,
     /// The local that is a node's injected `out`, its result (TIME-7).
     out: Option<LocalId>,
-    /// What tests have proved where the pass is reading: a binding is
-    /// not null (ERR-12), or a temporal input is valid (TIME-4). A
-    /// binding that is refined is immutable, and an input's validity
-    /// does not change within an evaluation, so what is proved holds to
-    /// the end of the block it is proved in: the list grows as tests
-    /// are met, and is cut back to where it stood when a branch or a
-    /// block ends.
+    /// Facts on the current path. Immutable bindings and input validity
+    /// stay fixed during an evaluation. At a join keep what every path
+    /// reaching it proves (ERR-3, ERR-12, EXPR-34, TIME-4).
     present: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     provisional_locals: HashMap<LocalId, Type>,
@@ -71,6 +67,8 @@ pub(super) struct Flow {
     /// Where each inferred `let` holding a child endpoint comes from
     /// (ERR-14). Known paths still require the same guards at a read.
     bound_children: HashMap<LocalId, ChildOrigin>,
+    /// EXPR-34.9: immutable bindings whose presence is known at graph build.
+    cast_bindings: HashSet<Location>,
     /// The locals a capture is bound to, each with what its `.value`
     /// is (ERR-7: "What it gives is bound with `let` and read through
     /// two connections").
@@ -134,6 +132,13 @@ pub(super) struct ArmPackLookup {
 pub(super) enum StatedOf {
     /// A type parameter, `T`, or the member of a pack at a key, `Ps[k]`.
     Type(Type),
+    /// Every element of this pack meets the bound. Its minimum proves
+    /// which positional reads reach an element (GEN-7d, GEN-10).
+    PackElements {
+        pack: Location,
+        minimum: u64,
+        positional: bool,
+    },
     /// The type of each field of the struct parameter declared here, in a
     /// loop over them.
     Fields(Location),
@@ -148,6 +153,16 @@ pub(super) struct LoopMark {
 
 /// What a read asks of its flow.
 impl Flow {
+    /// Remember an immutable binding of a plain connection cast (EXPR-34).
+    pub(super) fn record_cast(&mut self, local: LocalId) {
+        self.cast_bindings.insert(self.locals[local].at);
+    }
+
+    /// Whether this name holds a cast settled while wiring (EXPR-34).
+    pub(super) fn holds_cast(&self, local: LocalId) -> bool {
+        self.cast_bindings.contains(&self.locals[local].at)
+    }
+
     /// The parameters and locals found so far.
     pub(super) fn locals(&self) -> &[Local] {
         &self.locals
@@ -464,25 +479,34 @@ impl Flow {
         self.present.truncate(frame);
     }
 
-    /// What the path has proved of values since `frame`, for the place where
-    /// it goes on or meets another: which struct a binding is (EXPR-34) and
-    /// that it is not null (ERR-12). A `valid` guard holds for its own
-    /// block only (TIME-4).
-    pub(super) fn proved_since(&self, frame: usize) -> Vec<Fact> {
-        self.present[frame..]
-            .iter()
-            .filter(|fact| matches!(fact, Fact::Struct(..) | Fact::Present(_)))
-            .cloned()
-            .collect()
+    /// Mark the facts and bindings in scope before reading a block or arm.
+    pub(super) fn proof_frame(&self) -> (usize, LocalId) {
+        (self.present.len(), self.locals.len())
     }
 
-    /// Cuts the facts back to `frame`, where a block ends that is always
-    /// run, and keeps what it proved of values: what follows is reached
-    /// through it alone.
-    pub(super) fn end_block(&mut self, frame: usize) {
-        let proved = self.proved_since(frame);
-        self.cut_facts(frame);
-        self.prove(proved);
+    /// Take the path's new proofs for the join, leaving its siblings the
+    /// entry facts. Only bindings visible on entry survive (ERR-3, ERR-12,
+    /// EXPR-34, TIME-4). A child's binding is the root of its path.
+    pub(super) fn take_proofs(&mut self, (frame, outside): (usize, LocalId)) -> Vec<Fact> {
+        fn root(fact: &Fact) -> LocalId {
+            match fact {
+                Fact::Present(local)
+                | Fact::Valid(local)
+                | Fact::Success(local)
+                | Fact::Failure(local)
+                | Fact::Struct(local, _) => *local,
+                Fact::AllValid(path) | Fact::ChildValid(path) | Fact::ChildAdmitted(path) => {
+                    path.input
+                }
+                Fact::DeferredPackGuard { pack, .. } | Fact::DeferredChildGuard { pack, .. } => {
+                    *pack
+                }
+            }
+        }
+        self.present
+            .drain(frame..)
+            .filter(|fact| root(fact) < outside)
+            .collect()
     }
 
     /// Reads on with the facts of another place, and gives those known

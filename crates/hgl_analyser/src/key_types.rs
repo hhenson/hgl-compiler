@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use crate::declared::{names_one_of, substitute_storage, substitute_within};
+use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
 use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
@@ -217,38 +217,8 @@ impl FloatStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    let map: Vec<_> = read.single_arguments(&arguments);
-                    // The arguments the pack declared at `at` takes.
-                    let held = |at| {
-                        let slot = read.generics.iter().position(|generic| {
-                            generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-                        })?;
-                        Some(&arguments[read.taken(slot, arguments.len())])
-                    };
-                    let pack = |at| -> Option<Vec<Type>> {
-                        held(at)?
-                            .iter()
-                            .map(|argument| match argument {
-                                Argument::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                            .collect()
-                    };
-                    let member = |at, _: &str, key: &crate::Constant| {
-                        let ConstantValue::Int(index) = key.value else {
-                            return None;
-                        };
-                        program.stored_pack_member(index, held(at)?)
-                    };
-                    let weight = arguments
-                        .iter()
-                        .map(crate::declared::argument_weight)
-                        .fold(0, usize::saturating_add)
-                        .max(1);
-                    for field in &read.members {
-                        let projected = substitute_storage(&field.ty, &map, &member, &pack, weight)
-                            .ok_or(TypeStorageLimit)?;
-                        pending.push_back((projected, usage));
+                    for projected in program.project_storage(read, &arguments) {
+                        pending.push_back((projected.ok_or(TypeStorageLimit)?, usage));
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {
@@ -596,17 +566,9 @@ pub(crate) fn check_inferred_key(
         Type::Dict { key, .. } => (key.as_ref(), true),
         _ => return false,
     };
-    // A `T?` is nullable whatever its T is.
-    if !matches!(key, Type::Nullable(_))
-        && key.any_part(
-            &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
-            &|_| false,
-        )
-    {
-        return true;
-    }
-    reject_key(program, (None, key), (at, dict), diagnostics);
-    false
+    // GEN-7: a known component can already disqualify the whole key.
+    !reject_key(program, (None, key), (at, dict), diagnostics)
+        && crate::type_facts::names_parameter(key)
 }
 
 /// Checks a call's parameter and result types once its generic arguments and
@@ -960,8 +922,8 @@ pub(crate) fn struct_packs(
 
 /// The arguments a callable's `instantiate` writes, split at its pack.
 /// `slots` is the place of the parameter each argument can be given to.
-fn split_generic_arguments<'a>(
-    generics: &'a [crate::types::GenericParameter],
+pub(crate) fn split_generic_arguments<'a>(
+    generics: &[crate::types::GenericParameter],
     slots: &[usize],
     arguments: &'a [Argument],
 ) -> (

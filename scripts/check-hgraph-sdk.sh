@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run ignored SDK cases with fixed libtest threads and native jobs per case.
 set -euo pipefail
-jobs=${1:?expected JOBS CASES [--gate|--full] [--packed PROGRAM|Cargo options]}
+jobs=${1:?expected JOBS CASES [--gate|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
 cases=${2:?expected CASES}
 shift 2
 if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs ]]; then
@@ -13,7 +13,14 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
-case "${1:-}" in --gate|--full) mode=$1; shift ;; esac
+case "${1:-}" in --gate|--gate-runtime|--gate-rest|--full) mode=$1; shift ;; esac
+part=
+if [[ ${1:-} = --part ]]; then
+    part=${2:-}
+    [[ $mode = --full && $part =~ ^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$ && ${BASH_REMATCH[1]} -le ${BASH_REMATCH[2]} ]] ||
+        { echo 'SDK needs --full and 1 <= I <= N for --part I/N' >&2; exit 2; }
+    shift 2
+fi
 gate=crates/hgl_cli/tests/hgraph/gate.txt
 results=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk.XXXXXXXX")
 trap 'rm -rf "$results"' EXIT
@@ -110,7 +117,7 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --gate ]]; then
+if [[ $mode != --full ]]; then
     # Exact filters do not order libtest. Run the independent runtime
     # builds as a separate batch, even with only one test thread (#3812).
     runtime=${gate%/*}/runtime.txt
@@ -123,7 +130,16 @@ if [[ $mode = --gate ]]; then
     [[ ! -s $results/unknown ]] || { echo 'runtime cases must belong to the SDK gate' >&2; exit 1; }
     LC_ALL=C comm -23 "$results/expected" "$results/first" > "$results/rest"
     status=0
-    for batch in first rest; do
+    # A packed retry can start either batch with just the two tracked lists.
+    batches=(first rest)
+    case "$mode" in
+        --gate-runtime) batches=(first) ;;
+        --gate-rest) batches=(rest) ;;
+    esac
+    if [[ $mode != --gate ]]; then
+        cp "$results/${batches[0]}" "$results/expected"
+    fi
+    for batch in "${batches[@]}"; do
         [[ -s $results/$batch ]] || continue
         names=()
         while IFS= read -r name; do names+=("$name"); done < "$results/$batch"
@@ -143,7 +159,17 @@ else
     sed -n 's/: test$//p' "$results/list" | LC_ALL=C sort > "$results/expected"
     [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
     LC_ALL=C sort -cu "$results/expected"
-    check_run "$results/log" "$cases"
+    if [[ -z $part ]]; then
+        check_run "$results/log" "$cases"
+    else
+        # Every N-th name: the parts together hold each case once.
+        awk -v part="${part%/*}" -v parts="${part#*/}" 'NR % parts == part % parts' "$results/expected" > "$results/part"
+        mv "$results/part" "$results/expected"
+        [[ -s $results/expected ]] || { echo 'no SDK cases in this part' >&2; exit 1; }
+        names=()
+        while IFS= read -r name; do names+=("$name"); done < "$results/expected"
+        check_run "$results/log" "$cases" --exact -- "${names[@]}"
+    fi
 fi
 LC_ALL=C sort "$results/passed" > "$results/sorted"
 diff -u "$results/expected" "$results/sorted"

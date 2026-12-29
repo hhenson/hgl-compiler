@@ -586,7 +586,11 @@ impl SourceUse {
             return None;
         }
         match self.term() {
-            Term::Ref(_) => self.name(),
+            // TYPE-5, LEX-9: the parser permits reserved words as member names.
+            Term::Ref(NameKey::Lexical(path)) => match path.as_slice() {
+                [name] => Some(name.clone()),
+                _ => None,
+            },
             Term::Atom(Literal::Bool(_) | Literal::Null) => self.tokens().next().cloned(),
             _ => None,
         }
@@ -774,6 +778,33 @@ pub(super) fn takes_its_type(node: &SourceUse) -> bool {
     node.needs_place()
 }
 
+/// CTRL-10, EXPR-9: a branch needs an outer type when none of its
+/// own value arms can supply one. An empty collection, `[]`, `{:}` or `{,}`,
+/// can take a sibling's type.
+pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
+    !branch_has_tail(branch, |tail| {
+        !(takes_its_type(tail) || tail.empty_collection())
+    })
+}
+
+/// Looks through grouping, blocks and conditional branches to their values.
+pub(super) fn branch_has_tail(
+    branch: &SourceUse,
+    test: impl Fn(&SourceUse) -> bool + Copy,
+) -> bool {
+    let branch = &ungrouped(branch.clone());
+    match branch.term() {
+        Term::Region { .. } if branch.block() => branch
+            .tail()
+            .is_some_and(|value| branch_has_tail(&value, test)),
+        Term::Select { .. } if branch.conditional() => [true, false]
+            .into_iter()
+            .filter_map(|yes| branch.branch(yes))
+            .any(|inner| branch_has_tail(&inner, test)),
+        _ => test(branch),
+    }
+}
+
 /// The text a call retains for its constant argument.
 pub(super) fn constant_text(node: &SourceUse) -> String {
     node.text().trim().to_owned()
@@ -927,12 +958,7 @@ impl<'a> Typer<'a> {
     ) -> Vec<(bool, Option<TokenSite>, SourceUse)> {
         // ERR-8: braces on capture belong to the boundary. Only skip
         // them on this application, never on a nested argument call.
-        let captured = self.modes.callable().is_some_and(|site| {
-            list.view()
-                .arguments()
-                .next()
-                .is_some_and(|(_, first)| first.site() == site)
-        });
+        let captured = self.names_captured_call(list.view());
         list.configuration()
             .filter(|_| !captured)
             .map(|(name, value)| (true, Some(name), value))

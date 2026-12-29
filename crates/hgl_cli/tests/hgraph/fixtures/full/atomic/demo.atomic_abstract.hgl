@@ -21,6 +21,11 @@ struct Square : Flat {
     side: f64
 }
 
+struct Rectangle : Flat {
+    width: f64
+    height: f64
+}
+
 abstract struct Leg {}
 
 struct Low : Leg {}
@@ -101,6 +106,9 @@ test graph_converts_atomic_child_to_parent {
     assert eval round_names(round: [r1, r2]) == ["r1", "r2"]
     assert eval widened_round(round: [r1, r2]) == [r1, r2]
     assert eval square_through_flat(square: [sq]) == [sq]
+    # TYPE-3, TYPE-9: the leaf changes on one upcast connection while all Flat fields stay equal.
+    let rect = Rectangle(name: "sq", sides: 4, width: 5.0, height: 6.0)
+    assert eval flat_to_shape(flat: [sq, rect, sq]) == [sq, rect, sq]
     assert eval choose_shape(flag: [true, false], round: [r1, _], square: [_, sq]) == [r1, sq]
     assert eval captured_round_names(round: [r1, r2]) == ["r1", "r2"]
     # Replaying a recorded `trace<atomic<Shape>>` into `names`.
@@ -153,12 +161,23 @@ fn mapped_names(shapes: dict<str, atomic<Shape>>) -> dict<str, str> => map(names
 
 fn mapped_shape_names(shape: atomic<Shape>) -> dict<str, str> => mapped_names(by_name(shape))
 
+# TYPE-3, TYPE-9: a key stays present while its whole value changes leaf.
+fn latest(book: dict<str, atomic<Shape>>) -> atomic<Shape> {
+    when valid(book["r"]) { return book["r"] }
+}
+
+fn latest_r(shape: atomic<Shape>) -> atomic<Shape> => latest(by_name(shape))
+
 test dictionary_of_atomic_shapes {
     let r = Round(name: "r", radius: 1.0)
     let s = Square(name: "s", sides: 4, side: 2.0)
     let drop = Round(name: "", radius: 0.0)
     assert eval keyed_summary(shape: [r, s, drop]) == ["r", "r,s", ",s"]
     assert eval mapped_shape_names(shape: [r, s]) == [["r": "r"], ["r": "r", "s": "s"]]
+    let other = Square(name: "r", sides: 4, side: 2.0)
+    assert eval latest_r(shape: [r, other, r]) == [r, other, r]
+    assert eval latest(book: [["r": r], ["r": other]]) == [r, other]
+    assert eval by_name(shape: [r, other]) == [["r": r], ["r": other]]
 }
 
 # 6. `atomic<Box>` where `Box` has a field `shape: Shape`, and `Box` with

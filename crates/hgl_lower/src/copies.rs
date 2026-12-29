@@ -98,6 +98,7 @@ impl Copies {
             ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::Payload { result: inner, .. } => self.places(program, locals, inner),
             ExprKind::Block {
                 value: Some(value), ..
@@ -206,6 +207,7 @@ impl Copies {
             ExprKind::Field { base: inner, .. }
             | ExprKind::Index { base: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::Raised { result: inner, .. }
@@ -544,7 +546,9 @@ pub fn fresh(program: &Program, value: &Expr) -> bool {
         ExprKind::Delta { arguments } => arguments
             .iter()
             .all(|argument| fresh(program, &argument.value)),
-        ExprKind::Tagged { payload: inner, .. } | ExprKind::Widen(inner) => fresh(program, inner),
+        ExprKind::Tagged { payload: inner, .. }
+        | ExprKind::Widen(inner)
+        | ExprKind::NullableValue(inner) => fresh(program, inner),
         ExprKind::Block {
             value: Some(last), ..
         } => fresh(program, last),
@@ -701,6 +705,7 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         }
         ExprKind::Unary { operand: inner, .. }
         | ExprKind::Widen(inner)
+        | ExprKind::NullableValue(inner)
         | ExprKind::ParentList(inner)
         | ExprKind::EnumFrom { value: inner, .. }
         | ExprKind::DeferredEnumFrom(inner)
@@ -709,6 +714,8 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::Tagged { payload: inner, .. }
         | ExprKind::TagTest { value: inner, .. }
         | ExprKind::StructTest { value: inner, .. }
+        | ExprKind::StructCast { value: inner, .. }
+        | ExprKind::CastPresence { value: inner, .. }
         | ExprKind::Payload { result: inner, .. }
         | ExprKind::ErrorPart { base: inner, .. }
         | ExprKind::Raised { result: inner, .. }

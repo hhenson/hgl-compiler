@@ -263,9 +263,10 @@ The counts below compare the same tests before and after the change.
 | Visiting the other 99 arms | 495 allocations, 31,680 B | 0 |
 
 **Timers (CAP-4, CRUN-4).** Replay sets the wake to `3000 - T` at T = 1 through 1,000
-and clears it at 1,001. Each timer keeps a stable entry number. Unlinking takes constant
-time. Adding or removing a distinct deadline repairs the indexed heap in logarithmic time.
-This pays for the change in the requesting cycle and keeps one entry per pending timer.
+and clears it at 1,001. In the implementation measured here, each timer kept a stable entry
+number, unlinking took constant time, and adding or removing a distinct deadline repaired
+the indexed heap in logarithmic time. See [the current deadline tree](DESIGN.md#8-waking-and-the-cycle)
+for retirement since #3824.
 
 On a warm return with 28 clustered start deadlines, the first replacement left a deleted
 bucket and grew the time index once (544 B). Reserving that index for both start and

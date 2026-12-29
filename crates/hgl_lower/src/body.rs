@@ -111,7 +111,14 @@ impl GraphBody {
         (signature, body): (&Signature, &Body),
         passes: usize,
     ) -> Lowering {
-        let expanded = expand_returning_loops(program, body, passes)?;
+        let selected = if Services::declared(program) {
+            let mut selected = body.clone();
+            crate::services::ordinary::select(program, &mut selected).then_some(selected)
+        } else {
+            None
+        };
+        let expanded = expand_returning_loops(program, selected.as_ref().unwrap_or(body), passes)?;
+
         let locals = &expanded.locals;
         let statements = &expanded.statements;
         let temporal = |local: usize| {
@@ -156,7 +163,7 @@ impl GraphBody {
         crate::check::debug_graph(&graph, &site);
         Ok(Self {
             expanded: match expanded {
-                Cow::Borrowed(_) => None,
+                Cow::Borrowed(expanded) => selected.as_ref().map(|_| Rc::new(expanded.clone())),
                 Cow::Owned(expanded) => {
                     Some(instances.expansions.borrow_mut().record(body, expanded))
                 }
@@ -216,6 +223,24 @@ impl Graphs {
         }
         graphs.sinks = crate::sinks::compute(program, instances, &mut graphs.bodies);
         graphs
+    }
+
+    /// ERR-10: report graph call statements with no effect.
+    pub(crate) fn warn_dropped_calls(
+        &mut self,
+        program: &Program,
+        instances: &Instances,
+        runs: &mut crate::runs::Runs,
+        diagnostics: &mut hgl_diagnostics::Diagnostics,
+    ) {
+        crate::sinks::warn(
+            program,
+            instances,
+            &mut self.bodies,
+            &self.sinks,
+            runs,
+            diagnostics,
+        );
     }
 
     /// FN-3: true where the graph instance `body` holds a sink — calls a node

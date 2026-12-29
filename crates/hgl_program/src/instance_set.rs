@@ -64,7 +64,13 @@ fn nesting<'t>(ty: &'t Type) -> usize {
                     }
                 }
             }
-            Type::Tuple(elements) => elements.iter().for_each(&mut inside),
+            Type::Tuple(elements)
+            | Type::PackMember {
+                sequence: Some(elements),
+                ..
+            } => {
+                elements.iter().for_each(&mut inside);
+            }
             Type::List { element: inner, .. }
             | Type::Set(inner)
             | Type::Endpoint(inner)
@@ -201,6 +207,9 @@ pub struct CheckedInstance {
     pub signature: Signature,
     /// The body with its concrete types and callees.
     pub body: Body,
+    /// FN-17, FN-19, GEN-39g.2: calls and references through a function
+    /// parameter, whether resolved during spread binding or placement.
+    pub parameter_sites: Vec<Location>,
     /// The declaration's `expect` lines, placed as the body is (FN-20):
     /// `None` for a declaration with none, and where they do not read in
     /// the instance: read again with its types (GEN-7), they report an
@@ -319,7 +328,7 @@ pub fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bool {
 /// parameter whose category waits for the function it is given (FN-6).
 pub fn captures_function_parameter(body: &Body) -> bool {
     let mut found = false;
-    walk_statements(&body.statements, &mut |value| {
+    walk_nested_calls(&body.statements, &mut |value| {
         found |= matches!(
             &value.kind,
             ExprKind::Capture { call, .. } if call.category == crate::hir::ValueCategory::Unsettled
@@ -595,10 +604,14 @@ impl AnswerKey {
     /// The written-out form a target names an instance with. `None`
     /// where it is not whole.
     pub fn text(&self) -> Option<String> {
+        self.text_with(None)
+    }
+
+    fn text_with(&self, program: Option<&Program>) -> Option<String> {
         match self {
             AnswerKey::Candidate {
                 operator,
-                declaration: (module, declaration),
+                declaration,
                 generics,
                 requirements,
             } => {
@@ -608,10 +621,20 @@ impl AnswerKey {
                     .collect::<Option<Vec<_>>>()?;
                 let requirements = requirements
                     .iter()
-                    .map(AnswerKey::text)
+                    .map(|answer| answer.text_with(program))
                     .collect::<Option<Vec<_>>>()?;
+                let (operator, declaration) = match program {
+                    Some(program) => (
+                        stable_declaration(program, *operator)?,
+                        stable_declaration(program, *declaration)?,
+                    ),
+                    None => (
+                        format!("{operator:?}"),
+                        format!("{}:{}", declaration.0, declaration.1),
+                    ),
+                };
                 Some(format!(
-                    "{operator:?}:{module}:{declaration}:{generics:?}:{requirements:?}"
+                    "{operator}:{declaration}:{generics:?}:{requirements:?}"
                 ))
             }
             AnswerKey::Unread => Some("unread".to_string()),
@@ -667,7 +690,7 @@ pub enum FunctionKey {
 impl FunctionKey {
     /// The key of the function `target`.
     pub fn of(program: &Program, target: &Callee) -> FunctionKey {
-        anonymous_key(program, target).unwrap_or_else(|| declared_key(program, target))
+        anonymous_key(program, target, None).unwrap_or_else(|| declared_key(program, target))
     }
 
     /// Whether every part of it is whole.
@@ -687,6 +710,10 @@ impl FunctionKey {
     /// The written-out form a target names an instance with, and
     /// whether it holds a const input. `None` where it is not whole.
     pub fn text(&self) -> Option<(String, bool)> {
+        self.text_with(None)
+    }
+
+    fn text_with(&self, program: Option<&Program>) -> Option<(String, bool)> {
         match self {
             FunctionKey::Declared {
                 declaration,
@@ -701,11 +728,20 @@ impl FunctionKey {
                     .collect::<Option<Vec<_>>>()?;
                 let requirements = answers
                     .iter()
-                    .map(AnswerKey::text)
+                    .map(|answer| answer.text_with(program))
                     .collect::<Option<Vec<_>>>()?;
-                let mut key = format!("{declaration:?}:{arguments:?}:{requirements:?}");
+                let declaration = match program {
+                    Some(program) => stable_declaration(program, *declaration)?,
+                    None => format!("{declaration:?}"),
+                };
+                let mut key = format!("{declaration}:{arguments:?}:{requirements:?}");
                 if let Some(scope) = scope {
-                    key.push_str(&format!(":{}", scope.text()));
+                    let scope = match program {
+                        Some(program) => scope.source_text(program),
+                        None => scope.text(),
+                    };
+                    key.push(':');
+                    key.push_str(&scope);
                 }
                 if let Some(OptionsKey { path, timeout }) = options {
                     key.push_str(&format!(":options:{path:?}:{timeout}"));
@@ -763,10 +799,44 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
     }
 }
 
+/// A target called by an anonymous function. Unrelated declarations
+/// must not change its identity or the anonymous function's instance name.
+fn stable_declaration(program: &Program, (module, declaration): (usize, usize)) -> Option<String> {
+    let module = program.modules.get(module)?;
+    let declared = module.declarations.get(declaration)?;
+    let file = module.files.get(declared.file)?;
+    let file = program.file_name(file.file)?;
+    let header = |declaration: &crate::Declaration| {
+        declaration
+            .owner
+            .map(|owner| program.body_tree.owner(owner).callable_header.as_str())
+            .unwrap_or_default()
+    };
+    let signature = header(declared);
+    let ordinal = module.declarations[..declaration]
+        .iter()
+        .filter(|other| {
+            other.file == declared.file
+                && other.name == declared.name
+                && other.test_owner == declared.test_owner
+                && header(other) == signature
+        })
+        .count();
+    let name = match declared.test_owner {
+        Some(test) => format!("{}::{}", module.tests[test].name, declared.name),
+        None => declared.name.clone(),
+    };
+    Some(format!("{file}::{name}:{signature}:{ordinal}"))
+}
+
 /// An anonymous function's written-out key, and whether it holds a
 /// const input. `None` for a callee that is no anonymous function, or
 /// one with a part that is not whole.
-fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
+fn anonymous_key(
+    program: &Program,
+    target: &Callee,
+    nested_call: Option<usize>,
+) -> Option<FunctionKey> {
     let Callee::Anonymous(function) = target else {
         return None;
     };
@@ -822,7 +892,9 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
             if let Some(target) = called
                 && !matches!(target, Callee::Unread | Callee::UnreadWithConnection)
             {
-                targets.push(FunctionKey::of(program, target).text());
+                let key = anonymous_key(program, target, Some(targets.len()))
+                    .unwrap_or_else(|| declared_key(program, target));
+                targets.push(key.text_with(Some(program)));
             }
         });
         // A nested key is already encoded. Quoting it again would escape
@@ -842,10 +914,34 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
         if !pass_keys.is_empty() {
             encoded.push_str(&format!("pack passes:{pass_keys:?}"));
         }
+        let at = function.at;
+        let header = program
+            .body_tree
+            .files
+            .iter()
+            .find(|header| header.file == at.file)?;
+        let site = match header.anonymous_starts.binary_search(&at.span.start) {
+            Ok(ordinal) => ordinal.to_string(),
+            // A nested adapter's call order is local to the enclosing
+            // callback. An adapter keyed on its own uses its syntax site.
+            Err(_) if let Some(call) = nested_call => format!("synthetic-{call}"),
+            Err(_) => {
+                let (owner, site) =
+                    header
+                        .items
+                        .iter()
+                        .chain(&header.examples)
+                        .find_map(|&owner| {
+                            let body = program.body_tree.owner(owner);
+                            Some((body, program.body_tree.origin(body.sites.at(at)?)))
+                        })?;
+                format!("synthetic-{}-{}", owner.key.example, site.source_order)
+            }
+        };
         let key = format!(
             "anonymous:{}:{}:{}:{types:?}:{result:?}:{generic_arguments:?}:{type_packs:?}:{pack_inputs:?}:{encoded}",
             program.file_name(function.at.file)?,
-            function.at.span.start,
+            site,
             function.template.value,
         );
         Some((key, has_const))

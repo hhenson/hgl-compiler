@@ -52,7 +52,7 @@ analyser: planned
 analyser: partial
 
 - Calls inside Core bodies stay closed to outside declarations in four ways (single function, private operator, concrete Core candidate matching the operands, or an exported operator requested by `requires`), plus built-in bracket/dot accesses and hook child reads.
-- `hgl check --open-calls` lists each operator call of the bodies, defaults and header constants that is not shown to be closed: `open` where a program's candidate could be selected in its place, by the GEN-5 step that would prefer it, and `undecided` where the analyser cannot tell (#3721). It is no diagnostic and rejects nothing; core's gate reads it. A comparison that selects the branch of a pass is a constant (CTRL-16) and no call. Units: `open_calls`, `values/open_cases`. Tests: `open_calls`. Left: a call of a generic body whose operand's type or connection only an instance settles is `undecided`, but for the cases the body shows: the types of a membership, the kinds of a pack's keys, and the lengths of a spread whose entries are of one type and have no names. A pack spread twice has one length. A length that a `requires`, an operator's own bounds or a pass's `if` may exclude shows a call closed and never open.
+- `hgl check --open-calls` lists each operator call of the bodies, defaults and header constants that is not shown to be closed: `open` where a program's candidate could be selected in its place, by the GEN-5 step that would prefer it, and `undecided` where the analyser cannot tell (#3721). The CLI exits with status 1 for a nonempty list. GEN-19f applies to both bracket and named slices, and closes calls whose receivers limit selection to core's candidates. A comparison that selects the branch of a pass is a constant (CTRL-16) and no call. Units: `open_calls`, `values/open_cases`. Tests: `open_calls`. Left: a call of a generic body whose operand's type or connection only an instance settles is `undecided`, but for the cases the body shows: the types of a membership, the kinds of a pack's keys, and the lengths of a spread whose entries are of one type and have no names. A pack spread twice has one length. A length that a `requires`, an operator's own bounds or a pass's `if` may exclude shows a call closed and never open.
 
 ## NUM-1
 
@@ -64,11 +64,14 @@ hgraph: done
 
 - Lowers numeric arithmetic to the selected core candidate, retaining result type, floor
   division, modulo and floating-point special cases.
+- Finite floating-point `//` uses the remainder method, rounding the quotient
+  estimate to the nearest whole number with ties down and preserving signed zero (hgl_core#920).
 
 hgl-rust: partial
 
-- Written scalar handlers widen fitted integer literals to `f64`.
-- Left: operations in written handlers.
+- Written scalar handlers widen fitted integer literals to `f64` and emit the
+  supported arithmetic and unary negation candidates.
+- Left: numeric operations without a Rust body and other value types.
 
 ## NUM-2
 
@@ -76,6 +79,13 @@ hgraph: done
 
 - Uses checked signed arithmetic and the runtime's exact mixed comparison. Floating
   payloads use the SDK binary64 type.
+
+hgl-rust: partial
+
+- Written scalar nodes use checked `i64` addition, subtraction, multiplication
+  and negation. Release cases check overflow and the operator’s location.
+  Binary64 arithmetic follows the native floating-point outcomes.
+- Left: mixed numeric comparison emission.
 
 ## NUM-3
 
@@ -101,9 +111,11 @@ hgraph: done
 
 hgl-rust: partial
 
-- The shared value rules implement exact and configured equality for numeric
-  pairs and report invalid tolerances. The emitter still needs to bind the
-  options and report the fault (#3274, R2.5).
+- Written nodes and lifted calls compare two `i64` values or two `f64` values
+  with the default zero tolerances. The target checks the options before
+  selecting or sharing a body and names a nonzero option when declining it.
+  Mixed numeric equality, configured
+  tolerances and `numeric.invalid_tolerance` emission remain open (#3274).
 
 ## NUM-5
 
@@ -201,11 +213,19 @@ hgraph: done
 - Passes comparison tolerances as ordinary arguments in value code and as scalar
   configuration of a lifted comparison.
 
+hgl-rust: partial
+
+- Written nodes and lifted scalar equality calls accept omitted tolerances and
+  numeric zero literals, including signed floating zero and fitted integer zero.
+  The target names a nondefault option before body selection or sharing.
+- Left: runtime tolerances, mixed numeric equality and configured inequality.
+
 ## NUM-12
 
 analyser: done
 
 - The result type determines the admitted policies in value functions, node hooks and graph composition. In each, `f64` admits every policy, `i64` and `duration` admit `.error` and `.fail`, and `.error` selects a tagged result.
+- In enum numbers, integer `//` and `%` reject `.nan` and `.ieee` at the operator symbol. The constant reader recognizes both implied members and members qualified by Core's `ZeroPolicy` (TYPE-7).
 
 hgraph: done
 
@@ -258,6 +278,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
 - In a value function, ordering between two of one ordered type and equality between two values of one type, by symbol and by name through core's candidates
 - Selects Core's unsigned-octet ordering candidates when both operands are `bytes`.
 - An operand that is a generic parameter is compared as its declaration's requirements state (GEN-7)
@@ -332,13 +353,15 @@ hgl-rust: partial
 
 ## OPS-5
 
-analyser: done
+analyser: partial
 
 - Boolean forms take bools. Composition selects `and_`, `or_` or `not_`, and an unparenthesized chain of three or more operands selects `all_` or `any_` over the whole chain.
+- A configured link is the call of its candidate in value code too, and guards nothing (EXPR-6, EXPR-20).
 
-hgraph: done
+hgraph: partial
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
+- A configured link in value code is written as a call, which evaluates both operands (EXPR-20).
 
 hgl-rust: partial
 
@@ -417,9 +440,10 @@ analyser: done
 - In a graph `invalid: .identity`, by symbol or by name, selects core's temporal candidate of `add_` or `sub_` for two operands of one type, where the value operations it requires exist for that type (GEN-16); without the option the value candidate is selected and lifted
 - Core's candidates are graphs over nodes: one for two operands of one type, and one with a single type parameter where a literal takes its type from the other operand. They are read as any graph and node are
 - Left to core: a struct and a tuple part by part (hgl_core#747)
-- The hgraph target writes the selected candidate as it writes any node, alternate admission
-  when one input is invalid included. No hgraph code or test cites OPS-9, so it has no
-  `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- Writes the selected candidate as it writes any node. Neither operand need be valid: the node asks for both, then the left, then the right, which a difference negates, and with neither valid it invalidates its output. A null operand of a `T?` gives way to the other side. With no value on either side and a null on one, the result is null. Tests, of `i64` and `i64?`: `lifted_observations::an_identity_sum_admits_one_operand`, `an_identity_difference_negates_a_right_operand_alone`, `an_identity_operation_of_nullables_gives_null_for_no_value`.
 
 ## OPS-10
 
@@ -439,8 +463,10 @@ hgl-rust: partial
 analyser: done
 
 - Selects `join` for one list of strings or for a positional pack of strings. Its `separator` configuration defaults to one space. A connection as the separator rejects (FN-18, EXPR-14).
-- The hgraph target writes core's HGL loops over the list or the fitted pack's entries in
-  order. No hgraph code or test cites OPS-11, so it has no `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- Writes core's HGL loops over the list or the fitted pack's entries in order. The separator is the first argument, one space where it is left out. Tests: `collection_operations::join_visits_its_pieces_in_order`.
 
 ## OPS-12
 
@@ -460,8 +486,8 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  The shared generic `compare_` declaration and HGL comparison defaults
-  still need dispatch and emission.
+  Scalar Boolean equality specializes core’s ordered equality default. Other
+  HGL comparison defaults and generic `compare_` dispatch remain open.
 
 ## OPS-13
 
@@ -603,8 +629,15 @@ hgraph: partial
   recovery, including a key selected from another dictionary (TIME-10, #2170).
   A forwarding entry is watched by key through slot reuse and released on
   deselection (TIME-10, #3225).
-- Left: invalid index handling for growing lists and the remaining candidate
-  and projection cases.
+- A growing list read follows its index connection in the same way. An index
+  that is not valid or is outside the list selects no child (TIME-10, #2171).
+- Left: the remaining candidate and projection cases.
+
+hgl-rust: partial
+
+- Hand-wired selections follow integer keys through loss and recovery.
+  A node can read a missing child as an invalid input (#3860).
+- Other key types in references and generated selection remain open.
 
 ## IDX-7
 
@@ -640,7 +673,7 @@ analyser: done
 analyser: partial
 
 - A slice of a `str`, a `bytes`, a list or a window selects core's candidate of `slice`, and one of a tuple is written out (EXPR-35, GEN-19f). A call by name on connections waits as FN-11 says. Tests: `slices`, and core's `slices`.
-- Brackets on connections wait for the parts written (GEN-21h, #3720).
+- Brackets on connections wait for each begin, end or step written as a connection of a type with no `?`. A begin or an end of `i64?` that is not valid is a null, and does not hold the call back (GEN-21h, condition 4, #3720).
 - Left: a slice of a connection of an `atomic<list<T, N>>` finds no candidate, as any call of a function of a `list<T>` with one does not (#2455).
 
 hgraph: done
@@ -871,11 +904,20 @@ analyser: partial
 hgraph: partial
 
 - Writes input activity control and suppresses silent no-change collection updates. A window result holds its last arrival until the handler's evaluation finishes (END-9).
+- A list's designation observer follows the input's activity. During evaluation,
+  the observer wake filter also admits publications and losses on other inputs
+  activated by a `when` handler (TIME-3, TIME-10). Input activity cannot be
+  changed in `start` (TIME-5).
 - A keyed map reports a cleared window and a departing key together in
   the parent delta's `removed` set (#2161).
 - A growing list position holding a valid empty child can be dropped and
   restored by a whole write or delta in one evaluation without a child tick.
   A final drop or a gap clears it (TIME-7, TYPE-16, #3196).
+  An explicit removal followed by the same empty list stays quiet (#2586).
+  Fixed and growing lists report a composite position as removed when it
+  held a value before evaluation and ends without one (#2813, #2816, #2907).
+  A shrink still reports the loss if the writer first invalidated the
+  position or its last value (END-11).
   Tests: `list_endpoints_tests.cpp`.
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
@@ -1010,7 +1052,7 @@ hgraph: partial
 hgl-rust: partial
 
 - An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
-- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. Tests: `graph::refs`, `table::endpoint`.
+- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. A saved position expires when a list shrinks past it. See `graph::refs`, `graph::selections` and `table::endpoint`.
 - Left: references to entries by keys of another type (#3724), and generated code.
 
 ## END-11
@@ -1019,6 +1061,7 @@ analyser: partial
 
 - `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
 - A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
+- Left: admit `when { invalidate(out.b) }` for a node returning `Pair?` (TYPE-9, END-7, END-8, #1605, #3908).
 - Left: a place in an input is `endpoint.argument`, as an input itself is under END-4, where the text has `binding.immutable`.
 
 hgraph: partial
@@ -1026,7 +1069,7 @@ hgraph: partial
 - A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
-- Left: a dictionary's entry.
+- Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
 
 hgl-rust: partial
 
@@ -1536,7 +1579,10 @@ analyser: done
 analyser: done
 
 - An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`). A map with no result has that of its first split dictionary (#3149).
-- No hgraph code or test cites MAP-4, so it has no `hgraph` entry yet (#1988).
+
+hgraph: done
+
+- The child takes its key as a K, and a map whose children give an R is a `dict<K, R>`. One whose children give nothing but hold a client is keyed by the K of its first split dictionary. Tests: `no_result_maps::a_map_has_the_key_type_of_its_split_dictionary`.
 
 ## MAP-5
 
@@ -1667,7 +1713,8 @@ hgraph: partial
 
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
-- Left: native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections (#370).
+- The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
+- Native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections remain pending (#370). A lifted value candidate reads a growing list whole while the temporal candidate is pending (#3672).
 
 hgl-rust: partial
 
@@ -1756,6 +1803,7 @@ hgl-rust: partial
 hgraph: planned
 
 - `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+- The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
 
 ## RED-9
 
@@ -2256,7 +2304,7 @@ hgraph: partial
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms, a delta of any result type as that change.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
-- Left: item 3, under `conflate`, of the results that CSVC-11 names (#2026, #2586).
+- Left: item 3, under `conflate`, of the results that CSVC-11 names (#2026).
 
 ## CSVC-4
 
@@ -2339,11 +2387,11 @@ hgraph: partial
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
 - An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
-- A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions (TYPE-16h.6).
-- A delta removing an unknown struct field, or naming an invalid removed part in a nullable struct or tuple, stays separate so publication reports the removal error (TYPE-16i.4–5).
+- A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
+- A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
-- Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026, #2586).
+- Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
 
 ## CSVC-12
 

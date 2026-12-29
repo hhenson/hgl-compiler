@@ -206,6 +206,8 @@ pub struct Selected {
     pub candidate: Candidate,
     /// The value candidate operates on connections (FN-6).
     pub lifted: bool,
+    /// GEN-19f restricts this row slice to candidates from core.
+    pub core_slice: bool,
     /// The role GEN-5o prefers for these operands. `None` where only an
     /// instance says whether one is a connection (FN-6).
     pub preferred: Option<Role>,

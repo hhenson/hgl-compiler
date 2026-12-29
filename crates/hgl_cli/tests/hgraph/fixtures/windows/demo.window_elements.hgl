@@ -1,0 +1,126 @@
+module demo.window_elements
+
+# Windows of a nullable, a collection and a tuple (TYPE-11, #4073). Each V is
+# held whole, as `atomic<V>` holds it, and a null is a value that arrives.
+
+fn size_sets(window: rolling_window<set<i64>, 3, 1>) -> i64 { when { return len(window) } }
+fn keep_set(value: atomic<set<i64>>) -> rolling_window<set<i64>, 3, 1> { when { return value } }
+fn count_sets(value: atomic<set<i64>>) -> i64 => size_sets(keep_set(value))
+
+test sets {
+    assert eval count_sets([{1, 2}, {1, 2}]) == [1, 2]
+    # TST-16: a trace of a window holds its arrivals, each a whole V.
+    assert eval keep_set([{1, 2}, {1, 2}, {3,}]) == [{1, 2}, {1, 2}, {3,}]
+}
+
+fn size_lists(window: rolling_window<list<f64>, 3, 1>) -> i64 { when { return len(window) } }
+fn keep_list(value: atomic<list<f64>>) -> rolling_window<list<f64>, 3, 1> { when { return value } }
+fn count_lists(value: atomic<list<f64>>) -> i64 => size_lists(keep_list(value))
+
+test lists {
+    assert eval count_lists([[1.0, 2.0], [1.0, 2.0]]) == [1, 2]
+    assert eval keep_list([[1.0, 2.0], [3.0]]) == [[1.0, 2.0], [3.0]]
+}
+
+fn size_fixed(window: rolling_window<list<f64, 2>, 3, 1>) -> i64 { when { return len(window) } }
+fn keep_fixed(value: atomic<list<f64, 2>>) -> rolling_window<list<f64, 2>, 3, 1> { when { return value } }
+fn count_fixed(value: atomic<list<f64, 2>>) -> i64 => size_fixed(keep_fixed(value))
+
+test fixed_lists {
+    assert eval count_fixed([[1.0, 2.0], [1.0, 2.0]]) == [1, 2]
+    assert eval keep_fixed([[1.0, 2.0], [3.0, 4.0]]) == [[1.0, 2.0], [3.0, 4.0]]
+}
+
+fn size_tuples(window: rolling_window<tuple<f64, i64>, 3, 1>) -> i64 { when { return len(window) } }
+fn keep_tuple(value: atomic<tuple<f64, i64>>) -> rolling_window<tuple<f64, i64>, 3, 1> { when { return value } }
+fn count_tuples(value: atomic<tuple<f64, i64>>) -> i64 => size_tuples(keep_tuple(value))
+
+test tuples {
+    assert eval count_tuples([(1.0, 2), (1.0, 2)]) == [1, 2]
+    assert eval keep_tuple([(1.0, 2), (3.0, 4)]) == [(1.0, 2), (3.0, 4)]
+}
+
+fn size_dicts(window: rolling_window<dict<str, i64>, 3, 1>) -> i64 { when { return len(window) } }
+fn keep_dict(value: atomic<dict<str, i64>>) -> rolling_window<dict<str, i64>, 3, 1> { when { return value } }
+fn count_dicts(value: atomic<dict<str, i64>>) -> i64 => size_dicts(keep_dict(value))
+
+test dictionaries {
+    assert eval count_dicts([["a": 1], ["a": 1]]) == [1, 2]
+}
+
+fn size_prices(window: rolling_window<f64?, 3, 1>) -> i64 { when { return len(window) } }
+fn keep_price(value: f64?) -> rolling_window<f64?, 3, 1> { when { return value } }
+fn count_prices(value: f64?) -> i64 => size_prices(keep_price(value))
+
+test nullables {
+    assert eval count_prices([1.0, 1.0]) == [1, 2]
+    # A published null counts, and a missing tick is no arrival.
+    assert eval count_prices([1.0, null, 2.0]) == [1, 2, 3]
+    assert eval count_prices([1.0, _, null]) == [1, _, 2]
+    assert eval keep_price([1.0, null, 2.0]) == [1.0, null, 2.0]
+}
+
+# The same of a window of a duration, whose null leaves by age.
+fn size_recent(window: rolling_window<f64?, 2us, 0s>) -> i64 {
+    when modified(window) {
+        if all_valid(window) { return len(window) }
+        return 0
+    }
+}
+fn keep_recent(value: f64?) -> rolling_window<f64?, 2us, 0s> { when { return value } }
+fn count_recent(value: f64?) -> i64 => size_recent(keep_recent(value))
+
+test nullables_of_a_duration {
+    assert eval count_recent([null, 1.0]) == [1, 2, _, 1, 0]
+}
+
+# TYPE-11: the delta is the nullable's own, and `removed_value` gives the V.
+fn arrived(window: rolling_window<f64?, 2, 1>) -> f64? { when modified(window) { return delta_value(window) } }
+fn null_left(window: rolling_window<f64?, 2, 1>) -> bool {
+    when modified(window) {
+        let gone: result<f64?, error> = removed_value(window)
+        if is_ok(gone) { return gone.value == null }
+        return false
+    }
+}
+
+test the_delta_of_a_nullable_window {
+    assert eval arrived([1.0, null]) == [1.0, null]
+    assert eval null_left([null, 1.0, 2.0, 3.0]) == [false, false, true, false]
+}
+
+# TIME-7: a nullable V's delta arrives as the value it holds.
+fn keep_change(value: f64?) -> rolling_window<f64?, 3, 1> {
+    when {
+        if value == null { return delta<f64?>() }
+        return value
+    }
+}
+
+test a_delta_arrives {
+    assert eval keep_change([1.0, null]) == [1.0, null]
+}
+
+# A window that is a part of another value takes the same arrivals.
+fn keep_second(value: f64?) -> list<rolling_window<f64?, 3, 1>, 2> {
+    inject out
+    when { out[1] = value }
+}
+fn size_second(windows: list<rolling_window<f64?, 3, 1>, 2>) -> i64 {
+    when modified(windows) { if all_valid(windows[1]) { return len(windows[1]) } }
+}
+fn count_second(value: f64?) -> i64 => size_second(keep_second(value))
+
+fn keep_named(value: f64?) -> dict<str, rolling_window<f64?, 3, 1>> {
+    when { return delta<dict<str, rolling_window<f64?, 3, 1>>>(updated: ["a": delta_value(value)]) }
+}
+fn size_named(windows: dict<str, rolling_window<f64?, 3, 1>>) -> i64 {
+    when modified(windows) { if all_valid(windows["a"]) { return len(windows["a"]) } }
+}
+fn count_named(value: f64?) -> i64 => size_named(keep_named(value))
+
+test nullable_windows_in_a_list_and_a_dictionary {
+    assert eval count_second([1.0, null]) == [1, 2]
+    assert eval count_named([1.0, null]) == [1, 2]
+}
+# eval-run: compiler, 10 tests: The `TSW` of a value the library holds whole, a `std::optional` among them, alone and as a part (#4073)

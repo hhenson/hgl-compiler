@@ -112,13 +112,13 @@ namespace w_
 namespace w_
 {
 // both(x: i64) -> i64 (graph), module demo.configurations, line 141
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> both_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> both_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // holders(probe: bool) -> i64 (graph), module demo.configurations, line 145
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> holders_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> holders_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -130,7 +130,7 @@ namespace w_
 namespace w_
 {
 // error_codes(x: i64) -> str (graph), module demo.configurations, line 153
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> error_codes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> error_codes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -190,19 +190,19 @@ namespace w_
 namespace w_
 {
 // pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 220
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // list_signs(x: f64) -> i64 (graph), module demo.configurations, line 228
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> list_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> list_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // nullable_signs(x: f64) -> i64 (graph), module demo.configurations, line 236
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> nullable_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nullable_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -214,7 +214,7 @@ namespace w_
 namespace w_
 {
 // nested_signs(x: f64) -> i64 (graph), module demo.configurations, line 253
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 // pair_over(x: f64, by: tuple<f64, f64>) -> bool (`const fn`), module demo.configurations, line 262
@@ -223,7 +223,7 @@ namespace w_
 namespace w_
 {
 // lifted_pair_signs(x: f64) -> bool (graph), module demo.configurations, line 264
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -241,13 +241,13 @@ namespace w_
 namespace w_
 {
 // scale_pair_signs(x: f64) -> i64 (graph), module demo.configurations, line 287
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_pair_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // scale_list_signs(x: f64) -> i64 (graph), module demo.configurations, line 295
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_list_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_list_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -265,13 +265,13 @@ namespace w_
 namespace w_
 {
 // part_signs(x: f64) -> bool (graph), module demo.configurations, line 314
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> part_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> part_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // signs(x: f64) -> bool (graph), module demo.configurations, line 316
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -283,7 +283,7 @@ namespace w_
 namespace w_
 {
 // native_signs(x: f64) -> bool (graph), module demo.configurations, line 323
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> native_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> native_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -295,7 +295,7 @@ namespace w_
 namespace w_
 {
 // bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 331
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -307,7 +307,7 @@ namespace w_
 namespace w_
 {
 // nested_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 338
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> nested_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> nested_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 // scaled_value(x: f64, s: Scale) -> bool (`const fn`), module demo.configurations, line 344
@@ -316,7 +316,7 @@ namespace w_
 namespace w_
 {
 // lifted_bundle_signs(x: f64) -> bool (graph), module demo.configurations, line 346
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_bundle_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -328,7 +328,7 @@ namespace w_
 namespace w_
 {
 // tagged_signs(x: f64) -> bool (graph), module demo.configurations, line 358
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 // over_value(x: f64, by: f64) -> bool (`const fn`), module demo.configurations, line 364
@@ -337,19 +337,19 @@ namespace w_
 namespace w_
 {
 // lifted_signs(x: f64) -> bool (graph), module demo.configurations, line 366
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> lifted_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 369
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_over_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Float by_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_over_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Float by_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // captured_signs(x: f64) -> bool (graph), module demo.configurations, line 371
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> captured_signs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 // member_of(x: i64, members: set<i64>) -> bool (`const fn`), module demo.configurations, line 374
@@ -358,7 +358,7 @@ namespace w_
 namespace w_
 {
 // checked(x: i64) -> bool (graph), module demo.configurations, line 381
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> checked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> checked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 // looked(x: str, book: dict<str, i64>) -> i64 (`const fn`), module demo.configurations, line 383
@@ -367,7 +367,7 @@ namespace w_
 namespace w_
 {
 // booked(x: str) -> i64 (graph), module demo.configurations, line 389
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> booked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> x_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> booked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -385,7 +385,7 @@ namespace w_
 namespace w_
 {
 // branch(flag: bool, key: str, const members: set<i64>) -> i64 (graph), module demo.configurations, line 404
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> branch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> branch_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 }  // namespace hgl::demo_hgl::configurations_hgl::m_

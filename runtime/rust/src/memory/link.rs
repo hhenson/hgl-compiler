@@ -78,13 +78,20 @@ impl<T: Stored, S: Stored> Off<Node<T, S>> {
     }
 }
 
+impl<T: Stored, U: Stored, S: Stored> Off<Node<T, Node<U, S>>> {
+    /// The second output of a capture or resolver.
+    pub(crate) fn second(self) -> Link<U> {
+        let at = self.at + offset_of!(Node<T, Node<U, S>>, own.out) as u32;
+        Link::new(Some(self.layout), at, 0, None)
+    }
+}
+
 type ResolverNode<T, U, S> = Node<T, Node<U, Node<(), S>>>;
 impl<T: Stored, U: Stored, S: Stored> Off<ResolverNode<T, U, S>> {
     /// The resolver's designation and the producer's stop stamp.
     pub(crate) fn resolution(self) -> (Link<U>, Link<()>) {
-        let name = self.at + offset_of!(ResolverNode<T, U, S>, own.out) as u32;
         let stop = self.at + offset_of!(ResolverNode<T, U, S>, own.own.out) as u32;
-        let name = Link::new(Some(self.layout), name, 0, None);
+        let name = self.second();
         let stop = Link::new(Some(self.layout), stop, 0, None);
         (name, stop)
     }

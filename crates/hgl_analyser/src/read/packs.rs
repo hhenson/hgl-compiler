@@ -534,6 +534,7 @@ impl<'a> Reader<'a> {
                     value,
                 },
                 by_position: false,
+                sequence: None,
             },
             Err(Fault::Reported) => Type::Unknown,
             Err(_) => {

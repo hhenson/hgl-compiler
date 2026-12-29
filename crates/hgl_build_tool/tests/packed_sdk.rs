@@ -104,11 +104,11 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     let mut reader = inotify::Reader::new(events, &mut buffer);
     loop {
         let event = reader.next().unwrap();
-        if event.events().contains(inotify::ReadFlags::ISDIR) {
-            let docs = fs::read_to_string(root.join("work")).unwrap();
-            if event.file_name().unwrap().to_bytes() == docs.trim_end().as_bytes() {
-                break;
-            }
+        if event.events().contains(inotify::ReadFlags::ISDIR)
+            && let Ok(docs) = fs::read_to_string(root.join("work"))
+            && event.file_name().unwrap().to_bytes() == docs.trim_end().as_bytes()
+        {
+            break;
         }
     }
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();

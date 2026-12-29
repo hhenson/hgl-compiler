@@ -326,6 +326,7 @@ impl Reader<'_> {
         self.owner = owner;
         self.generics.clear();
         self.evidence.clear();
+        self.open_lists.clear();
         self.in_signature = false;
         self.reading_struct = false;
         self.value_function = false;
@@ -357,10 +358,18 @@ impl Reader<'_> {
         self.value_function = declaration.kind.role() == Some(BindingRole::Value);
         self.generic_parameters();
         let mut detail = match body.declaration.role {
-            OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
-                Detail::Callable(self.signature())
+            // MESH-9: fixed options and an unwritten path, as on an interface.
+            OwnerRole::Function if declaration.kind == DeclarationKind::Mesh => {
+                Detail::Callable(self.signature_with_path(declaration))
             }
-            OwnerRole::Interface => Detail::Callable(self.interface(declaration)),
+            OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
+                // GEN-39a/b: diagnose an invalid selector mode at its name.
+                let dispatch = declaration.kind == DeclarationKind::Dispatch
+                    || matches!(declaration.kind.candidate(), Some((_, Some(target)))
+                        if self.program.modules[target.module].declarations[target.declaration].kind == DeclarationKind::Dispatch);
+                Detail::Callable(self.signature(dispatch))
+            }
+            OwnerRole::Interface => Detail::Callable(self.signature_with_path(declaration)),
             OwnerRole::Adaptor | OwnerRole::NativeAdaptor => {
                 self.serves();
                 Detail::Callable(self.fixed_signature())
@@ -379,6 +388,7 @@ impl Reader<'_> {
         // generic parameter is.
         self.constrained();
         self.settle_kinds(declaration);
+        self.judge_open_lists();
         // TYPE-18 applies to the GEN-13 kind, not merely its unmarked
         // spelling: an inferred value parameter named Type remains legal.
         for generic in &self.generics {
@@ -479,7 +489,7 @@ impl Reader<'_> {
 
     /// The parameters and result of a function, an operator or a native
     /// function.
-    fn signature(&mut self) -> Signature {
+    fn signature(&mut self, dispatch: bool) -> Signature {
         let body = self.body();
         let mut parameters = Vec::new();
         let mut dependent = Vec::new();
@@ -512,7 +522,13 @@ impl Reader<'_> {
                     Some(pack) => type_input(body, pack),
                     None => written_type(body, parameter.annotation),
                 }
-                .map_or(Type::Unknown, |written| self.outermost(written)),
+                .map_or(Type::Unknown, |written| {
+                    if dispatch && body.declaration.parameters.first() == Some(parameter) {
+                        self.read_once(written, Position::INPUT)
+                    } else {
+                        self.outermost(written)
+                    }
+                }),
             };
             let constant = parameter.passing == Passing::Const;
             let has_default = parameter.default.is_some();
@@ -555,18 +571,18 @@ impl Reader<'_> {
     /// written or not" (SVC-7 item 4, SVC-10 item 1), so each is read as
     /// a `const` parameter.
     fn fixed_signature(&mut self) -> Signature {
-        let mut signature = self.signature();
+        let mut signature = self.signature(false);
         for parameter in &mut signature.parameters {
             parameter.constant |= parameter.configuration;
         }
         signature
     }
 
-    /// An interface's signature, with the option `path` that every
-    /// interface has and none declares (SVC-3 item 1). It is the last
+    /// A mesh or interface has an implicit `path` option (MESH-9,
+    /// SVC-3 item 1). It is the last
     /// parameter, so that the others keep the places they are written in,
     /// and stands at the end of the interface's name: no source writes it.
-    fn interface(&mut self, declaration: &Declaration) -> Signature {
+    fn signature_with_path(&mut self, declaration: &Declaration) -> Signature {
         let mut signature = self.fixed_signature();
         if !signature
             .parameters
@@ -943,6 +959,7 @@ impl Reader<'_> {
             parents,
             fields,
             members: Vec::new(),
+            field_agreements: Vec::new(),
         }
     }
 

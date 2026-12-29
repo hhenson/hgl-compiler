@@ -12,10 +12,9 @@ pub use call::{
     Source, Stop, Target, entries_list,
 };
 pub use function::{Check, Function, FunctionId, Functions, Raises};
-pub(crate) use value::tested_as;
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
-    question,
+    question, struct_operand,
 };
 
 use crate::copies::Copies;
@@ -31,6 +30,28 @@ use hgl_diagnostics::Location;
 pub struct Block {
     /// A return with a value contributes two adjacent statements.
     pub statements: Vec<Statement>,
+}
+
+impl Block {
+    /// CTRL-5. A tail following a leave on every path is a discarded expression.
+    pub fn leaves(&self) -> bool {
+        self.statements
+            .iter()
+            .any(|statement| match &statement.kind {
+                StatementKind::Leave | StatementKind::Give(_) => true,
+                StatementKind::Let { value, .. }
+                | StatementKind::Publish {
+                    change: Change::Whole(value),
+                    ..
+                } => value.leaves(),
+                StatementKind::If(choice) => {
+                    choice.cond.leaves()
+                        || (choice.then.leaves()
+                            && choice.otherwise.as_ref().is_some_and(Block::leaves))
+                }
+                StatementKind::Typed(_) => false,
+            })
+    }
 }
 
 /// One action, with the place of the original statement (ERR-17).
@@ -180,25 +201,37 @@ pub fn publication(
     values: &Values,
     // `use<>` promises the iterator owns its actions and borrows neither argument.
 ) -> Option<impl Iterator<Item = Statement> + use<>> {
-    let (at, root, value) = match statement {
-        Stmt::Return { value, at } => (*at, None, value.as_ref()),
+    let (at, root, value, updating) = match statement {
+        Stmt::Return { value, at } => (*at, None, value.as_ref(), false),
         Stmt::Assign {
             local,
-            operator: None,
+            operator,
             value,
             at,
-        } if out(*local) => (*at, Some(*local), Some(value)),
+        } if out(*local)
+            && (operator.is_none() || matches!(values.locals[*local].ty, Type::Atomic(_))) =>
+        {
+            (*at, Some(*local), Some(value), operator.is_some())
+        }
         _ => return None,
     };
-    let publish = value.map(|value| Statement {
-        at,
-        kind: StatementKind::Publish {
-            to: Place {
-                root,
-                path: Vec::new(),
+    let publish = value.map(|value| {
+        // EXPR-18, TYPE-9: the compound call reads the old payload after
+        // its right operand, then its result is published whole.
+        let pending = &values.calls.pending.updating;
+        let previous = pending.replace(updating);
+        let value = values.value(value);
+        pending.set(previous);
+        Statement {
+            at,
+            kind: StatementKind::Publish {
+                to: Place {
+                    root,
+                    path: Vec::new(),
+                },
+                change: Change::Whole(value),
             },
-            change: Change::Whole(values.value(value)),
-        },
+        }
     });
     let leave = root.is_none().then_some(Statement {
         at,

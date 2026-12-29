@@ -1,33 +1,38 @@
 //! What a call asks of an operator before a candidate is selected: its public
 //! generic arguments and its reflected keys (GEN-5, GEN-8, FN-17).
 
-use super::call_terms::Place;
+use super::call_terms::{Place, Wanted};
 use super::candidates::{Given, Key, bound};
 use super::dependent_packs::{
-    MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, reflects,
+    Fault, MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, reflects,
     specialize_named_pack,
 };
-use super::fit::{fitted_input_pattern, negated, open, placed, whole};
+use super::fit::{fitted_input_pattern, fixed_list_for_parameter, negated, open, placed, whole};
+use super::held::held_type;
 use super::inference::{
-    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, unsaid,
-    widening_input,
+    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
+use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
-use super::requirements::result_sets;
+use super::requirements::{result_sets, trial_arguments};
+use super::shared_packs::with_written_packs;
 use super::slots::Takes;
-use super::unification::{bare_parameter, infer, type_pack};
+use super::unification::{
+    bare_parameter, has_tuple_equation, infer, settle_tuple_inputs, type_pack,
+};
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
-use crate::declared::{agree, substitute_with_packs, substitute_within};
+use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
-use crate::program_tables::ReflectedCall;
+use crate::program_tables::{LiftedPlace, ReflectedCall};
 use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::DeclarationOperands;
+use crate::values::operands::SourceOperands;
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
@@ -151,31 +156,28 @@ pub(super) enum OutputInputs<'a> {
     DeclarationWitness,
 }
 
-/// An operator's `result` with the arguments of `map` in place, and each
-/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
-fn with_written_packs(
-    result: &Type,
-    map: &[(Location, &Argument)],
-    packs: &[(Location, Vec<Type>)],
-) -> Type {
-    if packs.is_empty() {
-        return substitute_within(result, map);
-    }
-    let weight = packs
-        .iter()
-        .flat_map(|(_, types)| types)
-        .map(crate::declared::weight)
-        .fold(1, usize::saturating_add);
-    substitute_with_packs(
-        result,
-        map,
-        &|_, _, _| None,
-        &|at| {
-            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
-            Some(types.clone())
-        },
-        weight,
-    )
+/// What a call's place says of its result, a type parameter alone, before
+/// the arguments are looked at (GEN-11a).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PlaceBinding {
+    /// It binds the parameter.
+    Binds,
+    /// It binds nothing (condition 2).
+    Open,
+    /// The arguments have yet to say what a type listed is.
+    Waits,
+}
+
+/// What `arguments` put in place of the `generics` in a type, but for a type
+/// pack, which is no one type (GEN-10).
+fn ordinary_arguments<'a>(
+    generics: &[GenericParameter],
+    arguments: &'a [Argument],
+) -> Vec<(Location, &'a Argument)> {
+    (generics.iter().zip(arguments))
+        .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|(generic, argument)| (generic.at, argument))
+        .collect()
 }
 
 /// The type packs that `requested` gives, each with its types. A pack the
@@ -271,6 +273,156 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
+        // GEN-3, GEN-10: a later input can settle a pack that an earlier
+        // tuple could not split.
+        let tuples: Vec<(&Type, &Type)> = public
+            .parameters
+            .iter()
+            .zip(supplied)
+            .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
+            .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
+            .collect();
+        settle_tuple_inputs(&tuples, &public.generics, found);
+    }
+
+    /// GEN-5: compare the known parts of the requested output. A place
+    /// may take the output's payload (ERR-12, ERR-15). A requirement
+    /// probe takes the requested result as written: a candidate that
+    /// gives a `result<R, error>` or an `R?` does not answer an arrow
+    /// of the payload, because a required call cannot materialize the
+    /// implicit read in an instance (GEN-16).
+    ///
+    /// Condition 6: a value function that lifting calls takes the value of a
+    /// connection, an `atomic<S>` as its S and a window as its list (FN-12).
+    /// What the place binds of the operator's result, and what the call
+    /// writes, is asked of the connection itself.
+    pub(super) fn candidate_result_admits(
+        &self,
+        wanted: &Wanted,
+        result: Option<&Type>,
+        probe: bool,
+    ) -> bool {
+        let Some(lifted) = &wanted.lifted else {
+            return match (wanted.place, result) {
+                (Some(expected), Some(result)) => self.result_meets(expected, result, probe),
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+        };
+        let Some(result) = result else {
+            return false;
+        };
+        if wanted.place == Some(&lifted.place) && held_type(self.env.program, result) == *result {
+            return self.result_meets(&lifted.place, result, probe);
+        }
+        self.result_meets(&lifted.known, result, probe)
+            && self.result_passes(&lifted.place, result, probe)
+    }
+
+    /// Whether a result of type `result` meets a request for `expected`, a
+    /// `probe` of a requirement taking it as written (GEN-16).
+    fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
+        self.admits(expected, result)
+            || !probe
+                && (matches!(result, Type::Nullable(_))
+                    || matches!(result, Type::Result { error, .. } if **error == Type::Error))
+                && self.taken(expected, result).is_some()
+    }
+
+    /// GEN-5c, condition 6: whether a parameter of type `place` takes the value
+    /// that lifting passes of a connection of `result` (FN-12).
+    pub(super) fn result_passes(&self, place: &Type, result: &Type, probe: bool) -> bool {
+        let passed = held_type(self.env.program, result);
+        self.result_meets(place, &passed, probe)
+            // TYPE-10, GEN-5d: a parameter `list<V>` takes any size.
+            || fixed_list_for_parameter(place, &passed)
+    }
+
+    /// GEN-11a, condition 2: what a place that takes `expected` from lifting
+    /// says of the result of `callee`, an operator or a function. It binds
+    /// nothing where the `requires` lists what the result can be, `expected`
+    /// is none of it, and a type that the call writes, one of `said`, is and
+    /// is passed as another type (FN-12). `known` is what is known of the
+    /// generic parameters so far, for the types that the list names.
+    pub(super) fn place_binding(
+        &self,
+        callee: OperatorRef,
+        public: &Signature,
+        (said, known): (&[Option<Argument>], &[Option<Argument>]),
+        expected: &Type,
+    ) -> PlaceBinding {
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+        let result = match &public.result {
+            Some(Type::Parameter { at, .. }) => own.iter().position(|own| own == at),
+            _ => None,
+        };
+        let passed: Vec<&Type> = (said.iter().flatten())
+            .filter_map(|said| match said {
+                Argument::Type(ty) if held_type(self.env.program, ty) != *ty => Some(ty),
+                _ => None,
+            })
+            .collect();
+        if open(expected) || passed.is_empty() || result.is_none_or(|slot| said[slot].is_some()) {
+            return PlaceBinding::Binds;
+        }
+        let map: Vec<(Location, &Argument)> = (own.iter().copied().zip(known))
+            .filter_map(|(at, known)| Some((at, known.as_ref()?)))
+            .collect();
+        let listed: Vec<Vec<Option<Type>>> = (self.result_memberships(callee, public))
+            .unwrap_or_default()
+            .iter()
+            .map(|set| {
+                let members = set.parts();
+                members
+                    .map(|member| self.listed_type(&member, &map, &own)?.1)
+                    .collect()
+            })
+            .collect();
+        // Requirements joined by `&&` all hold: a type listed is in every set.
+        let lists = |ty: &Type| {
+            if (listed.iter()).all(|set| set.iter().flatten().any(|member| member == ty)) {
+                Some(true)
+            } else if (listed.iter()).any(|set| {
+                (set.iter()).all(|member| member.as_ref().is_some_and(|member| member != ty))
+            }) {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        match lists(expected) {
+            Some(true) => PlaceBinding::Binds,
+            _ if passed.iter().all(|ty| lists(ty) == Some(false)) => PlaceBinding::Binds,
+            Some(false) if passed.iter().any(|ty| lists(ty) == Some(true)) => PlaceBinding::Open,
+            _ => PlaceBinding::Waits,
+        }
+    }
+
+    /// GEN-5c, condition 6: the place `expected` of a call that a lifted value
+    /// function takes. `found` is what the call writes of the operator's
+    /// parameters and what the place binds of them.
+    pub(super) fn lifted_place(
+        &self,
+        public: &Signature,
+        expected: &Type,
+        found: &[Option<Argument>],
+    ) -> LiftedPlace {
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+        let arguments = trial_arguments(&public.generics, found);
+        let map = ordinary_arguments(&public.generics, &arguments);
+        LiftedPlace {
+            place: expected.clone(),
+            known: public.result.as_ref().map_or(Type::Unknown, |result| {
+                placed(substitute_within(result, &map), &own)
+            }),
+        }
+    }
+
+    /// The same for a symbol, which writes no type of its operator's result.
+    pub(super) fn lifted_symbol_place(&self, public: &Signature, expected: &Type) -> LiftedPlace {
+        let mut found = vec![None; public.generics.len()];
+        from_place(public, Some(expected), &mut found);
+        self.lifted_place(public, expected, &found)
     }
 
     /// GEN-2d, GEN-8d: a public guard and an output request read the
@@ -393,23 +545,8 @@ impl<'a> Typer<'a> {
         // which agrees with any. So a `list<list<f64, cols>, rows>` with
         // `rows` 3 and `cols` not said is still asked to have three
         // rows.
-        let explicit: Vec<Argument> = found
-            .into_iter()
-            .zip(&public.generics)
-            .map(|(found, generic)| {
-                found.unwrap_or_else(|| match generic.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .collect();
-        let map: Vec<(Location, &Argument)> = public
-            .generics
-            .iter()
-            .zip(&explicit)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect();
+        let explicit = trial_arguments(&public.generics, &found);
+        let map = ordinary_arguments(&public.generics, &explicit);
         // GEN-13: a default the call takes is of its parameter's type
         // as the call resolves it. One that is not of the type as it is
         // declared is reported where it is declared, and is none of the
@@ -442,13 +579,7 @@ impl<'a> Typer<'a> {
                 _ => inferred.clone(),
             })
             .collect();
-        let output_map: Vec<_> = public
-            .generics
-            .iter()
-            .zip(&output_arguments)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect();
+        let output_map = ordinary_arguments(&public.generics, &output_arguments);
         let place: Option<Type> = asked
             .then(|| {
                 public
@@ -666,6 +797,10 @@ impl<'a> Typer<'a> {
         let mut resolved = match reflected {
             Ok(resolved) => resolved,
             Err(fault) => {
+                if matches!(fault.fault, Fault::Deferred) && spread_operands(list).next().is_some()
+                {
+                    self.check_deferred_spread_candidates(operator, public, name, given);
+                }
                 self.operator_pack_fault((name, list), given, &fault);
                 return Err(self.fitting_callbacks(
                     (operator.module, public),
@@ -794,6 +929,7 @@ impl<'a> Typer<'a> {
                 place: None,
                 among: None,
                 explicit_result: false,
+                lifted: None,
                 callback: None,
             };
             let report = self.no_one_candidate(
@@ -871,6 +1007,51 @@ impl<'a> Typer<'a> {
         }
         request.type_packs = resolved.packs;
         Ok(request)
+    }
+
+    /// GEN-5, EXPR-2, FN-18: even if a callback's reflected arguments
+    /// are not known, the settled spread has already filled every fixed
+    /// input it can reach. Check which candidates can bind those arguments
+    /// and omit the remaining fixed inputs before deferring selection.
+    fn check_deferred_spread_candidates(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        name: &TokenSite,
+        given: &[Given],
+    ) {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let candidates = self.value_candidates(operator);
+        if candidates.iter().any(|&(module, _, signature)| {
+            let unit = &self.env.program.modules[module];
+            let dependent = dependent_slot(unit, signature);
+            bound(signature, public, given, dependent).is_some_and(|places| {
+                self.fixed_candidate_inputs_supplied(
+                    (signature, signature),
+                    (declaration, public),
+                    &places,
+                    None,
+                )
+            })
+        }) {
+            return;
+        }
+        let wanted = Wanted {
+            place: None,
+            among: None,
+            explicit_result: false,
+            lifted: None,
+            said: None,
+            callback: None,
+        };
+        let report = self.no_one_candidate(
+            (name.text.as_ref(), Location::new(self.env.file, name.span)),
+            public,
+            (given, &wanted),
+            (!candidates.is_empty(), &[]),
+        );
+        self.report_branch_admission(report);
     }
 
     /// Read the public request and reflected keys using this trial's callback.
@@ -1062,6 +1243,7 @@ impl<'a> Typer<'a> {
         };
         if !self.lifted_window(ty, true, &value, Takes::Parameters)
             && !self.lifted_atomic(ty, true, &value, Takes::Parameters)
+            && !self.lifted_fixed_list(ty, &value)
         {
             let ty = fitted_input_pattern(&value, ty).unwrap_or_else(|| ty.clone());
             self.fit_input(value, &ty, &format!("the parameter `{name}`"));

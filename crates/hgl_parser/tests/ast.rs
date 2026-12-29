@@ -143,6 +143,31 @@ fn a_file_lists_its_items_in_order() {
     assert_eq!(codes, ["\"a.one\"", "\"a.two\""]);
 }
 
+/// LEX-10, GEN-39a: only the word before the name marks a dispatch.
+#[test]
+fn dispatch_can_also_be_the_name() {
+    let source =
+        file("module m\nexport dispatch dispatch(x: atomic<S>)\nfn ordinary() => dispatch(1)\n");
+    let functions: Vec<_> = source
+        .items()
+        .filter_map(|item| {
+            let Item::Function(f) = item else { return None };
+            Some((
+                text(f.name()).unwrap(),
+                f.is_dispatch(),
+                f.export().is_some(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            ("dispatch".to_string(), true, true),
+            ("ordinary".to_string(), false, false)
+        ]
+    );
+}
+
 /// FN-1, FN-5, GEN-4: a function's modifiers and its name.
 #[test]
 fn a_function_gives_its_name_and_modifiers() {

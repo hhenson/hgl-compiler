@@ -843,3 +843,229 @@ fn atomic_child_connection_widens_to_abstract_parent() {
         "{run:#?}"
     );
 }
+
+/// EXPR-34.9: the cast of a plain connection retains its input. The cast
+/// of an atomic input instead asks for a new whole value on every tick.
+#[test]
+fn struct_cast_distinguishes_a_graph_leaf_from_an_atomic_publication() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn plain(shape: Shape) -> Round? => shape as Round
+fn atomic_input(shape: atomic<Shape>) -> atomic<Round?> => shape as Round
+"#,
+    )]);
+    for (name, expected) in [
+        ("plain", wire::StructOp::Cast),
+        ("atomic_input", wire::StructOp::LiftedCast),
+    ] {
+        let run = steps(&program, name);
+        assert!(
+            matches!(run.as_slice(), [Step::Wire(Wire {
+            what: Wired::Struct {
+                of: Ok(Operand::Local { local: 0 }),
+                ty: Type::Named { name, .. },
+                operation,
+            }, ..
+        })] if *operation == expected && name == "Round"),
+            "{run:#?}"
+        );
+    }
+}
+
+/// TIME-9a.1–2, EXPR-34.9: apply the operations actually lowered
+/// for graph and node calls, a temporal choice, a write and a cast.
+#[test]
+fn graph_calls_keep_the_leaf_and_node_calls_expose_the_declaration() {
+    use crate::wire::shape::{Shape, UnknownStruct};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+fn by_graph(shape: Shape) -> Shape => shape
+fn by_node(shape: Shape) -> Shape { when { return shape } }
+const fn title(shape: Shape) -> str => shape.name
+fn lifted(shape: Shape) -> str => title(shape)
+fn counted(book: dict<str, Shape>) -> i64 => len(book)
+fn passed(round: Round) -> Round? => by_graph(round) as Round
+fn other(square: Square) -> Round? => by_graph(square) as Round
+fn lost(round: Round) -> Round? => by_node(round) as Round
+fn mixed(side: bool, round: Round, square: Square) -> Shape =>
+    if side { round } else { square }
+fn moved(key: str, round: Round, square: Square) -> Shape {
+    var book: dict<str, Shape> = {"x": round}
+    book[key] = square
+    return book["x"]
+}
+"#,
+    )]);
+    let input = |name| &crate::tests::signature(&program, "m", name).parameters[0].ty;
+    let declared = input("by_graph");
+    let round = Shape::Struct(input("passed"));
+    let square = Shape::Struct(input("other"));
+    for (name, source, expected) in [
+        ("passed", round, Ok(round)),
+        ("other", square, Ok(Shape::Null)),
+        ("lost", round, Err(UnknownStruct)),
+    ] {
+        let run = steps(&program, name);
+        let [Step::Wire(call), Step::Wire(cast)] = run.as_slice() else {
+            panic!("expected a call followed by a cast: {run:#?}")
+        };
+        let held = call.what.output_shape(&program, declared, source).unwrap();
+        assert_eq!(
+            cast.what.output_shape(&program, input("passed"), held),
+            expected
+        );
+    }
+    let at = At::new(&program, "mixed", 0);
+    let run = at.lower(0);
+    let Some(choice) = run.steps.iter().find_map(|step| match step {
+        Step::Selection(choice) => Some(choice),
+        _ => None,
+    }) else {
+        panic!("expected a temporal selection: {run:#?}")
+    };
+    let selected = |other| choice.output_shape(0, &at.body.locals, [round, other]);
+    assert_eq!(selected(round), round);
+    assert_eq!(selected(Shape::Null), round);
+    assert_eq!(selected(square).concrete(&program), Err(UnknownStruct));
+    let lifted = last(&At::new(&program, "lifted", 0), 0);
+    let Wired::Lifted { lifted } = lifted.what else {
+        panic!("expected a lifted call")
+    };
+    let argument = lifted.admits[0].as_ref().unwrap();
+    assert_eq!(
+        argument.admission(&program, [round]),
+        Ok(wire::shape::Admission::Whole)
+    );
+    assert_eq!(
+        argument.admission(&program, [selected(square)]),
+        Err(UnknownStruct)
+    );
+    let counted = last(&At::new(&program, "counted", 0), 0);
+    let Wired::Lifted { lifted } = counted.what else {
+        panic!("expected lifted len")
+    };
+    let book = lifted.admits[0].as_ref().unwrap();
+    assert_eq!(
+        book.admission(&program, [round, square]),
+        Ok(wire::shape::Admission::Whole)
+    );
+    assert_eq!(
+        book.admission(&program, [selected(square)]),
+        Ok(wire::shape::Admission::Structure)
+    );
+    let place = replacement(last(&At::new(&program, "moved", 1), 1));
+    let held = place
+        .member
+        .written_shape(declared, 0, false, round, square);
+    assert_eq!(held.cast(&program, input("passed")), Err(UnknownStruct));
+    let read = last(&At::new(&program, "moved", 2), 2);
+    let Wired::Child { by, .. } = read.what else {
+        panic!("expected a child")
+    };
+    assert_eq!(by.shape(declared, 0, held, [square]), held);
+}
+
+/// TYPE-9, EXPR-34.9: erasing the atomic around a scalar nullable
+/// leaves the cast a per-tick operation.
+#[test]
+fn a_normalized_scalar_cast_is_still_lifted() {
+    let program = program(&[("m.hgl", "module m\nfn same(x: i64) -> i64? => x as i64\n")]);
+    let run = steps(&program, "same");
+    assert!(
+        matches!(
+            run.as_slice(),
+            [Step::Wire(Wire {
+                what: Wired::Struct {
+                    operation: wire::StructOp::LiftedCast,
+                    ..
+                },
+                ..
+            })]
+        ),
+        "{run:#?}"
+    );
+}
+
+fn replacement(updated: Wire) -> wire::Replacement {
+    let Wired::Made { parts, .. } = updated.what else {
+        panic!("expected a write")
+    };
+    let wire::Parts::Replaced {
+        place: Ok(place), ..
+    } = *parts
+    else {
+        panic!("expected a retained path")
+    };
+    place
+}
+
+/// TIME-9a.1, GEN-21a, EXPR-34.9: a growing and a fixed list can have
+/// the same two entries. Only the fixed list has one source at -1.
+#[test]
+fn the_declared_list_shape_decides_which_sources_reach_a_negative_index() {
+    use crate::wire::shape::{Shape, UnknownStruct};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+fn moved_end(round: Round, square: Square) -> Shape {
+    var xs: list<Shape> = [round, square]
+    xs[-1] = square
+    return xs[-1]
+}
+fn fixed_end(round: Round, square: Square) -> Shape {
+    var xs: list<Shape, 2> = [round, square]
+    xs[-1] = square
+    return xs[-1]
+}
+"#,
+    )]);
+    for (name, moving) in [("moved_end", true), ("fixed_end", false)] {
+        let signature = crate::tests::signature(&program, "m", name);
+        let declared = signature.result.as_ref().unwrap();
+        let target = &signature.parameters[0].ty;
+        let round = Shape::Struct(target);
+        let square = Shape::Struct(&signature.parameters[1].ty);
+        let place = replacement(last(&At::new(&program, name, 1), 1));
+        // The first position can also receive the square after growth
+        // changes which position is last (GEN-21g).
+        let first = place
+            .member
+            .written_shape(declared, -1, false, round, square);
+        assert_eq!(
+            first,
+            if moving {
+                Shape::Struct(declared)
+            } else {
+                round
+            }
+        );
+        let last_part = place
+            .member
+            .written_shape(declared, -1, true, square, square);
+        assert_eq!(last_part, square);
+        let read = last(&At::new(&program, name, 2), 2);
+        let Wired::Child { by, .. } = read.what else {
+            panic!("expected a child")
+        };
+        let selected = by.shape(declared, -1, last_part, [first, last_part]);
+        assert_eq!(
+            selected.cast(&program, target),
+            if moving {
+                Err(UnknownStruct)
+            } else {
+                Ok(Shape::Null)
+            },
+            "{name}"
+        );
+    }
+}

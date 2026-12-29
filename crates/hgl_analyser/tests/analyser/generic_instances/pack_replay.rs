@@ -716,6 +716,160 @@ fn partial_pack_is_decided_beside_an_unrelated_one() {
     );
 }
 
+/// GEN-2, FN-17: a callback that names a pack an earlier tuple settled
+/// still decides the other pack it names, before a later tuple does (#2100).
+#[test]
+fn settled_pack_leaves_a_callback_to_decide_another() {
+    let declaration = "const fn whole(t: tuple<f64>, u: tuple<i64>) -> bool => true\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Ps>, tuple<...Qs>) -> bool, b: tuple<...Ps>) -> bool => true";
+    let call = "f((1,), whole, (1,))";
+    let early = early_pack_call(declaration, "1", call);
+    assert_eq!(early.summary(), NONE, "{}", early.report);
+    assert_eq!(pack_types(body(&early, "run_it")), [["i64"], ["f64"]]);
+    check_both_codes(
+        declaration,
+        &[
+            ("1", call, &[]),
+            ("1", "f((chosen,), whole, (1,))", &[]),
+            ("1", "f((1,), whole, (true,))", &[MISMATCH]),
+            ("1", "f((1.5,), whole, (1,))", &[MISMATCH]),
+        ],
+    );
+}
+
+/// GEN-2, GEN-10, FN-17: so does one that supplies the other pack through its
+/// result, whose width is the callback's own (#2100).
+#[test]
+fn settled_pack_leaves_a_callback_result_to_decide_another() {
+    let declaration = "const fn whole(u: tuple<i64>) -> tuple<f64, f64> => (1.5, 2.5)\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>) -> tuple<...Ps>, b: tuple<...Ps>) -> bool => true";
+    for call in [
+        "f((1,), whole, (1, 2))",
+        "f((1,), fn(u) => (1.5, 2.5), (1, 2))",
+        "f((1,), fn(u) => if u[0] == 1 { (1.5, 2.5) } else { (2.5, 1.5) }, (1, 2))",
+    ] {
+        let early = early_pack_call(declaration, "1", call);
+        assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);
+        assert_eq!(
+            pack_types(body(&early, "run_it")),
+            [vec!["i64"], vec!["f64", "f64"]],
+            "{call}"
+        );
+    }
+    check_both_codes(
+        declaration,
+        &[
+            ("1", "f((chosen,), whole, (1, 2))", &[]),
+            ("1", "f((1,), whole, (1, true))", &[MISMATCH]),
+        ],
+    );
+}
+
+/// GEN-2, FN-17d: the types a function type fixes beside an undecided pack
+/// still give a generic function its arguments, in its result and in an
+/// input, and an anonymous function's value its place (#2100).
+#[test]
+fn undecided_pack_keeps_the_fixed_types_beside_it() {
+    let declaration = "const fn made<T>(u: tuple<i64>) -> tuple<list<T>, f64> => ([], 1.5)\n\
+        const fn taken<T>(t: tuple<list<T>, f64>, u: tuple<i64>) -> bool => true\n\
+        const fn beside<T, ...Us>(u: tuple<...Us>) -> tuple<list<T>, f64> => ([], 1.5)\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true\n\
+        const fn g<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<list<i64>, ...Ps>, tuple<...Qs>) -> bool, b: tuple<...Ps>) -> bool => true";
+    for call in [
+        "f((1,), made, (1,))",
+        "f((1,), beside, (1,))",
+        "f((1,), fn(u) => ([], 1.5), (1,))",
+        "f((1,), fn(u) { return ([], 1.5) }, (1,))",
+        "g((1,), taken, (1,))",
+    ] {
+        let early = early_pack_call(declaration, "1", call);
+        assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);
+        assert_eq!(
+            pack_types(body(&early, "run_it")),
+            [["i64"], ["f64"]],
+            "{call}"
+        );
+    }
+    check_both_codes(
+        declaration,
+        &[
+            ("1", "f((chosen,), made, (1,))", &[]),
+            ("1", "f((1,), made, (true,))", &[MISMATCH]),
+        ],
+    );
+}
+
+/// GEN-10, FN-17d: a pack of the callback's own that the settled types decide
+/// gives its result a width, beside a type that only the result decides (#2100).
+#[test]
+fn settled_pack_gives_a_callbacks_own_pack_its_width() {
+    let declaration = "native const fn after<T, ...Us>(u: tuple<...Us>) -> tuple<list<T>, ...Us>\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true";
+    let call = "f((1.5,), after, (1,))";
+    let early = early_pack_call(declaration, "1", call);
+    assert_eq!(early.summary(), NONE, "{}", early.report);
+    assert_eq!(pack_types(body(&early, "run_it")), [["f64"], ["f64"]]);
+}
+
+/// GEN-3, GEN-10, FN-17d: so does one that an input can split only once
+/// another has decided the pack beside it, in either order (#2100).
+#[test]
+fn split_input_gives_a_callbacks_own_pack_its_types() {
+    let declaration = "native const fn after<T, ...Us, ...Vs>(u: tuple<...Us, ...Vs>, v: tuple<...Vs>) -> tuple<list<T>, ...Us>\n\
+        native const fn before<T, ...Us, ...Vs>(v: tuple<...Vs>, u: tuple<...Us, ...Vs>) -> tuple<list<T>, ...Us>\n\
+        const fn f<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<...Qs>, tuple<i64>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true\n\
+        const fn g<...Qs, ...Ps>(q: tuple<...Qs>, cb: const fn(tuple<i64>, tuple<...Qs>) -> tuple<list<i64>, ...Ps>, b: tuple<...Ps>) -> bool => true";
+    for call in ["f((1.5, 1), after, (1,))", "g((1.5, 1), before, (1,))"] {
+        let early = early_pack_call(declaration, "1", call);
+        assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);
+        assert_eq!(
+            pack_types(body(&early, "run_it")),
+            [vec!["f64", "i64"], vec!["f64"]],
+            "{call}"
+        );
+    }
+}
+
+/// GEN-2, GEN-2b (item 4), FN-17: an input that has only a width leaves the
+/// pack to the callback's result, with no later argument to decide it (#2100).
+#[test]
+fn callback_result_decides_a_pack_its_input_leaves_open() {
+    let declaration =
+        "const fn f<...Ps>(cb: const fn(tuple<...Ps>) -> tuple<...Ps>) -> bool => true";
+    let early = early_pack_call(declaration, "1", "f(fn(t) => (1.5,))");
+    assert_eq!(early.summary(), NONE, "{}", early.report);
+    assert_eq!(pack_types(body(&early, "run_it")), [["f64"]]);
+}
+
+/// GEN-2, GEN-7, GEN-17, FN-17: the instance holds a callback to the pack
+/// that a graph value settles, as the direct call does, and selects a generic
+/// function or an operator by it (#2103).
+#[test]
+fn settled_pack_checks_a_named_callback() {
+    let declaration = format!(
+        "const fn text(t: tuple<f64, str>) -> bool => true\n\
+         const fn second<T>(t: tuple<f64, T>) -> bool => true\n\
+         operator judged<T>(t: T) -> bool\n\
+         impl const fn judged(t: tuple<f64, f64>) -> bool => true\n\
+         {TUPLE_AND_CALLBACK}"
+    );
+    check_both_codes(
+        &declaration,
+        &[
+            ("1.5", "f((1.5, chosen), text)", &[MISMATCH]),
+            (
+                "1.5",
+                "f((1.5, chosen), fn(t: tuple<f64, str>) => true)",
+                &[MISMATCH],
+            ),
+            ("\"a\"", "f((1.5, chosen), text)", &[]),
+            ("1.5", "f((1.5, chosen), second)", &[]),
+            ("1.5", "f((1.5, chosen), judged)", &[]),
+            ("\"a\"", "f((1.5, chosen), judged)", &[MISMATCH]),
+        ],
+    );
+}
+
 /// GEN-2b (item 4), FN-8: what a partial tuple says of a type is no place
 /// for the values, whether they decide the pack or lack context too.
 #[test]

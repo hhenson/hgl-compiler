@@ -364,7 +364,7 @@ fn a_local_in_a_types_place_is_the_wrong_kind_alone() {
     );
 }
 
-/// GEN-5g condition 9: a candidate that takes brackets as the list their
+/// GEN-5g condition 2: a candidate that takes brackets as the list their
 /// entries make outranks one that re-reads them as the fixed-size list
 /// another argument decided, in either order (#1622). Condition 10: a
 /// pattern a candidate declares is no re-reading. Two that cross are

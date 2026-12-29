@@ -9,8 +9,10 @@
 
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/nested_bindings.h>
+#include <hgraph/runtime/nested_graph_node.h>
 #include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/metadata/type_registry.h>
+#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <array>
 #include <map>
@@ -26,6 +28,7 @@ constexpr const char* selector_name = "hgl.capture_key";
 
 struct Attempt {
     hgraph::DateTime ended_at{};
+    hgraph::DateTime restarted_at = hgraph::MIN_DT;
     hgraph::GraphValue* part = nullptr;
     i64 key = 0;
     bool initial = true;
@@ -206,21 +209,104 @@ struct CaptureResult {
 
 // ERR-8: both the fixed host and the switch take their own selector
 // first. Check its type before accessing the private lifetime cache.
-hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now) {
+hgraph::NodeView find_selector(const hgraph::GraphView& live, hgraph::DateTime now) {
+    if (live.parent_kind() != hgraph::GraphParentKind::Nested) {
+        return {};
+    }
     const auto host = live.as_nested().parent_node();
-    auto selector = host.input(now).indexed_child_at(0).bound_output().owner_node();
-    if (!selector.valid() || !selector.schema() || !selector.schema()->display_name ||
-        std::string_view{selector.schema()->display_name} != selector_name) {
+    const auto inputs = host.input(now);
+    if (!inputs.schema() || inputs.schema()->kind != hgraph::TSTypeKind::TSB ||
+        inputs.schema()->field_count() == 0) {
+        return {};
+    }
+    auto selector = inputs.indexed_child_at(0).bound_output().owner_node();
+    if (selector.valid() && selector.schema() && selector.schema()->display_name &&
+        std::string_view{selector.schema()->display_name} == selector_name) {
+        return selector;
+    }
+    return {};
+}
+
+hgraph::NodeView selector_of(const hgraph::GraphView& live, hgraph::DateTime now) {
+    auto selector = find_selector(live, now);
+    if (!selector.valid()) {
         throw std::logic_error("capture host has no lifetime selector");
     }
     return selector;
+}
+
+/// Carry the sample through inner captures started during the outer part's
+/// restart cycle, including branches first selected during evaluation.
+const void* enclosing_restart(hgraph::GraphView graph, hgraph::DateTime now) {
+    while (graph.parent_kind() == hgraph::GraphParentKind::Nested) {
+        auto parent = graph.as_nested().parent_node().graph();
+        if (graph.node_count() != 0) {
+            const auto selector = find_selector(parent, now);
+            if (selector.valid()) {
+                const auto& attempt = Attempt::of(selector);
+                if (!attempt.initial && attempt.restarted_at == now &&
+                    attempt.part == graph.node_at(0).graph_value()) {
+                    return graph.data();
+                }
+            }
+        }
+        graph = std::move(parent);
+    }
+    return nullptr;
+}
+
+bool produced_inside(hgraph::NodeView producer, const void* graph_data) {
+    while (producer.valid()) {
+        const auto graph = producer.graph();
+        if (graph.data() == graph_data) {
+            return true;
+        }
+        if (graph.parent_kind() != hgraph::GraphParentKind::Nested) {
+            break;
+        }
+        producer = graph.as_nested().parent_node();
+    }
+    return false;
 }
 
 } // namespace
 
 void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
-    Attempt::of(selector_of(boundary.graph(), now)).part = node.graph_value();
+    auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
+    attempt.part = node.graph_value();
+    if (!attempt.initial) {
+        attempt.restarted_at = now;
+    }
+    const auto* inherited = attempt.initial ? enclosing_restart(boundary.graph(), now) : nullptr;
+    if (attempt.initial && !inherited) {
+        return;
+    }
+
+    // CTRL-2: the switch samples the host inputs. try_except_ binds the
+    // actual consumers silently before starting the part, so sample their
+    // own routes. The SDK schedules active boundary consumers after start.
+    const auto nested = boundary.as<hgraph::SingleNestedGraphNodeView>();
+    const auto inputs = boundary.input(now);
+    const auto part = node.graph();
+    const auto* designation = hgraph::schema_descriptor<CaptureReference>::ts_meta();
+    for (const auto& binding : nested.context().spec.input_bindings) {
+        auto target = hgraph::walk_ts_path(part.node_at(binding.target.node).input(now), binding.target.path);
+        if (!target.valid() || target.is_reference() || target.schema() == designation) {
+            continue;
+        }
+        if (inherited && produced_inside(
+                hgraph::resolve_forwarding_source(target.bound_output().borrowed_ref()).owner_node(), inherited)) {
+            continue;
+        }
+        // A sampled bind to the same keyed route can be a no-op. Detach
+        // the fresh, silent route first, then rebuild its declared view
+        // from the host since that view may be owned by the old binding.
+        target.borrowed_ref(hgraph::MIN_DT).unbind_output();
+        auto source = hgraph::walk_source_to_output(inputs.borrowed_ref(), binding.source_path);
+        source = hgraph::detail::declared_source_view(target, std::move(source), binding.source_view_schema);
+        hgraph::bind_sampled_input_to_source(std::move(target), source, now);
+    }
 }
 
 void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::NodeView node,

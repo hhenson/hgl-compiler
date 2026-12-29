@@ -675,7 +675,7 @@ pub struct RunPlan {
     /// that order.
     pub sequenced: bool,
     /// The target's call over `given`: a held call of a temporal
-    /// function, or a value function lifted (TST-5, FN-6), whose last
+    /// function or service, or a lifted value function (TST-5, FN-6), whose last
     /// step gives the result.
     pub call: Result<Run, Unwritten>,
     /// CEVAL-1, CRUN-8: what core's `record` records, an application's
@@ -905,8 +905,8 @@ struct Part<'a> {
     compared: bool,
     /// True where the target is known to be temporal whatever its
     /// declaration: an application's entry (RUN-1), a native one
-    /// among them (NATIVE-1). Else only a temporal `fn` is wired as a
-    /// held call, and a value function is lifted (TST-5).
+    /// among them (NATIVE-1). A temporal `fn` or service is also wired as
+    /// a held call, and a value function is lifted (TST-5).
     temporal: bool,
 }
 
@@ -936,10 +936,14 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             _ => None,
         }
     });
+    // TST-5, SVC-3 and SVC-3a: wire a service as a temporal call.
+    // Ordinary service wiring resolves its instance, including the default path.
     let temporal = entry
         || callee.declaration().is_some_and(|(module, declaration)| {
-            program.modules[module].declarations[declaration].kind
-                == DeclarationKind::Function(Role::Temporal)
+            matches!(
+                program.modules[module].declarations[declaration].kind,
+                DeclarationKind::Function(Role::Temporal) | DeclarationKind::Interface(_)
+            )
         });
     // The defaults of the `const` parameters the call leaves out, which
     // are evaluated after the arguments written (EXPR-2); of a value

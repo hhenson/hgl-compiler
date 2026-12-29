@@ -263,11 +263,9 @@ f64 detail::floor_quotient(f64 lhs, f64 rhs) {
         }
         return std::copysign(std::floor(quotient), quotient);
     }
-    // The floor of the exact quotient of two finite numbers, as CPython's
-    // `float_floor_div` computes it:
-    // the remainder `fmod` gives is exact, so `lhs - remainder` is a
-    // multiple of `rhs`, and the quotient of the two is the floor or one
-    // above it.
+    // NUM-1: use the exact fmod remainder, then round the computed quotient
+    // to the nearest whole number, with ties down. The subtraction and
+    // division round to binary64, so a large result can miss the exact floor.
     f64 remainder = std::fmod(lhs, rhs);
     f64 whole = (lhs - remainder) / rhs;
     if (remainder != 0.0 && ((rhs < 0.0) != (remainder < 0.0))) {

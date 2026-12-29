@@ -1,12 +1,13 @@
 //! One live copy of a graph: its start, its cycles and its end.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::due;
 use crate::failure::{Failure, Failures};
 use crate::flow::Job;
 use crate::given::Given;
 use crate::graph::{self, Walked};
+use crate::hints::RunHints;
 use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::Cx;
 use crate::plan::Plan;
@@ -24,6 +25,8 @@ use crate::wiring::NodeId;
 #[must_use = "an instance that is dropped calls no `stop`"]
 pub struct Instance {
     id: InstanceId,
+    scheduler: u64,
+    hints: Option<Weak<RunHints>>,
     plan: Arc<Plan>,
     /// Its values, and which nodes are due.
     frame: Frame,
@@ -76,8 +79,13 @@ impl Instance {
         let id = sched.number();
         let in_cycle = sched.began(now);
         let (hints, given) = sched.shared();
-        let mut cx = Cx::new(now, id, hints, in_cycle).of(plan, given);
-        graph::start(plan, &mut frame.write(), &mut cx)?;
+        let mut cx = Cx::running(now, id, hints, in_cycle).of(plan, given);
+        if let Err(failed) = graph::start(plan, &mut frame.write(), &mut cx) {
+            if let Some(hints) = hints.get() {
+                hints.lock().retire(id);
+            }
+            return Err(failed);
+        }
         // Such a node makes that cycle (TIME-10). In the one that is under way it
         // is due, and needs no hint.
         let first = plan.begins.first().filter(|_| !in_cycle);
@@ -86,8 +94,16 @@ impl Instance {
             cx.update_hint(None, Some(now));
         }
         let begins = first.is_some();
+        if let Some(queue) = hints.get() {
+            let mut queue = queue.lock();
+            // Hints that share a start deadline may all rearm separately.
+            let pending = queue.len();
+            queue.reserve_deadlines(pending);
+        }
         Ok(Instance {
             id,
+            scheduler: sched.identity(),
+            hints: hints.get().map(Arc::downgrade),
             plan: Arc::clone(plan),
             frame,
             now,
@@ -157,7 +173,7 @@ impl Instance {
     /// An instance may be walked more than once at one `now`: a walk begins
     /// with what is due and nothing else, resets nothing and clears nothing
     /// up. Panics if `now` lies before the last walk, or is no time of a run
-    /// (CRUN-3).
+    /// (CRUN-3), or if it is given a different scheduler than at start.
     ///
     /// A walk may end though a node [is due](Self::is_due) still: that one
     /// waits for another graph of the run. The caller walks the instance again
@@ -172,6 +188,12 @@ impl Instance {
             return Ok(());
         }
         assert!(now >= self.now, "a cycle lies before the last one");
+        assert_eq!(
+            self.scheduler,
+            sched.identity(),
+            "an instance uses its own scheduler"
+        );
+        let (hints, given) = sched.shared();
         sched.check_end(now);
         if now != self.now {
             self.walk = 0;
@@ -181,11 +203,10 @@ impl Instance {
         self.completed = false;
         self.now = now;
         self.begins = false;
-        let (hints, given) = sched.shared();
         if !self.plan.services.is_empty() {
             self.enter_services(now, given);
         }
-        let mut cx = Cx::new(now, self.id, hints, true).of(&self.plan, given);
+        let mut cx = Cx::running(now, self.id, hints, true).of(&self.plan, given);
         cx.walk = self.walk;
         if self.walk != 0 {
             cx.publications = Some(&mut self.publications);
@@ -200,6 +221,9 @@ impl Instance {
         // Those that the walk did not reach wait for the next one.
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
+        if self.hints.is_none() {
+            self.hints = hints.get().map(Arc::downgrade);
+        }
         match walked {
             Ok(Walked::Done) => {
                 self.completed = true;
@@ -240,8 +264,7 @@ impl Instance {
     /// it, and so does whoever holds an instance that failed (ERR-8).
     ///
     /// - No node of it is evaluated again, in this cycle neither, and its
-    ///   pending wakes are gone. A hint that is still in the queue finds an
-    ///   instance that has ended, and makes no cycle.
+    ///   pending hints are removed.
     /// - Every node that started is stopped, the last first, also the one that
     ///   failed (CRUN-6). They read the time of the last cycle. A `stop` that
     ///   fails or panics does not keep the others from stopping.
@@ -256,8 +279,23 @@ impl Instance {
         if std::mem::replace(&mut self.ended, true) {
             return Ok(());
         }
+        self.retire_hints();
         self.services = Default::default();
         let frame = &mut self.frame.write();
         graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, given)
+    }
+
+    fn retire_hints(&self) {
+        if let Some(hints) = self.hints.as_ref().and_then(Weak::upgrade) {
+            hints.lock().retire(self.id);
+        }
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.retire_hints();
+        }
     }
 }

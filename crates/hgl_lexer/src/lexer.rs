@@ -782,8 +782,16 @@ impl<'a> Lexer<'a> {
             {
                 self.pos += 1 + time;
                 // LEX-11: "A zoned datetime may leave out its offset".
-                self.pos += self.utc_offset_length().unwrap_or(0);
-                well_formed = self.zone_after_time();
+                let offset = self.utc_offset_length();
+                let signed_offset = offset != 0 && matches!(self.peek(), Some(b'+' | b'-'));
+                self.pos += offset;
+                // LEX-18: consume the malformed offset tail before looking
+                // for an attached zone, so both stay in the rejected token.
+                let malformed_offset = signed_offset && self.peek().is_some_and(is_ident_continue);
+                if malformed_offset {
+                    self.eat_while(|byte| is_ident_continue(byte) || byte == b':');
+                }
+                well_formed = self.zone_after_time() && !malformed_offset;
             }
         } else if let Some(time) = self.clock_time_length(0) {
             self.pos += time;
@@ -797,7 +805,11 @@ impl<'a> Lexer<'a> {
         // `@2026-09-03t09:30` (lowercase t), `@09:30:15.1234567` (a seventh
         // fraction digit), `@12` (neither a date nor a time).
         if !well_formed || self.peek().is_some_and(is_ident_continue) {
-            self.eat_while(|byte| is_ident_continue(byte) || byte == b':');
+            // A colon immediately after a closed zone can separate a key
+            // from its value, even when the temporal literal was malformed.
+            if self.peek() != Some(b':') || !self.text[start..self.pos].ends_with(']') {
+                self.eat_while(|byte| is_ident_continue(byte) || byte == b':');
+            }
             let literal = &self.text[start..self.pos];
             let diagnostic = self
                 .error(
@@ -854,26 +866,20 @@ impl<'a> Lexer<'a> {
         Some(length)
     }
 
-    /// The length of a UTC offset at the cursor: `Z`, `+HH`, `-HH`, `+HH:MM`
-    /// or `-HH:MM`; or `None`. A sign followed by anything but exactly two
-    /// digits is left as an operator. Whether the hours and minutes exist
-    /// (LEX-19) is checked with the literal's value.
-    fn utc_offset_length(&self) -> Option<usize> {
+    /// The length of the offset prefix, or zero if there is none.
+    /// LEX-18: two digits after a sign begin an offset. Extra digits
+    /// are left for the caller to collect with any attached zone.
+    fn utc_offset_length(&self) -> usize {
         match self.peek() {
-            Some(b'Z') => Some(1),
+            Some(b'Z') => 1,
             Some(b'+' | b'-') if self.digits_at(1, 2) => {
-                let mut length = 3;
-                if self.peek_at(length) == Some(b':') && self.digits_at(length + 1, 2) {
-                    length += 3;
-                }
-                // `-123` is subtraction of 123, not an offset `-12` then `3`.
-                if self.digits_at(length, 1) {
-                    None
+                if self.peek_at(3) == Some(b':') && self.digits_at(4, 2) {
+                    6
                 } else {
-                    Some(length)
+                    3
                 }
             }
-            _ => None,
+            _ => 0,
         }
     }
 
@@ -1910,15 +1916,19 @@ mod tests {
         // Subtraction of two times, with and without spaces.
         assert_eq!(kinds_of("@09:30 - @09:00"), [Temporal, Minus, Temporal]);
         assert_eq!(kinds_of("@09:30-@09:00"), [Temporal, Minus, Temporal]);
-        // An offset is a sign and exactly two digits; otherwise the sign is
-        // an operator.
+        // A sign with fewer than two digits stays an operator.
         assert_eq!(
             tokens_of("@2026-09-03T09:30-5"),
             [(Temporal, "@2026-09-03T09:30"), (Minus, "-"), (Int, "5")]
         );
+        assert_eq!(kinds_of("@2026-09-03T09:30+5m"), [Temporal, Plus, Duration]);
         assert_eq!(
-            tokens_of("@2026-09-03T09:30-123"),
-            [(Temporal, "@2026-09-03T09:30"), (Minus, "-"), (Int, "123")]
+            kinds_of("@2026-09-03T09:30 + 10s"),
+            [Temporal, Plus, Duration]
+        );
+        assert_eq!(
+            kinds_of("@2026-09-03T09:30Z+10s"),
+            [Temporal, Plus, Duration]
         );
         // A time alone takes no offset.
         assert_eq!(
@@ -1966,6 +1976,52 @@ mod tests {
             assert_eq!(tokens[0].0, Temporal, "{text}");
             assert_eq!(reports(text)[0].1, "LEX-18", "{text}");
         }
+    }
+
+    #[test]
+    fn malformed_offsets_stay_in_the_temporal_token() {
+        // LEX-18: a sign and two digits begin an offset.
+        for literal in [
+            "@2026-09-03T09:30+10s",
+            "@2026-09-03T09:30+100s",
+            "@2026-09-03T09:30+1000ms",
+            "@2026-09-03T09:30+123h",
+            "@2026-09-03T09:30-100s",
+            "@2026-09-03T09:30-123",
+            "@2026-09-03T09:30+01:123",
+            "@2026-09-03T09:30+100[UTC]",
+            "@2026-09-03T09:30+01:123[Europe/London]",
+        ] {
+            let text = format!("{literal},");
+            let (_, tokens) = rejected(&text);
+            assert_eq!(tokens, [(Temporal, literal), (Comma, ",")]);
+            assert_eq!(
+                reports(&text),
+                [(codes::DATE_TIME_MALFORMED, "LEX-18", literal)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_zone_leaves_the_key_separator_after_a_malformed_offset() {
+        // LEX-18: the malformed literal ends with its attached zone.
+        let text = "{@2026-09-03T09:30+100[UTC]: 1}";
+        let literal = "@2026-09-03T09:30+100[UTC]";
+        let (_, tokens) = rejected(text);
+        assert_eq!(
+            tokens,
+            [
+                (LBrace, "{"),
+                (Temporal, literal),
+                (Colon, ":"),
+                (Int, "1"),
+                (RBrace, "}"),
+            ]
+        );
+        assert_eq!(
+            reports(text),
+            [(codes::DATE_TIME_MALFORMED, "LEX-18", literal)]
+        );
     }
 
     #[test]

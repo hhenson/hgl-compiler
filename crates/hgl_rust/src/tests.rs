@@ -866,11 +866,11 @@ fn pick(side: bool, a: f64, b: f64) -> ref f64 {
         return b
     }
 }
-fn with_math(x: i64) -> i64 {
-    when { return x + 1 }
+fn with_math(x: i64) -> bool {
+    when { return x > 0 }
     stop { }
 }
-fn calls_math(x: i64) -> i64 => with_math(x)
+fn calls_math(x: i64) -> bool => with_math(x)
 test uses_math { eval calls_math([1]) }
 fn with_var(x: i64) -> i64 {
     when {
@@ -885,16 +885,54 @@ fn with_var(x: i64) -> i64 {
         [
             "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
-            "12: a call in a node handler",
+            "12: the `Target::Function` call of `gt_` (`>`)",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
     assert_eq!(
         report.unsupported_form.as_deref(),
-        Some("a call in a node handler")
+        Some("the `Target::Function` call of `gt_` (`>`)")
     );
     assert!(output.files.is_empty());
+}
+
+/// OPS-12, NUM-11. Diagnostics name the unwritten comparison and tolerance.
+#[test]
+fn written_nodes_name_unsupported_comparisons() {
+    let (_, said) = module(
+        "module m
+fn ordered(x: i64) -> i64 {
+    when {
+        let m = if x > 2 { x * 2 } else { 1 }
+        return 12 // (m - 1)
+    }
+}
+fn close(x: f64, y: f64) -> bool {
+    when { return x =={rel: 0.01} y }
+}
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "4: the `Target::Function` call of `gt_` (`>`)",
+            "9: the operation `eq_` with a nondefault `rel`",
+        ],
+    );
+}
+
+/// FN-8, NATIVE-7. An unsupported pack can expand past the declaration's slots.
+#[test]
+fn written_nodes_decline_unsupported_native_packs() {
+    let (_, said) = module(
+        "module m
+fn both(a: bool, b: bool, c: bool) -> bool {
+    when { return all_(a, b, c) }
+}
+",
+    );
+    assert_eq!(said, ["3: the operation `all_`"]);
 }
 
 /// UNIT-11, GEN-2 and FN-3. Until core supplies null_sink, give the prelude a
@@ -958,4 +996,45 @@ export fn fixture_unused(input: i64) -> i64 => input
     ]);
     assert!(said.is_empty(), "{said:?}");
     assert!(output.crates.iter().all(|krate| krate.name != "core_"));
+}
+
+/// MESH-1: decline the ask, even when the result type is unsupported too.
+#[test]
+fn a_mesh_ask_is_declined_at_the_call() {
+    let (_, said) = module(
+        "module m
+mesh price(id: i64) -> result<i64, error>
+fn quote(id: i64) -> result<i64, error> =>
+    price(id)
+",
+    );
+    assert_eq!(said, ["4: a mesh ask"]);
+}
+
+/// MESH-1.4–5: the ask takes precedence over its enclosing graph construct.
+#[test]
+fn nested_mesh_asks_name_the_callback_or_branch_call() {
+    let source = r#"module m
+mesh price{rate: f64 = 0.0}(id: str) -> result<f64, error>
+fn quotes(ids: list<str>) -> list<result<f64, error>> => map(price, ids)
+fn adjusted(ids: list<str>) -> list<result<f64, error>> => map(price{rate: 0.02}, ids)
+fn chosen(live: bool, id: str) -> result<f64, error> =>
+    if live { price(id) } else { ok(0.0) }
+"#;
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        let _ = transpile(lowered, &mut diagnostics);
+        for ask in ["price, ids", "price{rate: 0.02}", "price(id)"] {
+            let start = source.find(ask).unwrap();
+            assert!(
+                diagnostics.as_slice().iter().any(|report| {
+                    report.code.as_str() == "target.unsupported"
+                        && report.primary.span.start as usize == start
+                        && report.message.contains("mesh")
+                }),
+                "{ask}: {:?}",
+                diagnostics.as_slice()
+            );
+        }
+    });
 }

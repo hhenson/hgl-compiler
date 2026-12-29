@@ -1,6 +1,36 @@
-//! CTRL-2, RUN-4. Check a failed field default in a selected temporal arm on hgraph.
+//! Graph control regressions on hgraph (CTRL-2, CTRL-5, CTRL-10, RUN-4).
+
+use std::path::PathBuf;
 
 use super::{hgl_in, scratch, sdk_named, text, write};
+
+/// Runs a two-case fixture and gives the scratch directory for any follow-up.
+fn run_two_sdk_cases(scratch_name: &str, filename: &str, source: &str) -> Option<PathBuf> {
+    if !sdk_named() {
+        return None;
+    }
+    let root = scratch(scratch_name);
+    let file = write(&root, filename, source);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+    Some(root)
+}
+
+/// CTRL-5, CTRL-10: both wiring-time guards must hold to skip the block tail.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn wiring_time_block_returns_run_on_the_sdk() {
+    let _ = run_two_sdk_cases(
+        "wiring-time-block-returns",
+        "m.hgl",
+        include_str!("../../../hgl_lower/src/tests/selection/wiring_time_block.hgl"),
+    );
+}
 
 /// CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): an unselected temporal arm whose
 /// construction leaves out a field with a fallible default (a zone not in
@@ -11,27 +41,13 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn omitted_fallible_field_defaults_run_on_selection() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("omitted-fallible-field-default");
-    let file = write(
-        &root,
+    let Some(root) = run_two_sdk_cases(
+        "omitted-fallible-field-default",
         "audit.omitted_fallible_field_default.hgl",
         include_str!("../../../hgl_hgraph/tests/fixtures/audit.omitted_fallible_field_default.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
+    ) else {
+        return;
+    };
 
     let zoned = write(
         &root,

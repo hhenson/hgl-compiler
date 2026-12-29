@@ -288,8 +288,12 @@ pub(super) fn types_meet_under(
         }
         (Type::Set(left), Type::Set(right))
         | (Type::Endpoint(left), Type::Endpoint(right))
-        | (Type::Delta(left), Type::Delta(right))
-        | (Type::Nullable(left), Type::Nullable(right)) => meet(left, right),
+        | (Type::Delta(left), Type::Delta(right)) => meet(left, right),
+        (Type::Nullable(left_inner), Type::Nullable(right_inner)) => {
+            // TYPE-14: if a payload becomes nullable, its outer nullable
+            // collapses. TYPE-9 can do this to an atomic of a nullable.
+            meet(left_inner, right_inner) || meet(left_inner, right) || meet(left, right_inner)
+        }
         (
             Type::Dict { key, value },
             Type::Dict {

@@ -825,7 +825,9 @@ impl<'a> Typer<'a> {
             }
         }
         if !asks_valid && !alone {
-            add(&mut required, &None);
+            // Only `out` can already be required here. The temporal
+            // input IDs are unique and exclude it (TIME-3).
+            required.extend_from_slice(&inputs);
         }
         (
             hir::Header {
@@ -861,11 +863,8 @@ impl<'a> Typer<'a> {
     /// header stands over it, so each payload read is dominated by a
     /// guard".
     pub(super) fn payload_read(&mut self, local: LocalId, at: Location) {
-        self.input_read(
-            local,
-            at,
-            children::read_whole_all_valid(&self.flow.locals()[local].ty),
-        );
+        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty);
+        self.input_read(local, at, whole);
     }
 
     /// END-3: a delta read needs the input's validity, but reads no
@@ -924,7 +923,30 @@ impl<'a> Typer<'a> {
         let whole = ordinary_place(self.env.program, result).into_owned();
         let delta = Type::delta(result.clone());
         let mark = self.mark();
-        let value = self.expression(node, Some(&whole));
+        // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
+        // the declared children. It does not read a whole abstract value.
+        let source = node.ungrouped();
+        let value = if self.reads_children()
+            && let Some(local) = self.source_local(&source)
+            && self.is_temporal_input(local)
+            && !self.is_reference(local)
+            && self.flow.locals()[local].ty == *result
+            && super::held::has_abstract_child(self.env.program, result)
+        {
+            self.input_read(local, source.at(), false);
+            self.with_position(Modes::NAMING, Some(source.at()), |typer| {
+                typer.expression(node, Some(&whole))
+            })
+        } else {
+            self.expression(node, Some(&whole))
+        };
+        // TIME-9a.3: atomic publication requires the whole value.
+        if matches!(result.omission_removed(), Type::Atomic(_))
+            && self.results.diagnostics.len() == mark.results.diagnostics
+            && self.reject_abstract_read(&value)
+        {
+            return (value, Publication::Whole);
+        }
         let clean = self.results.diagnostics.len() == mark.results.diagnostics;
         if !clean
             && matches!(whole, Type::Nullable(_))

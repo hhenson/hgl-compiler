@@ -1,7 +1,11 @@
 application sheet.day
 
 use sheet.tests::{beats}
+use sheet.services as services
 
 inject run_config{length: 3s}
+
+bind
+services::office{prices: ["VOD.L": 71]} at "venue.b"
 
 eval beats()

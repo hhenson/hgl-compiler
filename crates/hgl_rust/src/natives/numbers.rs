@@ -74,6 +74,10 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("convert", &["str"], "f64", "hgl_value_rules::convert::str_to_f64(&value)").with_policy(Invalid(Some("fail"))).raises(),
     Native::new("convert", &["str"], "result<bool, error>", "hgl_value_rules::convert::str_to_bool(&value)").with_policy(Invalid(Some("error"))),
     Native::new("convert", &["str"], "bool", "hgl_value_rules::convert::str_to_bool(&value)").with_policy(Invalid(Some("fail"))).raises(),
+    // NUM-4, NUM-11: exact equality is the zero-tolerance case.
+    Native::new("eq_", &["i64", "i64", "f64", "f64"], "bool", "lhs == rhs"),
+    Native::new("eq_", &["f64", "f64", "f64", "f64"], "bool", "lhs == rhs"),
+
 ];
 
 #[cfg(test)]
@@ -87,8 +91,6 @@ const BOOLEAN_PACK: &str = "Lifted Boolean argument packs (R2.7, #3103)";
 #[cfg(test)]
 #[rustfmt::skip]
 pub(super) const DEFERRED: &[super::Deferred] = &[
-    ("native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool", TOLERANCE),
-    ("native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: f64, rhs: f64) -> bool", TOLERANCE),
     ("native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: f64) -> bool", TOLERANCE),
     (r#"native impl const fn compare_<T>(lhs: T, rhs: T) -> CmpResult
     requires T in {i64, f64, str, bool, date, time, datetime, civil_datetime, duration}"#, SHARED_ORDER),

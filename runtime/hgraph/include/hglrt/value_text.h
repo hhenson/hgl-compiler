@@ -80,6 +80,10 @@ std::string text_of(const T& value) {
         std::apply(
             [&](const auto&... part) { ((parts += (parts.empty() ? "" : ", ") + text_of(part)), ...); },
             value);
+        // EXPR-8: the comma distinguishes a singleton tuple from grouping.
+        if constexpr (std::tuple_size_v<T> == 1) {
+            parts += ',';
+        }
         return "(" + parts + ")";
     } else if constexpr (hglrt::detail::is_list<T>::value || hglrt::detail::is_fixed_list<T>::value) {
         std::string parts;

@@ -74,7 +74,8 @@ fn the_categories_are_the_chapters_list() {
 }
 
 /// TST-12: "Category/code must be catalogued." The crate's list is the
-/// chapter's source rows, including GEN-42's operator codes, in order.
+/// chapter's source rows, including GEN-42's operator codes and MESH-10's
+/// `mesh.result`, in order.
 #[test]
 fn the_source_codes_are_the_chapters_rows() {
     let chapter = chapter();
@@ -92,7 +93,7 @@ fn the_source_codes_are_the_chapters_rows() {
 
 /// ERR-10: "Other strings are checked against the warning catalog". The
 /// crate's list is the chapter's warning rows, in order, and no warning
-/// is a source code.
+/// is a source code. This includes `mesh.no_ask` (MESH-10).
 #[test]
 fn the_warning_codes_are_the_chapters_rows() {
     let chapter = chapter();
@@ -129,7 +130,8 @@ fn only_listed_execution_codes_are_source_codes() {
         })
         .collect();
     assert!(!execution.is_empty());
-    // The chapter's execution rows in order, including GEN-42's two codes.
+    // The chapter's execution rows in order, including GEN-42's two codes
+    // and MESH-10's `mesh.circle`.
     assert_eq!(catalogue::EXECUTION_CODES, execution);
     let both = ["store.key_type", "store.reserved_key", "key.unstable"];
     for code in execution {

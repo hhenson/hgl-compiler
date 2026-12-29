@@ -403,7 +403,26 @@ fn step<'b>(at: At<'b>, scope: &Scope) -> Result<Option<(At<'b>, Step)>, Fault> 
             .ok_or(Fault::Reported)?;
         Step::Field(member.text.to_string())
     } else {
-        let key = value(key, None, scope)?;
+        // GEN-2d, GEN-8c: a default is also read from the caller's
+        // scope. Its index still has the type declared by the callee,
+        // so I + 2 can be retained until the call supplies I.
+        let parameter = |location| {
+            (scope.parameter)(location).or_else(|| {
+                let (binder, _, _) = generic_forms(at.body)
+                    .into_iter()
+                    .find(|(_, name, _)| Location::new(scope.file, name.span) == location)?;
+                let ty = crate::constant_terms::written_type(at.body, binder.annotation)?;
+                scalar(at.to(ty)).map(Type::Scalar)
+            })
+        };
+        let key = value(
+            key,
+            None,
+            &Scope {
+                parameter: &parameter,
+                ..*scope
+            },
+        )?;
         if key.failed {
             return Err(Fault::NotConstant);
         }

@@ -415,3 +415,215 @@ fn mutual_b(const n: i64, x: i64) -> i64 {
         assert!(lowered.graphs.holds_sink(body_id(lowered, "mutual_b")));
     });
 }
+
+/// ERR-10, FN-3: warn at a discarded result, including a bare feed call.
+#[test]
+fn bare_charge_warns() {
+    let source = r#"module probe.sinks
+
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+export feed ticks() -> i64
+
+fn invoice(x: i64) -> i64 {
+    charge(x)
+    ticks()
+    let amount = charge(x)
+    return x
+}
+
+@suppress_warning("statement.no_effect")
+fn acknowledged(x: i64) -> i64 {
+    charge(x)
+    return x
+}
+"#;
+    let program = program(&[("probe_sinks.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    crate::check_program(&program, LIMITS, PASSES, &mut diagnostics);
+    let reports = diagnostics.as_slice();
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    for (report, call) in reports.iter().zip(["charge(x)", "ticks()"]) {
+        assert_eq!(report.code.as_str(), "statement.no_effect");
+        assert_eq!(report.rule, Some("ERR-10"));
+        let at = report.primary.span;
+        assert_eq!(&source[at.start as usize..at.end as usize], call);
+        assert!(report.notes.iter().any(|note| note.contains("null_sink")));
+    }
+}
+
+/// ERR-10, FN-3: a sink keeps the charge even when its result goes unread.
+#[test]
+fn null_sink_keeps_charge() {
+    let source = r#"module probe.sinks
+
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+@suppress_warning("node.no_activation")
+fn null_sink(x: i64) { when modified([]) { } }
+fn invoice(x: i64) -> i64 {
+    null_sink(charge(x))
+    return x
+}
+"#;
+    with_lowered(source, |lowered| {
+        assert!(lowered.graphs.holds_sink(body_id(lowered, "invoice")));
+        assert_eq!(
+            calls_in_blocks(&graph(lowered, "invoice").body, body_id(lowered, "charge")),
+            1
+        );
+    });
+}
+
+/// ERR-10: the statement includes assignments and returns in nested arguments.
+#[test]
+fn nested_assignment_and_argument_return_are_effectful() {
+    let source = r#"module probe.sinks
+
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+
+fn assigned(x: i64, const on: bool) -> i64 {
+    var n = 0
+    charge(charge(if on {
+        n = 1
+        x
+    } else { x }))
+    return x + n
+}
+
+fn stopped(x: i64, const early: bool) -> i64 {
+    charge(if early { return 0 } else { x })
+    return x
+}
+"#;
+    with_lowered(source, |_| {});
+}
+
+/// ERR-10, FN-3, FN-20: follow calls in arguments and preserve wiring work.
+#[test]
+fn transitive_argument_calls_and_wiring_effects() {
+    let source = r#"module probe.sinks
+
+export subscribe quote(key: i64) -> i64
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+
+fn service(x: i64) -> i64 => quote(x)
+fn service_hop(x: i64) -> i64 => service(x)
+fn service_argument(x: i64) -> i64 {
+    charge(service_hop(x))
+    return x
+}
+
+fn division(x: i64, const n: i64, const k: i64) -> i64 {
+    charge(x + n // k)
+    return x
+}
+
+fn collection(x: i64, const book: dict<str, i64>) -> i64 {
+    charge(x + book["x"])
+    return x
+}
+
+const fn fixed(n: i64) -> i64 => n + 1
+fn with_value(x: i64, const n: i64) -> i64 => charge(x + fixed(n))
+fn value_argument(x: i64, const n: i64) -> i64 {
+    charge(with_value(x, n))
+    return x
+}
+
+errors { "probe.negative" }
+fn guarded(x: i64, const n: i64) -> i64
+    expect n >= 0 raises "probe.negative"
+{
+    return charge(x)
+}
+fn expect_argument(x: i64, const n: i64) -> i64 {
+    charge(guarded(x, n))
+    return x
+}
+"#;
+    with_lowered(source, |_| {});
+}
+
+/// EXPR-6, ERR-10: an unreachable right operand contributes no wiring effect.
+#[test]
+fn short_circuited_wiring_calls_warn() {
+    let source = r#"module probe.sinks
+
+const fn checked(n: i64) -> bool => n > 0
+fn charge(x: i64, const enabled: bool) -> i64 {
+    when { return if enabled { x + 1 } else { x } }
+}
+fn invoice(x: i64, const n: i64, const enabled: bool) -> i64 {
+    charge(x, false && checked(n))
+    charge(x, true || checked(n))
+    charge(x, false && checked(n) && checked(n + 1))
+    charge(x, (true || checked(n)) || checked(n + 1))
+    charge(x, (false && checked(n)) || (true || checked(n + 1)))
+    charge(x, (checked(n) && false) && checked(n + 1))
+    charge(x, (false && checked(n)) || checked(n + 1))
+    charge(x, enabled && checked(n))
+    charge(x, false || checked(n))
+    return x
+}
+"#;
+    discarded_calls(
+        source,
+        &[
+            "charge(x, false && checked(n))",
+            "charge(x, true || checked(n))",
+            "charge(x, false && checked(n) && checked(n + 1))",
+            "charge(x, (true || checked(n)) || checked(n + 1))",
+            "charge(x, (false && checked(n)) || (true || checked(n + 1)))",
+        ],
+    );
+}
+
+/// ERR-10: only calls whose effects depend on a specialization are exempt.
+#[test]
+fn independent_callback_and_generic_results_warn() {
+    let source = r#"module probe.sinks
+
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+fn ignores_callback(step: fn(i64) -> i64, x: i64) -> i64 => charge(x)
+fn calls_callback(step: fn(i64) -> i64, x: i64) -> i64 => step(x)
+fn identity<T>(x: T) -> T => x
+fn maps_callback(step: fn(i64) -> i64, xs: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(x: i64) => step(x), xs)
+fn map_invoice(xs: dict<str, i64>) -> dict<str, i64> {
+    maps_callback(charge, xs)
+    return xs
+}
+const fn increase(x: i64) -> i64 => x + 1
+fn maps_value_callback(xs: dict<str, i64>) -> dict<str, i64> => map(increase, xs)
+fn value_map_invoice(xs: dict<str, i64>) -> dict<str, i64> {
+    maps_value_callback(xs)
+    return xs
+}
+fn invoice(x: i64) -> i64 {
+    ignores_callback(charge, x)
+    calls_callback(charge, x)
+    identity(x)
+    return x
+}
+"#;
+    discarded_calls(
+        source,
+        &[
+            "maps_value_callback(xs)",
+            "ignores_callback(charge, x)",
+            "identity(x)",
+        ],
+    );
+}
+
+fn discarded_calls(source: &str, expected: &[&str]) {
+    let program = program(&[("probe_sinks.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    crate::check_program(&program, LIMITS, PASSES, &mut diagnostics);
+    let reports = diagnostics.as_slice();
+    assert_eq!(reports.len(), expected.len(), "{reports:?}");
+    for (report, call) in reports.iter().zip(expected) {
+        assert_eq!(report.code.as_str(), "statement.no_effect");
+        let at = report.primary.span;
+        assert_eq!(&source[at.start as usize..at.end as usize], *call);
+    }
+}
