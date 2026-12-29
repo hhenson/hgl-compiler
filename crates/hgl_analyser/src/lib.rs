@@ -168,6 +168,7 @@ pub use type_values::TypeValues;
 pub use values::dispatch::{
     DispatchArm, DispatchChoice, DispatchRound, dispatch_choices, dispatch_round, dispatch_selector,
 };
+pub use values::part_equalities::EqualityLookup;
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };

@@ -4626,24 +4626,12 @@ pub(super) fn given_law_unmet(
     if !given || item.requirement(program).is_none() {
         return None;
     }
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
-    let (written, applications) = super::tables(unit);
-    let selecting = RefCell::new(Vec::new());
-    let found = super::Tables {
-        annotations: &written,
-        applications: &applications,
-        selecting: &selecting,
-    };
-    let env =
-        super::Env::new(program, unit, item, &empty, found).with_test_candidates(test_candidates);
+    let readers = super::tables::BareReaders::new(program, unit);
     // What the reading itself reports has been told where `f` was given.
     let mut unread = Diagnostics::new();
-    let mut typer = Typer::from_env(env, found.selecting, &mut unread);
+    let scope =
+        test_candidates.or_else(|| crate::TestCandidateScope::of(program, unit, item.test_only));
+    let mut typer = readers.scoped_reader(item, scope, &mut unread);
     let laws = typer.function_laws(target, arguments);
     if laws.is_empty() {
         return None;

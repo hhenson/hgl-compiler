@@ -29,47 +29,69 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use crate::program::Equality;
-use crate::types::{Argument, Detail, Signature, Type};
+use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
 use super::{Env, Typer};
 
+/// Equality lookup for values whose boxing did not select a candidate.
+/// Reuses recorded answers and runs missing selections on a private copy
+/// so the solver can record parts without changing the analysed program.
+pub struct EqualityLookup<'p> {
+    program: &'p Program,
+    isolated: std::cell::OnceCell<Program>,
+}
+
+impl<'p> EqualityLookup<'p> {
+    /// Create a lookup, copying the program only if an answer is missing.
+    pub fn new(program: &'p Program) -> Self {
+        Self {
+            program,
+            isolated: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// OPS-2, OPS-12: whether two values select a program equality
+    /// candidate, directly or through core's `compare_` default.
+    pub fn has_declared_equality(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+        if self.program.equality(ty, scope).is_some() {
+            return matches!(
+                part_equality(self.program, ty, scope),
+                PartEquality::Declared(_)
+            );
+        }
+        let Some((module, declaration)) = complement(self.program) else {
+            return false;
+        };
+        let isolated = self.isolated.get_or_init(|| {
+            let mut isolated = self.program.clone();
+            // Layout queries normally share a cache across program clones.
+            // A synthetic read must keep any new identities private too.
+            isolated.layout_queries = Default::default();
+            if let Some(known) = self.program.layout_queries.0.get() {
+                *isolated.layout_queries.table().write().unwrap() = known.read().unwrap().clone();
+            }
+            isolated
+        });
+        if isolated.equality(ty, scope).is_none() {
+            let unit = &isolated.modules[module];
+            let readers = super::tables::BareReaders::new(isolated, unit);
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut typer =
+                readers.scoped_reader(&unit.declarations[declaration], scope, &mut diagnostics);
+            typer.note_equality(ty.clone());
+        }
+        matches!(
+            part_equality(isolated, ty, scope),
+            PartEquality::Declared(_)
+        )
+    }
+}
+
 /// The equality of each part of a value.
 #[ext(PartEqualities)]
 impl Program {
-    /// OPS-2, OPS-12: whether equality of two values of `ty` selects
-    /// a program candidate, directly or through core's `compare_` default.
-    /// Boxing does not itself record an equality selection.
-    pub fn has_declared_equality(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
-        let Some((module, declaration)) = complement(self) else {
-            return false;
-        };
-        let unit = &self.modules[module];
-        let (annotations, applications) = super::tables(unit);
-        let selecting = std::cell::RefCell::new(Vec::new());
-        let tables = super::Tables {
-            annotations: &annotations,
-            applications: &applications,
-            selecting: &selecting,
-        };
-        let empty = Signature {
-            generics: Vec::new(),
-            parameters: Vec::new(),
-            result: None,
-            reference: false,
-        };
-        let env = Env::new(self, unit, &unit.declarations[declaration], &empty, tables)
-            .with_test_candidates(scope);
-        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        let mut typer = Typer::from_env(env, &selecting, &mut diagnostics);
-        matches!(
-            typer.equality_answer((module, declaration), ty),
-            Answer::Candidate { module, requirements, .. }
-                if !of_core(self, module, &requirements)
-        )
-    }
-
     /// How `==` compares two values of the part's type `ty`, with the
     /// candidates of `test_candidates` in view (OPS-2, TST-1): see
     /// [`PartEquality`].

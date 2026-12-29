@@ -25,6 +25,8 @@ struct Box<T> { item: T }
 impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool => false
 struct NativeGrade { rank: i64 }
 native impl const fn eq_(lhs: NativeGrade, rhs: NativeGrade) -> bool
+struct Ordered { rank: i64 }
+impl const fn compare_(lhs: Ordered, rhs: Ordered) -> CmpResult => CmpResult.equivalent
 const fn box_plain(x: Plain) -> any => x
 const fn box_grade(x: Grade) -> any => x
 const fn box_optional(x: Grade) -> any? => x
@@ -35,11 +37,13 @@ const fn box_set(x: set<Grade>) -> any => x
 const fn box_dict(x: dict<Grade, i64>) -> any => x
 const fn box_generic(x: Box<i64>) -> any => x
 const fn box_native(x: NativeGrade) -> any => x
+const fn box_delta(x: delta<set<Grade>>) -> any => x
+const fn box_ordered(x: Ordered) -> any => x
 "#,
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert_eq!(emitted.reported.len(), 9, "{:?}", emitted.reported);
+    assert_eq!(emitted.reported.len(), 11, "{:?}", emitted.reported);
     for (ty, part, count) in [
         ("Grade", "Grade", 3),
         ("Grade?", "Grade", 1),
@@ -48,6 +52,8 @@ const fn box_native(x: NativeGrade) -> any => x
         ("dict<Grade, i64>", "Grade", 1),
         ("Box<i64>", "Box<i64>", 1),
         ("NativeGrade", "NativeGrade", 1),
+        ("delta<set<Grade>>", "Grade", 1),
+        ("Ordered", "Ordered", 1),
     ] {
         let message = format!("boxing `{ty}` into `any` with declared equality for `{part}`");
         assert_eq!(
@@ -61,6 +67,61 @@ const fn box_native(x: NativeGrade) -> any => x
             emitted.reported
         );
     }
+}
+
+/// TYPE-8, OPS-2, TST-1: a test-only candidate body sees the module's
+/// test equality. Production boxing of the same type remains available.
+#[test]
+fn boxing_in_a_test_candidate_uses_the_test_view() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+const fn box_production(x: Grade) -> any => x
+test scoped {
+    impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+    impl const fn eq_(lhs: Grade, rhs: Grade, forced: bool) -> bool {
+        let boxed: any = lhs
+        return forced && boxed == boxed
+    }
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported.len(), 1, "{:?}", emitted.reported);
+    assert!(
+        emitted.reported[0].starts_with("m.hgl:7:")
+            && emitted.reported[0].contains("boxing `Grade` into `any` with declared equality"),
+        "{:?}",
+        emitted.reported
+    );
+}
+
+/// TYPE-8, OPS-2: selecting equality for a plain box during emission
+/// leaves the analysed program's structural equality records alone.
+#[test]
+fn boxing_does_not_record_structural_equality_in_the_analysed_program() {
+    let (_, program, mut diagnostics) = super::analysed(&[(
+        "m.hgl",
+        "module m\nstruct Plain { item: i64 }\nconst fn box_plain(x: Plain) -> any => x\n",
+    )]);
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let equalities = program.equalities.borrow().clone();
+    transpile_for(
+        &lowered,
+        &hgl_hgraph::runtime::provides,
+        None,
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+    assert_eq!(*program.equalities.borrow(), equalities);
 }
 
 /// What the target refuses of the module `text`, when the analyser has

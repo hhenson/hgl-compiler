@@ -95,11 +95,6 @@ impl Emitter<'_> {
     /// a struct whose HGL equality selects a program candidate, including
     /// in a boxed collection or other composite.
     pub(super) fn check_boxed_equality(&mut self, ty: &Type, at: Location) -> bool {
-        let scope = TestCandidateScope::of(
-            self.program,
-            &self.program.modules[self.module],
-            self.test.is_some(),
-        );
         let mut walk = PartWalk::new(ty);
         while let Some(part) = walk.waiting.pop() {
             if matches!(
@@ -108,7 +103,9 @@ impl Emitter<'_> {
                     kind: NamedKind::Struct,
                     ..
                 }
-            ) && self.program.has_declared_equality(&part, scope)
+            ) && self
+                .equality
+                .has_declared_equality(&part, self.candidate_scope)
             {
                 self.refuse(at, reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]));
                 return false;
