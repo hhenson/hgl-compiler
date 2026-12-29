@@ -113,15 +113,15 @@ namespace n_::same_twice_hgl
 // same_twice(value: i64) -> bool (graph), module demo.activity, line 36
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.activity::same_twice"};
-        return body_(wiring_, value_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.activity::same_twice", call_site_};
+        return body_(wiring_, value_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         return ::hgl::demo_hgl::activity_hgl::m_::w_::bindings_hgl(wiring_, value_hgl, value_hgl);
     }
 };
@@ -129,9 +129,9 @@ struct impl_
 namespace w_
 {
 // same_twice(value: i64) -> bool (graph), module demo.activity, line 36
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> same_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> same_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::activity_hgl::m_::n_::same_twice_hgl::impl_::compose(wiring_, value_hgl);
+    return ::hgl::demo_hgl::activity_hgl::m_::n_::same_twice_hgl::impl_::compose(wiring_, value_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -140,15 +140,15 @@ namespace n_::listening_hgl
 // listening(data: i64) -> i64 (graph), module demo.activity, line 39
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.activity::listening"};
-        return body_(wiring_, data_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.activity::listening", call_site_};
+        return body_(wiring_, data_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hglrt::constant<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>(wiring_, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl);
         return ::hgl::demo_hgl::activity_hgl::m_::w_::gated_hgl(wiring_, port_00_, data_hgl);
     }
@@ -157,9 +157,9 @@ struct impl_
 namespace w_
 {
 // listening(data: i64) -> i64 (graph), module demo.activity, line 39
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> listening_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> listening_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::activity_hgl::m_::n_::listening_hgl::impl_::compose(wiring_, data_hgl);
+    return ::hgl::demo_hgl::activity_hgl::m_::n_::listening_hgl::impl_::compose(wiring_, data_hgl, call_site_);
 }
 }  // namespace w_
 

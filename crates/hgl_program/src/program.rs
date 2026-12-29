@@ -192,6 +192,7 @@ impl Program {
             float_key_storage: _,
             runtime_store_key_owners: _,
             // Not written through a shared reference.
+            dispatch_tables: _,
             has_dependent_type_queries: _,
             deferred_type_fits: _,
             callback_phase_bodies: _,
@@ -243,9 +244,39 @@ impl Program {
     }
 }
 
+/// GEN-39c: the implementation selected for a concrete struct. The
+/// dispatch's own declaration denotes its default block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DispatchTarget {
+    /// Module and declaration of the implementation.
+    pub declaration: (usize, usize),
+    /// Bindings of the implementation, including those from the selector.
+    pub generics: Vec<Argument>,
+    /// GEN-10: each pack's actual entries, keyed by generic slot.
+    pub type_packs: Vec<crate::hir::TypePackArgument>,
+}
+
+/// GEN-39c/d: one choice table per program and dispatch application.
+#[derive(Debug, Clone)]
+pub struct DispatchTable {
+    /// The application or tested module and, for a test, its position.
+    pub program: (usize, Option<usize>),
+    /// The public declaration and the generic arguments of this call.
+    pub dispatch: DispatchTarget,
+    /// Concrete descendants and their unique implementations.
+    pub choices: Vec<(Type, DispatchTarget)>,
+    /// The block for an unknown struct, if the dispatch declares one.
+    pub default: Option<DispatchTarget>,
+    /// GEN-39g.4: calls on rounds need a switch even for a concrete selector.
+    /// A single expression can be on a round in just one caller specialization.
+    pub rounds: Vec<(crate::InstanceKey, Location)>,
+}
+
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// GEN-39c/d: choices reached from application, test and adaptor roots.
+    pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: allowance for the current call's witness searches.
     /// Type-only callback probes also read the program by shared reference.
     pub witness_paths: std::cell::Cell<Option<usize>>,
@@ -1233,6 +1264,10 @@ impl InterfaceKind {
 pub enum DeclarationKind {
     /// `fn` or `const fn`.
     Function(Role),
+    /// GEN-39a: a graph function with candidates and an optional default block.
+    Dispatch,
+    /// MESH-1: a temporal computation by key.
+    Mesh,
     /// `native fn` or `native const fn` with no body: the shared
     /// declaration (NATIVE-3).
     NativeFunction(Role),
@@ -1274,6 +1309,14 @@ pub enum DeclarationKind {
 }
 
 impl DeclarationKind {
+    /// GEN-4a.4 extends HGL implementations to dispatch and mesh. NATIVE-1
+    /// still gives a native candidate an operator as its target.
+    pub fn takes_candidate(self, candidate: Self) -> bool {
+        self == Self::Operator
+            || matches!(self, Self::Dispatch | Self::Mesh)
+                && matches!(candidate, Self::Implementation(..))
+    }
+
     /// The kind of an interface (SVC-2), or `None` for what is none.
     pub fn interface(self) -> Option<InterfaceKind> {
         match self {
@@ -1297,7 +1340,9 @@ impl DeclarationKind {
     pub fn binding_role(self) -> Option<Role> {
         match self {
             DeclarationKind::Function(role) | DeclarationKind::NativeFunction(role) => Some(role),
-            DeclarationKind::Interface(_) => Some(Role::Temporal),
+            DeclarationKind::Mesh | DeclarationKind::Dispatch | DeclarationKind::Interface(_) => {
+                Some(Role::Temporal)
+            }
             _ => None,
         }
     }
@@ -1326,7 +1371,9 @@ impl DeclarationKind {
             | DeclarationKind::Implementation(role, _)
             | DeclarationKind::NativeCandidate(role, _)
             | DeclarationKind::NativeCandidateImplementation(role) => Some(role),
-            DeclarationKind::Interface(_) => Some(Role::Temporal),
+            DeclarationKind::Mesh | DeclarationKind::Dispatch | DeclarationKind::Interface(_) => {
+                Some(Role::Temporal)
+            }
             _ => None,
         }
     }
@@ -1352,6 +1399,8 @@ impl DeclarationKind {
             DeclarationKind::NativeImplementation(role) => {
                 format!("native {} implementation", role.as_str())
             }
+            DeclarationKind::Dispatch => "dispatch".to_string(),
+            DeclarationKind::Mesh => "mesh".to_string(),
             DeclarationKind::Operator => "operator".to_string(),
             DeclarationKind::Implementation(role, _) => {
                 format!("{} operator implementation", role.as_str())

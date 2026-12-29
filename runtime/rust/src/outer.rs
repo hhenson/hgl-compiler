@@ -71,9 +71,11 @@ pub(crate) struct Up<'c> {
     /// Whether it stops. Its host may not have seen yet what happened to the
     /// dictionaries in this cycle.
     pub(crate) stops: bool,
-    /// The other members of the host, for a graph whose members read each
-    /// other (#3022).
-    #[cfg_attr(not(test), expect(dead_code, reason = "a `mesh` is its user"))]
+    /// The mesh view at the root of an implementation (MESH-5).
+    pub(crate) mesh: Option<&'c dyn crate::mesh::Access>,
+    /// The enclosing node and the slot of this child, for nested wakes.
+    pub(crate) step: (u32, u32),
+    /// Other frames of the same implementation.
     pub(crate) others: Option<Others<'c>>,
 }
 

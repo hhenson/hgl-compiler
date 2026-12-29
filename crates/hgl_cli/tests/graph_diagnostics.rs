@@ -314,7 +314,7 @@ fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
     assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
-    assert!(code.contains("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);\n            return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_);"));
+    assert!(code.contains("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);\n            return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_, [] {"));
 }
 
 fn graph_calls(scenario: &str) -> String {

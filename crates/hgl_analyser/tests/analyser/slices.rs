@@ -232,6 +232,9 @@ const fn fixed(xs: list<i64, 3>) -> list<i64, 3> => xs[::1 - 1] #! type/slice.st
 const fn row(row: tuple<i64, str>) -> tuple<> => row[::0] #! type/slice.step EXPR-35
 const fn empty() -> tuple<> => ()[::0] #! type/slice.step EXPR-35
 const fn named(xs: list<i64>) -> list<i64> => slice(xs, step: 0) #! type/slice.step EXPR-35
+fn direct(s: str) -> str => slice(s, step: 0) #! type/slice.step EXPR-35
+fn covered(s: str) -> str => capture{restart: false}(slice, s, step: 0).value #! type/slice.step EXPR-35
+fn covered_positional(s: str) -> str => capture(slice, s, null, null, ZERO).value #! type/slice.step EXPR-35
 const fn runs(xs: list<i64>, by: i64) -> list<i64> => xs[::by]
 const fn stepped<const N: i64>(xs: list<i64>) -> list<i64> => xs[::N]
 const fn stepped_row<const N: i64>(row: tuple<i64, str>) -> i64 {
@@ -246,6 +249,55 @@ const fn instances() -> i64 {
 const fn row_instance() -> i64 => stepped_row<0>((1, "a")) #! type/slice.step EXPR-35
 "#,
     );
+}
+
+/// ERR-7, FN-19, EXPR-35: a named step is known even when a spread still
+/// has to fill the optional ends.
+#[test]
+fn a_captured_slice_checks_its_step_after_expansion() {
+    for ends in ["", ", 1, 2"] {
+        sliced(&format!(
+            "module m
+fn covered(s: str, ends: ...i64) -> str => capture(slice, s, ...ends, step: 0).value #! type/slice.step EXPR-35
+fn instance(s: str) -> str => covered(s{ends})
+"
+        ));
+    }
+}
+
+/// FN-19, ERR-12, EXPR-35: an expanded integer or present nullable step
+/// retains the constant pack key from the pass in which it was read.
+#[test]
+fn a_captured_slice_rejects_a_zero_step_from_a_computed_spread() {
+    let template = r#"module m
+const STEPS: list<i64?> = [0]
+fn covered<...Ts>(s: str, items: ...Ts) -> str =>
+    capture(slice, s, 0, 0, ...{for k in arg_keys(Ts): STEP_VALUE}).value
+fn instance(s: str) -> str => covered(s, 1)
+"#;
+    for step in ["k", "STEPS[k]"] {
+        let source = template.replace("STEP_VALUE", step);
+        let mut files = vec![("m.hgl", source.as_str())];
+        files.extend(hgl_analyser::CORE_FILES);
+        let checked = check(&files);
+        if checked.rejected {
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            assert_eq!(checked.findings[0].code, "type/slice.step");
+        } else {
+            let limits = hgl_analyser::CallableLimits {
+                size: 200_000,
+                depth: 512,
+                growth: 64,
+            };
+            let mut emitted = hgl_diagnostics::Diagnostics::new();
+            hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+            assert_eq!(emitted.len(), 1, "computed step {step}: {emitted:?}");
+            assert_eq!(
+                emitted.as_slice()[0].code.as_str(),
+                hgl_analyser::codes::SLICE_STEP
+            );
+        }
+    }
 }
 
 /// GEN-7j, condition 5: what a generic argument decides of a slice, its type
@@ -558,8 +610,9 @@ fn of_text(xs: list<i64, 3>, n: str) -> list<i64> => xs[:n] #! type/type.mismatc
 
 /// GEN-21h, condition 4, GEN-19f: a slice of a program's own type by a
 /// connection is the lifted call of its candidate. The brackets are
-/// `Form::Slice`, which waits for the end and the step written; the call by
-/// name is `Form::Named`, which follows FN-11 alone (condition 5).
+/// `Form::Slice`, which waits for a part written whose type has no `?` and
+/// takes an invalid `i64?` end as null; the call by name is `Form::Named`,
+/// which follows FN-11 alone (condition 5).
 #[test]
 fn a_slice_of_a_programs_own_type_by_a_connection_is_lifted() {
     let checked = sliced(
@@ -605,8 +658,8 @@ fn slice_forms(checked: &Checked, name: &str) -> Vec<Form> {
     forms
 }
 
-/// GEN-21h, condition 4, GEN-7e: a part of a known type can be a connection in
-/// one instance and an ordinary value in another. Brackets are read again in
+/// GEN-21h, condition 4, GEN-7e, GEN-7g: a part of a known type can be a
+/// connection in one instance and an ordinary value in another. Brackets are read again in
 /// each.
 #[test]
 fn a_slice_by_a_part_whose_category_an_instance_settles_is_read_there() {

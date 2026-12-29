@@ -213,11 +213,12 @@ analyser: partial
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, a field or an entry of one (FN-1), and a constant expression of those. One whose evaluation fails is `constant.failure` (ERR-9)
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
-- A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
+- A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
+- The `switch.return_value` warning for a same-line return and label with two valid readings remains pending (#3882).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
@@ -300,15 +301,21 @@ analyser: done
 - In value functions and hooks: a block's value, the Boolean condition, required result
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
-- A consumed `if` of an `any` with no `else` or a null branch is an `any?` (TYPE-8, TYPE-14, #2073).
+- Two `any` arms give `any`. An omitted or null arm makes it `any?` (TYPE-8, TYPE-14).
+- A float arm supplies the type of integer literal tails in nested blocks and
+  else-if chains, including when the float arm is nullable. An omitted inner
+  arm keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
-- In a graph, a block with no statements gives its tail as a connection. A returning
-  block follows CTRL-5 above. Other blocks with statements are `Block` steps.
+- In a graph, a block with no statements gives its tail as a connection. A block
+  with a temporal exit follows CTRL-5 above. Other blocks with statements are
+  `Block` steps.
   A block with neither statements nor a tail is reported defensively (`WIRE_BLOCK`).
+- Nested wiring-time guards leave the fallthrough declarations and tail in the
+  same connection block (CTRL-5).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -316,6 +323,8 @@ hgraph: partial
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
+- Left: a nested value conditional with an omitted inner `else` can be
+  rejected during emission (#2290).
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
 - In a graph, a block that gives a connection is its statements, written before
@@ -410,7 +419,11 @@ hgl-rust: partial
   and repeated walks. The hand-wired `Quote` checks two independent fields
   in `memory/tests.rs`. `loss_at_stop` checks split inputs across dictionary
   replacement (#3615).
-- Building the composite delta on a change of endpoint remains open (4e).
+- On a key change the hand-wired resolver samples valid fields and removes
+  previously held fields missing from the new entry, recursively. See
+  `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
+- Whole struct and list references, branch samples of composites and
+  generated code remain open.
 
 ## CTRL-14
 
@@ -477,6 +490,7 @@ analyser: partial
 
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
+- The current pack key can supply a generic value argument (GEN-8, GEN-17).
 - Before folding a guard in a pack-key pass, the body reader checks its
   `type(...)` queries with the pass's bindings. A query of an entry at a
   literal key uses that entry in every pass. A nested guard in a computed
@@ -493,6 +507,9 @@ analyser: partial
   over a generic struct, the type pack supplies the keys. A guard with a
   runtime operand checks both arms. A switch label can read the constant
   field name.
+- Each instance selects a deferred call with the field name and types of
+  the current pass (GEN-7e). A constant guard comparing the field name
+  to a generic value waits for the instance to supply that value (GEN-7j).
 - In a generic body, an `if` whose condition reads only the names of field
   loops over a generic struct parameter, constants and literals is
   selected and checked in each instance: `if name == other` in nested
@@ -512,13 +529,11 @@ analyser: partial
   in them, and the `requires` of the structs they apply, at any depth of
   their fields (#3057). A condition that is no constant, `T is Shape && flag`,
   checks both.
-- Left: where such a condition also names what a loop binds,
-  `T is Shape && name == "x"`, but for a key of a pack, each instance judges the
-  keys and deltas of both branches, whatever the passes select, and the
-  `signal`s, the spread packs and the `requires` of its types' fields are not
-  judged (#3166).
-- Left: the separate instance walk can still check a nested type-test arm
-  that an enclosing guard skips (#3356).
+- A type-test guard can also read a field name or a pack key. Each pass
+  checks only the arm it selects. A guard reading an ordinary loop value
+  checks both arms (#3166).
+- The instance walk checks a nested type-test arm only in passes that reach
+  it through the enclosing guards (#3356).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).

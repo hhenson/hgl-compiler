@@ -848,3 +848,26 @@ fn a_condition_with_a_part_that_is_not_listed_has_the_general_answer() {
         ],
     );
 }
+
+/// GEN-7d, GEN-10, EXPR-5: a guaranteed positional member can
+/// be passed or returned as the struct bound stated for every type.
+#[test]
+fn indexed_pack_values_fit_their_stated_struct() {
+    accepts(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+const fn name_of(shape: Shape) -> str => shape.name
+const fn first_name<...Ts{1:*}>(items: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T is Shape }
+=> name_of(items[0])
+const fn first_shape<...Ts>(items: ...Ts) -> Shape
+    requires any T in types(Ts) { T is Shape } && each T in types(Ts) { T is Shape }
+=> items[0]
+const FIRST: i64 = 0
+const fn first_equal<...Ts{1:*}>(items: tuple<...Ts>) -> Shape
+    requires Round == Ts[FIRST]
+=> items[0]
+"#,
+    );
+}

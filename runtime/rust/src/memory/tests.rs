@@ -642,9 +642,12 @@ impl Called for Loud {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Run(..) => Flow::Ran(readers),
-            Job::Init(_) | Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Describe(_) => {
-                Flow::Idle
-            }
+            Job::Init(_)
+            | Job::Start(..)
+            | Job::Stop(..)
+            | Job::Mesh(..)
+            | Job::Find(..)
+            | Job::Describe(_) => Flow::Idle,
         }
     }
 }
@@ -762,6 +765,8 @@ fn up(host: Lower<'_>) -> Up<'_> {
         valid: 0,
         started: 5,
         stops: false,
+        mesh: None,
+        step: (0, 0),
         others: None,
     }
 }
@@ -1390,7 +1395,7 @@ fn last_modified_of_an_output_is_from_before_the_evaluation() {
     out.write(2);
     assert_eq!(out.last_modified(), Some(10));
     assert_eq!(Out::new(&mut place, 30).last_modified(), Some(20));
-    let mut never = Stamped::never(0);
+    let mut never = Stamped::never(0_i64);
     let mut out = Out::new(&mut never, 20);
     out.write(2);
     assert_eq!(out.last_modified(), None);

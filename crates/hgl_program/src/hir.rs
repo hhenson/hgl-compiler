@@ -1148,6 +1148,9 @@ pub enum ExprKind {
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
+        /// Whether a value function that lifting calls takes the result
+        /// (GEN-5c condition 6).
+        lifted: bool,
         /// Where the operand was written.
         operand_at: Location,
         /// Configuration entries in written order (EXPR-13).
@@ -1179,6 +1182,9 @@ pub enum ExprKind {
         at: Location,
         /// What the original place expects of the operator's result.
         expected: Option<Box<Type>>,
+        /// Whether a value function that lifting calls takes the result
+        /// (GEN-5c condition 6).
+        lifted: bool,
         /// The source locations of the two written operands.
         operands: [Location; 2],
         /// Configuration entries in written order (EXPR-13).
@@ -1191,6 +1197,9 @@ pub enum ExprKind {
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1). The source writes nothing for it.
     Widen(Box<Expr>),
+    /// A nullable generic value materialized from its payload or a null
+    /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
+    NullableValue(Box<Expr>),
     /// `convert<list<B>>(values)`: a list of structs taken as a list of
     /// an abstract struct `B` they inherit from. Core's OPS-6: "it
     /// yields the same elements". The expression's type is the list
@@ -1282,14 +1291,15 @@ pub enum ExprKind {
         /// the delta of.
         member: usize,
     },
-    /// A member read awaiting a selected instance: the base type of a
-    /// graph's, or the name of one in a hook that a generic value
-    /// parameter gives (GEN-8c).
+    /// A member read awaiting the base type (GEN-7) or a name supplied
+    /// by a generic value parameter (GEN-8c).
     DeferredMember {
         /// What the member is read from.
         base: Box<Expr>,
-        /// The member's spelling before its position is known.
+        /// The written field name, or the expression that supplies it.
         name: String,
+        /// GEN-8c: the field name awaits generic fitting.
+        instance_name: Option<crate::types::Constant>,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base
@@ -1339,6 +1349,22 @@ pub enum ExprKind {
         of: Type,
         /// True where a test that holds proves the binding tested an S.
         proves: bool,
+    },
+    /// EXPR-34: retain the operand once, returning null if it is no S.
+    StructCast {
+        /// The value or connection, before any nullable read.
+        value: Box<Expr>,
+        /// The target S, before wrapping the result.
+        of: Type,
+        /// EXPR-34.9: evaluate per tick even if TYPE-9 erases the atomic.
+        lifted: bool,
+    },
+    /// EXPR-34.9: a plain connection cast compared with null at graph build.
+    CastPresence {
+        /// The cast itself or the immutable binding that holds it.
+        value: Box<Expr>,
+        /// True for `!= null`, false for `== null`.
+        present: bool,
     },
     /// `binding.value` or `binding.error`: the payload of a result that
     /// a guard has proved a success, or a failure (ERR-3).
@@ -1634,6 +1660,9 @@ pub struct DeferredOperator {
     pub contextual: Vec<bool>,
     /// Whether this call shares the enclosing `capture`'s argument list.
     pub captured: bool,
+    /// Whether a value function that lifting calls takes the result (FN-12,
+    /// GEN-5c condition 6).
+    pub lifted: bool,
 }
 
 /// What a construction leaves to its graph instance where its fields have
@@ -1670,8 +1699,10 @@ pub struct ContextualArgument {
 
 /// A fact about a binding, recorded by declaration location so it can be
 /// recovered if an instance inserts hidden parameters before its locals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgumentFact {
+    /// An immutable connection proved to have this struct (EXPR-34).
+    Struct(Location, Type),
     /// A nullable local is present (ERR-12).
     Present(Location),
     /// An input is valid (TIME-4).
@@ -1806,6 +1837,8 @@ pub enum Callee {
 /// (SVC-3a item 3). A call of the function has them as its arguments.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServiceOptions {
+    /// MESH-9: configuration arguments supplied on a mesh reference, in source order.
+    pub mesh: Vec<(String, Expr)>,
     /// The `path`, a compile-time constant (SVC-3 item 2). It says which
     /// instance the function calls, so it is part of what the function is.
     pub path: Option<Expr>,
@@ -1820,12 +1853,18 @@ pub struct ServiceOptions {
 impl ServiceOptions {
     /// The options, in the order an instance takes them.
     fn values(&self) -> impl Iterator<Item = &Expr> {
-        self.path.iter().chain(&self.timeout)
+        self.path
+            .iter()
+            .chain(&self.timeout)
+            .chain(self.mesh.iter().map(|(_, value)| value))
     }
 
     /// [`ServiceOptions::values`], each of which may be changed.
     fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.path.iter_mut().chain(&mut self.timeout)
+        self.path
+            .iter_mut()
+            .chain(&mut self.timeout)
+            .chain(self.mesh.iter_mut().map(|(_, value)| value))
     }
 }
 
@@ -1848,8 +1887,7 @@ impl Callee {
 
     /// Takes the options out of a service that is now called, as the
     /// arguments its call gives (SVC-3a item 2: each call is a client).
-    /// `signature` is the service's own. A `path` comes last, as only a
-    /// `timeout` is evaluated when the graph is built.
+    /// MESH-9: a mesh carries its own options. The constant `path` comes last.
     pub fn take_service_options(&mut self, signature: &crate::types::Signature) -> Vec<Argument> {
         let Self::Function { options, .. } = self else {
             return Vec::new();
@@ -1863,19 +1901,28 @@ impl Callee {
                 .iter()
                 .position(|parameter| parameter.configuration && parameter.name == name)
         };
-        [
-            (crate::program::REQUEST_TIMEOUT, options.timeout),
-            (crate::program::INTERFACE_PATH, options.path),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| {
+        let argument = |name: &str, value: Expr| {
             Some(Argument {
                 parameter: Some(slot(name)?),
                 pack: None,
-                value: value?,
+                value,
             })
-        })
-        .collect()
+        };
+        options
+            .mesh
+            .into_iter()
+            .filter_map(|(name, value)| argument(&name, value))
+            .chain(
+                options
+                    .timeout
+                    .and_then(|value| argument(crate::program::REQUEST_TIMEOUT, value)),
+            )
+            .chain(
+                options
+                    .path
+                    .and_then(|value| argument(crate::program::INTERFACE_PATH, value)),
+            )
+            .collect()
     }
 
     /// The test module whose candidates are visible while instantiating this call (TST-1).
@@ -2079,8 +2126,11 @@ pub struct TypePackArgument {
     pub reflected: Option<ReflectedInputs>,
     /// Each type's name or position in the same order (GEN-17).
     pub keys: Vec<PackKey>,
+    /// A complete key list supplied by the call while tuple types still
+    /// contain a splice marker (GEN-32).
+    pub keys_from_arguments: bool,
     /// The types are one pack of the enclosing declaration's, whole, and the
-    /// call gives on the function that names its entries: this pack has the
+    /// call passes on its named values or the function that names its entries: this pack has the
     /// same keys as that one (GEN-17a).
     pub keys_forwarded: bool,
 }
@@ -2111,6 +2161,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_from_arguments: false,
             keys_forwarded: false,
         }
     }
@@ -2127,6 +2178,7 @@ impl TypePackArgument {
             tuple_sources: Vec::new(),
             reflected: None,
             keys,
+            keys_from_arguments: false,
             keys_forwarded: false,
         }
     }
@@ -2622,6 +2674,7 @@ impl Expr {
             }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::DeferredEnumFrom(inner)
@@ -2630,6 +2683,8 @@ impl Expr {
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
             | ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
@@ -2821,6 +2876,7 @@ impl Expr {
             }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::Widen(inner)
+            | ExprKind::NullableValue(inner)
             | ExprKind::ParentList(inner)
             | ExprKind::EnumFrom { value: inner, .. }
             | ExprKind::DeferredEnumFrom(inner)
@@ -2829,6 +2885,8 @@ impl Expr {
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
             | ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }
@@ -3210,12 +3268,16 @@ impl Expr {
         conjuncts
     }
 
-    /// The root of a place: the expression its fields and indices are
-    /// of, `book` of `book.orders[0]`. An expression that is no field
-    /// and no index is its own root.
+    /// The root of a place, such as `book` in `book.orders[0]`, even when
+    /// a field's position awaits its instance (GEN-7, FN-15).
+    /// A struct proof preserves the binding's place (EXPR-34, FN-15).
     pub fn place_root(&self) -> &Expr {
         let mut root = self;
-        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
+        while let ExprKind::Field { base, .. }
+        | ExprKind::DeferredMember { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::ProvedStruct(base) = &root.kind
+        {
             root = base;
         }
         root

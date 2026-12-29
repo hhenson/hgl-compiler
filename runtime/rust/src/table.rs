@@ -177,6 +177,7 @@ impl Net {
 
 /// Positions in the two touched lists. A cycle position can outlive the
 /// walk that found it. NONE fits because each list names a slot at most once.
+#[derive(Clone)]
 struct Visit {
     cycle: u32,
     walk: u32,
@@ -195,7 +196,7 @@ impl Default for Visit {
 
 /// Most cycles have only one evaluation. A rewalk also needs the net
 /// against the end of the preceding walk (#3233).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Later {
     visits: ByNumber<u32, Visit>,
     /// Length of the prefix already searched for moved keys.
@@ -267,6 +268,7 @@ registered! {
 
 // Place fields read together on an update in one block. Sets use () for
 // the payload, which occupies no space.
+#[derive(Clone)]
 struct Slot<K, E> {
     word: Word,
     key: K,
@@ -367,6 +369,36 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             again: false,
             wrote: false,
             invalidated: false,
+        }
+    }
+
+    // CTRL-13. A snapshot must answer membership and delta queries
+    // exactly as the original did, including removals and later walks.
+    // It has its own identity so designations cannot cross tables.
+    fn snapshot(&self) -> Self
+    where
+        K: Clone,
+        E: Clone,
+    {
+        Self {
+            identity: next_identity(),
+            revision: self.revision,
+            slots: self.slots.clone(),
+            index: self.index.clone(),
+            free: self.free,
+            vacated: self.vacated,
+            held: self.held,
+            valid: self.valid,
+            open: self.open,
+            keys_at: self.keys_at,
+            entries_at: self.entries_at,
+            touched: self.touched.clone(),
+            net: self.net,
+            keyed: self.keyed,
+            later: self.later.clone(),
+            again: self.again,
+            wrote: self.wrote,
+            invalidated: self.invalidated,
         }
     }
 

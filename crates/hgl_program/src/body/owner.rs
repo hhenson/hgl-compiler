@@ -43,6 +43,9 @@ pub struct FileHeader {
     /// The compiler gives this file with every program, as it does Core's
     /// (`ParsedFile::compiler_supplied`).
     pub compiler_supplied: bool,
+    /// The starts of written anonymous functions in lexical order (FN-17).
+    /// Positions locate the functions, while their indices name them.
+    pub(crate) anonymous_starts: Vec<u32>,
     /// The origin of the file's root, a `SourceFile` or a `Fragment`.
     pub root: OriginId,
     /// The `module` or `application` line, when one is written.
@@ -207,6 +210,8 @@ pub struct OwnerBody {
     pub key: SourceOwner,
     /// What the owner declares.
     pub declaration: Descriptor,
+    /// Callable header tokens, without trivia or the body.
+    pub(crate) callable_header: String,
     /// The owner's own origin.
     pub at: OriginId,
     /// The roots, in slot order (written order).
@@ -360,6 +365,10 @@ pub struct Descriptor {
     pub(crate) constant: bool,
     /// True for `impl fn` and `native impl fn` (GEN-4, NATIVE-1).
     pub(crate) implementation: bool,
+    /// GEN-39a: a function declared with `dispatch`.
+    pub(crate) dispatch: bool,
+    /// MESH-1: a function declared with `mesh`.
+    pub(crate) mesh: bool,
     /// True for an `abstract struct` (TYPE-6).
     pub abstract_struct: bool,
     /// True for `integration_test` (TST-17).

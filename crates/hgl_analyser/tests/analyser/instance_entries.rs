@@ -624,6 +624,119 @@ struct Outer<N> requires type(N) == i64 { inner: Only<N> }
     );
 }
 
+/// GEN-10, GEN-13a, EXPR-5: a forwarded value fits the slot after its
+/// pack expands, whether the call writes the pack or infers it.
+#[test]
+fn a_forwarded_value_parameter_fits_a_slot_that_spreads_a_pack() {
+    assert_eq!(
+        findings(
+            "\
+struct Many<...Ts> { items: tuple<...Ts> }
+const fn take<const M: tuple<...Ts>, ...Ts>(xs: tuple<...Ts>) -> bool => true
+const fn many<const M: Many<...Ts>, ...Ts>(xs: tuple<...Ts>) -> bool => true
+const fn a<const N: tuple<i64, str>>() -> bool => take<N, i64, str>((1, \"a\"))
+const fn b<const N: tuple<i64, str>>() -> bool => take<N>((1, \"a\"))
+const fn c<const N: Many<i64, str>>() -> bool => many<N, i64, str>((1, \"a\"))
+const fn d<const N: Many<i64, str>>() -> bool => many<N>((1, \"a\"))
+const fn empty<const N: tuple<>>() -> bool => take<N>(())
+const fn wrong_tuple<const N: tuple<str, i64>>() -> bool => take<N, i64, str>((1, \"a\"))
+const fn wrong_struct<const N: Many<str, i64>>() -> bool => many<N>((1, \"a\"))
+"
+        ),
+        ["9:66 type/type.mismatch", "10:66 type/type.mismatch"]
+    );
+}
+
+/// GEN-10, GEN-13a, EXPR-5: a caller's pack may be open while the
+/// fixed positions of its forwarded constant already agree or disagree.
+#[test]
+fn a_forwarded_tuple_value_is_checked_at_fixed_pack_positions() {
+    let checked = findings(
+        "\
+const fn take<const M: tuple<i64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+const fn good<const N: tuple<i64, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn bad<const N: tuple<str, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn short<const N: tuple<...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn scalar<const N: str, ...Us>(tag: tuple<...Us>) -> bool => take<N>(tag)
+const MATCHING: tuple<i64, str> = (1, \"x\")
+const SAVED: tuple<str, str> = (\"a\", \"x\")
+const fn matching<...Us{1}>(tag: tuple<...Us>) -> bool => take<MATCHING, ...Us>(tag)
+const fn mismatched<...Us{1}>(tag: tuple<...Us>) -> bool => take<SAVED, ...Us>(tag)
+",
+    );
+    assert_eq!(checked.len(), 4, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([3, 4, 5, 9]) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10, EXPR-5: two occurrences of a pack have the same width as
+/// one only where the pack can be empty.
+#[test]
+fn forwarded_tuple_widths_count_repeated_splices_of_the_same_pack() {
+    let checked = findings(
+        "\
+const fn take<const M: tuple<...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+const fn nonempty<const N: tuple<...Us, ...Us>, ...Us{1:*}>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn may_be_empty<const N: tuple<...Us, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take<N, ...Us>(tag)
+const fn take_one<const M: tuple<i64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+const fn odd_width<const N: tuple<...Us, ...Us, ...Us>, ...Us>(tag: tuple<...Us>) -> bool => take_one<N, ...Us>(tag)
+",
+    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([2, 5]) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10, EXPR-5: an integer literal can take the type of a fixed
+/// tuple position once the forwarded pack is instantiated.
+#[test]
+fn a_literal_takes_the_type_of_a_fixed_position_beside_a_forwarded_pack() {
+    let checked = module(
+        "\
+const fn take<const M: tuple<f64, ...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+const fn wrapper<...Us{1}>(tag: tuple<...Us>) -> bool => take<(1, \"x\"), ...Us>(tag)
+const fn run_it() -> bool => wrapper<str>((\"x\",))
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-7, GEN-10, GEN-13a, EXPR-5: a value that depends only on the
+/// late tuple pack is held to the pack when the graph settles it.
+#[test]
+fn a_forwarded_tuple_value_is_checked_when_graph_replay_settles_its_pack() {
+    let source = |first| {
+        format!(
+            "\
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+const fn take<const M: tuple<...Ps>, ...Ps>(tag: tuple<...Ps>) -> bool => true
+fn wrapper<T, const N: tuple<{first}, str>>(const input: T) -> bool {{
+    let chosen = if predicate(input) {{ 1 }}
+    return take<N>((chosen, \"x\"))
+}}
+fn run_it() -> bool => wrapper<i64, ({}, \"x\")>(1)
+",
+            if first == "i64" { "1" } else { "\"a\"" },
+        )
+    };
+    assert_eq!(findings(&source("i64")), [] as [&str; 0]);
+    let refused = findings(&source("str"));
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].ends_with(" type/type.mismatch"), "{refused:?}");
+}
+
 /// EXPR-5, GEN-13a, GEN-10: a slot of a struct's type is held the same
 /// way in a field, a parameter, a result, a local, a construction and a
 /// written generic argument (#1699).

@@ -124,11 +124,28 @@ impl Builder {
                     .expect("parsed syntax tree text fits in u32"),
             )
         });
+        // Count even omitted declarations so a surviving test keeps its
+        // callback names when other declarations are restored (TST-13).
+        let mut anonymous_starts: Vec<_> = parsed
+            .root
+            .descendants()
+            .chain(
+                parsed
+                    .examples
+                    .iter()
+                    .flat_map(|example| example.test.descendants()),
+            )
+            .filter(|node| node.kind() == SyntaxKind::FnExpr)
+            .map(|node| node.span().start)
+            .collect();
+        anonymous_starts.sort_unstable();
+        anonymous_starts.dedup();
         let header = FileHeader {
             file: parsed.file,
             source,
             supplied_configuration: parsed.supplied_configuration,
             compiler_supplied: parsed.compiler_supplied,
+            anonymous_starts,
             root: OriginId(0),
             module: None,
             imports: Vec::new(),
@@ -457,6 +474,7 @@ impl Builder {
                 omitted: omit.contains(&node.span()),
                 ..Descriptor::default()
             },
+            callable_header: String::new(),
             at: OriginId(0),
             roots: Vec::new(),
             primary: 0,
@@ -486,6 +504,7 @@ impl Builder {
         let body =
             Arc::get_mut(&mut self.owners[owner.index()]).expect("owner still under construction");
         body.primary = nodes.len();
+        let root = &nodes[0];
         let mut lower = Lower {
             body,
             index: nodes
@@ -498,9 +517,9 @@ impl Builder {
             uses: vec![None; nodes.len()],
             angles: angles::Angles::new(&nodes, comparisons),
         };
-        let root = nodes[0].clone();
-        declarations::owner(&mut lower, &root);
+        declarations::owner(&mut lower, root);
         let uses = lower.uses;
+        body.callable_header = callable_header(body, root);
         body.parents = super::walk::Parents::of(body);
         body.uses = uses;
     }
@@ -538,6 +557,65 @@ impl Builder {
         body.origins.shrink_to_fit();
         body.roots.shrink_to_fit();
     }
+}
+
+/// A callable's overload key uses generic binder positions (GEN-1, GEN-5).
+/// The same position stands for the binder and its unqualified references.
+fn callable_header(body: &OwnerBody, root: &SyntaxNode) -> String {
+    use std::fmt::Write;
+
+    if !matches!(
+        body.declaration.role,
+        OwnerRole::Function
+            | OwnerRole::NativeFunction
+            | OwnerRole::Operator
+            | OwnerRole::Interface
+    ) {
+        return String::new();
+    }
+    let end = root
+        .children()
+        .find(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::ArrowBody | SyntaxKind::Block | SyntaxKind::NativeContractBody
+            )
+        })
+        .map_or(root.span().end, |node| node.span().start);
+    let mut header = String::new();
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .take_while(|token| token.span().start < end)
+        .filter(|token| !token.kind().is_trivia())
+    {
+        if !header.is_empty() {
+            header.push(' ');
+        }
+        let generic = body.declaration.generics.iter().position(|binder| {
+            binder.name.as_ref().is_some_and(|name| {
+                name.span == token.span()
+                    || (name.text.as_ref() == token.text()
+                        && token.parent().is_some_and(|parent| {
+                            use SyntaxKind as K;
+                            match parent.kind() {
+                                K::NamedType | K::NameExpr | K::ConstraintValue => true,
+                                K::PackMemberType | K::PackType => {
+                                    tokens(&parent).find(|part| part.kind() == K::Ident)
+                                        == Some(token.clone())
+                                }
+                                _ => false,
+                            }
+                        }))
+            })
+        });
+        if let Some(slot) = generic {
+            write!(header, "${slot}").expect("writing to a string succeeds");
+        } else {
+            header.push_str(token.text());
+        }
+    }
+    header
 }
 
 /// The bytes of a node's first token, whatever its kind: the keyword a

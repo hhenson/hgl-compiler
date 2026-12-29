@@ -37,9 +37,23 @@ pub struct Statement {
     /// are not written again (CTRL-5, CTRL-14). A [`Step::Choice`] or a
     /// [`Step::Block`] is then the statement rewritten with them in it.
     pub ends: bool,
+    /// ERR-10: a standalone call with a result and no assignment or return
+    /// in the statement itself.
+    pub(crate) discarded_call: bool,
 }
 
 impl Statement {
+    /// Makes a synthetic statement at `at` that reserves a local for a
+    /// switch binding (UNIT-12).
+    pub fn reserve_binding(at: Location, step: Step) -> Self {
+        Self {
+            at,
+            steps: vec![step],
+            ends: false,
+            discarded_call: false,
+        }
+    }
+
     /// CTRL-3, CTRL-13: true where `from`, an operand taken in it, is a
     /// connection that never ticks, which the source does not write.
     pub fn silent(&self, from: &Operand) -> bool {
@@ -159,6 +173,7 @@ pub(crate) fn lower(
         at: statement_at(statement, site.locals),
         steps,
         ends,
+        discarded_call: crate::dropped_calls::candidate(site.program, statement),
     }
 }
 

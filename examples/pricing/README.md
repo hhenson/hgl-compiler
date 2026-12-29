@@ -108,6 +108,29 @@ export fn price_from_either(prices: dict<str, f64>) -> f64? {
 }
 ```
 
+Another feed gives each quote as a `result`, a good quote or a failure.
+`ok` makes a quote joined from two sides fit it. A success holds a whole
+quote, so with only a bid there is no result yet, and no failure either
+([ERR-2][errors], [ERR-15][errors]):
+
+```hgl
+/** The spread of each good quote of a feed, in basis points; a failed quote gives none. */
+export fn quoted_spread_bps(quote: result<Quote, error>) -> f64 {
+    when {
+        if is_ok(quote) { return spread_bps_of(quote.value) }
+    }
+}
+
+/** The spread of a market whose sides arrive apart. */
+export fn joined_spread_bps(bid: f64, ask: f64) -> f64 => quoted_spread_bps(ok(Quote(bid: bid, ask: ask)))
+```
+
+```hgl
+test a_quote_in_part_is_no_success_yet {
+    assert eval joined_spread_bps(bid: [99.0, _, 98.0], ask: [_, 101.0, 102.0]) == [_, 200.0, 400.0]
+}
+```
+
 The widest spread is different: it depends on every quote so far, not
 only the latest. A function that remembers is a node, written by hand. A
 body with `state` or a `when` is one ([FN-2][functions]):
@@ -295,6 +318,15 @@ fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
 }
 ```
 
+A user can select which displayed mark to follow. The position is a feed of
+its own, and one below zero counts from the current depth. A position the list
+does not have gives no price until the list reaches it
+([EXPR-7][expressions]).
+
+```hgl
+export fn displayed_mark(marks: list<f64>, position: i64) -> f64 => marks[position]
+```
+
 Feeds that quote whole ticks can convert the count before applying the tick
 size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions]).
 
@@ -302,13 +334,39 @@ size. The conversion lifts onto the feed ([OPS-6][core-scalar], [FN-6][functions
 export fn price_from_ticks(ticks: i64) -> f64 => convert<f64>(ticks) * 0.125
 ```
 
-A scalar node in `gated_ticks.hgl` republishes price ticks while the
-market is open. The open flag is passive. Its value admits a price tick
+A scalar node in `gated_ticks.hgl` applies a fixed tick adjustment while
+the market is open, on both hgraph and hgl-rust. The open flag is passive. Its value admits a price tick
 without waking the node itself ([TIME-3][temporal], [TIME-4][temporal]).
 
 ```hgl
-fn approved_tick(price: i64, open: bool) -> i64 {
-    when modified(price) && valid(price, open) { if open { return price } }
+fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
+    when modified(price) && valid(price, open) { if open { return price + adjustment } }
+}
+```
+
+A trade carries a size and an indication names a venue. Both carry a price.
+Each tick of `atomic<Mark>` supplies the whole trade or indication, so
+`marked_price` can read the price even as the source changes from one kind
+of mark to the other ([TYPE-3][types], [TYPE-9][types]).
+
+The analyser also checks `trade_size`. The cast gives a trade or `null`,
+so the function checks for `null` before reading the size ([EXPR-34][expressions]).
+The targets cannot run the cast yet.
+
+```hgl
+abstract struct Mark { price: f64 }
+struct Trade : Mark { size: i64 }
+struct Indication : Mark { venue: str }
+
+# EXPR-34: an indication has no trade size.
+const fn trade_size(mark: Mark) -> i64? {
+    let trade = mark as Trade
+    if trade == null { return null }
+    return trade.size
+}
+
+fn marked_price(mark: atomic<Mark>) -> f64 {
+    when { return mark.price }
 }
 ```
 
@@ -325,17 +383,20 @@ passed   executable  examples.pricing::the_price_waits_for_both_sides
 passed   executable  examples.pricing::the_widest_spread_is_published_when_it_grows
 passed   executable  examples.pricing::the_midpoint_uses_both_sides_of_the_selected_venue
 passed   executable  examples.pricing::the_backup_fills_in_for_a_venue_with_no_price
+passed   executable  examples.pricing::a_quote_in_part_is_no_success_yet
 passed   executable  examples.pricing::the_opening_reference_publishes_once
 passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known_one
 passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
 passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_alone
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
+passed   executable  examples.pricing::the_displayed_mark_follows_the_selection_and_the_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks
+passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 14 passed, 0 failed, 0 not run
+executable cases: 17 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

@@ -1,7 +1,9 @@
 //! The Rust transpiler's table of core's native functions (NATIVE-1) and the
 //! Rust for a node of a lifted call (FN-6).
 
-use hgl_analyser::Signature;
+use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Program, Scalar, Signature, Type};
+use hgl_lower::operations::OperationId;
+use hgl_lower::simple::Simple;
 
 mod later;
 mod numbers;
@@ -191,24 +193,100 @@ impl Node<'_> {
     }
 }
 
-/// The rows and bodies with the declaration's name and input types. Number
-/// before filtering so that all calls agree on the row (FN-3). The caller
-/// also matches the result and policy.
-pub(crate) fn candidates<'a>(
-    name: &'a str,
-    signature: &Signature,
-) -> impl Iterator<Item = (usize, &'static Native)> + 'a {
-    let parameters: Vec<_> = signature
-        .parameters
+/// OPS-12. Core's ordered same-type equality compares the outcome of
+/// `compare_` with equivalent. For bool this is scalar equality.
+pub(crate) static BOOL_EQUAL: Native = Native::new("eq_", &["bool", "bool"], "bool", "lhs == rhs");
+
+/// A distinct wiring key after the operation bodies.
+pub(crate) fn boolean_equality_row() -> usize {
+    WRITTEN.iter().map(|family| family.len()).sum()
+}
+
+/// The core HGL candidate covered by the Boolean specialization.
+pub(crate) fn boolean_equality(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+    generics: &[Argument],
+) -> bool {
+    let declared = &program.modules[module].declarations[declaration];
+    program.core() == Some(module)
+        && declared.name == "eq_"
+        && matches!(declared.kind, DeclarationKind::Implementation(..))
+        && matches!(generics, [Argument::Type(Type::Scalar(Scalar::Bool))])
+}
+
+/// NUM-3, NUM-12, OPS-7, OPS-8. A policy member selects the Rust body.
+fn policy<'a>(
+    signature: &'a Signature,
+    arguments: &'a [Argument],
+) -> Option<(&'a str, Option<&'a str>, Policy<'a>)> {
+    signature
+        .generics
         .iter()
-        .map(|p| p.ty.to_string())
-        .collect();
+        .zip(arguments)
+        .find_map(|(generic, argument)| {
+            let member = match argument {
+                Argument::Constant(constant) => match &constant.value {
+                    ConstantValue::Member(member) => Some(&*member.name),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match generic.name.as_str() {
+                "zero" => Some(("zero", member, Policy::Zero(member))),
+                "invalid" => Some(("invalid", member, Policy::Invalid(member))),
+                _ => None,
+            }
+        })
+}
+
+/// The Rust bodies of a checked operation (NATIVE-7). Number before
+/// filtering so that all calls agree on the wiring key (FN-3).
+pub(crate) fn candidates(id: OperationId) -> impl Iterator<Item = (usize, &'static Native)> {
+    let row = id.get();
     WRITTEN
         .iter()
         .copied()
         .flatten()
         .enumerate()
-        .filter(move |(_, native)| native.name == name && native.parameters == parameters)
+        .filter(move |(_, native)| {
+            (native.name, native.parameters, Some(native.result))
+                == (row.name, row.parameters, row.result)
+        })
+}
+
+/// Select a body for a checked operation. A refusal carries the unsupported
+/// policy option when the table has bodies for the operation (NATIVE-7).
+pub(crate) fn resolve(
+    id: OperationId,
+    signature: &Signature,
+    arguments: &[Argument],
+) -> Result<(usize, &'static Native), Option<String>> {
+    let mut bodies = candidates(id).peekable();
+    if bodies.peek().is_none() {
+        return Err(None);
+    }
+    let policy = policy(signature, arguments);
+    let selected = policy.map_or(Policy::None, |(_, _, selected)| selected);
+    bodies
+        .find(|(_, body)| body.policy == selected)
+        .ok_or_else(|| {
+            policy.map(|(option, member, _)| match member {
+                Some(member) => format!("`{option}: .{member}`"),
+                None => format!("a `{option}` that is not known"),
+            })
+        })
+}
+
+/// NUM-11. Both signs of numeric zero are the default tolerance.
+pub(crate) fn zero_tolerance(literal: Option<Simple>) -> bool {
+    matches!(literal, Some(Simple::Float(0.0) | Simple::Int(0)))
+}
+
+/// NUM-4, NUM-11. Numeric equality bodies implement the zero defaults.
+pub(crate) fn is_tolerance(parameter: &str) -> bool {
+    matches!(parameter, "abs" | "rel")
 }
 
 #[cfg(test)]

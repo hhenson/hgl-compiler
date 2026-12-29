@@ -138,15 +138,15 @@ namespace n_::seeded_hgl
 // seeded(const limit: i64, const values: list<i64>) -> i64 (graph), module demo.apps, line 24
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.apps::seeded"};
-        return body_(wiring_, limit_hgl, values_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.apps::seeded", call_site_};
+        return body_(wiring_, limit_hgl, values_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"}), limit_hgl);
         [[maybe_unused]] const ::hgraph::Int seen_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current());
@@ -158,9 +158,9 @@ struct impl_
 namespace w_
 {
 // seeded(const limit: i64, const values: list<i64>) -> i64 (graph), module demo.apps, line 24
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int limit_hgl, const ::hglrt::list<::hgraph::Int>& values_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int limit_hgl, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::apps_hgl::m_::n_::seeded_hgl::impl_::compose(wiring_, limit_hgl, values_hgl);
+    return ::hgl::demo_hgl::apps_hgl::m_::n_::seeded_hgl::impl_::compose(wiring_, limit_hgl, values_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -169,15 +169,15 @@ namespace n_::bounded_hgl
 // bounded(const values: list<i64>) -> i64 (graph), module demo.apps, line 32
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.apps::bounded"};
-        return body_(wiring_, values_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.apps::bounded", call_site_};
+        return body_(wiring_, values_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgraph::TimeDelta{1000000});
         return ::hgl::demo_hgl::apps_hgl::m_::w_::limited_hgl(wiring_, port_00_);
     }
@@ -186,9 +186,9 @@ struct impl_
 namespace w_
 {
 // bounded(const values: list<i64>) -> i64 (graph), module demo.apps, line 32
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> bounded_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> bounded_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::apps_hgl::m_::n_::bounded_hgl::impl_::compose(wiring_, values_hgl);
+    return ::hgl::demo_hgl::apps_hgl::m_::n_::bounded_hgl::impl_::compose(wiring_, values_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -223,15 +223,15 @@ namespace n_::quiet_hgl
 // quiet(const values: list<i64>) (graph), module demo.apps, line 43
 struct impl_
 {
-    static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.apps::quiet"};
-        return body_(wiring_, values_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.apps::quiet", call_site_};
+        return body_(wiring_, values_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgraph::TimeDelta{1000000});
         ::hgl::demo_hgl::apps_hgl::m_::w_::kept_hgl(wiring_, port_00_);
     }
@@ -240,9 +240,9 @@ struct impl_
 namespace w_
 {
 // quiet(const values: list<i64>) (graph), module demo.apps, line 43
-void quiet_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
+void quiet_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
 {
-    ::hgl::demo_hgl::apps_hgl::m_::n_::quiet_hgl::impl_::compose(wiring_, values_hgl);
+    ::hgl::demo_hgl::apps_hgl::m_::n_::quiet_hgl::impl_::compose(wiring_, values_hgl, call_site_);
 }
 }  // namespace w_
 

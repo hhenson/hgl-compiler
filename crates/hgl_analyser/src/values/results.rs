@@ -14,7 +14,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_lexer::literal::decode_string;
 
 use super::expressions::ExpressionFit;
-use super::fit::{not_null, nullable, open, whole};
+use super::fit::{not_null, nullable, whole};
 use super::lifting::captured_output;
 use super::modes::{CapturePlace, Modes};
 use super::null_tests::proof_binding;
@@ -44,7 +44,10 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         fit: ExpressionFit,
     ) -> Option<(ExprKind, Type)> {
-        if crate::RESULT_FORMS.contains(&name.text.as_ref())
+        // ERR-7, FN-19: a spread in a capture supplies the enclosed call.
+        // That callable owns argument checks and any deferred expansion.
+        if name.text.as_ref() != "capture"
+            && crate::RESULT_FORMS.contains(&name.text.as_ref())
             && let Some(unread) = self.unread_pack_call(&application.retain())
         {
             return Some(unread);
@@ -132,10 +135,9 @@ impl<'a> Typer<'a> {
         let argument = self.one_argument(name, application, "ERR-2");
         // The result the place expects: of `result<T, E>?`, the result.
         let Some(result @ Type::Result { value, error }) = not_null(expected) else {
-            // A place whose type is not known has been reported, or is
-            // for a later part: nothing is said of what it expects
-            // (ERR-9).
-            if !expected.is_some_and(|expected| !whole(expected) || open(expected)) {
+            // ERR-2: `any` supplies neither result type. Only an incomplete
+            // place can still be waiting for inference or a prior error.
+            if expected.is_none_or(whole) {
                 self.results.diagnostics.emit(
                     error(
                         Category::Type,

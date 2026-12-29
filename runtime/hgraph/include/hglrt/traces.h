@@ -570,6 +570,9 @@ std::string arrival_text(const D& delta) {
                                   *std::get<I>(positions))
                             : std::string{"null"})),
              ...);
+            if constexpr (sizeof...(I) == 1) {
+                parts += ','; // EXPR-8
+            }
             return "(" + parts + ")";
         }(std::make_index_sequence<std::tuple_size_v<V>>{});
         return hglrt::detail::tuple_delta_text(arrival_name<V, D>(), delta, updated);

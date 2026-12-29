@@ -50,6 +50,7 @@ macro_rules! stored {
 
         // SAFETY: every field is `Stored`, by the check above.
         unsafe impl $crate::memory::Stored for $name {}
+        impl $crate::mesh::Moving for $name {}
     };
 }
 
@@ -69,6 +70,11 @@ macro_rules! given {
     )*};
 }
 given!(Stored: (), bool, i64, f64);
+impl crate::mesh::Moving for () {}
+impl crate::mesh::Moving for bool {}
+impl crate::mesh::Moving for i64 {}
+impl crate::mesh::Moving for f64 {}
+impl<T: 'static + Send + Sync + ?Sized> crate::mesh::Moving for Box<T> {}
 given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str);
 
 // SAFETY: the same requirements as `Stored`.
@@ -96,8 +102,14 @@ unsafe impl<T: 'static> Part for Link<T> {}
 /// For example, `registered! { [] Alarm { Self { wakes, drops } } }`.
 /// The brackets hold the generic parameters. The exhaustive match requires
 /// every variant and field, and each field must be a [`Part`].
+/// The usual form registers a whole value for moving mesh readers.
+/// In-place collections use `@checked` and supply their own snapshot.
 macro_rules! registered {
-    ([$($of:tt)*] $name:ty {
+    ([$($of:tt)*] $name:ty { $($fields:tt)* }) => {
+        $crate::stored::registered! { @checked [$($of)*] $name { $($fields)* } }
+        impl<$($of)*> $crate::mesh::Moving for $name {}
+    };
+    (@checked [$($of:tt)*] $name:ty {
         $(Self $(::$variant:ident)? $(($($at:ident),* $(,)?))? $({ $($field:ident),* $(,)? })?),* $(,)?
     } $( $method:item )*) => {
         const _: () = {

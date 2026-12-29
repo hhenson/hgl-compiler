@@ -755,3 +755,22 @@ fn a_chain_of_parts_ends() {
         ["27 name/constant.cycle"]
     );
 }
+
+/// GEN-2d, GEN-8c, ERR-9: only a taken default reads the entry.
+#[test]
+fn computed_index_in_a_generic_default() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const XS: list<i64> = [1, 2]
+const fn read<const I: i64, const n: i64 = XS[I + 2]>() -> i64 => n
+const fn divided<const I: i64, const n: i64 = 10 // I>() -> i64 => n
+const fn of<const n: i64>() -> i64 => n
+const fn given<const I: i64>() -> i64 => of<XS[I + 2]>()
+const fn bad_read() -> i64 => read<0>() #! type/generic.argument_constant GEN-8
+const fn bad_divided() -> i64 => divided<0>() #! type/generic.argument_constant GEN-8
+const fn control() -> i64 => given<0>() #! type/constant.failure GEN-8
+const fn good() -> i64 => read<-1>() + divided<1>() + given<-1>() + read<0, 7>()
+"#,
+    )]);
+}

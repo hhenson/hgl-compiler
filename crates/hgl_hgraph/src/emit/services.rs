@@ -493,6 +493,10 @@ impl<'a> Emitter<'a> {
             let mut arguments = vec![WIRING.to_string()];
             arguments.append(&mut given[graph]);
             arguments.extend(self.channel_arguments(plan, (graph, body), &channels)?);
+            if self.position.is_some() {
+                let bind = services.bind(program, self.module, binding)?;
+                arguments.push(self.source_location(bind.call.at));
+            }
             run.opening.push(format!(
                 "{}({});",
                 placed.wiring_qualified(program, module),

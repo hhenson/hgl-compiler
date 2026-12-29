@@ -55,6 +55,16 @@ test scalar_traces {
     assert eval{start: @2026-01-01T00:00Z, end: @2026-01-02T00:00Z} doubled(value: [7]) == [14]
 }
 
+struct Share { id: str }
+struct Basket { legs: dict<str, atomic<Share>> }
+
+fn basket_seen(basket: atomic<Basket>) -> bool => true
+
+# TYPE-9, TST-5: a whole trace cell supplies ordinary dictionary values.
+test basket_trace {
+    assert eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})]) == [true]
+}
+
 test traces {
     assert eval positive(value: [1, 0, 2, _]) == [1, _, 2]
     assert eval pulse(beat: [true, _, true]) == [1, _, 1]

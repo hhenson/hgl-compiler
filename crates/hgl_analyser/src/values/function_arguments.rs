@@ -6,8 +6,8 @@ use super::callback_evidence::{
     CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
 };
 use super::fit::{
-    function_type, matches_template, missing_callback_configuration, open, operator_callback_type,
-    plain_parameter, takes_input_count, whole,
+    function_type, lifted_template, matches_template, missing_callback_configuration, open,
+    operator_callback_type, plain_parameter, takes_input_count, whole,
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
@@ -30,7 +30,7 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
-use super::unification::{infer, type_pack};
+use super::unification::{infer, infer_whole_packs, revisit_tuple_inputs, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
@@ -55,9 +55,7 @@ impl<'a> Typer<'a> {
             return None;
         };
         let declared = &unit.declarations[declaration];
-        // SVC-3a item 3: the options of a service are fixed here.
-        let options = self.reference_options(node, name, signature)?;
-        if let Some(parameter) = missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, node) {
             self.callback_configuration(node.at(), parameter);
             return None;
         }
@@ -68,10 +66,12 @@ impl<'a> Typer<'a> {
         // FN-17 resolves the callback's template before dependent
         // arguments supply evidence (GEN-2, GEN-3). In particular, a
         // concrete input stays fixed even in a generic function.
+        let value = declared.kind.role() == Some(Role::Value);
+        let read = lifted_template(program, template, value);
         let known = inputs
             .evidence
             .filter(|_| node.bare_function())
-            .map(|_| ReferenceShape::new(signature, template));
+            .map(|_| ReferenceShape::new(signature, &read));
         let given = inputs
             .supplied
             .map(|_| {
@@ -110,29 +110,15 @@ impl<'a> Typer<'a> {
                 inputs.anonymous_entries,
             ),
         )?;
-        let map = signature
-            .generics
-            .iter()
-            .zip(&generics)
-            .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|(generic, argument)| (generic.at, argument))
-            .collect::<Vec<_>>();
-        let mut taken = in_instance(signature, &map);
-        // GEN-10: ordinary specialization above keeps each scalar
-        // generic as one type; pack projection expands tuple sequences.
-        let packs = PackTypes::new(&signature.generics, &type_packs);
-        // GEN-17b.5: this read selects the target. A missing member
-        // in either an input or the result must survive replay.
-        let inputs = taken
-            .parameters
-            .iter_mut()
-            .map(|parameter| &mut parameter.ty);
-        for ty in inputs.chain(&mut taken.result) {
-            *ty = packs
-                .project(ty, &map)
-                .inspect_err(|fault| self.pack_member_fault(node.at(), fault))
-                .ok()?;
-        }
+        let taken = self.specialized_signature(node.at(), signature, (&generics, &type_packs))?;
+        // MESH-1.5, SVC-3a: an option can have the type of a callback
+        // generic. Fit it after projecting the signature, including packs.
+        let options = self.reference_options(
+            node,
+            name,
+            &taken,
+            declared.kind == crate::program::DeclarationKind::Mesh,
+        )?;
         // GEN-3: an earlier argument's binding cannot discard a different
         // member type another argument supplies to the same generic.
         if let Some(given) = given.filter(|read| read.projected)
@@ -154,8 +140,8 @@ impl<'a> Typer<'a> {
             ));
             return None;
         }
-        let actual = function_type(&taken, declared.kind.role() == Some(Role::Value));
-        let matched = matches_template(template, &actual);
+        let actual = function_type(&taken, value);
+        let matched = matches_template(program, template, &actual);
         let reported = self.results.diagnostics.len();
         // Whether the callback's `requires` was tested here.
         let mut tested = false;
@@ -221,6 +207,34 @@ impl<'a> Typer<'a> {
             options,
         };
         Some((callee, actual))
+    }
+
+    /// FN-17: the `signature` of a function or an operator given at `at`,
+    /// with the arguments of its reference in place.
+    fn specialized_signature(
+        &mut self,
+        at: Location,
+        signature: &Signature,
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+    ) -> Option<Signature> {
+        let map = scalar_arguments(&signature.generics, generics);
+        let mut taken = in_instance(signature, &map);
+        // GEN-10: ordinary specialization above keeps each scalar
+        // generic as one type; pack projection expands tuple sequences.
+        let packs = PackTypes::new(&signature.generics, type_packs);
+        // GEN-17b.5: this read selects the target. A missing member
+        // in either an input or the result must survive replay.
+        let inputs = taken
+            .parameters
+            .iter_mut()
+            .map(|parameter| &mut parameter.ty);
+        for ty in inputs.chain(&mut taken.result) {
+            *ty = packs
+                .project(ty, &map)
+                .inspect_err(|fault| self.pack_member_fault(at, fault))
+                .ok()?;
+        }
+        Some(taken)
     }
 
     /// GEN-7b, FN-17: an operator given as a function whose type names a
@@ -387,8 +401,9 @@ impl<'a> Typer<'a> {
                 typer.with_env(env, |typer| {
                     let mark = typer.mark();
                     let read = typer.operator_target(node, name, operator, (&listed, inputs));
-                    let selects =
-                        read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
+                    let selects = read.is_some_and(|(_, actual)| {
+                        matches_template(typer.env.program, &listed, &actual)
+                    });
                     typer.take_back(mark, false) && selects
                 })
             })
@@ -441,12 +456,45 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let bindings = if node.reference() {
-            let bindings = self.reference_bindings(node, name, public)?;
+            let mut bindings = self.reference_bindings(node, name, public)?;
             self.report_bindings(
                 token,
                 &bindings.explicit.fixed,
                 bindings.explicit.pack.as_ref(),
             );
+            // GEN-7c, FN-17: a concrete template can use a written type
+            // argument fixed by the caller's requirements.
+            if !reflected
+                && template
+                    .types()
+                    .all(|ty| whole(ty) && !crate::declared::names_parameter(ty))
+            {
+                let written_types: Vec<_> = bindings
+                    .explicit
+                    .fixed
+                    .iter_mut()
+                    .filter_map(|argument| match argument {
+                        Some(Argument::Type(ty)) => Some(ty),
+                        _ => None,
+                    })
+                    .chain(
+                        bindings
+                            .explicit
+                            .pack
+                            .iter_mut()
+                            .flat_map(|pack| &mut pack.types),
+                    )
+                    .collect();
+                let stated = self.singleton_callback_bindings(|at| {
+                    written_types.iter().any(|ty| mentions(ty, &[at]))
+                });
+                if !stated.is_empty() {
+                    let map: Vec<_> = stated.iter().map(|(at, ty)| (*at, ty)).collect();
+                    for ty in written_types {
+                        *ty = substitute_within(ty, &map);
+                    }
+                }
+            }
             Some(bindings)
         } else {
             None
@@ -630,7 +678,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(template, &actual) && !self.modes.defer_parts() {
+            if matches_template(self.env.program, template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -748,11 +796,14 @@ impl<'a> Typer<'a> {
         if let Some(explicit) = explicit {
             let declared =
                 &self.env.program.modules[operator.module].declarations[operator.declaration];
+            // GEN-10: a value's type can spread a pack the reference settles.
+            let (arguments, packs) = self.public_packs(public, explicit.generics.clone());
+            let packs = PackTypes::new(&public.generics, &packs);
             let map: Vec<_> = public
                 .generics
                 .iter()
                 .map(|parameter| parameter.at)
-                .zip(&explicit.generics)
+                .zip(&arguments)
                 .collect();
             let slots = public.written_generics();
             for (index, (parameter, argument)) in
@@ -781,7 +832,7 @@ impl<'a> Typer<'a> {
                 requested_values.push(CallbackOption {
                     name: &parameter.name,
                     value,
-                    ty: substitute_within(ty, &map),
+                    ty: packs.project(ty, &map).unwrap_or(Type::Unknown),
                     source,
                 });
             }
@@ -799,6 +850,7 @@ impl<'a> Typer<'a> {
             place,
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
+            lifted: None,
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
                 open_result,
                 values: &requested_values,
@@ -845,7 +897,9 @@ impl<'a> Typer<'a> {
             (
                 selected,
                 untold || typer.solver.cycles() > cycles_before,
-                unjudged.filter(|why| why.unvalued == Some(Unvalued::FailedOption)),
+                unjudged.filter(|why| {
+                    why.member_report.is_some() || why.unvalued == Some(Unvalued::FailedOption)
+                }),
             )
         })
     }
@@ -906,15 +960,15 @@ impl<'a> Typer<'a> {
             bindings,
             (template, Some(given), &[]),
         )?;
-        // GEN-8b: nothing else in the signature shows the types of a pack
-        // that only the reference writes, so its slot keeps them.
-        for pack in type_packs {
-            let own = [public.generics[pack.parameter].at];
-            let mut types = public.parameters.iter().map(|taken| &taken.ty);
-            if !types.any(|ty| mentions(ty, &own))
-                && !public.result.as_ref().is_some_and(|ty| mentions(ty, &own))
+        // GEN-8b: the slot of a pack that no value pack takes keeps its
+        // types as a tuple, as a call's does (`said_generics`).
+        for pack in &type_packs {
+            if !public
+                .parameters
+                .iter()
+                .any(|parameter| type_pack(parameter, &public.generics) == Some(pack.parameter))
             {
-                generics[pack.parameter] = Argument::Type(Type::Tuple(pack.types));
+                generics[pack.parameter] = Argument::Type(Type::Tuple(pack.types.clone()));
             }
         }
         if generics
@@ -929,15 +983,16 @@ impl<'a> Typer<'a> {
             return None;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        let map: Vec<_> = own.iter().copied().zip(&generics).collect();
-        let signature = function_type(&in_instance(public, &map), template.value);
+        let map = scalar_arguments(&public.generics, &generics);
+        let taken = self.specialized_signature(node.at(), public, (&generics, &type_packs))?;
+        let signature = function_type(&taken, template.value);
         // FN-17a: the candidate says whether it is lifted, and is checked
         // against the template once it is selected.
         let candidate = FunctionType {
             value: true,
             ..signature.clone()
         };
-        if !matches_template(template, &candidate) {
+        if !matches_template(self.env.program, template, &candidate) {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -975,15 +1030,9 @@ impl<'a> Typer<'a> {
         (template, given, anonymous_entries): (&FunctionType, Option<&[Given]>, &[&SourceUse]),
     ) -> Option<ReferenceArguments> {
         let mut found = bindings.explicit.fixed.clone();
-        // GEN-3, GEN-10: a later input can settle a pack that an earlier
-        // tuple could not split, so the equations are read to a fixed
-        // point. A split nothing decides stays open.
-        let mut equations = reference_equations(signature, template);
-        equations.extend(given.unwrap_or_default().iter().filter_map(|given| {
-            let index = callback_parameter(signature, &given.key)?;
-            Some((&signature.parameters[index].ty, given.inference_type()))
-        }));
-        infer_equations(&equations, &signature.generics, &mut found);
+        let value = declared.kind.role() == Some(Role::Value);
+        let read = lifted_template(self.env.program, template, value);
+        infer_from_template(signature, &read, given.unwrap_or_default(), &mut found);
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
             .iter()
@@ -1007,25 +1056,6 @@ impl<'a> Typer<'a> {
                     break;
                 }
             }
-        }
-        // GEN-13: fit dependent public options once their type arguments
-        // are resolved. An option the read pass already rejected needs
-        // no further diagnostic (ERR-9).
-        let public_options = self.dependent_written_values(
-            bindings.specified,
-            signature,
-            &bindings.explicit.sources,
-        );
-        let reported = self.results.diagnostics.len();
-        self.generic_values(
-            name,
-            declared,
-            &signature.generics,
-            (&public_options, &[]),
-            &mut found,
-        );
-        if self.results.diagnostics.len() != reported {
-            return None;
         }
         let mut type_packs = self.reference_packs(
             node.at(),
@@ -1075,6 +1105,19 @@ impl<'a> Typer<'a> {
                 };
                 type_packs.push(pack);
             }
+        }
+        // GEN-13: fit dependent public options once their type arguments
+        // are resolved. An option the read pass already rejected needs
+        // no further diagnostic (ERR-9).
+        let public_options = self.dependent_written_values(
+            bindings.specified,
+            signature,
+            &bindings.explicit.sources,
+        );
+        let reported = self.results.diagnostics.len();
+        self.generic_values(name, signature, &public_options, &type_packs, &mut found);
+        if self.results.diagnostics.len() != reported {
+            return None;
         }
         type_packs.sort_by_key(|pack| pack.parameter);
         for pack in &type_packs {
@@ -1473,6 +1516,9 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let result = signature.result.as_ref().map_or(Type::Unknown, project);
+        // FN-19, GEN-39g.2: the resolved target replaces the parameter here,
+        // so placement will not see a Callee::Parameter at this call.
+        self.results.record_forwarded_call(list.at());
         let mut kind = ExprKind::Call {
             callee: target,
             arguments,
@@ -1511,6 +1557,20 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// Each of `arguments` that stands for one type or value, by the parameter
+/// it is given to. A pack is a sequence, and is placed apart (GEN-10).
+fn scalar_arguments<'g>(
+    generics: &[GenericParameter],
+    arguments: &'g [Argument],
+) -> Vec<(Location, &'g Argument)> {
+    generics
+        .iter()
+        .zip(arguments)
+        .filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|(generic, argument)| (generic.at, argument))
+        .collect()
+}
+
 /// The public operator signature and its resolved generic arguments (FN-17).
 struct OperatorReference<'a> {
     written_result: Option<Type>,
@@ -1538,6 +1598,29 @@ struct ReferenceArguments {
     generics: Vec<Argument>,
     type_packs: Vec<TypePackArgument>,
     defaulted: Vec<usize>,
+}
+
+/// What the receiving `template` and the operands `given` say of the generic
+/// arguments of a function given by reference (FN-17d).
+fn infer_from_template(
+    signature: &Signature,
+    template: &FunctionType,
+    given: &[Given],
+    found: &mut [Option<Argument>],
+) {
+    // GEN-3, GEN-10: a later input can settle a pack that an earlier
+    // tuple could not split, so the equations are read to a fixed
+    // point. A split nothing decides stays open.
+    let mut equations = reference_equations(signature, template);
+    equations.extend(given.iter().filter_map(|given| {
+        let index = callback_parameter(signature, &given.key)?;
+        Some((&signature.parameters[index].ty, given.inference_type()))
+    }));
+    // GEN-2b, item 4: a result known in part leaves a pack to an input
+    // that is whole, also one that a later input makes it possible to
+    // split. What no equation gives whole keeps its width below.
+    revisit_tuple_inputs(&equations, &signature.generics, found, infer_whole_packs);
+    infer_equations(&equations, &signature.generics, found);
 }
 
 /// FN-17c, condition 2: whether `place`, what is asked of the function's
@@ -1874,6 +1957,7 @@ fn reflected_arguments<'a>(
                 place: place.filter(|_| !open_result),
                 among: None,
                 explicit_result: false,
+                lifted: None,
                 callback: Some(CallbackRequest {
                     open_result,
                     values: &[],

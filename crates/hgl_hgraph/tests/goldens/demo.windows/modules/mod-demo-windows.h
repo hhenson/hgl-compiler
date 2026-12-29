@@ -48,13 +48,13 @@ namespace w_
 namespace w_
 {
 // observe_validity(probe: bool, reading: i64) -> bool (graph), module demo.windows, line 55
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_validity_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_validity_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // observe_readiness(probe: bool, reading: i64) -> bool (graph), module demo.windows, line 57
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_readiness_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_readiness_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -66,13 +66,13 @@ namespace w_
 namespace w_
 {
 // observe_checked(reading: i64) -> str (graph), module demo.windows, line 73
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_checked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_checked_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // lifted_total(reading: i64) -> i64 (graph), module demo.windows, line 81
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> lifted_total_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> lifted_total_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -90,13 +90,13 @@ namespace w_
 namespace w_
 {
 // observe_arrival(reading: i64) -> i64 (graph), module demo.windows, line 96
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> observe_arrival_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> observe_arrival_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // observe_departure(reading: i64) -> str (graph), module demo.windows, line 98
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_departure_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_departure_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -120,19 +120,19 @@ namespace w_
 namespace w_
 {
 // observe_recent_readiness(reading: i64) -> bool (graph), module demo.windows, line 120
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_recent_readiness_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_recent_readiness_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // observe_recent_arrival(reading: i64) -> str (graph), module demo.windows, line 122
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_recent_arrival_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_recent_arrival_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // observe_recent_departure(reading: i64) -> str (graph), module demo.windows, line 124
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_recent_departure_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> observe_recent_departure_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -156,13 +156,13 @@ namespace w_
 namespace w_
 {
 // observe_spanned(probe: bool, reading: i64) -> bool (graph), module demo.windows, line 154
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_spanned_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_spanned_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // observe_recent_validity(reading: i64) -> bool (graph), module demo.windows, line 156
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_recent_validity_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> observe_recent_validity_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -174,7 +174,7 @@ namespace w_
 namespace w_
 {
 // observe_total(reading: i64) -> i64 (graph), module demo.windows, line 175
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> observe_total_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> observe_total_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -210,31 +210,31 @@ namespace w_
 namespace w_
 {
 // held_twice(reading: i64) -> list<i64> (graph), module demo.windows, line 216
-::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> held_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> held_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // arrived_twice(reading: i64) -> i64 (graph), module demo.windows, line 218
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> arrived_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> arrived_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // departed_twice(reading: i64) -> str (graph), module demo.windows, line 220
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> departed_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> departed_twice_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // held_by_two(reading: i64) -> list<i64> (graph), module demo.windows, line 222
-::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> held_by_two_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> held_by_two_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // departed_by_two(reading: i64) -> str (graph), module demo.windows, line 224
-::hgraph::Port<::hgraph::TS<::hgraph::Str>> departed_by_two_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Str>> departed_by_two_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 }  // namespace hgl::demo_hgl::windows_hgl::m_

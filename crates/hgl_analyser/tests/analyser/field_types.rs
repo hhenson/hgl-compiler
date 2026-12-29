@@ -791,6 +791,27 @@ fn a_pack_expansion_is_charged_its_combined_weight() {
     );
 }
 
+/// GEN-13 and GEN-17: a bound key that selects one member charges a
+/// single element, even when the whole pack would exceed the field's bound.
+#[test]
+fn a_known_pack_key_charges_a_single_member() {
+    let wide = format!("tuple<{}>", vec!["i64"; 250].join(", "));
+    let rest = vec![wide.as_str(); 24].join(", ");
+    let source = format!(
+        "module m\n\
+         struct Pick<const k: i64, ...Ts> {{ value: list<Ts[k]> }}\n\
+         const fn wrong(p: Pick<0, i64, {rest}>) -> str => p.value\n"
+    );
+    let checked = check(&[("m.hgl", &source)]);
+    assert!(
+        checked
+            .judging()
+            .any(|finding| finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-13, EXPR-5: the type-size bound charges only the arguments a field
 /// can take. `cells` names no parameter, so a heavy list argument for `Ns`,
 /// or a heavy type in a pack it never names, leaves its type known and the

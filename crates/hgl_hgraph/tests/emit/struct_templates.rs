@@ -86,11 +86,10 @@ fn an_instance_of_a_named_constant_is_written() {
     }
 }
 
-/// TYPE-14, UNIT-13 (#2476): a constant declared `T?` is read at a value
-/// parameter of type `T?`, as the optional it is. One declared `T` is no
-/// optional in C++, and its read there is reported.
+/// TYPE-14, GEN-8, UNIT-13: a named constant supplies a nullable value
+/// parameter from either a nullable declaration or its payload type.
 #[test]
-fn a_named_constant_is_read_as_the_type_it_is_declared() {
+fn named_constants_supply_nullable_generic_values() {
     let source = |given: &str| {
         format!(
             concat!(
@@ -108,19 +107,14 @@ fn a_named_constant_is_read_as_the_type_it_is_declared() {
             given = given
         )
     };
-    for exact in ["present<maybe>", "counts<perhaps>"] {
-        let emitted = emit(&[("m.hgl", &source(exact))]);
-        assert_eq!(emitted.reported, Vec::<String>::new(), "{exact}");
-    }
-    for (given, at) in [("present<settings>", "8:51"), ("counts<number>", "9:45")] {
+    for given in [
+        "present<maybe>",
+        "counts<perhaps>",
+        "present<settings>",
+        "counts<number>",
+    ] {
         let emitted = emit(&[("m.hgl", &source(given))]);
-        assert_eq!(
-            emitted.reported,
-            [format!(
-                "m.hgl:{at} the hgraph target does not write this expression yet"
-            )],
-            "{given}"
-        );
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{given}");
     }
 }
 

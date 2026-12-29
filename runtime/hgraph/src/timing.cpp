@@ -101,15 +101,34 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
 detail::ListGrowth::ListGrowth() : previous_(list_growth) { list_growth = this; }
 detail::ListGrowth::~ListGrowth() { list_growth = previous_; }
 
+void detail::ListGrowth::begin_cycle(hgraph::DateTime now) {
+    if (time_ != now) {
+        lists_.clear();
+        positions_.clear();
+        time_ = now;
+    }
+}
+
+detail::ListGrowth::Positions* detail::ListGrowth::positions(const hgraph::TSDataView& list,
+                                                           hgraph::DateTime now, bool create) {
+    if (!list_growth || !list.valid()) {
+        return nullptr;
+    }
+    if (create) {
+        list_growth->begin_cycle(now);
+        return &list_growth->positions_[list.data()];
+    }
+    auto& entries = list_growth->positions_;
+    const auto found = entries.find(list.data());
+    return list_growth->time_ == now && found != entries.end() ? &found->second : nullptr;
+}
+
 void detail::ListGrowth::record(const hgraph::TSDataView& list, hgraph::DateTime now) {
     if (list_growth == nullptr || list.as_list().structural_delta(now).time == now ||
         list.tracking().cleared_at(now)) {
         return;
     }
-    if (list_growth->time_ != now) {
-        list_growth->lists_.clear();
-        list_growth->time_ = now;
-    }
+    list_growth->begin_cycle(now);
     // Keep the first observation: a clear and subsequent growth can both
     // reach the list after hgraph discards the clear's structural delta.
     list_growth->lists_.try_emplace(list.data(), list.last_modified_time() < now && holds_value(list));

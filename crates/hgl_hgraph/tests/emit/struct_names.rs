@@ -73,8 +73,7 @@ fn a_struct_without_a_bundle_is_named() {
 }
 
 /// TYPE-9, TYPE-6: a struct that holds itself is a scalar of hgraph's too.
-/// The library registers an abstract struct, by its name (#2778), so none
-/// is written for one.
+/// An abstract struct declares a nominal bundle schema (#3854).
 #[test]
 fn a_self_holding_struct_is_a_scalar_and_an_abstract_one_is_not() {
     let types = types(

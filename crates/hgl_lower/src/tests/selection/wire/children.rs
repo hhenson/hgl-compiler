@@ -101,7 +101,7 @@ fn replacement_saves_each_parent_before_writing_back() {
     let mut writes = Vec::new();
     let positions = place.positions().map(|position| match position {
         Position::Member(index) => *index,
-        Position::At(_) => panic!("a field of a struct"),
+        Position::At(_) | Position::Indexed { .. } => panic!("a field of a struct"),
     });
     let result = place.rebuild(
         "drawing",
@@ -237,6 +237,7 @@ fn positions_and_keys_have_distinct_selection_rules() {
         let Selector::Followed {
             by,
             key: Ok(Operand::Temp { name: Temp(0) }),
+            source,
             ..
         } = child(selection).1
         else {
@@ -246,6 +247,15 @@ fn positions_and_keys_have_distinct_selection_rules() {
             (name, by),
             ("entry", Follow::Key) | ("last" | "unknown", Follow::Offset(_))
         ));
+        use crate::wire::shape::IndexSource;
+        assert_eq!(
+            *source,
+            match name {
+                "entry" => IndexSource::Fixed,
+                "last" => IndexSource::Moving,
+                _ => IndexSource::AtBuild,
+            }
+        );
     }
     let run = steps(&program, "current");
     assert_eq!(run.len(), 1);
@@ -590,4 +600,18 @@ fn a_form_of_a_connection_is_a_lifted_call_of_its_parts() {
     assert_eq!(admits("side"), [Some(false)]);
     assert_eq!(admits("members"), [Some(false), None]);
     assert_eq!(admits("named"), [Some(false), Some(true)]);
+}
+
+/// EXPR-7: lowering consumes the position the analyser resolved.
+#[test]
+fn a_negative_tuple_index_selects_the_canonical_member() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\nfn tail(pair: tuple<str, i64>) -> i64 => pair[-1]\n",
+    )]);
+    let run = steps(&program, "tail");
+    assert!(matches!(
+        child(&run[0]).1,
+        Selector::Member { index: 1, .. }
+    ));
 }

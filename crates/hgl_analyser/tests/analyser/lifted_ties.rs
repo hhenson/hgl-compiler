@@ -39,6 +39,13 @@ fn a_connection_selects_the_temporal_candidate_over_the_lifted_one() {
             "rolling_window<f64, 2>",
             "g(rolling_window<f64, 2>)",
         ),
+        (
+            "dict<str, Order>",
+            "dict<str, atomic<Order>>",
+            "",
+            "dict<str, atomic<Order>>",
+            "g(dict<str, atomic<Order>>)",
+        ),
         // `atomic<i64>` is `i64` (TYPE-9): the same types as written.
         ("i64", "atomic<i64>", "", "i64", "g(i64)"),
     ] {
@@ -78,9 +85,8 @@ fn connected(x: rolling_window<f64, 2>) -> i64 => g(x)
     );
 }
 
-/// A bare `T`, or pack, binds an atomic connection's own type in both
-/// candidates: they take the same types as written, and the temporal one
-/// is still selected.
+/// GEN-5d: a bare `T` or pack binds the held value on the lifted side.
+/// The temporal candidate still takes the connection directly.
 #[test]
 fn candidates_bound_to_the_same_atomic_keep_the_temporal_one() {
     for (operator, value, temporal, arguments) in [

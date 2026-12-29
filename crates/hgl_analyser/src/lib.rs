@@ -79,6 +79,7 @@
 
 // Layers 1 to 4, a crate of their own. Its modules keep their paths here.
 pub use hgl_program::body::input::*;
+pub use hgl_program::program::{DispatchTable, DispatchTarget};
 pub use hgl_program::{
     Argument, BUFFER_POOL, Binding, CHANNEL_RESET, CORE_FILES, CallArguments, ConstInput,
     ConstInputFault, Constant, ConstantValue, Decision, Declaration, DeclarationKind,
@@ -93,8 +94,8 @@ pub use hgl_program::{
     octets, selections,
 };
 use hgl_program::{
-    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, program,
-    program_tables, resolve, signals, test_candidates, type_facts, types, warning,
+    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
+    program, program_tables, resolve, signals, test_candidates, type_facts, types, warning,
 };
 
 #[cfg(test)]
@@ -107,6 +108,7 @@ mod constant;
 mod constant_terms;
 mod cycles;
 mod declared;
+pub mod denied;
 mod documentation;
 pub mod formatting;
 mod forms;
@@ -166,4 +168,6 @@ pub use type_values::TypeValues;
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
-pub use values::{interface_signature, interface_value, response_reply};
+pub use values::{
+    held_type, infer_struct_from_parent, interface_signature, interface_value, response_reply,
+};

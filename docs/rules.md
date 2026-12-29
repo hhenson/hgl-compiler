@@ -56,9 +56,7 @@ nothing of its own: another engine implements what the `hgraph` entry says,
 beside what the analyser records. A `lowering` entry names lowering's own
 refusals; one marked defensive is met by no program the analyser is known
 to accept. A `partial` entry says what is left, or points to the other stage's
-entry where that one does. OPS-9, OPS-11, MAP-4 and FN-18 have no `hgraph`
-entry: the target writes them, but none of its Rust or C++ cites them
-(#1988).
+entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
 it checks the two crates and the Rust sources and tests in `runtime/rust`.
@@ -93,7 +91,9 @@ graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary
 entry references (TIME-10, FN-16, END-5, END-6), completed reference writes
 at failed teardown across walks at one time (ERR-5, TIME-7, TIME-10, END-6) and nested member failures
-(ERR-8). It also tests tree and ordered reduction (RED-1 to RED-7) over
+(ERR-8). Hand-wired captures retain values and errors across failures and
+test restart on input, including a passive argument (ERR-7, ERR-8).
+It also tests tree and ordered reduction (RED-1 to RED-7) over
 dictionary entries and list positions by hand. Full capture, references to
 collections and reduction emission remain open.
 Hand-wired graphs check failure order through references (TIME-2, ERR-17)
@@ -116,11 +116,18 @@ the pinned chapters' productions with a fixture, so raising the pin
 shows which ones moved. Pending syntax is listed by rule below and by
 sample in the parser corpus test.
 
+The `run_target` production covers the calls of `eval` and `run`. The
+allowed targets are listed under [TST-5 and TST-17](rules/tests-and-eval.md)
+for tests and [RUN-1](rules/program-execution.md) for applications.
+
 | Productions | Stage | State |
 | --- | --- | --- |
 | Tokens: `source-text.md`, less `literal`, `NL` and `EOF` | lexer | done |
 | `expect_error`, `gap`, `error_category`: a comment's form | runner | done |
-| `dispatch_decl` in a module or test (GEN-39, #3844) | parser | planned |
+| `dispatch_decl` in a module or test (GEN-39a) | parser | done |
+| `mesh_decl` in a module or test (MESH-1) | parser | done |
+| `as` at comparison precedence (EXPR-34, #3868) | parser | done |
+| `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | planned |
 | All others | parser | partial |
 
 The parser reads `value_type` and its variants as `type`. Which types are
@@ -155,6 +162,7 @@ anonymous capture (CTRL-6, FN-14).
 - [Program execution](rules/program-execution.md)
 - [Services and adaptors](rules/services-and-adaptors.md)
 - [Source documentation](rules/source-documentation.md)
+- [Meshes](rules/meshes.md)
 - [Core](rules/core.md)
 
 ## The hgraph target's emitter
@@ -175,7 +183,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | A test against `null`, and what it proves | ERR-12 |
 | A default, and a `T?` left out | UNIT-7, UNIT-8 |
 | Arguments evaluated in the order written | EXPR-2, EXPR-13 |
-| `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function | ERR-2, ERR-3, ERR-4, ERR-5 |
+| `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function, including tag proofs where paths meet | ERR-2, ERR-3, ERR-4, ERR-5 |
 | A failure with its code, reported at the statement of the test that ran | ERR-1, EXPR-3 |
 | `assert`; `assert raises` | TST-4, TST-10, TST-11 |
 | A call of core's native candidates and functions, the library's | NATIVE-7, OPS-4 |
@@ -215,6 +223,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. A loop over changing members rejects in the analyser | CTRL-5, CTRL-7, CTRL-15 |
 | Core `map` composes each live dictionary or growing-list child on entry, with the shared store and fallible work before node startup. Removal stops the child. Results include local field and growing-list element projections and nullable widening. Fixed positions compose at wiring | FN-9, CTRL-7, MAP-7, MAP-10, CRUN-7, ERR-5, TYPE-14 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
+| An abstract struct held whole in HGraph's polymorphic bundle, including a dictionary entry or a field of an atomic struct, and an atomic connection widened to its parent | TYPE-3, TYPE-9 |
 | A position of an atomic tuple or an ordinary index into an atomic list, including an input that may be omitted | TYPE-9, TYPE-14, EXPR-7 |
 | An atomic struct's set, dictionary and growing-list fields given whole to lifted helpers, with source-located diagnostics for unsupported dictionary fields | TYPE-9, FN-6, TST-5 |
 | A field of a struct or a constant position of a tuple of a `var` connection assigned in a graph: the `var` rebound to a structural port of its other children and the assigned one, an earlier `let` keeping what it took | EXPR-15, CTRL-14 |
@@ -281,7 +290,7 @@ the runtime case counts.
 | A set and a dictionary, hash containers equal where their members are; a key told apart by `==` of its type, and its hash; a strict read, `value.missing_key`; the place an assignment adds a key at; core's `get`; the deltas of a set and a dictionary, and a list's delta's properties; what a struct names of its fields, a value of an abstract struct, and what a struct inherits from; an enum's member made from a value | TYPE-3, TYPE-7, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 | `collections.h` | `collections_tests.cpp` |
 | `compare_<S>` of two values typed as one abstract struct: `unordered` for different structs or generic arguments, otherwise field by field, a field whose type has no core `compare_` by `==` | OPS-14, OPS-3, TYPE-3, TYPE-6 | `parent_order.h` | `collections_tests.cpp` |
 | The operations on an endpoint of a scalar or a nullable scalar, input or result: `valid`, `modified`, `delta_value` plain and where a `result` is taken, `last_modified`, `invalidate` of the result, `is_active`, `activate`, `passivate`; `all_valid` and a form's own delta wait for their forms | TIME-9, END-1 to END-6, ERR-14 | `endpoints.h` | `endpoint_tests.cpp` |
-| A temporal list, growing or fixed (including zero), published whole or as its delta, with `value.index_out_of_range` when a delta position fails publication; read whole, a gap of a growing list as TIME-1's table has it; `all_valid`; its delta read from hgraph's; a child of one, read, given to the operations on an endpoint, and wired, of a fixed list at a live index through a node of its own; each element through its own form, a tuple's among them | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, TIME-10, END-3, END-7, END-8, ERR-14, EXPR-3, EXPR-7, TST-5 | `list_endpoints.h` | `list_endpoints_tests.cpp`, `list_positions_tests.cpp`, `list_replay_tests.cpp` |
+| A temporal list, growing or fixed (including zero), published whole or as its delta, with `value.index_out_of_range` when a delta position fails publication; read whole, a gap of a growing list as TIME-1's table has it; `all_valid`; its delta reports composite positions that lost a value across the evaluation, and restoring an explicitly removed empty list stays quiet; a child of one, read, given to the operations on an endpoint, and wired, of a fixed list at a live index through a node of its own; each element through its own form, a tuple's among them | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, TIME-10, END-3, END-5, END-6, END-7, END-8, ERR-14, EXPR-3, EXPR-7, TST-5 | `list_endpoints.h`, `list_endpoints.cpp`, `list_growth.h`, `timing.cpp` | `list_endpoints_tests.cpp`, `list_positions_tests.cpp`, `list_replay_tests.cpp` |
 | `Logger` and `log_message`, `Clock` and its four properties | CAP-1, CAP-2, CAP-3 | `capabilities.h` | `capabilities_tests.cpp` |
 | `Scheduler`: its three properties, `schedule` with a duration or a datetime under a tag or none, on the wall clock in real time and unchanged by it in simulation, `un_schedule`, `reset`; `Alarm` and its `schedule`; what may be asked of each | CAP-4, CAP-5, TIME-8 | `capabilities.h` | `scheduler_tests.cpp` |
 | A buffer pool: buffers of one size, taken without waiting on any thread and closed into a `bytes` with no copy; what it keeps between its marks, and what goes back to the system above them; a pool that outlives its run; the pools of a run, its own and one for each constant | TIME-13, TYPE-24, core's CAP-9 | `buffer_pool.h`, `run_pools.h` | `buffer_pool_tests.cpp` |

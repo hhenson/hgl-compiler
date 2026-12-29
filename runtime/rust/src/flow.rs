@@ -19,6 +19,8 @@ pub(crate) enum Job<'a, 'r> {
     Stop(FrameMut<'a>, &'a mut Cx<'r>),
     /// Compare its wake with a hint for that time.
     Find(FrameMut<'a>, Time, &'a mut Found),
+    /// Follow the remaining steps to a nested mesh selection (MESH-5).
+    Mesh(FrameMut<'a>, &'a [(u32, u32)]),
     /// Say which node it is.
     Describe(&'a mut Option<&'static NodeDesc>),
 }

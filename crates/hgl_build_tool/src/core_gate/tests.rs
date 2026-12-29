@@ -273,9 +273,23 @@ fn absent_reports_fail_the_gate_after_every_suite_has_run() -> Result<()> {
         root.path(),
         CoreTarget::Hgraph,
         false,
+        None,
         None
     )?);
     let runs = fs::read_to_string(root.path().join("runner.log"))?;
     assert_eq!(runs.lines().count(), SUITES.len());
+    // #4009: one retry starts just its own suite root.
+    fs::remove_file(root.path().join("runner.log"))?;
+    assert!(!check(
+        &runner,
+        root.path(),
+        CoreTarget::Hgraph,
+        false,
+        None,
+        Some("conformance.runtime")
+    )?);
+    let runs = fs::read_to_string(root.path().join("runner.log"))?;
+    assert_eq!(runs.lines().count(), 1);
+    assert!(runs.trim().ends_with("tests/conformance/runtime"));
     Ok(())
 }

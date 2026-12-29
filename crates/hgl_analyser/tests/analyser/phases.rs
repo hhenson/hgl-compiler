@@ -1248,7 +1248,7 @@ fn open_pairs_keep_their_common_result_for_independent_calls() {
             let source = format!(
                 r#"module stable
 struct Number<T> requires T == i64 {{ value: i64 }}
-const fn check_type<T>(x: T) -> i64 => Number<T>(value: 17).value
+const fn check_type<T>(x: T) -> i64 requires T == i64 => Number<T>(value: 17).value
 const fn fixed(x: str) -> str => x
 fn fixed(x: str) -> str => x
 const fn same<T>(x: T) -> T => x

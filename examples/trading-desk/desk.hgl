@@ -338,11 +338,20 @@ const fn orders_text(row: Row) -> str {
 const heading: str = format("{:<6} {:>9} {:>9} {:>9} {:>6} {:>11} {:>10}  {:<12} {}\n",
     "", "bid", "ask", "average", "pos", "exposure", "P&L", "order", "refused")
 
+/** Format the P&L column in cents or dollars. */
+const fn pnl_text<T>(row: Row) -> str {
+    for name in row {
+        if T is i64 && name == "pnl" { return format("{}", row.pnl) }
+        if T is f64 && name == "pnl" { return format("{:>+10.2f}", dollars(row.pnl)) }
+    }
+    return ""
+}
+
 /** One instrument's line of the desk view. */
 export const fn line_of(name: str, row: Row) -> str {
-    let text = format("{:<6} {:>9.2f} {:>9.2f} {:>9.2f} {:>6} {:>11.2f} {:>+10.2f}",
+    let text = format("{:<6} {:>9.2f} {:>9.2f} {:>9.2f} {:>6} {:>11.2f} {}",
         name, dollars(row.quote.bid), dollars(row.quote.ask), row.average / 100.0,
-        row.position, dollars(row.position * mid_of(row.quote)), dollars(row.pnl))
+        row.position, dollars(row.position * mid_of(row.quote)), pnl_text<f64>(row))
     let orders = orders_text(row)
     if orders == "" { return text + "\n" }
     return text + "  " + orders + "\n"

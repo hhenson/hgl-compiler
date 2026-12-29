@@ -895,6 +895,31 @@ fn a_compound_assignment_to_out_in_start_is_reported_once() {
     );
 }
 
+/// EXPR-18 and TYPE-9: an atomic output's operator works on the payload
+/// and publishes the whole result.
+#[test]
+fn compound_assignments_publish_atomic_payloads() {
+    let checked = module(concat!(
+        "struct Meter { total: f64 }\n",
+        "impl const fn add_(lhs: Meter, rhs: Meter) -> Meter => lhs\n",
+        "impl const fn add_(lhs: list<i64>, rhs: i64) -> list<i64> => lhs\n",
+        "fn metered(x: atomic<Meter>) -> atomic<Meter> {\n",
+        "    inject out\n",
+        "    when {\n",
+        "        if valid(out) {\n",
+        "            out += x\n",
+        "            out += ({total: 1.0})\n",
+        "        } else { out = x }\n",
+        "    }\n",
+        "}\n",
+        "fn listed(x: atomic<list<i64>>) -> atomic<list<i64>> {\n",
+        "    inject out\n",
+        "    when { if valid(out) { out += 1 } else { out = x } }\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// TYPE-18, TIME-9, FN-9: a cold query in a test has no node body in
 /// which to look for an injected scheduler.
 #[test]
@@ -1247,4 +1272,87 @@ fn a_wake_asked_for_in_a_handler_an_input_runs_keeps_a_node_awake() {
     }
     // No temporal input: no input's wake runs the first handler.
     assert!(warned("", "when { schedule(scheduler, 1s) }"));
+}
+
+/// TIME-3: default admission appends each temporal input once and
+/// keeps the explicitly required output.
+#[test]
+fn default_admission_keeps_the_output_and_unique_inputs() {
+    let checked = module(
+        "fn total(a: i64, const fixed: i64, b: i64, c: i64) -> i64 {
+    inject out
+    when { return a + b + c + fixed }
+    when valid(out) && valid(out) { return out + a + b + c }
+}
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let headers: Vec<_> = body(&checked, "total")
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::Hook { header, .. } => header.as_ref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers[0].required, [0, 2, 3]);
+    let ([out, inputs @ ..], false) = (headers[1].required.as_slice(), headers[1].asks_valid)
+    else {
+        panic!("expected default admission beside out");
+    };
+    assert_eq!(inputs, headers[0].required.as_slice());
+    assert!(!inputs.contains(out));
+}
+
+/// GEN-7 D1, TIME-1: a whole value argument needs all_valid where the
+/// declaration already proves a struct shape.
+#[test]
+fn a_requirement_can_make_a_whole_read_require_all_valid() {
+    for bound in ["S in struct", "S == Quote", "S in {Quote}"] {
+        let source = format!(
+            "struct Quote {{ bid: i64
+    ask: i64 }}
+const fn copy_value<V>(x: V) -> V => x
+fn entire<S>(a: S) -> S requires {bound} {{
+    when valid(a) {{ return copy_value(a) }}
+}}
+"
+        );
+        for source in [
+            source.clone(),
+            format!("{source}fn use_it(q: Quote) -> Quote => entire(q)\n"),
+        ] {
+            let checked = module(&source);
+            assert_eq!(
+                checked.summary(),
+                ["m.hgl:6:39 phase/payload.unguarded TIME-1"],
+                "{}",
+                checked.report
+            );
+            let guarded = module(&source.replace("when valid(a)", "when all_valid(a)"));
+            assert_eq!(guarded.summary(), NONE, "{}", guarded.report);
+        }
+    }
+}
+
+/// GEN-7 I9, TIME-1: a mixed bound leaves whole admission to the
+/// instance. The scalar call succeeds and the struct call rejects.
+#[test]
+fn a_mixed_requirement_leaves_whole_admission_to_the_call() {
+    let checked = module(
+        "struct Quote { bid: i64
+    ask: i64 }
+const fn copy_value<V>(x: V) -> V => x
+fn entire<S>(a: S) -> S requires S in {i64, Quote} {
+    when valid(a) { return copy_value(a) }
+}
+fn price(p: i64) -> i64 => entire(p)
+fn quote(q: Quote) -> Quote => entire(q)
+",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "phase/payload.unguarded");
+    assert!(finding.at.starts_with("m.hgl:9:"), "{}", checked.report);
 }
