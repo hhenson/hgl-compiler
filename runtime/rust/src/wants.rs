@@ -10,12 +10,18 @@
 //! A host inside a member hears by key too: it asks its own host for each key
 //! that its members want, with the same call ([`Wants::settle`]).
 //!
+//! Each dictionary may have keys of another type. Whoever asks for a key or looks
+//! for one knows that type, and the lists do not need it.
+//!
 //! No list is walked but those of one key or of one member, and what is freed is
 //! used again.
+
+use std::any::Any;
 
 use crate::numbers::ByNumber;
 use crate::piece::Cx;
 use crate::stored::registered;
+use crate::table::endpoint::Key;
 
 /// The end of a list.
 const NONE: u32 = u32::MAX;
@@ -32,10 +38,6 @@ impl Want {
     /// It wants no key.
     pub(crate) const NONE: Self = Want(NONE);
 }
-
-/// A key of a dictionary, by the number of that dictionary among those that the
-/// host's members read by key.
-pub(crate) type Wanted = (u32, i64);
 
 /// One want, or a free place in the list of them.
 struct Entry {
@@ -56,8 +58,10 @@ const _: () = assert!(size_of::<Entry>() == 24, "a million members have wants");
 
 /// A key that is wanted, or was until this turn.
 struct Head {
-    key: i64,
+    /// Its dictionary, by the number of that among those that the host's members
+    /// read by key, and its place in [`KeysOf::keys`] there.
     dict: u32,
+    place: u32,
     /// The first want of it.
     first: u32,
     /// What the host itself asked for, in its own graph.
@@ -66,15 +70,89 @@ struct Head {
     changed: bool,
 }
 
+/// The keys that are wanted of one dictionary, which are of `K`.
+#[derive(Default)]
+struct KeysOf<K> {
+    /// Each one, with its place in [`Wants::heads`]. No order of it is seen:
+    /// whoever walks it only makes nodes due.
+    heads: ByNumber<K, u32>,
+    /// The same keys, each at the place that its head names.
+    keys: Vec<K>,
+    /// The places that no head names.
+    free: Vec<u32>,
+}
+
+impl<K: Key> KeysOf<K> {
+    /// Gives a key a place, for a head that begins.
+    fn place(&mut self, key: K) -> u32 {
+        if let Some(place) = self.free.pop() {
+            self.keys[place as usize] = key;
+            return place;
+        }
+        self.keys.push(key);
+        u32::try_from(self.keys.len() - 1).expect("fewer than 2^32 keys are wanted")
+    }
+}
+
+/// The same, for who does not know the type of the keys.
+trait Keys: Any + Send + Sync {
+    fn count(&self) -> usize;
+    /// Asks the host's own host for the key at a place.
+    fn ask(&self, place: u32, up: &mut Want, dict: u32, cx: &mut Cx<'_>);
+    /// Nobody wants that key any more.
+    fn forget(&mut self, place: u32);
+    /// Forgets all, and keeps the space.
+    fn clear(&mut self);
+}
+
+impl<K: Key> Keys for KeysOf<K> {
+    fn count(&self) -> usize {
+        self.heads.len()
+    }
+
+    fn ask(&self, place: u32, up: &mut Want, dict: u32, cx: &mut Cx<'_>) {
+        cx.want(up, dict, &self.keys[place as usize]);
+    }
+
+    fn forget(&mut self, place: u32) {
+        let key = std::mem::take(&mut self.keys[place as usize]);
+        self.heads.remove(&key);
+        self.free.push(place);
+    }
+
+    fn clear(&mut self) {
+        self.heads.clear();
+        self.keys.clear();
+        self.free.clear();
+    }
+}
+
+/// Why its keys are of the type that is asked for.
+const ONE_TYPE: &str = "a dictionary has keys of one type";
+
 /// The wants for one dictionary.
 #[derive(Default)]
 struct OfDict {
-    /// Each key that is wanted, with its place in [`Wants::heads`]. No order of
-    /// it is seen: whoever walks it only makes nodes due.
-    heads: ByNumber<i64, u32>,
+    /// Its [`KeysOf`], once a key was wanted.
+    keys: Option<Box<dyn Keys>>,
     /// Whether the dictionary was there at the host's last turn: it may be an
     /// entry itself.
     there: bool,
+}
+
+impl OfDict {
+    fn keys<K: Key>(&self) -> Option<&KeysOf<K>> {
+        let keys: &dyn Any = &**self.keys.as_ref()?;
+        Some(keys.downcast_ref().expect(ONE_TYPE))
+    }
+
+    fn keys_mut<K: Key>(&mut self) -> &mut KeysOf<K> {
+        let keys = self
+            .keys
+            .get_or_insert_with(|| Box::new(KeysOf::<K>::default()));
+        let keys: &mut dyn Any = &mut **keys;
+        keys.downcast_mut().expect(ONE_TYPE)
+    }
 }
 
 /// The wants of the members of one host.
@@ -123,7 +201,9 @@ impl Wants {
     pub(crate) fn reset(&mut self) {
         debug_assert!(self.members.iter().all(|&first| first == NONE));
         for dict in &mut self.dicts {
-            dict.heads.clear();
+            if let Some(keys) = &mut dict.keys {
+                keys.clear();
+            }
             dict.there = false;
         }
         self.heads.clear();
@@ -134,41 +214,56 @@ impl Wants {
         self.changed.clear();
     }
 
-    /// Makes `wanted` what a node of a member hears of, in place of what it
-    /// asked for before.
-    pub(crate) fn set(&mut self, member: u32, node: u32, want: &mut Want, wanted: Option<Wanted>) {
+    /// Makes the key of a dictionary what `who` hears of, a member and its node, in
+    /// place of what it asked for before.
+    pub(crate) fn set<K: Key>(&mut self, who: (u32, u32), want: &mut Want, dict: u32, key: &K) {
         if want.0 != NONE {
             let head = &self.heads[self.entries[want.0 as usize].head as usize];
-            if wanted == Some((head.dict, head.key)) {
+            if head.dict == dict
+                && let Some(keys) = self.dicts[dict as usize].keys::<K>()
+                && keys.keys[head.place as usize] == *key
+            {
                 return;
             }
             self.remove(want.0);
         }
-        *want = wanted.map_or(Want::NONE, |wanted| self.add(member, node, wanted));
+        *want = self.add(who, dict, key);
+    }
+
+    /// The node that asked hears of nothing.
+    pub(crate) fn unset(&mut self, want: &mut Want) {
+        if want.0 != NONE {
+            self.remove(want.0);
+            *want = Want::NONE;
+        }
     }
 
     /// The place of a key that is now wanted.
-    fn head(&mut self, (dict, key): Wanted) -> u32 {
-        let heads = &mut self.dicts[dict as usize].heads;
-        *heads.entry(key).or_insert_with(|| {
-            let head = Head {
-                key,
-                dict,
-                first: NONE,
-                up: Want::NONE,
-                changed: false,
-            };
-            if let Some(at) = self.free_heads.pop() {
-                self.heads[at as usize] = head;
-                return at;
-            }
+    fn head<K: Key>(&mut self, dict: u32, key: &K) -> u32 {
+        let keys = self.dicts[dict as usize].keys_mut::<K>();
+        if let Some(at) = keys.heads.get(key) {
+            return *at;
+        }
+        let head = Head {
+            dict,
+            place: keys.place(key.clone()),
+            first: NONE,
+            up: Want::NONE,
+            changed: false,
+        };
+        let at = if let Some(at) = self.free_heads.pop() {
+            self.heads[at as usize] = head;
+            at
+        } else {
             self.heads.push(head);
             u32::try_from(self.heads.len() - 1).expect("fewer than 2^32 keys are wanted")
-        })
+        };
+        keys.heads.insert(key.clone(), at);
+        at
     }
 
-    fn add(&mut self, member: u32, node: u32, wanted: Wanted) -> Want {
-        let head = self.head(wanted);
+    fn add<K: Key>(&mut self, (member, node): (u32, u32), dict: u32, key: &K) -> Want {
+        let head = self.head(dict, key);
         if self.members.len() <= member as usize {
             self.members.resize(member as usize + 1, NONE);
         }
@@ -265,17 +360,21 @@ impl Wants {
 
     /// How many keys of a dictionary are wanted.
     pub(crate) fn keys(&self, dict: usize) -> usize {
-        self.dicts[dict].heads.len()
+        let keys = self.dicts[dict].keys.as_ref();
+        keys.map_or(0, |keys| keys.count())
     }
 
     /// Calls `each` with each of these keys, in no promised order.
-    pub(crate) fn each_key(&self, dict: usize, each: impl FnMut(i64)) {
-        self.dicts[dict].heads.keys().copied().for_each(each);
+    pub(crate) fn each_key<K: Key>(&self, dict: usize, each: impl FnMut(&K)) {
+        if let Some(keys) = self.dicts[dict].keys::<K>() {
+            keys.heads.keys().for_each(each);
+        }
     }
 
     /// Who wants a key: each member and its node.
-    pub(crate) fn of(&self, dict: usize, key: i64) -> impl Iterator<Item = (u32, u32)> {
-        let head = self.dicts[dict].heads.get(&key);
+    pub(crate) fn of<K: Key>(&self, dict: usize, key: &K) -> impl Iterator<Item = (u32, u32)> {
+        let keys = self.dicts[dict].keys::<K>();
+        let head = keys.and_then(|keys| keys.heads.get(key));
         let mut at = head.map_or(NONE, |head| self.heads[*head as usize].first);
         std::iter::from_fn(move || {
             let entry = self.entries.get(at as usize)?;
@@ -302,11 +401,17 @@ impl Wants {
             let head = &mut self.heads[at as usize];
             head.changed = false;
             let wanted = head.first != NONE;
+            let keys = self.dicts[head.dict as usize].keys.as_mut();
+            let keys = keys.expect("a dictionary with a head has keys");
             if let Some(dict) = up(head.dict) {
-                cx.want(&mut head.up, wanted.then_some((dict, head.key)));
+                if wanted {
+                    keys.ask(head.place, &mut head.up, dict, cx);
+                } else {
+                    cx.want_none(&mut head.up);
+                }
             }
             if !wanted {
-                self.dicts[head.dict as usize].heads.remove(&head.key);
+                keys.forget(head.place);
                 self.free_heads.push(at);
             }
         }

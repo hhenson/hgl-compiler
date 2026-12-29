@@ -88,11 +88,11 @@ impl<T: Stored, U: Stored, S: Stored> Off<Node<T, Node<U, S>>> {
 
 type ResolverNode<T, U, S> = Node<T, Node<U, Node<(), S>>>;
 impl<T: Stored, U: Stored, S: Stored> Off<ResolverNode<T, U, S>> {
-    /// The resolver's designation and the producer's stop stamp.
-    pub(crate) fn resolution(self) -> (Link<U>, Link<()>) {
+    /// The stamps of the resolver's designation and for the producer's stop. A
+    /// `Stamped` begins with its stamp, so one of `()` lies there too.
+    pub(crate) fn resolution(self) -> (Link<()>, Link<()>) {
         let stop = self.at + offset_of!(ResolverNode<T, U, S>, own.own.out) as u32;
-        let name = self.second();
-        let stop = Link::new(Some(self.layout), stop, 0, None);
-        (name, stop)
+        let stamp = |at| Link::new(Some(self.layout), at, 0, None);
+        (stamp(self.second().at), stamp(stop))
     }
 }
