@@ -1302,6 +1302,8 @@ pub enum ExprKind {
         instance_name: Option<crate::types::Constant>,
         /// GEN-5: the output requested of a program candidate.
         expected: Option<Box<Type>>,
+        /// GEN-5c: the call being read for a lifted value parameter.
+        lifted_call: Option<Location>,
         /// GEN-20e: the outer projection of a plain assignment.
         writing: bool,
         /// Where the member name is written.
@@ -1762,6 +1764,8 @@ pub enum Callee {
         /// `Program::modules`, and its position in that module's
         /// `declarations`.
         operator: (usize, usize),
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// The operator's own generic arguments, used to read inherited
         /// configuration defaults in its defining scope (GEN-6, UNIT-7).
         operator_generics: Vec<GenericArgument>,
@@ -1997,6 +2001,17 @@ impl Callee {
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
             | Callee::Unread => &[],
+        }
+    }
+
+    /// What answers each requirement of the function or the candidate
+    /// selected (GEN-16). Empty for a callee that is neither.
+    pub fn requirements(&self) -> &[Answer] {
+        match self {
+            Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+                requirements
+            }
+            _ => &[],
         }
     }
 
@@ -2349,6 +2364,10 @@ pub enum Answer {
         generics: Vec<GenericArgument>,
         /// The types of its generic packs in binding order (GEN-10).
         type_packs: Vec<TypePackArgument>,
+        /// GEN-2d: omitted generic arguments by candidate slot.
+        defaulted: Vec<usize>,
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// What answers each requirement the candidate states itself.
         requirements: Vec<Answer>,
     },
@@ -3132,6 +3151,27 @@ pub enum Node<'a> {
     Statement(&'a Stmt),
     /// An expression.
     Expression(&'a Expr),
+}
+
+/// Gives `found` the place of the struct construction `expr` is, and of
+/// each in the body of an anonymous function it calls or passes on. A
+/// keyed literal read as a struct is one, and one read as a dictionary
+/// is none (EXPR-9, TYPE-5).
+///
+/// FN-14, FN-17: the expression walk visits a call or static callback
+/// but leaves its anonymous body's statements to the callee.
+pub fn constructions_at(expr: &Expr, found: &mut dyn FnMut(Location)) {
+    let callee = match &expr.kind {
+        ExprKind::Construct { .. } => return found(expr.at),
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        ExprKind::Call { callee, .. } => callee,
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        walk_statements(&function.body.statements, &mut |inner| {
+            constructions_at(inner, found);
+        });
+    }
 }
 
 /// Calls `visit` with every expression of `statements`, as
