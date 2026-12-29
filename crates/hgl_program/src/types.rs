@@ -1008,7 +1008,11 @@ impl Argument {
         fmt::from_fn(move |f| self.fmt_with_aliases(f, Some(alias)))
     }
 
-    fn fmt_with_aliases(&self, f: &mut fmt::Formatter<'_>, alias: TypeAlias<'_>) -> fmt::Result {
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         match self {
             Argument::Type(argument) => argument.fmt_with_aliases(f, alias),
             Argument::Constant(Constant {
@@ -1041,7 +1045,11 @@ impl fmt::Display for Type {
 }
 
 impl Type {
-    fn fmt_with_aliases(&self, f: &mut fmt::Formatter<'_>, alias: TypeAlias<'_>) -> fmt::Result {
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         match self {
             Type::TypeValue => f.write_str("Type"),
             Type::Scalar(scalar) => f.write_str(scalar.as_str()),
@@ -1745,7 +1753,11 @@ impl fmt::Display for Parameter {
 }
 
 impl Parameter {
-    fn fmt_with_aliases(&self, f: &mut fmt::Formatter<'_>, alias: TypeAlias<'_>) -> fmt::Result {
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         if self.constant {
             f.write_str("const ")?;
         }
