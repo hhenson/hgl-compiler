@@ -7,9 +7,7 @@ use crate::declared::names_parameter;
 use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
 use crate::layout_queries::LayoutChecks;
-use crate::types::{
-    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, StructType, Type,
-};
+use crate::types::{Argument, Detail, NamedKind, Scalar, Signature, StructType, Type};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -122,14 +120,20 @@ fn outside_a_delta(
         if test(part) {
             return true;
         }
-        let (Some((id, read)), Type::Named { arguments, .. }) = (declared(program, part), part)
+        let (
+            Some((id, read)),
+            Type::Named {
+                arguments, widths, ..
+            },
+        ) = (declared(program, part), part)
         else {
             return false;
         };
         arguments.iter().enumerate().any(|(index, argument)| {
             matches!(argument, Argument::Type(given)
                 if outside_a_delta(program, given, test, has))
-                && parameter_of(&read.generics, arguments.len(), index)
+                && read
+                    .slot_in(index, arguments.len(), widths.as_deref())
                     .is_none_or(|parameter| has((id, parameter)))
         })
     };
@@ -299,7 +303,10 @@ impl Reading<'_> {
         let Some((id, read)) = declared(self.program, &ty) else {
             return ty;
         };
-        if let Type::Named { arguments, .. } = &mut ty {
+        if let Type::Named {
+            arguments, widths, ..
+        } = &mut ty
+        {
             let count = arguments.len();
             for (index, argument) in arguments.iter_mut().enumerate() {
                 let Argument::Type(given) = argument else {
@@ -307,7 +314,7 @@ impl Reading<'_> {
                 };
                 let held = self.value(given);
                 if held != *given
-                    && let Some(parameter) = parameter_of(&read.generics, count, index)
+                    && let Some(parameter) = read.slot_in(index, count, widths.as_deref())
                     && (matches!(self.purpose, Purpose::OrdinaryFields)
                         || !in_a_delta(self.program, (id, parameter)))
                 {
@@ -345,25 +352,6 @@ fn structure(program: &Program, (module, declaration): Id) -> Option<&StructType
     }
 }
 
-/// The position of the generic parameter that takes argument `index` of
-/// `count`: place for place, a type pack the ones its neighbours leave
-/// (GEN-2, GEN-10).
-fn parameter_of(generics: &[GenericParameter], count: usize, index: usize) -> Option<usize> {
-    let pack = generics
-        .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    let Some(pack) = pack.filter(|pack| index >= *pack) else {
-        return (index < generics.len()).then_some(index);
-    };
-    let after = generics.len() - pack - 1;
-    let from_end = count - index;
-    Some(if from_end <= after {
-        generics.len() - from_end
-    } else {
-        pack
-    })
-}
-
 /// Whether a part of a type names the generic parameter declared at `at`.
 fn names_at(at: Location) -> impl Fn(&Type) -> bool {
     move |part| match part {
@@ -397,12 +385,14 @@ fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
                 return names(of);
             }
             if let Some((id, read)) = declared(program, part)
-                && let Type::Named { arguments, .. } = part
+                && let Type::Named {
+                    arguments, widths, ..
+                } = part
             {
                 for (index, argument) in arguments.iter().enumerate() {
                     if let Argument::Type(given) = argument
                         && names(given)
-                        && let Some(taken) = parameter_of(&read.generics, arguments.len(), index)
+                        && let Some(taken) = read.slot_in(index, arguments.len(), widths.as_deref())
                         && !seen.borrow().contains(&(id, taken))
                     {
                         seen.borrow_mut().push((id, taken));

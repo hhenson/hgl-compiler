@@ -49,6 +49,7 @@ impl Program {
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind: NamedKind::Struct,
             ..
@@ -67,7 +68,7 @@ impl Program {
             .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
         {
             return Some(
-                self.specialized_members(read, arguments)
+                self.specialized_members(read, arguments, widths.as_deref())
                     .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
             );
         }
@@ -105,7 +106,18 @@ impl Program {
         arguments: &[Argument],
         ty: &Type,
     ) -> Option<Type> {
-        let placed = self.placed_in(read, arguments, ty)?;
+        self.checked_struct_type_in(read, arguments, None, ty)
+    }
+
+    /// TYPE-3, GEN-10d: project through the split of the applied struct.
+    pub fn checked_struct_type_in(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+        ty: &Type,
+    ) -> Option<Type> {
+        let placed = self.placed_in(read, arguments, widths, ty)?;
         Some(self.resolve_query_types(placed, &|at, args| self.checked_layout_identity(at, args)))
     }
 
@@ -254,12 +266,13 @@ fn expression_types(expr: &Expr, visit: &mut dyn FnMut(&Type)) {
 #[derive(Default)]
 pub(crate) struct AppliedStructs {
     concrete: HashSet<String>,
-    open: HashMap<(usize, usize), Vec<Vec<Argument>>>,
+    open: HashMap<(usize, usize), Vec<Type>>,
 }
 
 /// The field and parent types of a struct with the arguments of one
-/// application in place, without those that cannot be projected.
-type ProjectTypes<'a> = dyn FnMut(&StructType, &[Argument]) -> Vec<Type> + 'a;
+/// application in place, without those that cannot be projected. The widths
+/// are how many arguments each parameter takes, where inferred (GEN-10d).
+type ProjectTypes<'a> = dyn FnMut(&StructType, &[Argument], Option<&[usize]>) -> Vec<Type> + 'a;
 
 /// The types that a struct writes for its fields and its parents.
 pub(crate) fn field_and_parent_types(read: &StructType) -> impl Iterator<Item = &Type> {
@@ -268,15 +281,15 @@ pub(crate) fn field_and_parent_types(read: &StructType) -> impl Iterator<Item = 
 }
 
 impl AppliedStructs {
-    fn first_application(&mut self, id: (usize, usize), ty: &Type, arguments: &[Argument]) -> bool {
+    fn first_application(&mut self, id: (usize, usize), ty: &Type) -> bool {
         if let Some(key) = ty.identity() {
             return self.concrete.insert(key);
         }
         let reached = self.open.entry(id).or_default();
-        if reached.iter().any(|known| known == arguments) {
+        if reached.contains(ty) {
             return false;
         }
-        reached.push(arguments.to_vec());
+        reached.push(ty.clone());
         true
     }
 
@@ -310,6 +323,7 @@ impl AppliedStructs {
                 let Type::Named {
                     module,
                     declaration,
+                    ref widths,
                     ref arguments,
                     ..
                 } = application
@@ -318,7 +332,7 @@ impl AppliedStructs {
                 };
                 let id = (module, declaration);
                 let recursive = ancestors.contains(&id);
-                if !recursive && !self.first_application(id, &application, arguments) {
+                if !recursive && !self.first_application(id, &application) {
                     continue;
                 }
                 application_found(&application);
@@ -329,7 +343,7 @@ impl AppliedStructs {
                 path.push(id);
                 // A recursive layout may name itself with growing arguments.
                 // Resolve its immediate fields but bound further expansion.
-                let projected = project(read, arguments);
+                let projected = project(read, arguments, widths.as_deref());
                 if !recursive {
                     pending.extend(projected.into_iter().map(|ty| (ty, path.clone())));
                 }

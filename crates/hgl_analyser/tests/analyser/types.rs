@@ -1964,6 +1964,40 @@ const fn count(asset: Asset) -> i64 {
     assert!(warnings[0].message.contains("Priced<f64>.price"));
 }
 
+/// TYPE-1, GEN-10d and GEN-39f: where a constructor infers how the arguments
+/// split between two packs, a field that selects a member of the second one
+/// makes the descendant application known.
+#[test]
+fn an_inferred_pack_split_makes_a_generic_descendant_known() {
+    let checked = module(
+        r#"const FIRST: i64 = 0
+abstract struct Asset { symbol: str }
+struct Priced<T> : Asset { price: T }
+struct Split<...As, ...Bs> {
+    left: tuple<...As>
+    right: tuple<...Bs>
+    item: Priced<Bs[FIRST]>?
+}
+const fn made() -> i64 {
+    let split = Split(left: ("a", 1), right: (0.0, true), item: null)
+    return len(split.left[0])
+}
+const fn count(asset: Asset) -> i64 {
+    let held: set<Asset> = {asset,}
+    return len(held)
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", checked.report);
+    assert!(warnings[0].message.contains("Priced<f64>.price"));
+}
+
 /// TYPE-1 and GEN-39f: a specialized field makes its descendant application known.
 #[test]
 fn specialized_member_makes_a_generic_descendant_known() {

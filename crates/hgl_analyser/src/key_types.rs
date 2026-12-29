@@ -83,6 +83,7 @@ impl StoredFloats {
                 result.keys.extend(key_parameters(&key.value));
             }
             Type::Named {
+                widths,
                 module,
                 declaration,
                 arguments,
@@ -101,7 +102,7 @@ impl StoredFloats {
                 for key in &info.keys {
                     if let Some(slot) = read.generics.iter().position(|generic| generic.at == *key)
                         && let [Argument::Constant(argument)] =
-                            &arguments[read.taken(slot, arguments.len())]
+                            read.taken_in(slot, arguments, widths.as_deref())
                     {
                         result.keys.extend(key_parameters(&argument.value));
                     }
@@ -110,7 +111,7 @@ impl StoredFloats {
                     let Some(slot) = read.generics.iter().position(|p| p.at == at) else {
                         continue;
                     };
-                    for argument in &arguments[read.taken(slot, arguments.len())] {
+                    for argument in read.taken_in(slot, arguments, widths.as_deref()) {
                         if let Argument::Type(ty) = argument {
                             result.include(Self::of(ty, used, program, storage));
                         }
@@ -174,6 +175,7 @@ impl FloatStorage {
             }
             match ty {
                 Type::Named {
+                    widths,
                     name,
                     module,
                     declaration,
@@ -204,6 +206,7 @@ impl FloatStorage {
                     )
                     .ok_or(TypeStorageLimit)?;
                     let state = Type::Named {
+                        widths: widths.clone(),
                         name,
                         module,
                         declaration,
@@ -211,7 +214,7 @@ impl FloatStorage {
                         kind: NamedKind::Struct,
                     };
                     if state.identity().is_some() {
-                        if !seen.insert((key, usage)) {
+                        if !seen.insert((key, usage, widths.clone())) {
                             continue;
                         }
                     } else if !unbound.insert((module, declaration, usage)) {
@@ -221,7 +224,7 @@ impl FloatStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    for projected in program.project_storage(read, &arguments) {
+                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
                         pending.push_back((projected.ok_or(TypeStorageLimit)?, usage));
                     }
                 }
@@ -509,9 +512,9 @@ fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
                     known.push(ty.clone());
                 }
             },
-            &mut |read, arguments| {
+            &mut |read, arguments, widths| {
                 program
-                    .project_stored(read, arguments, field_and_parent_types(read))
+                    .project_stored(read, arguments, widths, field_and_parent_types(read))
                     .flatten()
                     .collect()
             },
@@ -527,6 +530,7 @@ fn unstable_descendants(program: &Program) -> HashMap<String, (Type, &str)> {
             collect(&Type::Named {
                 module,
                 declaration: index,
+                widths: None,
                 name: unit.declarations[index].name.clone(),
                 kind: NamedKind::Struct,
                 arguments: Vec::new(),
@@ -1337,13 +1341,54 @@ pub(crate) fn struct_packs(
     read: &StructType,
     arguments: &[Argument],
 ) -> Vec<crate::hir::TypePackArgument> {
+    applied_packs(read, arguments, None)
+}
+
+/// The packs of an inferred struct whose flat arguments alone lose the split.
+pub(crate) fn retained_packs(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<crate::hir::TypePackArgument> {
+    construction_packs(program, (module, declaration), arguments, widths, false)
+}
+
+/// GEN-10d: an inferred construction knows the split even when every
+/// later pack has one type and the type itself needs no stored widths.
+/// A written application still goes through the ordinary spread checks.
+pub(crate) fn construction_packs(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+    inferred: bool,
+) -> Vec<crate::hir::TypePackArgument> {
+    let Detail::Struct(read) = &program.modules[module].details[declaration] else {
+        return Vec::new();
+    };
+    let mut packs = read
+        .generics
+        .iter()
+        .filter(|p| matches!(p.kind, GenericKind::Pack { .. }));
+    if widths.is_some() || inferred && packs.nth(1).is_some() {
+        applied_packs(read, arguments, widths)
+    } else {
+        Vec::new()
+    }
+}
+
+/// GEN-10d: each pack gets its own range, including an empty one.
+pub(crate) fn applied_packs(
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<crate::hir::TypePackArgument> {
     read.generics
         .iter()
         .enumerate()
         .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
-        .filter_map(|(slot, _)| {
-            type_pack_argument(slot, &arguments[read.taken(slot, arguments.len())])
-        })
+        .filter_map(|(slot, _)| type_pack_argument(slot, read.taken_in(slot, arguments, widths)))
         .collect()
 }
 
@@ -1378,11 +1423,13 @@ pub(crate) fn split_generic_arguments<'a>(
     (map, type_packs)
 }
 
+type AppliedKey = (String, Option<crate::types::StructWidths>);
+
 /// Each application needs checking once, even if some arguments are still
 /// symbolic. A different argument can already decide a key (TYPE-1, TYPE-14).
 #[derive(Default)]
 struct KeyWalk {
-    seen: HashMap<(usize, usize), HashSet<String>>,
+    seen: HashMap<(usize, usize), HashSet<AppliedKey>>,
     path: Vec<((usize, usize), String)>,
 }
 
@@ -1411,6 +1458,7 @@ impl KeyWalk {
             module,
             declaration,
             arguments,
+            widths,
             kind: NamedKind::Struct,
             ..
         } = application
@@ -1426,7 +1474,7 @@ impl KeyWalk {
         // application once, including a recursive return to the root.
         if let Some(key) = crate::instance_set::bounded_instance_key(id, arguments, &[], &[]) {
             let instances = self.seen.entry(id).or_default();
-            if !instances.insert(key) {
+            if !instances.insert((key, widths.clone())) {
                 return None;
             }
             if instances.len() > crate::INSTANCES {
@@ -1438,8 +1486,8 @@ impl KeyWalk {
             return Some(KeyFault::Limit);
         }
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-        let map = read.single_arguments(arguments);
-        let packs_vec = struct_packs(read, arguments);
+        let map = read.single_arguments_in(arguments, widths.as_deref());
+        let packs_vec = applied_packs(read, arguments, widths.as_deref());
         let packs = PackTypes::new(&read.generics, &packs_vec);
         // A chain of distinct structs can be arbitrarily deep. Give the
         // field walk more stack on demand, as in ordinary::fields.

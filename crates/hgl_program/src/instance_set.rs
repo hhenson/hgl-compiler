@@ -1045,6 +1045,18 @@ fn generic_args(
         .and_then(|module| module.details.get(declaration.1))
     {
         Some(Detail::Callable(signature)) => &signature.generics[..],
+        // GEN-10d: a struct keeps its flat arguments. Its inferred packs
+        // are keyed separately by Request::key, so replacing an argument
+        // at a pack's declaration index could hide an ordinary argument.
+        Some(Detail::Struct(read)) if !type_packs.is_empty() => {
+            return (
+                generics
+                    .iter()
+                    .map(|arg| GenericArg::of(program, arg))
+                    .collect(),
+                generics.len() == read.generics.len(),
+            );
+        }
         Some(Detail::Struct(read)) => &read.generics[..],
         _ => &[],
     };
@@ -1459,12 +1471,14 @@ pub(crate) fn by_value(ty: &Type) -> Type {
     let part = |inner: &Type| Box::new(by_value(inner));
     match ty {
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,

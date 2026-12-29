@@ -72,12 +72,16 @@ impl LayoutApplications<'_> {
             table.write().unwrap().insert(key, result.clone());
             Some(result)
         };
-        self.reached
-            .visit(program, root, &mut |_| {}, &mut |read, arguments| {
-                let map = read.single_arguments(arguments);
+        self.reached.visit(
+            program,
+            root,
+            &mut |_| {},
+            &mut |read, arguments, widths| {
+                let map = read.single_arguments_in(arguments, widths);
                 field_and_parent_types(read)
                     .map(|ty| program.resolve_query_types(substitute_within(ty, &map), &answer))
                     .collect()
-            });
+            },
+        );
     }
 }
