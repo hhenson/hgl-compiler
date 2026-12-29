@@ -717,8 +717,9 @@ hgraph: partial
   sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).
 - The runtime reads a keyed nullable struct or tuple whole and packs its
   payload through hgraph's value adapter. A partial struct delta uses the
-  entry's held fields (TYPE-14, TYPE-16, #3229). The emitter still declines
-  these dictionary entries.
+  entry's held fields, including those written earlier in the same evaluation
+  (TYPE-14, TYPE-16, TIME-7, #3229). The emitter still declines these
+  dictionary entries.
 - Left: a nullable of a struct with an optional struct field or a list field
   (at any depth, including behind an atomic field), a graph's null test of a
   `Quote?` connection and its comparison of two are declined (#965, #1234).

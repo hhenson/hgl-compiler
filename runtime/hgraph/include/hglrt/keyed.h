@@ -195,7 +195,9 @@ struct keyed_form<hgraph::TS<std::optional<T>>> {
 
 /// A nullable's form, `TS<Optional<T>>` (nullables.h), as a dictionary's
 /// entry: the value it holds, which holds nothing for a published null
-/// (TYPE-14, TYPE-15). Its delta is itself (`nullable_delta`, TYPE-16).
+/// (TYPE-14, TYPE-15). Its `nullable_delta` holds no payload for null,
+/// the scalar itself for a scalar, or the field or position delta for a
+/// struct or tuple (TYPE-16).
 template <class T>
 struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
     using type = std::optional<T>;
@@ -220,7 +222,8 @@ struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
     }
 
     /// TYPE-16: a standalone change can encode a null or a complete payload.
-    /// Partial changes go through the entry's publisher with its held value.
+    /// The entry publisher applies partial struct deltas to held fields.
+    /// A tuple delta must give all positions or none (TIME-7).
     static hgraph::Value change(const nullable_delta<T, delta_t<T>>& delta) {
         if constexpr (detail::nullable_whole<T>) {
             if (!delta.value) {
@@ -527,8 +530,10 @@ namespace keyed_detail {
 /// models directly (TIME-7).
 template <class S>
 struct is_staged_keyed_value : std::false_type {};
+// TIME-7, TYPE-16: the latest delta alone cannot represent successive
+// partial writes to a nullable struct. Use its publisher in write order.
 template <class T>
-struct is_staged_keyed_value<hgraph::TS<T>> : std::true_type {};
+struct is_staged_keyed_value<hgraph::TS<T>> : std::bool_constant<!published_by_parts<hgraph::TS<T>>::value> {};
 template <class K>
 struct is_staged_keyed_value<hgraph::TSS<K>> : std::true_type {};
 template <class K, class V>
@@ -650,12 +655,7 @@ struct KeyedWrites {
 
     /// The delta that publishes `value` whole, a nullable's null among them.
     static Delta additions(const typename keyed_form<S>::type& value) {
-        if constexpr (detail::publishes_value<Delta, typename keyed_form<S>::type>) {
-            return detail::published_value<Delta>(value);
-        } else {
-            // TYPE-16: a nullable composite's delta holds the payload's delta.
-            return testing::detail::whole_delta(value, 0);
-        }
+        return detail::published_value<Delta>(value);
     }
 
     void record(const hgraph::TSDataView&, const Delta& value) { latest = value; }
@@ -1147,13 +1147,55 @@ class KeyedEvaluation {
     Invalidation invalidation_{};
 };
 
-/// END-4: clear a staged keyed output within its evaluation.
+/// TIME-7: entries published by parts need each write in order. The entry
+/// publisher reads the value left by the preceding write, and hgraph reports
+/// the resulting change once for the cycle.
+template <class O>
+    requires keyed_detail::published_by_parts<schema_of<O>>::value
+class KeyedEvaluation<O> {
+  public:
+    using schema = schema_of<O>;
+    using Value = typename keyed_form<schema>::type;
+    using Delta = endpoint_delta_t<O>;
+
+    explicit KeyedEvaluation(const O& output) : output_(output) {}
+
+    /// TIME-9: read the result of the writes so far.
+    bool valid() const { return output_.valid(); }
+    /// TIME-9: read the current validity of the entries.
+    bool staged_all_valid() const { return fn_all_valid(output_); }
+
+    /// END-4: invalidate the result and guard subsequent writes.
+    void invalidate() {
+        invalidation_.mark();
+        fn_invalidate(output_);
+    }
+
+    /// Publish a whole value or delta through the entry publishers.
+    template <class V>
+    void write(const V& value, std::source_location where = std::source_location::current()) {
+        invalidation_.admit(output_, value, where);
+        keyed_publish(output_, value, where);
+    }
+
+    /// Each write is already published when the handler returns.
+    template <class F>
+    void run(F&& handlers) {
+        handlers(*this);
+    }
+
+  private:
+    const O& output_;
+    Invalidation invalidation_{};
+};
+
+/// END-4: clear a keyed output within its evaluation.
 template <class O>
 void fn_invalidate(KeyedEvaluation<O>& out) {
     out.invalidate();
 }
 
-/// A keyed write within an evaluation is held until its result is known.
+/// Publish a keyed delta within an evaluation.
 template <class O>
 void keyed_publish(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Delta& delta,
                    std::source_location where = std::source_location::current()) {

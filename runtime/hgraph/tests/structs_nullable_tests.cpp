@@ -221,6 +221,7 @@ using NullableEnvelopeTS = hgraph::TS<hgraph::Optional<t::Envelope>>;
 
 using TaggedBook = hgraph::TSD<i64, NullableTaggedTS>;
 using TaggedChange = hglrt::delta_t<std::optional<t::Tagged>>;
+static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<TaggedBook>::value);
 
 TEST_CASE("a keyed nullable tuple encodes its positions in schema order (TYPE-14, TYPE-16)") {
     using Pair = std::tuple<i64, bool>;
@@ -267,6 +268,34 @@ struct ReadTaggedBook {
         }
     }
 };
+
+struct WriteTaggedEvaluation {
+    static constexpr auto name = "test::write_tagged_evaluation";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        using Book = hglrt::keyed_form<TaggedBook>;
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
+            if (step.value() == 1) {
+                hglrt::keyed_publish(evaluation, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
+            } else {
+                const TaggedChange tag{t::d_::Tagged{.tag = hglrt::nullable_delta<i64, i64>{7}}};
+                hglrt::keyed_publish(evaluation, Book::delta_type{{{1, tag}}, {}});
+            }
+            const TaggedChange bid{t::d_::Tagged{.bid = step.value() * 20}};
+            hglrt::keyed_publish(evaluation, Book::delta_type{{{1, bid}}, {}});
+        });
+    }
+};
+
+TEST_CASE("keyed evaluation keeps earlier nullable struct writes in the same cycle (TIME-7, TYPE-16)") {
+    ReadTaggedBook::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{1, 2});
+        hgraph::wire<ReadTaggedBook>(wiring, hgraph::wire<WriteTaggedEvaluation>(wiring, steps));
+    });
+    CHECK(ReadTaggedBook::seen == std::vector<std::optional<t::Tagged>>{
+        t::Tagged{20, 42, hglrt::str{"hi"}}, t::Tagged{40, 7, hglrt::str{"hi"}}});
+}
 
 TEST_CASE("a keyed nullable struct preserves omitted fields and publishes null (TYPE-14, TYPE-15, TYPE-16)") {
     ReadTaggedBook::seen.clear();
