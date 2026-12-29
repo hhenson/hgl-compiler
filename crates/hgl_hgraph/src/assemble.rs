@@ -334,7 +334,12 @@ pub(crate) fn output(
                     .into_iter()
                     .chain(registrations.get(used))
             });
-            named.extend(registration_modules(written, index, &layouts, &registrations));
+            named.extend(registration_modules(
+                written,
+                index,
+                &layouts,
+                &registrations,
+            ));
         }
         let mut leaves = BTreeSet::new();
         for piece in consumers() {
