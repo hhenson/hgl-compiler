@@ -1,0 +1,67 @@
+module given.checked_children
+
+use given.shapes::{Shape, Round}
+
+# TIME-1, ERR-14, TIME-9a.3: structural reads require a valid selected child.
+fn row_size(rows: list<list<Shape, 3>>, at: i64) -> i64 {
+    when all_valid(rows) && valid(at) {
+        return len(rows[at])
+    }
+}
+
+fn book_keys(books: dict<str, dict<str, Shape>>, key: str) -> set<str> {
+    when all_valid(books) && valid(key) {
+        return keys(books[key])
+    }
+}
+
+fn book_has(books: dict<str, dict<str, Shape>>, key: str) -> bool {
+    when all_valid(books) && valid(key) {
+        return has(books[key], "shape")
+    }
+}
+
+fn count_row(rows: list<list<Shape>>, at: i64) -> i64 {
+    when all_valid(rows) && valid(at) {
+        var n = 0
+        for shape in rows[at] { n += 1 }
+        return n
+    }
+}
+
+test missing_children {
+    let fixed_rows: list<list<Shape, 3>> = []
+    let rows: list<list<Shape>> = []
+    let round = Round(name: "r", radius: 2.0)
+    let books: dict<str, dict<str, Shape>> = {"held": {"shape": round}}
+
+    assert raises("value.unset_read") {
+        eval row_size(rows: [fixed_rows], at: [5])
+    }
+    assert raises("value.unset_read") {
+        eval book_keys(books: [books], key: ["missing"])
+    }
+    assert raises("value.unset_read") {
+        eval book_has(books: [books], key: ["missing"])
+    }
+    assert raises("value.unset_read") {
+        eval count_row(rows: [rows], at: [5])
+    }
+    assert eval book_keys(books: [books], key: ["held"]) == [{"shape",}]
+    assert eval book_has(books: [books], key: ["held"]) == [true]
+}
+
+# TIME-7, ERR-14: a missing entry has no delta to publish.
+fn forward(book: dict<str, Shape>, key: str) -> Shape {
+    when all_valid(book) && valid(key) {
+        return book[key]
+    }
+}
+
+test forwarded_delta {
+    let round = Round(name: "r", radius: 2.0)
+    let book: dict<str, Shape> = {"held": round}
+    assert eval forward(book: [book, book], key: ["missing", "held"]) == [_, delta<Shape>(name: "r")]
+}
+
+# eval-run: compiler, 2 tests: Hgraph checks structural reads of children and forwards deltas #4263
