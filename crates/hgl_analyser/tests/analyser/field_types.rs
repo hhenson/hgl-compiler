@@ -639,6 +639,32 @@ fn field_values_of_two_loops_are_judged_together() {
     }
 }
 
+/// GEN-7d, GEN-10h: equal types have one choice between them. Listing
+/// the same alternatives independently does not guarantee a conversion.
+#[test]
+fn a_field_equal_to_a_parameter_converts_with_that_parameter() {
+    for (names, field) in [("name", "getattr_(row, name)"), ("name, value", "value")] {
+        for (bound, accepted) in [
+            ("T == U", true),
+            ("U == T", true),
+            ("T in {i64, str}", false),
+        ] {
+            let reports = module(&format!(
+                "const fn outer<S, U>(row: S, other: U)
+    requires U in {{i64, str}} && each T in field_types(S) {{ {bound} }}
+{{
+    for {names} in row {{ let x: U = {field} }}
+}}
+"
+            ))
+            .summary();
+            let case = format!("{names}, {bound}: {reports:?}");
+            assert_eq!(reports.len(), usize::from(!accepted), "{case}");
+            assert!(accepted || reports[0].contains("type.mismatch"), "{case}");
+        }
+    }
+}
+
 /// GEN-19b, GEN-7: in a loop with one name `getattr_(quote, name)` is the
 /// field a second name would bind, and is judged as that is.
 #[test]

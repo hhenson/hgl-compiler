@@ -627,9 +627,11 @@ fn category_with_functions(
             .and_then(|reached| reached.category(id))
             .unwrap_or_else(|| locals.get(id).map_or(Value, |local| local.category))
     };
+    // EXPR-6, EXPR-20: a configured link is a call. Its configuration
+    // and right operand both count even when the left is known.
     if let Some(known) = evaluated
-        && let Some((operator, left, _)) = value.kind.binary()
-        && skips_right(operator, left, known)
+        && let ExprKind::Binary { operator, left, .. } = &value.kind
+        && skips_right(*operator, left, known)
     {
         return category(left);
     }
@@ -1116,6 +1118,7 @@ pub(super) fn record_with(
                         variant_proven,
                         instance_name: None,
                         expected,
+                        lifted_call,
                         writing,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
@@ -1127,6 +1130,7 @@ pub(super) fn record_with(
                                 *at,
                                 *variant_proven,
                                 (expected.as_deref(), *writing),
+                                *lifted_call,
                             )
                         });
                         if let Some((kind, ty)) = member {

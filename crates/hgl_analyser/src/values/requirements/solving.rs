@@ -89,9 +89,9 @@ pub(super) struct MemberReads<'a> {
 }
 
 impl MemberReads<'_> {
-    /// GEN-10: keep each required site once per operand and result type
-    /// combination, even if several quantified passes give the same read.
-    fn needs_read(&self, call: &SourceUse, (_, operands, result, _): &Read) -> bool {
+    /// GEN-10: keep each required member call once per operand and result
+    /// type combination, however often the condition reaches it.
+    fn needs(&self, call: &SourceUse, (_, operands, result, _): &Read) -> bool {
         let site = call.site();
         self.sites.contains(&site)
             && !self.reads.borrow().iter().any(|(at, (_, kept, arrow, _))| {
@@ -471,7 +471,7 @@ impl<'a> Typer<'a> {
             let read = read_requirement(&typer.borrow(), owner, call, written, (parameters, &map))?;
             let kept = trial
                 .member_reads
-                .filter(|member| member.needs_read(call, &read));
+                .filter(|member| member.needs(call, &read));
             let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);

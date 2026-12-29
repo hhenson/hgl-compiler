@@ -699,13 +699,15 @@ impl Typer<'_> {
             return None;
         }
         let generics = &self.env.signature.generics;
+        let mut links = self.parameter_links(&condition, generics);
+        domains.link_equal_parameters(&mut links);
         let mut memberships = domains.memberships();
         let mut groups = Vec::new();
         let mut too_many = false;
         // GEN-3b.5: each independent group must admit a combination.
         // Check them separately so their trial counts do not multiply.
         while let Some(&(seed, _)) = memberships.last() {
-            let group = self.related_parameters(&condition, generics, [seed]);
+            let group = links.related([seed]);
             // extract_if moves this group out, leaving the others for later.
             let members: Vec<_> = memberships
                 .extract_if(.., |(of, _)| group.contains(of))

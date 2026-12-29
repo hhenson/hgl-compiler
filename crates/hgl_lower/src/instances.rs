@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use hgl_analyser::hir::{
     Answer, Argument, Body, Callee, Expectations, ExprKind, Local, PackKey, ValueCategory,
 };
-use hgl_analyser::monomorphise::Monomorphised;
+use hgl_analyser::monomorphise::{Chosen, Monomorphised};
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, InstanceId, InstanceKey, LocalKind,
     Program, Role, Signature, Type,
@@ -340,6 +340,17 @@ impl Instances {
         arguments: &[Argument],
     ) -> Option<usize> {
         self.made.find_call(program, callee, arguments)
+    }
+
+    /// What each table chooses from for this call of a dispatch or a mesh
+    /// (GEN-39c, GEN-40).
+    pub(crate) fn chosen(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Vec<Chosen> {
+        self.made.chosen(program, callee, arguments)
     }
 
     /// The reason this missing instance exceeded the target's limits.
