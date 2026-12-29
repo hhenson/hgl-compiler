@@ -978,61 +978,6 @@ impl<'a> Typer<'a> {
         true
     }
 
-    /// GEN-8: a reflected operator call can leave part of its result
-    /// unresolved even after its callback and both packs have settled.
-    fn unresolved_reflected_result(
-        &self,
-        at: Location,
-        (module, declaration): (usize, usize),
-        arguments: &[Argument],
-    ) -> Option<Diagnostic> {
-        let unit = &self.env.program.modules[module];
-        let declared = &unit.declarations[declaration];
-        if declared.kind != DeclarationKind::Operator {
-            return None;
-        }
-        let Detail::Callable(signature) = &unit.details[declaration] else {
-            return None;
-        };
-        let result = signature.result.as_ref()?;
-        let unresolved: Vec<_> = signature
-            .generics
-            .iter()
-            .zip(arguments)
-            .filter(|(generic, argument)| {
-                matches!(generic.kind, GenericKind::Type)
-                    && matches!(argument, Argument::Type(Type::Unknown))
-                    && mentions(result, &[generic.at])
-            })
-            .map(|(generic, _)| generic.name.as_str())
-            .collect();
-        (!unresolved.is_empty())
-            .then(|| super::reports::unresolved_call(&declared.name, at, unresolved))
-    }
-
-    /// Reports `report`, which rejects the call or application of
-    /// `callee` given `generics` and `type_packs` (GEN-3), and records the
-    /// rejection: the instance walks leave the call out by this decision,
-    /// made with every fact the call gave, its static functions' laws
-    /// among them (GEN-18), and do not judge it again (ERR-9).
-    fn reject(
-        &mut self,
-        report: Diagnostic,
-        callee: (usize, usize),
-        generics: &[Argument],
-        type_packs: &[hir::TypePackArgument],
-    ) {
-        self.record_rejected(report.primary, callee, generics, type_packs);
-        if matches!(
-            report.code,
-            Code::Catalogued(codes::REQUIRES_UNMET | codes::OPERATOR_NO_CANDIDATE)
-        ) {
-            self.report_branch_admission(report);
-        } else {
-            self.results.diagnostics.emit(report);
-        }
-    }
-
     /// GEN-10, ERR-9: an existential known to be false rejects the call
     /// before its missing binding is reported as an unresolved result.
     pub(super) fn pack_requires_rejects(
