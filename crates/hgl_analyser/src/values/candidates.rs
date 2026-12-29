@@ -3519,13 +3519,23 @@ impl<'a> Typer<'a> {
                     .map(|(ty, _)| ty)
             })
             .map(in_place);
+        // GEN-5c.5, GEN-7: project only what was written. Inferred public
+        // arguments cannot request a listed output.
+        let said = selecting.said.as_ref().map(|written| {
+            written
+                .iter()
+                .map(|slot| slot.as_ref().map(argument_in_place))
+                .collect::<Vec<_>>()
+        });
         let wanted = Wanted {
-            said: None,
+            said: said.as_deref(),
             place: place.as_ref(),
-            among: selecting
-                .among
-                .as_ref()
-                .map(|among| among.iter().map(in_place).collect()),
+            among: selecting.among.as_ref().map(|among| {
+                among
+                    .iter()
+                    .filter_map(|ty| super::held::listed_output(program, ty, &in_place))
+                    .collect()
+            }),
             explicit_result: selecting.explicit_result,
             lifted: (selecting.lifted.as_ref()).map(|lifted| lifted.project(in_place)),
             callback: None,
@@ -5417,6 +5427,7 @@ mod tests {
                 declaration: 0,
             },
             operator_generics: Vec::new(),
+            said: None,
             form: crate::hir::Form::Named,
             arguments: Vec::new(),
             place: None,

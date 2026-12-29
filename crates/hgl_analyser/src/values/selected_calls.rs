@@ -763,20 +763,17 @@ impl<'a> Typer<'a> {
             let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
             let callee_name = &program.modules[module].declarations[declaration].name;
             if let ExprKind::Call {
-                callee,
-                arguments,
-                form,
-                ..
+                callee, arguments, ..
             } = kind
             {
-                // ERR-9, GEN-7: graph replay checks the literal after
-                // selection. A named call's key report covers its written
-                // arguments, as a function call's does.
+                // ERR-9, GEN-7: graph replay checks literals after selection.
+                // Cover every operand, including those before a symbol.
                 let mut at = at;
-                if self.modes.graph() && *form == Form::Named {
+                if self.modes.graph() {
                     for argument in arguments {
                         let input = argument.value.at;
-                        if input.file == at.file && at.span.start <= input.span.start {
+                        if input.file == at.file {
+                            at.span.start = at.span.start.min(input.span.start);
                             at.span.end = at.span.end.max(input.span.end);
                         }
                     }
@@ -948,6 +945,7 @@ impl<'a> Typer<'a> {
         }
         if !self.generic_operands(given, &own)
             && !wanted.place.is_some_and(|place| mentions(place, &own))
+            && !wanted.among.iter().flatten().any(|ty| mentions(ty, &own))
             && !(wanted.lifted.as_ref()).is_some_and(|lifted| mentions(&lifted.place, &own))
             && !given.iter().any(|given| {
                 self.source_constant(given.source(), None)
@@ -1012,6 +1010,7 @@ impl<'a> Typer<'a> {
                 name,
                 operator,
                 operator_generics: operator_generics.to_vec(),
+                said: wanted.said.map(<[_]>::to_vec),
                 form,
                 arguments: given.to_vec(),
                 place: wanted.place.cloned(),
@@ -1066,7 +1065,8 @@ impl<'a> Typer<'a> {
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
         let own: Vec<_> = self.env.generic_locations();
-        let generic_operands = self.generic_operands(given, &own);
+        let generic_operands = self.generic_operands(given, &own)
+            || wanted.among.iter().flatten().any(|ty| mentions(ty, &own));
         let evidence_types: Vec<_> = given
             .iter()
             .map(Given::ty)
@@ -1139,6 +1139,7 @@ impl<'a> Typer<'a> {
             name,
             operator,
             operator_generics: operator_generics.to_vec(),
+            said: wanted.said.map(<[_]>::to_vec),
             form,
             arguments: given.to_vec(),
             place: wanted.place.cloned(),

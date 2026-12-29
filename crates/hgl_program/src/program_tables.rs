@@ -718,6 +718,9 @@ pub struct Selecting {
     pub operator: OperatorRef,
     /// The generic arguments of the public operator signature.
     pub operator_generics: Vec<Argument>,
+    /// The public arguments written at the call, with holes for inferred
+    /// ones. GEN-5c.5 asks which types the caller supplied.
+    pub said: Option<Vec<Option<Argument>>>,
     /// How the call is written.
     pub form: Form,
     /// Its arguments as written, each with its name where it is given

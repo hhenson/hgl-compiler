@@ -6,6 +6,7 @@
 use crate::declared::names_parameter;
 use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
+use crate::key_types::UnstableFloats;
 use crate::layout_queries::LayoutChecks;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, StructType, Type,
@@ -72,9 +73,7 @@ pub(super) fn candidate_holds_connection<'a>(
         // GEN-10: a heterogeneous pack keeps its entries separately.
         .chain(pack_entries)
         .filter(|ty| !matches!(ty, Type::Endpoint(_)))
-        .any(|ty| {
-            connection_in_ordinary(program, ty) || struct_with_a_window(program, ty).is_some()
-        })
+        .any(|ty| non_ordinary(program, ty))
 }
 
 /// GEN-1a, TYPE-12: true where a window or an `atomic` stands outside a
@@ -94,18 +93,53 @@ pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
     )
 }
 
-/// GEN-1a, TYPE-13: true where a `result` in `ty`, at any depth, has a
-/// payload that is no ordinary value. `result<T, error>` and
-/// `result<i64, T>` are no types where T is a window.
-pub(super) fn result_of_a_connection(program: &Program, ty: &Type) -> bool {
-    ty.any_part(
-        &|part| {
-            matches!(part, Type::Result { value, error }
-                if connection_in_ordinary(program, value)
-                    || connection_in_ordinary(program, error))
-        },
+/// TYPE-12: a connection can also be hidden in a declared field.
+fn non_ordinary(program: &Program, ty: &Type) -> bool {
+    connection_in_ordinary(program, ty) || struct_with_a_window(program, ty).is_some()
+}
+
+/// GEN-1a.3: pass over an alternative that becomes no result type. The
+/// whole result may be temporal. Only positions that require ordinary
+/// values exclude connections (TYPE-9, TYPE-11 to TYPE-14).
+pub(super) fn listed_output(
+    program: &Program,
+    written: &Type,
+    project: &impl Fn(&Type) -> Type,
+) -> Option<Type> {
+    let ty = project(written);
+    let invalid = |part: &Type| match part {
+        Type::Result { value, error } => {
+            non_ordinary(program, value) || non_ordinary(program, error)
+        }
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::RollingWindow { value: inner, .. } => {
+            non_ordinary(program, inner)
+        }
+        // TYPE-1, TYPE-14: a dictionary's value may be temporal, its key
+        // must be an ordinary, non-nullable, stable value.
+        Type::Set(key) | Type::Dict { key, .. } => {
+            non_ordinary(program, key)
+                || matches!(key.as_ref(), Type::Nullable(_))
+                || program.holds_unstable_float(key).unwrap_or(false)
+        }
+        _ => false,
+    };
+    // GEN-7 I11: signal can constrain a temporal callback's input, but
+    // cannot be a result or an entry in one.
+    let signal = ty.any_part_within(
+        &is_signal,
         &|_| false,
-    )
+        &|part| !matches!(part, Type::Function(_)),
+    );
+    if signal || ty.any_part(&invalid, &|_| false) {
+        return None;
+    }
+    // TYPE-9: substitution normalizes an atomic of an atomic to the
+    // inner type, so check the written wrapper's payload separately.
+    let nested_atomic = |part: &Type| {
+        matches!(part, Type::Atomic(inner)
+            if matches!(project(inner), Type::Atomic(payload) if stays_atomic(&payload)))
+    };
+    (!written.any_part(&nested_atomic, &|_| false)).then_some(ty)
 }
 
 /// True where a part of `ty` that `test` finds stands outside every

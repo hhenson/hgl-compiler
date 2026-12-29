@@ -374,7 +374,10 @@ impl<'a> Typer<'a> {
             .map(|set| {
                 let members = set.parts();
                 members
-                    .map(|member| self.listed_type(&member, &map, &own)?.1)
+                    .filter_map(|member| match self.listed_type(&member, &map, &own) {
+                        Some((_, ty)) => ty.map(Some),
+                        None => Some(None),
+                    })
                     .collect()
             })
             .collect();

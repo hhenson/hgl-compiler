@@ -871,12 +871,17 @@ fn a_listed_type_the_call_does_not_write_binds_no_result() {
     assert_ne!(codes(declarations, function), Vec::<String>::new());
 }
 
-/// GEN-1a, condition 3, TYPE-13: a `result` with a window for either payload
-/// is no type, at any depth, so it is passed over: an open result is the
-/// window listed after it.
+/// GEN-1a, TYPE-9, TYPE-11 to TYPE-14: a window in an ordinary position
+/// makes the alternative no type. The window alone is still a result.
 #[test]
-fn a_result_of_a_window_is_no_listed_type() {
+fn a_window_in_an_ordinary_position_rules_out_a_listed_type() {
     for listed in [
+        "T?",
+        "list<T?>",
+        "set<T>",
+        "dict<T, str>",
+        "atomic<T>",
+        "rolling_window<T, 3>",
         "result<T, error>",
         "result<i64, T>",
         "list<result<T, error>>",
@@ -947,4 +952,98 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
         locals(&checked, "bound"),
         ["price: f64", "window: rolling_window<f64, 3>"]
     );
+}
+
+/// GEN-5c.5, GEN-7: membership trials and instances need both window sizes.
+#[test]
+fn a_generic_call_keeps_its_written_window() {
+    for condition in ["", " requires T in {f64, i64}"] {
+        accepted(&format!(
+            "{WINDOWED}fn counted<T>(price: T) -> i64{condition} {{\n\
+             \x20   let window = convert<rolling_window<T, 3>>(price)\n\
+             \x20   return len(window)\n}}\n\
+             fn count(price: f64) -> i64 => counted(price)\n"
+        ));
+    }
+}
+
+/// GEN-1a, TYPE-12, TYPE-13: a struct's fields count even without arguments.
+#[test]
+fn a_struct_with_a_window_cannot_be_a_result_payload() {
+    let checked = accepted(concat!(
+        "struct Recent { prices: rolling_window<f64, 3> }\n",
+        "operator read<T, O>(price: f64) -> O requires O in {result<T, error>, T}\n",
+        "native fn window_of<E>(price: f64) -> E\n",
+        "impl fn read<E>(price: f64) -> E => window_of<E>(price)\n",
+        "fn bound(price: f64) -> i64 {\n",
+        "    let kept = read<Recent>(price)\n    return 0\n}\n",
+    ));
+    assert_eq!(locals(&checked, "bound"), ["price: f64", "kept: Recent"]);
+}
+
+/// GEN-12b.2: sharing alone decides only when all fixed parts agree.
+#[test]
+fn different_fixed_arguments_prevent_a_sharing_preference() {
+    let call = "const fn calls() -> str => p(\"a\", \"b\", null, null)\n";
+    for (one, two) in [("Sc<1>", "Sc<2>"), ("list<i64, 1>", "list<i64, 2>")] {
+        let declarations = format!(
+            "struct Sc<const k: i64> {{ v: f64 }}\n\
+             operator p<A, B, C, D>(a: A, b: B, c: C, d: D) -> str\n\
+             impl const fn p<T>(a: T, b: T, c: {one}?, d: {two}?) -> str => \"shared\"\n\
+             impl const fn p<A, B>(a: A, b: B, c: {two}?, d: {one}?) -> str => \"independent\"\n"
+        );
+        assert_eq!(codes(&declarations, call), ["operator/operator.ambiguous"]);
+    }
+}
+
+/// GEN-5h.4, GEN-5l.2: integer division already gives an f64.
+#[test]
+fn a_float_result_does_not_make_its_operands_float_literals() {
+    let declarations = concat!(
+        "operator label<T>(v: T) -> i64\n",
+        "impl const fn label(v: tuple<f64?, f64>) -> i64 => 1\n",
+        "impl const fn label(v: tuple<any, f64>) -> i64 => 2\n",
+    );
+    for entry in ["1 / 2", "0.5"] {
+        let call = format!("const fn call() -> i64 => label(({entry}, 1))\n");
+        assert_eq!(codes(declarations, &call), ["operator/operator.ambiguous"]);
+    }
+}
+
+/// ERR-9, GEN-7, TYPE-1: selection and literal fitting see the same bad key.
+#[test]
+fn a_symbol_in_a_generic_graph_reports_its_unstable_key_once() {
+    for (candidate, expression) in [
+        ("add_<V>(a: set<V>, b: i64)", "{1, chosen} + 1"),
+        ("neg_<V>(a: set<V>)", "-{1, chosen}"),
+    ] {
+        let declarations = format!(
+            "operator predicate<T>(input: T) -> bool\n\
+             impl const fn predicate<T>(input: T) -> bool => true\n\
+             impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+             impl const fn {candidate} -> bool => true\n\
+             fn wrapper<T>(const input: T) -> bool {{\n\
+             \x20   let chosen = if predicate(input) {{ 1.5 }}\n\
+             \x20   return {expression}\n}}\n"
+        );
+        assert_eq!(
+            codes(&declarations, "fn run_it() -> bool => wrapper(1)\n"),
+            ["type/key.unstable"]
+        );
+    }
+}
+
+/// GEN-41, GEN-12b.2: two unrelated parents differ even when both admit
+/// the same child and neither outranks the other.
+#[test]
+fn different_parents_prevent_a_sharing_preference() {
+    let declarations = concat!(
+        "abstract struct Left {}\nabstract struct Right {}\n",
+        "struct Both : Left, Right {}\n",
+        "operator side<A, B, C>(a: A, b: B, c: C) -> str\n",
+        "impl const fn side<T>(a: T, b: T, c: Left) -> str => \"left\"\n",
+        "impl const fn side<A, B>(a: A, b: B, c: Right) -> str => \"right\"\n",
+    );
+    let call = "const fn pick(c: Both) -> str => side(1, 1, c)\n";
+    assert_eq!(codes(declarations, call), ["operator/operator.ambiguous"]);
 }
