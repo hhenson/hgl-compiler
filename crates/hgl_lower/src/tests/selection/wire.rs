@@ -325,6 +325,46 @@ fn quotient(a: i64, b: i64) -> i64 => (
     assert_eq!(program.line_of(wire.at), Some(3));
 }
 
+/// GEN-21h, FN-12: the lifted slice owns the atomic payload read.
+#[test]
+fn a_lifted_slice_reads_an_atomic_payload_in_its_node() {
+    let source = r#"module m
+fn brackets(xs: atomic<list<i64>?>) -> list<i64> => xs[1:]
+fn named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
+"#;
+    let program = program(&[("m.hgl", source)]);
+    for name in ["brackets", "named"] {
+        let run = steps(&program, name);
+        let [Step::Wire(Wire {
+            what: Wired::Lifted { lifted },
+            ..
+        })] = run.as_slice()
+        else {
+            panic!("{name}: expected only the lifted slice node");
+        };
+        let (module, declaration) = lifted.call.callee.declaration().unwrap();
+        let candidate = &program.modules[module].declarations[declaration];
+        assert_eq!(candidate.name, "slice");
+        let mut readers = lifted
+            .call
+            .inputs
+            .iter()
+            .filter(|input| !input.reads.is_empty());
+        let reads = &readers.next().expect("the slice reads its receiver").reads;
+        assert!(readers.next().is_none());
+        let [read] = reads.as_slice() else {
+            panic!("{name}: expected one read of the sequence");
+        };
+        assert_eq!(read.input.to_string(), "atomic<list<i64>?>");
+        assert_eq!(read.ty.to_string(), "list<i64>");
+        assert_eq!(
+            read.kind,
+            wire::ReadKind::NullRead(hgl_analyser::hir::Raise::Reader)
+        );
+        assert_eq!(wire::watches_failure(reads), Some(reads.as_slice()));
+    }
+}
+
 /// FN-6, FN-11, EXPR-2: the nested producer precedes the lifted helper.
 /// Its local inputs follow written order and omitted configuration comes last.
 #[test]
