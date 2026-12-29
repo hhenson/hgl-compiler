@@ -191,6 +191,30 @@ fn a_condition_only_value_type_can_exclude_an_operand_type() {
     }
 }
 
+/// GEN-7b, GEN-10h, GEN-13b: the operator reads only the field, and a
+/// parameter that its `each` reads can exclude a field type (#2404, #2425).
+#[test]
+fn a_field_condition_can_exclude_a_type_through_another_parameter() {
+    for (parameter, bound, excludes, admitted) in [
+        ("N", "type(N) in {i64, f64}", "type(N) == str", true),
+        ("N", "type(N) in {i64, f64, str}", "type(N) == str", false),
+        ("U", "U in {str}", "F != U", true),
+        ("U", "U in {str, f64}", "F != U", false),
+    ] {
+        let checked = module(&format!(
+            "operator shown<T>(value: T) -> i64\n\
+             impl const fn shown(value: i64) -> i64 => value\n\
+             const fn all_shown<S, {parameter}>(row: S) -> i64\n\
+             requires {bound} && each F in field_types(S) {{ F in {{i64, str}} && (F != str || {excludes}) }} {{\n\
+                 var total = 0\n\
+                 for name, value in row {{ total += shown(value) }}\n\
+                 return total\n\
+             }}\n"
+        ));
+        checked.assert_operator_admission(admitted);
+    }
+}
+
 /// GEN-3b.5, GEN-13b: the known value of N survives a type(N) trial (#2404).
 #[test]
 fn a_value_equality_still_constrains_a_comparison_under_a_type_bound() {

@@ -354,6 +354,18 @@ impl Typer<'_> {
         let seeds = relevant.iter().chain(dependencies).copied();
         let related = match self.env.declaration.written_condition(self.env.program) {
             Some(condition) => {
+                // GEN-10h: the type of a loop's field is no parameter of the
+                // declaration. What its conditions read can exclude it too.
+                let mut seeds: Vec<_> = seeds.collect();
+                for field in self.flow.fields() {
+                    if let Type::Parameter { at: subject, .. } = &field.over
+                        && seeds.contains(&field.at)
+                    {
+                        for fact in self.field_conditions(&condition, *subject) {
+                            seeds.extend(fact.term.generic_reads(self.env.program));
+                        }
+                    }
+                }
                 self.related_parameters(&condition, &self.env.signature.generics, seeds)
             }
             None => seeds.collect(),
