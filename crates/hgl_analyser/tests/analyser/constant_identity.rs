@@ -572,7 +572,12 @@ const BOX_S: Box = Box(v: NONE_S)
 struct Held { p: tuple<any, i64> }
 const HELD_I: Held = Held(p: (NONE_I, 0))
 const HELD_S: Held = Held(p: (NONE_S, 0))
+const DEEP_I: tuple<tuple<any, i64>, i64> = ((NONE_I, 0), 1)
 const DEEP_S: tuple<tuple<any, i64>, i64> = ((NONE_S, 0), 1)
+const LIST: list<tuple<any, i64>> = [(NONE_I, 0), (NONE_S, 0)]
+const BOXES: list<any> = [NONE_I, NONE_S]
+const TABLE: dict<str, tuple<any, i64>> = {"i": (NONE_I, 0), "s": (NONE_S, 0)}
+const NEST: tuple<dict<str, any>, i64> = ({"i": NONE_I, "s": NONE_S}, 0)
 struct Pair { id: tuple<any, i64> = (NONE_I, 0) }
 struct Named { id: tuple<any, i64> = PAIR }
 struct Items { id: list<any> = [NONE_I, 1] }
@@ -592,7 +597,16 @@ struct Plain { id: set<i64> = {1, 2} }
         ("Pair", "PAIR", true),
         ("Pair", "HELD_I.p", true),
         ("Pair", "HELD_S.p", false),
+        ("Pair", "DEEP_I[0]", true),
         ("Pair", "DEEP_S[0]", false),
+        // EXPR-7: a position below zero counts from the end.
+        ("Pair", "DEEP_I[-2]", true),
+        ("Pair", "DEEP_S[-2]", false),
+        ("Pair", "LIST[0]", true),
+        ("Pair", "LIST[-2]", true),
+        ("Pair", "LIST[-1]", false),
+        ("Pair", "TABLE[\"i\"]", true),
+        ("Pair", "TABLE[\"s\"]", false),
         ("Pair", "(BOX_I.v, 0)", true),
         ("Pair", "(BOX_S.v, 0)", false),
         ("Named", "(NONE_I, 0)", true),
@@ -607,6 +621,10 @@ struct Plain { id: set<i64> = {1, 2} }
         ("Whole", "HELD_S.p", false),
         ("Read", "NONE_I", true),
         ("Read", "BOX_S.v", false),
+        ("Read", "BOXES[-2]", true),
+        ("Read", "BOXES[-1]", false),
+        ("Read", "NEST[-2][\"i\"]", true),
+        ("Read", "NEST[-2][\"s\"]", false),
         ("Inner", "Box(v: NONE_I)", true),
         ("Inner", "Box(v: NONE_S)", false),
         ("Outcome", "ok(NONE_I)", true),

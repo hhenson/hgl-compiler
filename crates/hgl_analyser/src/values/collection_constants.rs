@@ -16,7 +16,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use std::rc::Rc;
 
 use super::Typer;
-use crate::constant::{Typed, non_null};
+use crate::constant::{ConstantParts, Typed, non_null};
 use crate::types::{ConstantValue, Detail, Scalar, Type};
 use crate::values::operands::SourceOperands;
 use crate::{codes, error};
@@ -347,12 +347,18 @@ impl Typer<'_> {
             }
             ExprKind::Literal(value) => Some(Rc::new(KeyValue::Leaf(value.clone().into()))),
             _ => {
-                let (contained, value) = self.key_scalar(source?, &expr.ty, state)?;
-                if !keeps_contents(contained.as_deref(), &value, &expr.ty) {
+                let Some((contained, value)) = self.key_scalar(source?, &expr.ty, state) else {
                     return self.key_member(expr, source, next, state);
+                };
+                let known = crate::constant::worked_out(&value);
+                if !known || !keeps_contents(contained.as_deref(), &value, &expr.ty) {
+                    let member = self.key_member(expr, source, next, state);
+                    // One read of a constant held by its name is one value.
+                    if member.is_some() || !known || !value.unsettled() {
+                        return member;
+                    }
                 }
-                crate::constant::worked_out(&value)
-                    .then(|| boxed(contained, Rc::new(KeyValue::Leaf(value))))
+                Some(boxed(contained, Rc::new(KeyValue::Leaf(value))))
             }
         }
     }
@@ -375,16 +381,25 @@ impl Typer<'_> {
             (ExprKind::Field { member, .. }, KeyValue::Record(_, fields, _)) => {
                 fields.get(*member).map(|(_, value)| value.clone())
             }
-            (
-                ExprKind::Index { index, .. },
-                KeyValue::Tuple(items) | KeyValue::Sequence(Type::List { .. }, items),
-            ) => {
+            (ExprKind::Index { index, .. }, _) => {
                 let (_, index) =
                     self.key_scalar(source.operand(Operand::Key)?, &index.ty, state)?;
-                let ConstantValue::Int(index) = index else {
-                    return None;
-                };
-                items.get(usize::try_from(index).ok()?).cloned()
+                match (base.as_ref(), index) {
+                    // EXPR-7: a position below zero counts from the end.
+                    (
+                        KeyValue::Tuple(items) | KeyValue::Sequence(Type::List { .. }, items),
+                        ConstantValue::Int(index),
+                    ) => items
+                        .get(crate::hir::resolve_index(index, items.len())?)
+                        .cloned(),
+                    (KeyValue::Pairs(_, entries), index) => entries
+                        .iter()
+                        .find(|(key, _)| {
+                            matches!(key.as_ref(), KeyValue::Leaf(key) if key.same(&index) == Some(true))
+                        })
+                        .map(|(_, value)| value.clone()),
+                    _ => None,
+                }
             }
             _ => None,
         }
