@@ -485,6 +485,19 @@ struct FinalFreeOverloads final {
     friend bool operator==(const FinalFreeOverloads& a, const U& b) noexcept(noexcept(b.other)) {
         return a.next == b.other;
     }
+
+    // TYPE-8: neither list overload should deduce a lookup helper as U.
+    template <class U>
+    friend bool operator==(std::initializer_list<U> xs, const FinalFreeOverloads& b)
+        noexcept(noexcept(xs.begin()->id == b.id)) {
+        return xs.size() && xs.begin()->id == b.id;
+    }
+
+    template <class U>
+    friend bool operator==(const FinalFreeOverloads& a, std::initializer_list<U> xs)
+        noexcept(noexcept(a.id == xs.begin()->id)) {
+        return xs.size() && a.id == xs.begin()->id;
+    }
 };
 
 struct DeletedAncestor {
@@ -1093,7 +1106,7 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     CHECK(boxed != any::box_nullable(hglrt::recursive<OverloadedAncestor>{OverloadedAncestor{}}));
 
     // TYPE-6, TYPE-8: the ordinary free overload wins for real operands.
-    // Neither aggregate lookup path may select the template requiring other.
+    // Neither aggregate lookup path may select an unrelated template.
     const auto check_free_overloads = []<class T>() {
         const T link{IndirectChecked<T>{T{}}};
         const auto box = any::box_nullable(hglrt::recursive<T>{link});

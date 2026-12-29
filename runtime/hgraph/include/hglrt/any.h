@@ -474,14 +474,27 @@ consteval bool check_free() {
     }
 }
 
+// A nested braced element keeps initializer_list<U> from deducing U
+// from the probe. Give the fallback its element type through ADL since
+// the ordinary list fallback cannot deduce it either.
+template <class Pair>
+struct pair_operand : Pair {
+    friend fallback operator==(std::initializer_list<pair_operand>, marker) { return {}; }
+    friend fallback operator==(marker, std::initializer_list<pair_operand>) { return {}; }
+};
+
 // A known competing conversion affects only the order of checks. A
 // comparison with a pair or list can coexist with same-type equality,
 // so its own direct dependencies must still be checked first.
 template <class T, class Owner, class... Fields>
 consteval bool competing_fields(const std::tuple<Fields Owner::*...>&) {
     if constexpr (sizeof...(Fields) == 2) {
-        using pair = std::pair<Fields...>;
-        return !check_arguments<T, aggregate_operand<pair>>();
+        using element = pair_operand<std::pair<Fields...>>;
+        return !requires(const T& value, const element& arg) {
+            { operator==({{arg}}, value) } -> std::same_as<fallback>;
+        } && !requires(const T& value, const element& arg) {
+            { operator==(value, {{arg}}) } -> std::same_as<fallback>;
+        };
     }
     return false;
 }
