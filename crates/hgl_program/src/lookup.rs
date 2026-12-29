@@ -7,9 +7,125 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
-use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermKey, Use, walk};
-use crate::program::{Binding, Module, PairedDefaultName, PatternKey, PendingPattern, Program};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermId, TermKey, Use, walk};
+use crate::program::{
+    Binding, Decision, Declaration, DeclarationKind, HiddenDeclaration, Module, NameUse,
+    PairedDefaultName, PatternKey, PendingPattern, Phase, PreludeName, Program, Test,
+};
 use crate::types::{Argument, WrittenType};
+
+/// The results of declaration, GEN-4 binding, UNIT-10 resolution, GEN-14
+/// decisions and FN-2 classification for a single import-free core.
+pub struct CoreScope {
+    declarations: Vec<Declaration>,
+    tests: Vec<Test>,
+    scope: HashMap<String, Vec<usize>>,
+    instantiations: Vec<(usize, OwnerId)>,
+    error_blocks: Vec<(usize, OwnerId)>,
+    prelude_names: Vec<PreludeName>,
+    uses: Vec<NameUse>,
+    references: Vec<(OwnerId, Option<TermId>)>,
+    bindings: HashMap<TermKey, Binding>,
+    decisions: Vec<Decision>,
+    decided: HashMap<TermKey, Option<bool>>,
+    pack_key_loops: HashSet<TermKey>,
+    hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
+    hidden_callable_sites: HashMap<TermKey, Site>,
+    hidden_declarations: Vec<HiddenDeclaration>,
+    contextual_type_reports: HashMap<TermKey, Vec<Diagnostic>>,
+    default_type_reports: HashMap<TermKey, Vec<Diagnostic>>,
+    phases: Vec<Option<Phase>>,
+    sources: Vec<bool>,
+}
+
+impl CoreScope {
+    /// Only a module with no imports can be resolved in isolation. Decline
+    /// any application or test binds that would need separate relocation.
+    pub fn freeze(module: Module) -> Option<Self> {
+        if module.application
+            || module.files.iter().any(|file| !file.imports.is_empty())
+            || module.run.is_some()
+            || !module.store.is_empty()
+            || !module.binds.is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            declarations: module.declarations,
+            tests: module.tests,
+            scope: module.scope,
+            instantiations: module.instantiations,
+            error_blocks: module.error_blocks,
+            prelude_names: module.prelude_names,
+            uses: module.uses,
+            references: module.references,
+            bindings: module.bindings,
+            decisions: module.decisions,
+            decided: module.decided,
+            pack_key_loops: module.pack_key_loops,
+            hidden_callables: module.hidden_callables,
+            hidden_callable_sites: module.hidden_callable_sites,
+            hidden_declarations: module.hidden_declarations,
+            contextual_type_reports: module.contextual_type_reports,
+            default_type_reports: module.default_type_reports,
+            phases: module.phases,
+            sources: module.sources,
+        })
+    }
+
+    /// Populate a freshly assembled module. File, header, owner and
+    /// declaration IDs are fixed. Only the path-sorted module index moves.
+    pub fn install(&self, module: &mut Module, index: usize) {
+        module.declarations.clone_from(&self.declarations);
+        module.tests.clone_from(&self.tests);
+        module.scope.clone_from(&self.scope);
+        module.instantiations.clone_from(&self.instantiations);
+        module.error_blocks.clone_from(&self.error_blocks);
+        module.prelude_names.clone_from(&self.prelude_names);
+        module.uses.clone_from(&self.uses);
+        module.references.clone_from(&self.references);
+        module.bindings.clone_from(&self.bindings);
+        module.decisions.clone_from(&self.decisions);
+        module.decided.clone_from(&self.decided);
+        module.pack_key_loops.clone_from(&self.pack_key_loops);
+        module.hidden_callables.clone_from(&self.hidden_callables);
+        module
+            .hidden_callable_sites
+            .clone_from(&self.hidden_callable_sites);
+        module
+            .hidden_declarations
+            .clone_from(&self.hidden_declarations);
+        module
+            .contextual_type_reports
+            .clone_from(&self.contextual_type_reports);
+        module
+            .default_type_reports
+            .clone_from(&self.default_type_reports);
+        module.phases.clone_from(&self.phases);
+        module.sources.clone_from(&self.sources);
+
+        if index == 0 {
+            return;
+        }
+        for declaration in &mut module.declarations {
+            if let DeclarationKind::Implementation(_, Some(operator))
+            | DeclarationKind::NativeCandidate(_, Some(operator)) = &mut declaration.kind
+            {
+                operator.module = index;
+            }
+        }
+        // The publication list and the keyed lookup are independent copies.
+        for binding in module
+            .bindings
+            .values_mut()
+            .chain(module.uses.iter_mut().map(|u| &mut u.binding))
+        {
+            if let Binding::Declarations { module, .. } = binding {
+                *module = index;
+            }
+        }
+    }
+}
 
 /// UNIT-10: the reference use of a reference, specialization, construction
 /// or selection. The latter three own a callee reference.

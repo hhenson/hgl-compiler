@@ -541,6 +541,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "walkdir",
  "which",

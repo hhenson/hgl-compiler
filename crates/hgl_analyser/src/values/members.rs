@@ -528,6 +528,7 @@ impl<'a> Typer<'a> {
                     name: name.to_owned(),
                     instance_name: None,
                     expected: expected.cloned().map(Box::new),
+                    lifted_call: self.modes.lifted_call(),
                     writing,
                     at,
                     variant_proven,
@@ -607,6 +608,7 @@ impl<'a> Typer<'a> {
         at: Location,
         mut variant_proven: bool,
         request: (Option<&Type>, bool),
+        lifted_call: Option<Location>,
     ) -> Option<(ExprKind, Type)> {
         if !whole(&base.ty) {
             return None;
@@ -629,7 +631,9 @@ impl<'a> Typer<'a> {
         let origin = self
             .retained_operand(Read::Member, at)
             .map(|source| (source.owner, source.used));
-        let resolved = self.member_value(base.clone(), name, at, variant_proven, origin, request);
+        let resolved = self.with_position(Modes::LIFTED_CALL, lifted_call, |typer| {
+            typer.member_value(base.clone(), name, at, variant_proven, origin, request)
+        });
         // A type parameter is whole but may still need a fitted instance.
         (!matches!(resolved.0, ExprKind::DeferredMember { .. })).then_some(resolved)
     }
@@ -784,6 +788,7 @@ impl<'a> Typer<'a> {
                         name: name.to_owned(),
                         instance_name: None,
                         expected: expected.cloned().map(Box::new),
+                        lifted_call: self.modes.lifted_call(),
                         writing,
                         at,
                         variant_proven,
@@ -934,14 +939,14 @@ impl<'a> Typer<'a> {
             if let (Some(base), Some(key)) =
                 (source.operand(Operand::Base), source.operand(Operand::Key))
             {
-                return Some((base, key));
+                return Some((base, key, source.at()));
             }
             let named = [operator.declaration];
             let found = (operator.module, named.as_slice());
             let (_, base, key) = self.projection_operands(source, CoreName::GetAttr, found)?;
-            Some((base, key))
+            Some((base, key, source.at()))
         });
-        let Some((value_source, name_source)) = operands else {
+        let Some((value_source, name_source, projection_at)) = operands else {
             self.results.diagnostics.emit(report);
             return unread;
         };
@@ -960,7 +965,12 @@ impl<'a> Typer<'a> {
             Given::read(0, value_source.retain(), base),
             Given::read(1, name_source.retain(), name),
         ];
-        self.call_member(operator, given, at, expected)
+        // GEN-5c: lifting marks the whole projection, while selection
+        // diagnoses it at the member's name.
+        let lifted = self.modes.lifts_call(projection_at).then_some(at);
+        self.with_position(Modes::LIFTED_CALL, lifted, |typer| {
+            typer.call_member(operator, given, at, expected)
+        })
     }
 
     /// True when reading a field of `base` reads an ordinary struct value

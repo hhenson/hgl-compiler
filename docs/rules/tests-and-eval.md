@@ -252,6 +252,7 @@ diagnostics: done
 parser: done
 
 - An error at the end of the file points at the end of the file
+- The unexpected token immediately after an unfinished item and its skipped tail are kept inside the item (#2395).
 
 runner: done
 
@@ -263,6 +264,7 @@ runner: done
 
 - Invalid metadata and surviving-source errors stop the run, and nothing is then executed, and are errors of `check` and `build` (#1940); selectors; counts of rejection cases and of tests passed, failed and not run
 - The given source roots determine which modules' named tests and documentation examples are checked and run.
+- Declaration-owned rejection cases run with every test-kind or name selector, within the selected paths (#2395).
 
 hgraph: partial
 
@@ -334,7 +336,7 @@ hgraph: partial
 runner: done
 
 - A test with a run that fails admission (RUN-2) is not run, and is given the report.
-- An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects only integration cases.
+- An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects integration tests and their cases alongside declaration-owned cases.
 - A host-clock timeout stops and fails that test alone. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
 
@@ -368,7 +370,7 @@ runner: done
 
 runner: done
 
-- A file-owned rejection case is declaration-owned, identified by its file and its `module` or `application` line. A `--test` selector still runs it, `--rejections-only` runs it and `--integration-only` leaves it out.
+- A file-owned rejection case is declaration-owned, identified by its file and its `module` or `application` line. It runs with `--test`, `--rejections-only` and `--integration-only`, subject to the path filter.
 
 ## TST-22
 
