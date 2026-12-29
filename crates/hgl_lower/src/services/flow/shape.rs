@@ -164,7 +164,7 @@ impl Flow {
     }
 
     /// Whether the connection depends on `source` (SVC-23 item 1): a call
-    /// of a `subscribe` or a `request` in the body is a step, from its
+    /// of a `subscribe`, `request` or mesh in the body is a step, from its
     /// argument to its result. `None` where no path leads from it.
     pub fn depends(&self, source: Source) -> Option<Certainty> {
         self.0.get(&source).map(|reach| reach.dependence)

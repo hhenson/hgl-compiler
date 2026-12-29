@@ -4,8 +4,8 @@ use crate::{argument, hgl_in, scratch, text, write};
 
 const ROUTES: &str = include_str!("fixtures/map_children/demo.map_child_routes.hgl");
 
-/// MAP-10, SET-1, CTRL-2: a child's dictionary has a writer that passes its
-/// keys on, and so has a branch that can follow a map's silent result.
+/// MAP-10, SET-1, CTRL-2, FN-9: a child's dictionary has a writer that passes
+/// its keys on, as do branches composed before the run or on selection.
 #[test]
 fn a_dictionary_of_a_child_or_branch_has_its_own_writer() {
     let root = scratch("map-child-routes-emit");
@@ -42,5 +42,14 @@ fn a_dictionary_of_a_child_or_branch_has_its_own_writer() {
         mixed.matches("::hglrt::selected_dictionary(").count(),
         2,
         "{mixed}"
+    );
+    let deferred = body("maybe");
+    assert!(
+        deferred.contains("::hglrt::deferred_composer("),
+        "{deferred}"
+    );
+    assert!(
+        deferred.contains("::hglrt::selected_child_result("),
+        "{deferred}"
     );
 }

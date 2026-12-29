@@ -46,7 +46,6 @@
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
 //!   of a list, each at its time (`replay`). A test gives its traces so.
 //!
-//! What a [`Ref`] names by key lies in a dictionary with keys of `i64` yet.
 //! Nothing comes in from outside, and nothing waits: a caller that follows a clock gives its time to [`Driver`].
 //!
 //! A panic in a node ends the graph as a failure does, with every `stop`. So
