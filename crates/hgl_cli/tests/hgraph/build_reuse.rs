@@ -1084,36 +1084,33 @@ fn writes_ninjas_compilation_database_without_rebuilding() {
     let sources = argument(&root.join("src"));
     let workspace = argument(&ninja.workspace);
     let path = ninja.workspace.join("compile_commands.json");
-    let cache = root.join("native-cache");
-    let trace = root.join("compiler.log");
-    let compiler = root.join("bin/compiler");
+    let trace = root.join("cmake.log");
+    let cmake = which::which("cmake").expect("the SDK's build uses CMake");
     publish_executable(
-        &compiler,
+        &root.join("bin/cmake"),
         r#"#!/bin/sh
-if [ "$1" = -dM ] && [ "$2" = -E ]; then
-    printf '%s\n' identify >>"$HGL_TEST_CXX_TRACE"
-else
-    printf '%s\n' compile >>"$HGL_TEST_CXX_TRACE"
-fi
-exec "$HGL_TEST_REAL_CXX" "$@"
+printf '%s\n' "$*" >>"$HGL_TEST_CMAKE_TRACE"
+exec "$HGL_TEST_REAL_CMAKE" "$@"
 "#
         .as_bytes(),
         fs::Permissions::from_mode(0o755),
     );
-    let real = real_cxx();
+    // Trace runtime preparation without changing the compiler or the
+    // native cache used by the rest of the SDK cases.
+    let traced_hgl = |arguments: &[&str]| {
+        let mut command = ninja.hgl(arguments);
+        command
+            .env("HGL_TEST_CMAKE_TRACE", &trace)
+            .env("HGL_TEST_REAL_CMAKE", &cmake);
+        command
+    };
     let build = |options: &[&str]| -> Value {
-        let output = ninja
-            .hgl(&[
-                "build", &sources, "--out", &workspace, "--tests", "--format", "json",
-            ])
-            .args(options)
-            .env("CXX", &compiler)
-            .env("HGL_TEST_CXX_TRACE", &trace)
-            .env("HGL_TEST_REAL_CXX", &real)
-            .env("HGL_NATIVE_CACHE", &cache)
-            .env_remove("HGL_NATIVE_LIBRARIES")
-            .output()
-            .unwrap();
+        let output = traced_hgl(&[
+            "build", &sources, "--out", &workspace, "--tests", "--format", "json",
+        ])
+        .args(options)
+        .output()
+        .unwrap();
         serde_json::from_str(&success(output)).unwrap()
     };
     let first = build(&["--compile-commands"]);
@@ -1143,16 +1140,14 @@ exec "$HGL_TEST_REAL_CXX" "$@"
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), known_time);
 
     let artifacts = native_times(&ninja.workspace);
-    let libraries = native_times(&cache);
     fs::remove_file(&path).unwrap();
     assert_eq!(build(&[])["reused"], true);
     assert!(!path.exists());
     fs::write(&trace, "").unwrap();
     assert_eq!(build(&["--compile-commands"])["reused"], true);
-    assert_eq!(fs::read_to_string(&trace).unwrap(), "identify\n");
+    assert_eq!(fs::read_to_string(&trace).unwrap(), "");
     assert_eq!(ninja.calls(), 1);
     assert_eq!(ninja_database(&ninja, &path), original);
-    assert_eq!(native_times(&cache), libraries);
     // The file restored on the hit is the only workspace file newly written.
     assert_eq!(native_times(&ninja.workspace), artifacts);
 
@@ -1183,17 +1178,16 @@ exec "$HGL_TEST_REAL_CXX" "$@"
     assert_eq!(ninja_database(&ninja, &path), changed);
     assert_eq!(build(&["--compile-commands"])["reused"], true);
 
-    let output = ninja
-        .hgl(&[
-            "build",
-            &sources,
-            "--debug",
-            "--compile-commands",
-            "--format",
-            "json",
-        ])
-        .output()
-        .unwrap();
+    let output = traced_hgl(&[
+        "build",
+        &sources,
+        "--debug",
+        "--compile-commands",
+        "--format",
+        "json",
+    ])
+    .output()
+    .unwrap();
     let launched: Value = serde_json::from_str(&success(output)).unwrap();
     let debug = PathBuf::from(launched["workspace"].as_str().unwrap());
     assert!(debug.parent().unwrap().ends_with("debug-programs"));
