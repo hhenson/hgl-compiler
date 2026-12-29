@@ -138,6 +138,23 @@ fn a_set_of_graphs_is_reported_once() {
     );
 }
 
+/// FN-3: a ring has one report, at the call that stays on it, however many
+/// calls of a graph outside it come first.
+#[test]
+fn a_ring_is_reported_at_its_successor() {
+    const RING: usize = 16;
+    let leaves = "leaf(x) + ".repeat(RING);
+    let mut items: Vec<String> = (0..RING)
+        .map(|graph| {
+            let next = (graph + 1) % RING;
+            format!("fn g{graph}(x: i64) -> i64 => {leaves}g{next}(x)")
+        })
+        .collect();
+    items.push("fn leaf(x: i64) -> i64 => x".to_owned());
+    let column = "fn g0(x: i64) -> i64 => ".len() + leaves.len() + 1;
+    rejects(&items.join("\n"), &format!("2:{column}"));
+}
+
 /// FN-3: a module does not know the graphs of one that imports it, so a
 /// round never crosses a module. This one is left to wiring (#2383).
 #[test]

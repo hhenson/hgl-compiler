@@ -450,7 +450,10 @@ impl CallbackUses {
             }
             // UNIT-8: a directly invoked anonymous function, through its
             // kept bodies, as `reads_of` reads it; each location once.
-            Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall => {
+            Callee::Unread
+            | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
+            | Callee::DeferredPackCall => {
                 if gathered.expanded.insert(expression.at) {
                     for statements in self.direct_bodies(program, expression.at) {
                         self.gather(program, statements, gathered);
@@ -551,6 +554,7 @@ fn supplied_targets(arguments: &[Argument]) -> HashMap<usize, &Callee> {
 }
 
 /// The typed program of `text`, module `m`, and the position of that module.
+/// `text` has no errors; it can have warnings.
 #[cfg(test)]
 fn typed(text: &str) -> (Program, usize) {
     use hgl_diagnostics::Diagnostics;
@@ -603,7 +607,8 @@ fn a_chain_of_relays_is_walked_a_fixed_number_of_times() {
 }
 
 /// FN-17, EXPR-2: a call with many callables is read once for all of them,
-/// labelled in any order; one that is left out has no target.
+/// labelled in any order; one that is left out has no target. A parameter
+/// has the first callable it is given, with the slots its use supplies.
 #[test]
 fn a_calls_targets_are_found_in_one_pass() {
     use std::fmt::Write;
@@ -614,9 +619,15 @@ fn a_calls_targets_are_found_in_one_pass() {
         let mut uses = Vec::new();
         let mut arguments = Vec::new();
         for slot in 0..slots {
-            writeln!(text, "const fn t{slot}(x: i64) -> i64 => x + {slot}").unwrap();
-            parameters.push(format!("f{slot}: const fn(i64) -> i64"));
-            uses.push(format!("f{slot}(1)"));
+            // Every other callable takes, and is given, two arguments.
+            let (taken, kind, given) = if slot % 2 == 0 {
+                ("x: i64", "i64", "1")
+            } else {
+                ("x: i64, y: i64", "i64, i64", "1, 2")
+            };
+            writeln!(text, "const fn t{slot}({taken}) -> i64 => x + {slot}").unwrap();
+            parameters.push(format!("f{slot}: const fn({kind}) -> i64"));
+            uses.push(format!("f{slot}({given})"));
             arguments.push(format!("f{slot}: t{slot}"));
         }
         arguments.reverse();
@@ -638,28 +649,51 @@ fn a_calls_targets_are_found_in_one_pass() {
         let unit = &program.modules[module];
         let position = |name: &str| unit.scope[name][0];
         let body = unit.bodies[position("call")].as_ref().unwrap();
-        let mut found = Vec::new();
-        let before = calls.arguments_read.get();
+        let all = (module, position("all"));
+        let targets = |arguments: &[Argument]| -> Vec<(Declared, Vec<usize>)> {
+            calls
+                .of_call(all, arguments)
+                .map(|(target, supplied)| (target.declaration().unwrap(), supplied.to_vec()))
+                .collect()
+        };
+        let mut written = Vec::new();
         walk_statements(&body.statements, &mut |expression| {
             if let ExprKind::Call {
                 callee, arguments, ..
             } = &expression.kind
-                && callee.declaration() == Some((module, position("all")))
+                && callee.declaration() == Some(all)
             {
-                found.extend(
-                    calls
-                        .of_call((module, position("all")), arguments)
-                        .map(|(target, _)| target.declaration().unwrap()),
-                );
+                written.push(arguments.clone());
             }
         });
-        let expected: Vec<Declared> = (0..slots)
-            .map(|slot| (module, position(&format!("t{slot}"))))
+        assert_eq!(written.len(), 1, "one call");
+        let mut arguments = written.remove(0);
+        let expected: Vec<(Declared, Vec<usize>)> = (0..slots)
+            .map(|slot| {
+                let target = (module, position(&format!("t{slot}")));
+                (target, (0..=slot % 2).collect())
+            })
             .collect();
-        assert_eq!(found, expected);
+        let before = calls.arguments_read.get();
+        assert_eq!(targets(&arguments), expected);
         // The omitted `last` can be an argument too, filled by its default.
         let read = calls.arguments_read.get() - before;
         assert!(read <= slots + 1, "{read} arguments for {slots}");
+
+        // Give each parameter the callable of another one too, after its own.
+        let callables: Vec<Argument> = arguments
+            .iter()
+            .filter(|argument| matches!(argument.value.kind, ExprKind::StaticCallable(_)))
+            .cloned()
+            .collect();
+        assert_eq!(callables.len(), slots);
+        for (index, argument) in callables.iter().enumerate() {
+            arguments.push(Argument {
+                value: callables[(index + 1) % slots].value.clone(),
+                ..argument.clone()
+            });
+        }
+        assert_eq!(targets(&arguments), expected);
     }
 }
 
@@ -667,8 +701,6 @@ fn a_calls_targets_are_found_in_one_pass() {
 /// paths, but only two new use sites. No entry call is needed.
 #[test]
 fn branching_defaults_share_forwarded_requirements() {
-    use hgl_diagnostics::Diagnostics;
-    use hgl_source::SourceMap;
     use std::fmt::Write;
 
     const DEPTH: usize = 16;
@@ -680,21 +712,8 @@ fn branching_defaults_share_forwarded_requirements() {
         let previous = level - 1;
         writeln!(text, "const fn f{level}<T>(a: T = f{previous}<T>(), b: T = f{previous}<T>()) -> T requires make() -> T => a").unwrap();
     }
-    let mut sources = SourceMap::new();
-    let mut diagnostics = Diagnostics::new();
-    let mut files: Vec<_> = crate::CORE_FILES
-        .iter()
-        .map(|&(name, text)| sources.add(name, text).unwrap())
-        .collect();
-    files.push(sources.add("m.hgl", &text).unwrap());
-    let program = crate::tests::analyse_files(&sources, &files, &mut diagnostics);
     // GEN-16i permits requires.unused warnings for these pure relays.
-    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let module = program
-        .modules
-        .iter()
-        .position(|unit| unit.path == "m")
-        .unwrap();
+    let (program, module) = typed(&text);
     let calls = CallbackUses::of(&program);
     let uses: Vec<_> = calls
         .required

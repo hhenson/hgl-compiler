@@ -35,9 +35,10 @@
 //! argument is no call of it, and a call of a function parameter is none of
 //! a graph this check knows (FN-17).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_program::imports::first_seen;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
@@ -226,17 +227,13 @@ fn report(program: &Program, wired: &Wired, diagnostics: &mut Diagnostics) {
     let mut findings = Vec::new();
     let groups = groups(wired);
     // The group each graph is in, for one look at each call.
-    let group_of: HashMap<Declared, usize> = groups
-        .iter()
-        .enumerate()
-        .flat_map(|(group, members)| members.iter().map(move |&member| (member, group)))
-        .collect();
+    let group_of = group_of(&groups);
     for (group, mut members) in groups.into_iter().enumerate() {
         let inside = |called: Declared| group_of.get(&called) == Some(&group);
         members.sort_by(|left, right| order(left).cmp(&order(right)));
         let first = members[0];
         // One graph is a round only where it calls itself.
-        let Some(&(at, called)) = wired[&first].iter().find(|&&(_, called)| inside(called)) else {
+        let Some((at, called)) = first_inside(&wired[&first], inside) else {
             continue;
         };
         findings.push((first, at, round(wired, first, called, inside)));
@@ -245,6 +242,23 @@ fn report(program: &Program, wired: &Wired, diagnostics: &mut Diagnostics) {
     for (_, at, round) in findings {
         diagnostics.emit(recursive(program, at, &round));
     }
+}
+
+/// The position in `groups` of the group each graph is in.
+fn group_of(groups: &[Vec<Declared>]) -> HashMap<Declared, usize> {
+    groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, members)| members.iter().map(move |&member| (member, group)))
+        .collect()
+}
+
+/// The first of `calls` whose graph is `inside`.
+fn first_inside(
+    calls: &[(Location, Declared)],
+    inside: impl Fn(Declared) -> bool,
+) -> Option<(Location, Declared)> {
+    calls.iter().copied().find(|&(_, called)| inside(called))
 }
 
 /// The largest sets of graphs that reach one another by the calls of `wired`.
@@ -267,16 +281,10 @@ fn graph_of(wired: &Wired) -> DiGraph<Declared, ()> {
         nodes.insert(declared, graph.add_node(declared));
     }
     for declared in &graphs {
-        // `update_edge` would look through the edges before it for each call.
-        let mut met: HashSet<NodeIndex> = HashSet::new();
-        for (_, called) in &wired[declared] {
-            // A graph whose body was not read makes no call.
-            let Some(&called) = nodes.get(called) else {
-                continue;
-            };
-            if met.insert(called) {
-                graph.add_edge(nodes[declared], called, ());
-            }
+        // A graph whose body was not read makes no call.
+        let calls = wired[declared].iter();
+        for called in first_seen(calls.filter_map(|(_, called)| nodes.get(called).copied())) {
+            graph.add_edge(nodes[declared], called, ());
         }
     }
     graph
@@ -361,8 +369,9 @@ mod tests {
 
     use hgl_diagnostics::Location;
     use hgl_source::{SourceMap, Span};
+    use petgraph::visit::EdgeRef;
 
-    use super::{Declared, Wired, graph_of, groups, round};
+    use super::{Declared, Wired, first_inside, graph_of, group_of, groups, round};
 
     /// The calls of the graphs of one module, each graph by its position.
     fn wired(calls: &[Vec<usize>]) -> Wired {
@@ -379,11 +388,57 @@ mod tests {
             .collect()
     }
 
-    /// FN-3: a graph that a graph calls often is one edge of it.
+    /// FN-3: a graph that a graph calls often is one edge of it, in the order
+    /// first called.
     #[test]
     fn a_graph_called_twice_is_one_edge() {
-        let graph = graph_of(&wired(&[vec![0, 1, 0, 2, 1], vec![], vec![1, 1]]));
-        assert_eq!(graph.edge_count(), 4);
+        for leaves in [16, 32] {
+            // Graph 0 calls each leaf from the last to the first, and again.
+            let mut calls: Vec<usize> = (1..=leaves).rev().collect();
+            calls.extend(1..=leaves);
+            let mut graphs = vec![calls];
+            graphs.resize(leaves + 1, Vec::new());
+            let graph = graph_of(&wired(&graphs));
+            let edges: Vec<_> = graph
+                .edge_references()
+                .map(|edge| (graph[edge.source()].1, graph[edge.target()].1))
+                .collect();
+            let expected: Vec<_> = (1..=leaves).rev().map(|leaf| (0, leaf)).collect();
+            assert_eq!(edges, expected);
+        }
+    }
+
+    /// FN-3: on a ring whose graphs each call a graph outside it many times
+    /// first, one look tells whether a call stays on the ring.
+    #[test]
+    fn a_call_is_looked_up_once_in_a_ring() {
+        for ring in [16, 32] {
+            let leaf = ring;
+            let mut calls: Vec<Vec<usize>> = (0..ring)
+                .map(|graph| {
+                    let mut calls = vec![leaf; ring];
+                    calls.push((graph + 1) % ring);
+                    calls
+                })
+                .collect();
+            calls.push(Vec::new());
+            let wired = wired(&calls);
+            let groups = groups(&wired);
+            let mut sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+            sizes.sort_unstable();
+            assert_eq!(sizes, [1, ring]);
+            let group_of = group_of(&groups);
+            assert_eq!(group_of.len(), ring + 1);
+            let own = group_of[&(0, 0)];
+            let looks = Cell::new(0);
+            let (_, called) = first_inside(&wired[&(0, 0)], |called| {
+                looks.set(looks.get() + 1);
+                group_of.get(&called) == Some(&own)
+            })
+            .expect("the next graph of the ring");
+            assert_eq!(called, (0, 1));
+            assert_eq!(looks.get(), ring + 1);
+        }
     }
 
     /// FN-3: finding a round reads the calls of the graphs that can be on it,
