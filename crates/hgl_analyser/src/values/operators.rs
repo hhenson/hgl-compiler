@@ -13,8 +13,9 @@ use super::candidates::{
 };
 use super::modes::Modes;
 use super::requests::{
-    OutputInputs, Requested, Unfit, from_place, output_parameter, public_inputs,
+    OutputInputs, PlaceBinding, Requested, Unfit, from_place, output_parameter, public_inputs,
 };
+use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
 use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::candidates::GivenOperands;
@@ -154,12 +155,20 @@ struct PublicRequest<'c, 'a> {
     said_public: Vec<Option<Argument>>,
     /// The same with what the call's place says (GEN-2).
     found: Vec<Option<Argument>>,
+    /// What the parameter of a lifted value function that takes the result
+    /// expects of it (GEN-5c, condition 6).
+    taken: Option<&'c Type>,
+    /// What that says of the result (GEN-11a, condition 2).
+    binding: PlaceBinding,
 }
 
 /// What a call asks of the operator's candidates once its arguments are
 /// read: [`Requested`], with its defaults and packs taken.
 struct OperatorOutput {
     requested: Option<Type>,
+    /// The place that lifting serves, as far as the call's result is known
+    /// before its arguments (GEN-5c, condition 6).
+    lifted: Option<LiftedPlace>,
     among: Option<Vec<Type>>,
     origins: super::reports::ResultOrigins,
     /// Arguments for the operator's defaults a candidate takes.
@@ -531,7 +540,14 @@ impl<'a> Typer<'a> {
         }
         let said_public = self.said_generics(call, &explicit, pack.as_ref())?;
         let mut found = said_public.clone();
-        from_place(public, call.expected, &mut found);
+        let taken =
+            (call.expected).filter(|expected| self.modes.lifts_call(list.at()) && !open(expected));
+        let binding = taken.map_or(PlaceBinding::Binds, |expected| {
+            self.place_binding(operator, public, (&said_public, &said_public), expected)
+        });
+        if binding == PlaceBinding::Binds {
+            from_place(public, call.expected, &mut found);
+        }
         Some(PublicRequest {
             call,
             candidates,
@@ -546,6 +562,8 @@ impl<'a> Typer<'a> {
             explicit,
             said_public,
             found,
+            taken,
+            binding,
         })
     }
 
@@ -1028,6 +1046,7 @@ impl<'a> Typer<'a> {
                 .map(|given| given.by_place || given.by_function)
                 .collect(),
             captured: self.modes.callable().is_some(),
+            lifted: self.modes.lifts_call(list.at()),
         };
         let mut kind = self.unselected(given, Form::Named);
         if let ExprKind::Call { callee, .. } = &mut kind {
@@ -1113,6 +1132,7 @@ impl<'a> Typer<'a> {
             generics,
             ..
         } = request.call;
+        let lifted = self.settle_place(request, given);
         let found = std::mem::take(&mut request.found);
         // The generic arguments the call writes, for a requirement to
         // agree with (GEN-8).
@@ -1195,6 +1215,7 @@ impl<'a> Typer<'a> {
         };
         Some(OperatorOutput {
             requested,
+            lifted,
             among,
             origins,
             // Public constraints and pack checks above use the original
@@ -1205,6 +1226,30 @@ impl<'a> Typer<'a> {
             type_packs: operator_type_packs,
             pending_default,
         })
+    }
+
+    /// GEN-11a, condition 2: a place that waited for the types of the
+    /// arguments, `given`, binds the result now, or leaves it open. Gives the
+    /// place where lifting serves it.
+    fn settle_place(
+        &self,
+        request: &mut PublicRequest<'_, 'a>,
+        given: &[Given],
+    ) -> Option<LiftedPlace> {
+        let OperatorCall {
+            operator, public, ..
+        } = request.call;
+        let expected = request.taken?;
+        if request.binding == PlaceBinding::Waits {
+            let mut known = request.said_public.clone();
+            self.infer_operator_inputs(public, &mut known, &public_inputs(public, given));
+            let said = (&request.said_public[..], &known[..]);
+            request.binding = self.place_binding(operator, public, said, expected);
+            if request.binding != PlaceBinding::Open {
+                from_place(public, Some(expected), &mut request.found);
+            }
+        }
+        Some(self.lifted_place(public, expected, &request.found))
     }
 
     /// OPS-2: a callback whose own pack holds, one of `fitting`, keeps its
@@ -1243,6 +1288,7 @@ impl<'a> Typer<'a> {
             candidates,
             explicit,
             said_public,
+            binding,
             ..
         } = request;
         let OperatorCall {
@@ -1266,9 +1312,11 @@ impl<'a> Typer<'a> {
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
-            place: requested.or(expected.filter(|expected| !open(expected))),
+            place: requested
+                .or(expected.filter(|expected| binding != PlaceBinding::Open && !open(expected))),
             among: output.among,
             explicit_result: result_written,
+            lifted: output.lifted.map(|lifted| lifted.asking(requested)),
             said: Some(&said_public),
             callback: None,
         };
@@ -1283,6 +1331,7 @@ impl<'a> Typer<'a> {
             said: None,
             place: destination.or(wanted.place),
             explicit_result: destination.is_some(),
+            lifted: None,
             among: None,
             callback: None,
         };
@@ -1805,10 +1854,10 @@ impl<'a> Typer<'a> {
             return Some(read);
         }
         self.index_instance_locals();
-        let selected = self.with_position(
-            Modes::CALLABLE,
-            callable.as_ref().map(|node| node.site()),
-            |typer| {
+        let captured = callable.as_ref().map(|node| node.site());
+        let lifted = deferred.lifted.then(|| list.at());
+        let selected = self.with_position(Modes::CALLABLE, captured, |typer| {
+            typer.with_position(Modes::LIFTED_CALL, lifted, |typer| {
                 typer.call_operator_with(
                     &name,
                     &list,
@@ -1821,8 +1870,8 @@ impl<'a> Typer<'a> {
                         source_expected: deferred.expected.as_ref(),
                     }),
                 )
-            },
-        );
+            })
+        });
         Some(selected)
     }
 

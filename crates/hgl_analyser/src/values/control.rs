@@ -24,7 +24,7 @@ use super::lifting::{
     bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
     while_connection,
 };
-use super::modes::{CapturePlace, Modes};
+use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
@@ -542,18 +542,27 @@ impl<'a> Typer<'a> {
                 kind => {
                     // CTRL-16, GEN-7j: a direct pack guard leaves its arms to
                     // the instance. Check declaration admission in field
-                    // passes and in an admission read already in progress.
-                    let admit = admit
+                    // passes, around a loop over the fields of a generic
+                    // struct, and in an admission read already in progress.
+                    let admit = if admit
                         && (self.modes.admitting_branch()
                             || !self.flow.field_names().is_empty()
-                            || !self.flow.field_passes().is_empty());
+                            || !self.flow.field_passes().is_empty())
+                    {
+                        ArmAdmission::Whole
+                    } else if !self.modes.naming_tests() || self.modes.field_loops().is_some() {
+                        ArmAdmission::FieldLoops
+                    } else {
+                        ArmAdmission::Nothing
+                    };
                     return self.instance_branches(kind, branches, place, node, admit);
                 }
             }
         } else if let Some(Some(answer)) = by_type {
             let Some(selected) = answer else {
                 let kind = ExprKind::DeferredPackCondition;
-                return self.instance_branches(kind, branches, place, node, false);
+                let admit = ArmAdmission::Nothing;
+                return self.instance_branches(kind, branches, place, node, admit);
             };
             Some(selected)
         } else if self.instance_field_condition(&guard)
@@ -565,6 +574,7 @@ impl<'a> Typer<'a> {
             // GEN-7j: start a declaration read where this field guard
             // encloses a pack guard, or continue one already in progress.
             let admit = admit && self.admits_deferred_field_branches(branches);
+            let admit = ArmAdmission::when(admit);
             return self.instance_branches(ExprKind::Unread, branches, place, node, admit);
         } else {
             // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
@@ -604,7 +614,7 @@ impl<'a> Typer<'a> {
                     branches,
                     place,
                     node,
-                    admit,
+                    ArmAdmission::when(admit),
                 );
             }
             selected
@@ -1053,7 +1063,14 @@ impl<'a> Typer<'a> {
             self.flow
                 .bind_field_name(names[0], sequence.ty.clone(), value);
         }
-        let body = self.loop_body(node.iteration_body().as_ref());
+        // GEN-7c.4, GEN-7j.2: in an arm that only an instance selects, the
+        // loop's body is checked here for every layout.
+        let body = node.iteration_body();
+        let admitted = self.modes.field_loops().filter(|_| generic_fields).cloned();
+        let choices = admitted.or_else(|| self.modes.branch_memberships().cloned());
+        let body = self.with_position(Modes::BRANCH_MEMBERSHIPS, choices, |typer| {
+            typer.loop_body(body.as_ref())
+        });
         self.flow.leave_loop(outer);
         Stmt::For {
             names,
@@ -1309,7 +1326,7 @@ impl<'a> Typer<'a> {
         (then, otherwise): (&SourceUse, Option<&SourceUse>),
         (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
         node: &SourceUse,
-        admit: bool,
+        admit: ArmAdmission,
     ) -> (Expr, Outcome, Use) {
         let branches = [Some(then), otherwise].into_iter().flatten().cloned();
         self.read_deferred_arms(branches, admit, |typer, branch| {

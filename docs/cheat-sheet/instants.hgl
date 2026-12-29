@@ -66,8 +66,16 @@ fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
 }
 fn sum_prices(price: f64) -> f64 => sum_a(prices_by_key(price))
 
+# GEN-5c, FN-12: the operator gives a window, and total takes its list.
+operator recent<V>(value: V) -> rolling_window<V, 3>
+impl fn recent<V>(value: V) -> rolling_window<V, 3> {
+    when { return value }
+}
+fn sum_recent(price: f64) -> f64 => total(recent(price))
+
 test windows {
     assert eval sum_prices(price: [1.0, 2.0, 4.0]) == [_, 3.0, 6.0]
+    assert eval sum_recent(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_three(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_from_two(price: [1.0, 2.0, 3.0, 4.0]) == [_, 3.0, 6.0, 9.0]
     assert eval sum_two_seconds(price: [0s: 1.0, 1s: 2.0]) == [0s: 1.0, 1s: 3.0, 2s + 1us: 2.0]

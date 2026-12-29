@@ -1,6 +1,7 @@
 // Whether an input holds what a lifted function's argument reads (the
 // language's FN-11 and FN-12, core's LIFT-11), as an `expect` line reads
-// its inputs (FN-20): `fn_admitted`.
+// its inputs (FN-20): `fn_admitted`. Beside it, the whole value that an
+// input holds, for a success to be made of (ERR-15): `whole_if_held`.
 //
 // The generated code asks it before a node's `expect` line that reads an
 // input. It spans every temporal form, so it sits after them all: a struct's
@@ -19,6 +20,7 @@
 #include <hglrt/windows.h>
 
 #include <cstddef>
+#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -153,6 +155,16 @@ bool fn_admitted(const E& endpoint) {
     } else {
         return true;
     }
+}
+
+/// The whole T that the input `endpoint` holds, which a success made of it
+/// holds (ERR-15), or none where "it is valid and TIME-1 gives a whole value
+/// at every depth" is not so. It asks more than `fn_admitted`: a position of
+/// an unsized list that holds no value, where the table of TIME-1 gives none
+/// for it, as for an `i64`, is not whole. A null that is held is whole.
+template <class E>
+std::optional<schema_value_t<schema_of<E>>> whole_if_held(const E& endpoint) {
+    return whole<schema_of<E>>::read(endpoint);
 }
 
 } // namespace hglrt
