@@ -616,14 +616,14 @@ fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
 fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
 fn generic<T>(value: T) -> T => value
-struct Point { x: i64 }
+struct Point { x: list<i64> }
 fn counts(value: i64) -> i64 {
     let n = 1 + 1
     return value
 }
-fn chooses(value: i64, const on: bool) -> i64 {
+fn chooses(value: i64, const n: i64) -> i64 {
     var last = value
-    if on { last = constant(1) }
+    if n > 1 { last = constant(1) }
     return last
 }
 fn first(value: list<i64, 2>) -> i64 => value[0]
@@ -634,10 +634,9 @@ fn instance(value: i64) -> i64 => generic(value)
         said,
         [
             "3: an `expect` line",
-            "7: an ordinary value as a connection",
             "8: the lifted call of `gt_`",
             "9: an `if` over a connection",
-            "11: the struct `Point`",
+            "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: the type `list<i64, 2>`",
