@@ -90,6 +90,18 @@ fn mixed_fields(b: bool, c: bool, round: Round, square: Square) -> str {
     return named(shape)
 }
 
+# The path that takes the other struct returns, so what follows has one struct.
+fn returned(b: bool, c: bool, round: Round, square: Square) -> f64 {
+    var shape: Shape = round
+    if b {
+        if c {
+            shape = square
+            return build(shape)
+        }
+    }
+    return build(shape)
+}
+
 # Only one branch goes on, and nothing is selected.
 fn one_way(b: bool, round: Round, square: Square) -> f64 {
     var shape: Shape = round
@@ -138,6 +150,7 @@ test one_connection_after_the_selection {
     assert raises("struct.unknown") { eval mixed_value(b: [true], c: [true], round: [round], square: [square]) }
     assert raises("struct.unknown") { eval mixed_case(choice: [1], round: [round], square: [square]) }
     assert eval mixed_fields(b: [true, _, false], c: [true, false], round: [round], square: [square]) == ["none", "r", "s"]
+    assert eval returned(b: [true, _, false], c: [true, false], round: [round], square: [square]) == [3.0, 2.0, 2.0]
     assert eval one_way(b: [true, false], round: [round], square: [square]) == [1.0, 3.0]
 }
 

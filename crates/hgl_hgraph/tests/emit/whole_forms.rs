@@ -196,18 +196,17 @@ fn a_returning_selection_over_an_abstract_struct_is_rehearsed() {
         "    return passed(shape)\n",
         "}\n",
     ));
-    let mut last = 0;
-    for expected in [
-        "::hglrt::SharedContinuation continued_{",
-        "::hglrt::GivenBranches<",
-        "continued_.rehearse([&] { return branches_.open<branch_00_>(); });",
-        "continued_.rehearse([&] { return branches_.open<branch_01_>(); });",
-        ", continued_.branch(0, [&] { return branches_.open<branch_00_>(); }));",
-        ", continued_.branch(1, [&] { return branches_.open<branch_01_>(); }));",
-    ] {
-        let found = unit[last..].find(expected);
-        last += found.unwrap_or_else(|| panic!("no `{expected}` in its place in\n{unit}"));
-    }
+    super::in_order(
+        &unit,
+        &[
+            "::hglrt::SharedContinuation continued_{",
+            "::hglrt::GivenBranches<",
+            "continued_.rehearse([&] { return branches_.open<branch_00_>(); });",
+            "continued_.rehearse([&] { return branches_.open<branch_01_>(); });",
+            ", continued_.branch(0, [&] { return branches_.open<branch_00_>(); }));",
+            ", continued_.branch(1, [&] { return branches_.open<branch_01_>(); }));",
+        ],
+    );
 }
 
 /// CTRL-14, TIME-9a.1: each copy of what follows a returning selection takes a
@@ -232,34 +231,36 @@ fn a_binding_after_a_returning_selection_is_settled() {
             "}\n",
         )
     ));
-    let mut last = 0;
-    for expected in [
-        "const ::hglrt::SettledContinuation continuation_{",
-        ", wiring_, shape_hgl};",
-        "const auto settled_00_ = continuation_.settled(0, shape_hgl);",
-        "auto shape_hgl = settled_00_;",
-        "passed_hgl(wiring_, shape_hgl)",
-    ] {
-        let found = unit[last..].find(expected);
-        last += found.unwrap_or_else(|| panic!("no `{expected}` in its place in\n{unit}"));
-    }
-    let held = format!(
-        "{types}{}",
-        concat!(
-            "fn counted(xs: list<Shape, 1>) -> Shape => xs[0]\n",
-            "fn choice(b: bool, c: bool, one: list<Shape, 1>, two: list<Shape, 1>) -> Shape {\n",
-            "    var shapes = one\n",
-            "    if b { if c { return one[0] } } else { shapes = two }\n",
-            "    return counted(shapes)\n",
-            "}\n",
-        )
+    super::in_order(
+        &unit,
+        &[
+            "const ::hglrt::SettledContinuation continuation_{",
+            ", wiring_, shape_hgl};",
+            "const auto settled_00_ = continuation_.settled(0, shape_hgl);",
+            "auto shape_hgl = settled_00_;",
+            "passed_hgl(wiring_, shape_hgl)",
+        ],
     );
+    let held = |selection: &str| {
+        let text = format!(
+            "{types}{}{selection}{}",
+            concat!(
+                "fn counted(xs: list<Shape, 1>) -> Shape => xs[0]\n",
+                "fn choice(b: bool, c: bool, one: list<Shape, 1>, two: list<Shape, 1>) -> Shape {\n",
+                "    var shapes = one\n",
+            ),
+            "\n    return counted(shapes)\n}\n",
+        );
+        emit(&[("m.hgl", &text)]).reported
+    };
     let form = "this use of a connection that has a plain abstract struct in it yet";
-    let reported = emit(&[("m.hgl", &held)]).reported;
     assert_eq!(
-        reported,
+        held("    if b { if c { return one[0] } } else { shapes = two }"),
         [format!("m.hgl:9:5 the hgraph target does not write {form}")]
     );
+    // CTRL-5: only the path that returns has `two`; each that goes on has `one`.
+    let returned = held("    if b { if c { shapes = two\n return counted(shapes) } }");
+    assert!(returned.is_empty(), "{returned:?}");
 }
 
 /// TIME-9a.1: what an entry of a dictionary or a list may be is lowering's

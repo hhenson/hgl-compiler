@@ -1470,6 +1470,7 @@ fn argument_followed(b: bool, n: i64) -> i64 {
 /// CTRL-14, TIME-9a.1: a binding of a plain abstract struct that the branches give
 /// what follows them is one connection there. Where it is reached in more than one
 /// way each branch is rehearsed, so that every copy knows the same of its struct.
+/// A binding on a path that returns first is none of these (CTRL-5).
 #[test]
 fn a_binding_that_several_branches_give_is_settled() {
     let program = program(&[(
@@ -1516,6 +1517,51 @@ fn valued(b: bool, c: bool, round: Round, square: Square) -> str {
     } else { square }
     return named(shape)
 }
+fn returned(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b {
+        if c {
+            shape = square
+            return named(shape)
+        }
+    }
+    return named(shape)
+}
+fn returned_case(n: i64, b: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b {
+        switch n {
+            case 1:
+                shape = square
+                return named(shape)
+            default: let k = 1
+        }
+    }
+    return named(shape)
+}
+fn returned_inside(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b {
+        if c {
+            shape = square
+            if b { return "r" } else { return "s" }
+        }
+    }
+    return named(shape)
+}
+fn returned_beside(n: i64, b: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    var other: Shape = round
+    if b {
+        switch n {
+            case 1:
+                other = square
+                return named(other)
+            default: shape = square
+        }
+    }
+    return named(shape) + named(other)
+}
 "#,
     )]);
     // The marks of `graph`'s selections, outside in, with the names they settle.
@@ -1546,6 +1592,10 @@ fn valued(b: bool, c: bool, round: Round, square: Square) -> str {
         ("unbound", vec![]),
         ("of_one_struct", vec![]),
         ("valued", vec![(true, shape())]),
+        ("returned", vec![]),
+        ("returned_case", vec![]),
+        ("returned_inside", vec![]),
+        ("returned_beside", vec![(true, shape())]),
     ] {
         let written = body(&program, "m", name);
         let at = written.statements.iter().position(|statement| {

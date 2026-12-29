@@ -41,8 +41,8 @@ use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, configured, continued, may_return, named_in, nested_return, parts,
-    returning_temporal_if, taken, temporal_return,
+    block_arm, configured, continued, expression_always_returns, may_return, named_in,
+    nested_return, parts, returning_temporal_if, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -796,24 +796,16 @@ fn shared(
 }
 
 /// CTRL-14, TIME-9a.1: the connections with a plain abstract struct in them that
-/// `own`, the branches of a selection, bind and `rest`, what follows it, reads.
+/// `own`, the branches of a selection, bind on a path that goes on to `rest`, what
+/// follows it, and that `rest` reads.
 fn settled(site: &Site, own: &[Option<&[Stmt]>], rest: &[Stmt]) -> Vec<LocalId> {
-    let keeps = |local: LocalId| {
-        (site.is_connection)(local) && site.locals[local].ty.has_abstract_endpoint(site.program)
-    };
     let mut bound = Vec::new();
     for own in own.iter().flatten() {
-        walk_statement_nodes(own, &mut |node| {
-            let local = match node {
-                Node::Statement(Stmt::Declare { local, .. } | Stmt::Assign { local, .. }) => {
-                    Some(*local)
-                }
-                Node::Statement(Stmt::AssignPlace { place, .. }) => place.place_root().local_read(),
-                _ => None,
-            };
-            bound.extend(local.filter(|&local| keeps(local)));
-        });
+        bound_going_on(site.program, own, None, &mut bound);
     }
+    bound.retain(|&local| {
+        (site.is_connection)(local) && site.locals[local].ty.has_abstract_endpoint(site.program)
+    });
     if !bound.is_empty() {
         let (mut read, mut declared) = (Vec::new(), Vec::new());
         walk_statement_nodes(rest, &mut |node| named_in(node, &mut read, &mut declared));
@@ -822,6 +814,42 @@ fn settled(site: &Site, own: &[Option<&[Stmt]>], rest: &[Stmt]) -> Vec<LocalId> 
         bound.dedup();
     }
     bound
+}
+
+/// CTRL-5: adds to `bound` what `statements` and then `value` bind, less what each
+/// nested branch that always returns does: nothing after such a branch sees it.
+fn bound_going_on(
+    program: &Program,
+    statements: &[Stmt],
+    value: Option<&Expr>,
+    bound: &mut Vec<LocalId>,
+) {
+    if always_returns(program, statements) {
+        return;
+    }
+    walk_block_nodes_if(statements, value, &mut |node| match node {
+        Node::Expression(expr) => !expression_always_returns(program, expr),
+        Node::Statement(Stmt::Switch {
+            selector,
+            cases,
+            default,
+            ..
+        }) => {
+            bound_going_on(program, &[], Some(selector), bound);
+            for body in cases.iter().map(|case| &case.body).chain(default) {
+                bound_going_on(program, body, None, bound);
+            }
+            false
+        }
+        Node::Statement(statement) => {
+            bound.extend(match statement {
+                Stmt::Declare { local, .. } | Stmt::Assign { local, .. } => Some(*local),
+                Stmt::AssignPlace { place, .. } => place.place_root().local_read(),
+                _ => None,
+            });
+            true
+        }
+    });
 }
 
 /// CTRL-5: in how many ways, two standing for more, the statements after
