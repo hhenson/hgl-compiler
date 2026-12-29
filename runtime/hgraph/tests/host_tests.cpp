@@ -242,6 +242,17 @@ TEST_CASE("a test past its time limit has its runs stopped, and has failed (TST-
     CHECK(lines[5] == "passed 2");
 }
 
+TEST_CASE("completion at or after the deadline fails a test (TST-17)") {
+    // A zero limit puts the deadline at the start of the body, regardless
+    // of which thread runs first or when the host observes completion.
+    const auto [status, lines] = hosted({"host.cases::passes@0", "host.cases::passes"}, 2'000);
+    CHECK(status == 0);
+    REQUIRE(lines.size() == 4);
+    CHECK(lines[1].starts_with("failed 0 "));
+    CHECK(lines[1].find("timed out") != std::string::npos);
+    CHECK(lines[3] == "passed 1");
+}
+
 TEST_CASE("a run a test starts after its limit is stopped as it starts (TST-17)") {
     const auto [status, lines] =
         hosted({"host.cases::starts_a_run_after_its_limit@50000", "host.cases::passes"}, 2'000);

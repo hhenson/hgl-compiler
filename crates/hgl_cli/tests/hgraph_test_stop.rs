@@ -72,11 +72,11 @@ echo "start 0" > "$1"
 exec 3> "$EVENTS" 4< "$RELEASE"
 echo "start $2" >&3
 case "$2" in
-    a::held@50000)
+    a::times_out@50000)
         echo "failed 0 0 timed out: it was still running after its limit of 50ms" >> "$1"
         exit 3
         ;;
-    a::held|a::held@*|a::plain@*)
+    a::times_out|a::times_out@*|a::plain@*)
         exit 2
         ;;
     *::held*)
@@ -249,7 +249,7 @@ fn a_timeout_is_local_to_one_launch() {
         root,
         "src/a.hgl",
         "module a\ntest plain { assert true }\n\
-        @timeout(50ms)\nintegration_test held { assert true }\n\
+        @timeout(50ms)\nintegration_test times_out { assert true }\n\
         integration_test finishes { assert true }\n",
     );
     let record = root.join("record");
@@ -263,7 +263,7 @@ fn a_timeout_is_local_to_one_launch() {
     );
     assert!(stdout.contains("2 passed, 1 failed, 0 not run"), "{stdout}");
     let text = fs::read_to_string(record).unwrap();
-    assert!(text.contains("test a::held\nfailed 0\n"), "{text}");
+    assert!(text.contains("test a::times_out\nfailed 0\n"), "{text}");
     assert!(text.contains("test a::plain\npassed\n"), "{text}");
     assert!(text.contains("test a::finishes\npassed\n"), "{text}");
 }

@@ -111,24 +111,6 @@ Outcome unbounded(Body body) {
     return Outcome{};
 }
 
-/// Waits on `ended` with `lock` until `done()` holds or `limit` has passed,
-/// whichever is first, and gives whether `done()` holds. A limit too long for
-/// the steady clock to count from now is one that cannot pass: the wait is
-/// then for `done()` alone.
-template <class Done>
-bool waited(std::condition_variable& ended, std::unique_lock<std::mutex>& lock,
-            std::chrono::microseconds limit, Done done) {
-    using clock = std::chrono::steady_clock;
-    const clock::time_point now = clock::now();
-    // The longest wait the clock can count from now, in whole microseconds.
-    const auto room = std::chrono::floor<std::chrono::microseconds>(clock::time_point::max() - now);
-    if (limit >= room) {
-        ended.wait(lock, done);
-        return true;
-    }
-    return ended.wait_until(lock, now + std::chrono::duration_cast<clock::duration>(limit), done);
-}
-
 /// The thread of a test that is held to a time limit. Its stack is as large
 /// as the main thread's, so that what a test wires nests as deep with a limit
 /// as with none (composing.h): a second thread's own is far smaller on some
@@ -175,12 +157,14 @@ class TestThread {
 /// `limit` (TST-17): then the runs of the test are asked to stop, and the
 /// test is given `grace` more to end. It has failed whatever it then does.
 Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::milliseconds grace) {
+    using Clock = std::chrono::steady_clock;
     // What the test's thread and the host share; the thread keeps it alive
     // where it is left running.
     struct Shared {
         std::mutex mutex;
-        std::condition_variable ended;
-        bool done = false;
+        std::condition_variable changed;
+        std::optional<Clock::time_point> started;
+        std::optional<Clock::time_point> finished;
         std::exception_ptr failure;
     };
     const auto shared = std::make_shared<Shared>();
@@ -188,49 +172,68 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
     detail::runs_watched(true);
     TestThread test([shared, body] {
         std::exception_ptr failure;
+        {
+            const std::lock_guard lock(shared->mutex);
+            shared->started = Clock::now();
+        }
+        shared->changed.notify_one();
         try {
             body();
         } catch (...) {
             failure = std::current_exception();
         }
+        const auto finished = Clock::now();
         {
             const std::lock_guard lock(shared->mutex);
             shared->failure = failure;
-            shared->done = true;
+            shared->finished = finished;
         }
-        shared->ended.notify_all();
+        shared->changed.notify_one();
     });
     std::unique_lock lock(shared->mutex);
-    if (waited(shared->ended, lock, limit, [&] { return shared->done; })) {
-        lock.unlock();
-        test.join();
-        detail::runs_watched(false);
-        if (shared->failure == nullptr) {
-            return Outcome{};
-        }
-        return raised(shared->failure);
+    shared->changed.wait(lock, [&] { return shared->started.has_value(); });
+    const auto started = *shared->started;
+    const auto done = [&] { return shared->finished.has_value(); };
+    // A limit too long for the steady clock to count cannot pass.
+    const auto room =
+        std::chrono::floor<std::chrono::microseconds>(Clock::time_point::max() - started);
+    const auto deadline = limit >= room
+                              ? Clock::time_point::max()
+                              : started + std::chrono::duration_cast<Clock::duration>(limit);
+    if (deadline == Clock::time_point::max()) {
+        shared->changed.wait(lock, done);
+    } else {
+        shared->changed.wait_until(lock, deadline, done);
     }
-    // The statement running when the limit passed.
+    // Save the line before asking the run to stop.
     const std::uint_least32_t line = detail::running_line.load();
-    // The limit as the language writes a duration, as `@timeout(5s)` has it
-    // (LEX-11), and as a trace's text does.
-    const std::string said =
-        "timed out: it was still running after its limit of " + hglrt::detail::scalar_text(limit);
-    lock.unlock();
-    detail::stop_runs();
-    lock.lock();
-    const bool done = shared->ended.wait_for(lock, grace, [&] { return shared->done; });
-    lock.unlock();
-    if (!done) {
-        // The thread cannot be ended, and what it holds may be the next
-        // test's too.
-        test.detach();
-        return Outcome{std::pair{line, said}, true};
+    const auto timed_out = [&](bool given_up) {
+        // Write the duration as the language does (LEX-11).
+        const std::string said =
+            "timed out: it was still running after its limit of " + hglrt::detail::scalar_text(limit);
+        return Outcome{std::pair{line, said}, given_up};
+    };
+    if (!done()) {
+        lock.unlock();
+        detail::stop_runs();
+        lock.lock();
+        if (!shared->changed.wait_for(lock, grace, done)) {
+            // The thread may still hold state that the next test needs.
+            test.detach();
+            return timed_out(true);
+        }
     }
+    // A waiter may observe completion after the deadline, even when the
+    // body finished before it. Use the body's own completion time.
+    const bool in_time = *shared->finished < deadline;
+    lock.unlock();
     test.join();
     detail::runs_watched(false);
     detail::stops_withdrawn();
-    return Outcome{std::pair{line, said}};
+    if (in_time) {
+        return shared->failure == nullptr ? Outcome{} : raised(shared->failure);
+    }
+    return timed_out(false);
 }
 
 } // namespace
