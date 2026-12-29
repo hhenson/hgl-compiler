@@ -10,6 +10,7 @@ use super::requirements::{abstract_struct, past_the_limit};
 use super::selection::{Specific, selector_specificity};
 use super::tables::{BareReaders, BranchTables};
 use super::{ForwardingInstance, InstanceRequests};
+use crate::const_inputs::FIXED_STORE;
 use crate::declared::MemberTypes;
 use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
@@ -328,10 +329,15 @@ pub fn dispatch_choices(
 }
 
 /// GEN-39g: name a caller by the body lowering writes. TIME-12 store
-/// proofs belong to the checked instance, but a slot read only for that
-/// proof does not specialize the graph. Other const inputs can also carry
-/// a proof, so decide by the caller's demand.
-pub fn dispatch_caller(program: &Program, id: Id, instance: Option<&InstanceKey>) -> InstanceKey {
+/// proofs belong to the checked instance. Coverage supplies the inputs it
+/// checked so we can drop conditional slots read only for a store proof.
+/// Lowering has already omitted those slots and supplies an empty slice.
+pub fn dispatch_caller(
+    program: &Program,
+    id: Id,
+    instance: Option<&InstanceKey>,
+    checked: &[crate::ConstInput],
+) -> InstanceKey {
     let Some(instance) = instance else {
         let inputs = crate::InstanceInputs {
             pack_inputs: Some(&[]),
@@ -343,10 +349,26 @@ pub fn dispatch_caller(program: &Program, id: Id, instance: Option<&InstanceKey>
     let mut caller = instance.clone();
     // A dispatch can also pass a slot its chosen implementation never reads.
     let demands = program.const_demands.get(&id);
-    caller.constants.retain(|entry| {
-        demands
-            .and_then(|slots| slots.get(&entry.slot))
-            .is_some_and(|demand| *demand != Demand::StoreKey)
+    let store_only: HashSet<_> = checked
+        .iter()
+        .filter(|input| input.store_only)
+        .map(|input| input.slot)
+        .collect();
+    caller.constants.retain_mut(|entry| {
+        match demands.and_then(|slots| slots.get(&entry.slot)) {
+            None | Some(Demand::StoreKey) => return false,
+            Some(Demand::IfSelected) if store_only.contains(&entry.slot) => return false,
+            _ => {}
+        }
+        // FMT-3: a pattern still specializes the graph by its value, even
+        // when only one reader also obtained a store proof for that value.
+        if entry.store_fixed {
+            entry.store_fixed = false;
+            if entry.key.starts_with(FIXED_STORE) {
+                entry.key.drain(..FIXED_STORE.len());
+            }
+        }
+        true
     });
     caller
 }
@@ -1070,7 +1092,7 @@ impl<'a> Cover<'a> {
             && call.instance.constants.values.is_empty()
             && !super::has_forwarded_calls(body)
         {
-            (body, dispatch_caller(program, id, None), &[][..])
+            (body, dispatch_caller(program, id, None, &[]), &[][..])
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
@@ -1096,7 +1118,7 @@ impl<'a> Cover<'a> {
             }
             self.applications(instance.body());
             let sites = instance.checked.parameter_sites.as_slice();
-            let caller = dispatch_caller(program, id, Some(instance.key()));
+            let caller = dispatch_caller(program, id, Some(instance.key()), inputs.constants);
             (instance.body(), caller, sites)
         };
         rounds::calls(program, &caller, inputs.functions, sites, body, pending);

@@ -189,6 +189,9 @@ pub struct ConstInput {
     /// This call's store route proves this input fixed, independently of
     /// other calls of the same declaration.
     pub store_fixed: bool,
+    /// TIME-12: this input was read only for a store proof after selection.
+    /// The reason for the read does not change the checked value's identity.
+    pub store_only: bool,
 }
 
 /// Two inputs are one where their slot and value are (GEN-13: "each value

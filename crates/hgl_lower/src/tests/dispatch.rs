@@ -324,6 +324,91 @@ test parts {
     });
 }
 
+/// GEN-39g.6, FMT-3, TIME-12: a formatting pattern can have different
+/// store proofs in the two passes. A conditional pattern can be read
+/// solely for its store proof once the i64 implementation is selected.
+#[test]
+fn store_proofs_do_not_change_which_call_enters_a_round() {
+    let source = r#"
+struct Note : Instrument { inner: atomic<Note?> = null }
+dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 => spot
+impl fn worth(what: atomic<Note>, spot: f64) -> f64 =>
+    worth(not_null(what.inner), spot) - 1.0
+
+fn log_spot(const key: str, const pattern: str, spot: f64) -> f64 {
+    inject global_state
+    when valid(spot) {
+        put(global_state, key, format(pattern, spot))
+        return spot
+    }
+}
+fn mixed{const key: str = "price", const pattern: str = "{}"}(
+    what: atomic<Note>, spot: f64
+) -> f64 => worth(what, log_spot(key, pattern, spot))
+
+operator label<T>{const pattern: str = "{}"}(value: T) -> str
+impl const fn label{const pattern: str}(value: i64) -> str => pattern
+impl const fn label{const pattern: str}(value: f64) -> str => format(pattern, value)
+const fn save<T>(store: GlobalState, const key: str, value: T) requires label(T) -> str {
+    put(store, key, label{pattern: key}(value))
+}
+fn saved(const key: str, spot: f64) -> f64 {
+    inject global_state
+    when valid(spot) {
+        save(global_state, key, 1)
+        return spot
+    }
+}
+fn selected{const key: str = "count"}(what: atomic<Note>, spot: f64) -> f64 =>
+    worth(what, saved(key, spot))
+test parts {
+    assert eval mixed(what: [Note(id: "a")], spot: [5.0]) == [5.0]
+    assert eval selected(what: [Note(id: "b")], spot: [6.0]) == [6.0]
+}
+"#;
+    with_lowered(source, |lowered| {
+        let module = unit(lowered.program);
+        let program = (module, Some(0));
+        for (name, retained) in [("mixed", 1), ("selected", 0)] {
+            let index = declaration(&lowered.program.modules[module], name);
+            let [made] = lowered.instances.declared(module, index) else {
+                panic!("one instance of {name}");
+            };
+            assert_eq!(made.key().constants.len(), retained);
+            // The checked instance has an extra fixed input. Its store
+            // route proves only the key, never the separate pattern.
+            {
+                let checked = lowered.program.instances();
+                let ids = checked.of_declaration((module, index));
+                assert!(ids.iter().any(|&id| {
+                    let inputs = &checked.get(id).key().constants;
+                    inputs.len() == retained + 1
+                        && inputs.iter().filter(|entry| entry.store_fixed).count() == 1
+                }));
+            }
+            let caller = lowered
+                .program
+                .dispatch_tables
+                .iter()
+                .flat_map(|table| &table.entries)
+                .filter_map(|(key, _)| key.as_ref())
+                .find(|key| key.declaration == (module, index))
+                .expect("the caller in the round table");
+            assert_eq!(caller.constants.len(), retained);
+            if let [pattern] = caller.constants.as_slice() {
+                assert_eq!(pattern.key, "str:2:{}");
+                assert!(!pattern.store_fixed);
+            }
+            let body = lowered.graphs.body(BodyId::Instance(made.position()));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let call = dispatched(lowered, &body.graph);
+            let plan = call.plan(program).expect("a call into the round");
+            assert_eq!(plan.enters, [program], "{name}");
+            assert!(plan.rounds.is_empty() && plan.plain(program).is_some());
+        }
+    });
+}
+
 /// GEN-39g.2: a function that is given counts as called where it is given,
 /// though the helper never calls it. GEN-39g.6: a plain call can lead in.
 #[test]
