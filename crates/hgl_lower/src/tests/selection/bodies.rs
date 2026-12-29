@@ -354,8 +354,9 @@ fn replaced(p: P, q: P, v: f64, b: bool, const n: i64) {
 "#,
     )]);
     for (name, index, preserved, projected) in [
-        // ERR-12: a refined local is the connection it names.
-        ("refined", 0, &["p"][..], &[][..]),
+        // ERR-12: a refined local is the connection it names. CTRL-13: the test
+        // for null is an ordinary reader of it.
+        ("refined", 0, &["p"][..], &["p"][..]),
         // The other member is read from what is replaced.
         ("placed", 1, &["t"], &["t"]),
         // What the returning arm assigns reaches nothing after it.

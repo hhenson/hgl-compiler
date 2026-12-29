@@ -803,9 +803,13 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     let mixed_body = namespace_body(&cpp, "namespace n_::mixed_hgl\n");
     let mixed_inputs = all_switch_inputs(mixed_body);
     assert_eq!(mixed_inputs.len(), 2, "{mixed_body}");
-    for inputs in &mixed_inputs {
+    // CTRL-13: one inner arm is an ordinary reader, so each switch takes the
+    // value beside the designation, which the outer one gives the inner apart.
+    for (inputs, port) in mixed_inputs.iter().zip(["ref_", "x_hgl)"]) {
         assert!(
-            inputs.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            inputs.contains("x_hgl.erased()")
+                && inputs.contains(&format!("::hglrt::designated(wiring_, {port}"))
+                && inputs.contains(".as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
                 && inputs.contains("probe_hgl.erased()"),
             "{inputs}"
         );
