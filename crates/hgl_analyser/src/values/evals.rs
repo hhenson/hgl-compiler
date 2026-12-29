@@ -198,9 +198,20 @@ impl<'a> Typer<'a> {
         }
         let reported = self.results.diagnostics.len();
         let statement = self.statement(&node);
-        // A call that is itself rejected is not judged again
-        // (ERR-9).
-        if self.results.diagnostics.len() == reported && !self.puts_to_the_store(&statement) {
+        // ERR-9: resolution can already have rejected an argument before
+        // typing the put. The store statement has its own source range.
+        if self.results.diagnostics.len() != reported
+            || self.results.diagnostics.as_slice().iter().any(|error| {
+                (error.category == Category::Name || error.code.as_str() == codes::IMPORT_PRIVATE)
+                    && error.primary.file == store.at.file
+                    && store.span().start <= error.primary.span.start
+                    && error.primary.span.end <= store.span().end
+            })
+        {
+            statements.push(statement);
+            return;
+        }
+        if !self.puts_to_the_store(&statement) {
             self.results.diagnostics.emit(
                 error(
                     Category::Phase,
@@ -213,7 +224,7 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("`inject global_state`, and then `put(global_state, key, value)`"),
             );
-        } else if self.results.diagnostics.len() == reported {
+        } else {
             // "its value is read as a constant's is (UNIT-13)": the
             // store is `put`'s own argument, and is read by nothing
             // the call is given. A value that reads the store,

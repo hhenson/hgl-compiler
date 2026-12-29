@@ -573,6 +573,17 @@ TEST_CASE("a bytes that a constant is or holds is in one block (TYPE-24, conditi
     CHECK(hglrt::constant_value<Message>([&] { return message; }).data().one_block().has_value());
     CHECK_FALSE(message.data().is_contiguous());
     CHECK(hglrt::constant_value<Message>([] { return Message{}; }).held_ == nullptr);
+    Message assigned;
+    assigned = message;
+    CHECK(&assigned.data() == &message.data());
+    {
+        const hglrt::detail::constant_scope kept{hglrt::detail::constant_stage::kept};
+        assigned = message;
+        CHECK(assigned.data().one_block().has_value());
+        const Message empty;
+        assigned = empty;
+        CHECK(assigned.held_ == nullptr);
+    }
     // One constant that reads another, and one whose expression fails, leave the thread as it was.
     CHECK(hglrt::constant_value<bool>([&] {
         const bytes inner = hglrt::constant_value<bytes>([&] { return half + rest; });

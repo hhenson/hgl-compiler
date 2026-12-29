@@ -818,3 +818,525 @@ fn a_default_cycle_can_share_a_dependency_with_a_constant_cycle() {
         checked.report
     );
 }
+
+/// UNIT-13, GEN-16: a constant's value reads the candidate that answers
+/// a requirement of a function its expression calls, where the body
+/// calls it: by symbol or by name, in the function or one it passes the
+/// requirement on to, and through that candidate's own requirement
+/// (#2204).
+#[test]
+fn a_constant_cycle_through_a_required_operator_is_reported() {
+    let shared = concat!(
+        "module m\n",
+        "struct S { x: i64 }\n",
+        "operator sc<T>{by: i64 = 1}(a: T) -> T\n",
+        "impl const fn add_(a: S, b: S) -> S => S(x: a.x + b.x + A)\n",
+        "const fn twice<T>(a: T) -> T requires add_(T, T) -> T => a + a\n",
+    );
+    let through = |rest: &str| check(&[("m.hgl", &format!("{shared}{rest}"))]).judged();
+    let independent = shared.replace(" + A)", ")");
+    let control = format!("{independent}const A: i64 = twice(S(x: 1)).x\n");
+    assert_eq!(check(&[("m.hgl", &control)]).summary(), NONE);
+    let cycle = ["m.hgl:6:7 name/constant.cycle UNIT-13"];
+    for rest in [
+        "const A: i64 = twice(S(x: 1)).x\n",
+        // The requirement called by name, and passed on by a relay.
+        "const A: i64 = named(S(x: 1)).x\n\
+         const fn named<T>(a: T) -> T requires add_(T, T) -> T => add_(a, a)\n",
+        "const A: i64 = outer(S(x: 1)).x\n\
+         const fn outer<T>(a: T) -> T requires add_(T, T) -> T => twice(a)\n",
+        // In an anonymous function, and in a function given as an argument.
+        "const A: i64 = inner(S(x: 1)).x\n\
+         const fn inner<T>(a: T) -> T requires add_(T, T) -> T => (fn(v: T) => v + v)(a)\n",
+        "const A: i64 = apply(twice, S(x: 1)).x\n\
+         const fn apply(f: const fn(S) -> S, s: S) -> S => f(s)\n",
+        // The candidate's own requirement.
+        "const A: i64 = go([S(x: 1)])[0].x\n\
+         impl const fn sc<T>{by: i64}(a: list<T>) -> list<T> requires add_(T, T) -> T => [a[0] + a[0]]\n\
+         const fn go<T>(a: T) -> T requires sc(T) -> T => sc(a)\n",
+        // A default of the candidate that the call leaves out.
+        "const A: i64 = go(S(x: 1)).x\n\
+         impl const fn sc{by: i64, more: i64 = A}(a: S) -> S => S(x: a.x + more)\n\
+         const fn go<T>(a: T) -> T requires sc(T) -> T => sc(a)\n",
+    ] {
+        assert_eq!(through(rest), cycle, "{rest}");
+    }
+    for rest in [
+        // A requirement that no body calls is not read.
+        "const A: i64 = keep(S(x: 1)).x\n\
+         const fn keep<T>(a: T) -> T requires add_(T, T) -> T => a\n",
+        "const A: i64 = relay(S(x: 1)).x\n\
+         const fn relay<T>(a: T) -> T requires add_(T, T) -> T => keep(a)\n\
+         const fn keep<T>(a: T) -> T requires add_(T, T) -> T => a\n",
+        // Another call of the function reads its own answer.
+        "const A: i64 = 1\n\
+         const B: i64 = twice(S(x: 1)).x + twice(2)\n",
+        // An option the call gives is not read from its default.
+        "const A: i64 = go(S(x: 1)).x\n\
+         impl const fn sc{by: i64 = A}(a: S) -> S => S(x: a.x + by)\n\
+         const fn go<T>(a: T) -> T requires sc(T) -> T => sc{by: 2}(a)\n",
+    ] {
+        assert_eq!(through(rest), NONE, "{rest}");
+    }
+}
+
+/// UNIT-12, UNIT-13, TYPE-5: the key of a keyed literal read as a struct
+/// names a field, and reads no constant of that name. A dictionary's key
+/// does (EXPR-9), and so does a field's value (#2333).
+#[test]
+fn a_field_label_reads_no_constant() {
+    let shared = "module m\nstruct S { a: i64 }\nconst fn f(s: S) -> i64 => s.a\n";
+    let findings = |rest: &str| check(&[("m.hgl", &format!("{shared}{rest}"))]).summary();
+    for rest in [
+        "struct Limits { lot: i64 }\nconst limits: Limits = {lot: 5}\nconst lot: i64 = limits.lot\n",
+        "const a: S = {a: 1}\n",
+        "const a: result<S, error> = ok({a: 1})\n",
+        "const a: S = ({a: 1})\n",
+        "const s: S = {a: 5}\nconst a: i64 = s.a\n",
+        "const a: S = {a: b}\nconst b: i64 = 3\n",
+        "const a: i64 = f({a: 1})\n",
+        "const a: i64 = g()\nconst fn g() -> i64 {\n    let s: S = {a: 1}\n    return s.a\n}\n",
+        "const a: i64 = g()\nconst fn g(s: S = {a: 1}) -> i64 => s.a\n",
+        "struct T { s: S = {a: 1} }\nconst a: i64 = T().s.a\n",
+        "const a: list<S> = [{a: 1}]\n",
+        "const a: tuple<S, i64> = ({a: 1}, 2)\n",
+        "const a: dict<str, S> = [\"k\": {a: 1}]\n",
+        "const a: S = if true { {a: 1} } else { S(a: 2) }\n",
+        "const a: bool = S(a: 1) == ({a: 1})\n",
+        "const a: i64 = h(fn() => f({a: 1}))\nconst fn h(g: const fn() -> i64) -> i64 => g()\n",
+        "const a: S = S(a: 1)\n",
+    ] {
+        assert_eq!(findings(rest), NONE, "{rest}");
+    }
+    let imported = check(&[
+        (
+            "lib.hgl",
+            "module lib\nstruct S { a: i64 }\nexport const fn f() -> i64 {\n    let s: S = {a: 1}\n    return s.a\n}\nexport const a: i64 = f()\n",
+        ),
+        (
+            "m.hgl",
+            "module m\nuse lib::{a, f}\nconst value: i64 = a + f()\n",
+        ),
+    ]);
+    assert_eq!(imported.summary(), NONE, "{}", imported.report);
+    let cycle = |lines: &[usize]| {
+        lines
+            .iter()
+            .map(|line| format!("m.hgl:{line}:7 name/constant.cycle UNIT-13"))
+            .collect::<Vec<_>>()
+    };
+    for (rest, lines) in [
+        // The value is a real read, beside a label that is none.
+        ("const a: S = {a: b}\nconst b: i64 = a.a\n", &[4, 5][..]),
+        ("const a: dict<str, i64> = {a: 1}\n", &[4]),
+        (
+            "const a: str = d({a: 1})\nconst fn d(m: dict<str, i64>) -> str => \"x\"\n",
+            &[4],
+        ),
+        (
+            "const a: str = d([a: 1])\nconst fn d(m: dict<str, i64>) -> str => \"x\"\n",
+            &[4],
+        ),
+    ] {
+        let found = findings(rest);
+        for expected in cycle(lines) {
+            assert!(found.contains(&expected), "{rest}: {found:?}");
+        }
+    }
+}
+
+/// UNIT-8, GEN-2d, GEN-6: the selected call or construction supplies
+/// exactly the defaults it leaves out, including an operator's (#2334).
+#[test]
+fn a_default_reads_only_omitted_arguments() {
+    for (header, omitted, given, location) in [
+        (
+            "operator scaled(x: i64, by: i64 = first()) -> i64\n\
+             impl const fn scaled(x: i64, by: i64) -> i64 => x * by",
+            "scaled(1)",
+            "scaled(1, 2)",
+            "2:35",
+        ),
+        (
+            "operator scaled{by: i64 = first()}(x: i64) -> i64\n\
+             impl const fn scaled{by: i64}(x: i64) -> i64 => x * by",
+            "scaled(1)",
+            "scaled{by: 2}(1)",
+            "2:27",
+        ),
+        (
+            "operator op(x: i64) -> i64\n\
+             impl const fn op<const n: i64 = first()>(x: i64) -> i64 => n",
+            "op(1)",
+            "op(1, n: 2)",
+            "3:33",
+        ),
+        (
+            "operator op<const n: i64 = first()>(x: i64) -> i64\n\
+             impl const fn op<const n: i64>(x: i64) -> i64 => n",
+            "op(1)",
+            "op<2>(1)",
+            "2:28",
+        ),
+        (
+            "operator op<const n: i64 = first()>(x: i64) -> i64\n\
+             impl const fn op(x: i64) -> i64 => x",
+            "op(1)",
+            "op<2>(1)",
+            "2:28",
+        ),
+        (
+            "const fn width<const n: i64 = first()>() -> i64 => n",
+            "width()",
+            "width<2>()",
+            "2:31",
+        ),
+        (
+            "struct Box<const n: i64 = first()> { value: i64 = n }",
+            "Box().value",
+            "Box<2>().value",
+            "2:27",
+        ),
+    ] {
+        let findings = |call: &str| {
+            let text = format!("module m\n{header}\nconst fn first() -> i64 => {call}\n");
+            check(&[("m.hgl", &text)]).summary()
+        };
+        assert_eq!(
+            findings(omitted),
+            [format!("m.hgl:{location} name/default.cycle UNIT-8")],
+            "{header}"
+        );
+        assert_eq!(findings(given), NONE, "{header}");
+    }
+}
+
+/// UNIT-13, TYPE-7: a number can reach a constant through a call, and
+/// implicit numbering depends on the preceding member (#2334).
+#[test]
+fn constants_read_selected_defaults_and_enum_numbers() {
+    for rest in [
+        "const depth: i64 = scaled(1)\n\
+         operator scaled(x: i64, by: i64 = depth) -> i64\n\
+         impl const fn scaled(x: i64, by: i64) -> i64 => x * by",
+        "const depth: i64 = width()\n\
+         const fn width<const n: i64 = first()>() -> i64 => n\n\
+         const fn first() -> i64 => depth",
+        "const depth: i64 = convert<i64>(Side.buy)\nenum Side { buy = depth, sell }",
+        "const depth: i64 = convert<i64>(Side.sell)\nenum Side { buy = first(), sell }\n\
+         const fn first() -> i64 => depth",
+    ] {
+        let checked = check(&[("m.hgl", &format!("module m\n{rest}\n"))]);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:7 name/constant.cycle UNIT-13"],
+            "{rest}"
+        );
+    }
+    for number in ["(convert<i64>(Side.buy))", "first()"] {
+        let text = format!(
+            "module m\nenum Side {{ buy = {number} }}\n\
+             const fn first() -> i64 => convert<i64>(Side.buy)\n"
+        );
+        assert_eq!(
+            check(&[("m.hgl", &text)]).summary(),
+            ["m.hgl:2:13 name/constant.cycle UNIT-13"]
+        );
+    }
+    for rest in [
+        "const depth: i64 = width<3>()\nconst fn width<const n: i64 = depth>() -> i64 => n",
+        "const depth: i64 = convert<i64>(Side.sell) + 1\nenum Side { buy = depth, sell = 2 }",
+    ] {
+        assert_eq!(
+            check(&[("m.hgl", &format!("module m\n{rest}\n"))]).summary(),
+            NONE,
+            "{rest}"
+        );
+    }
+}
+
+/// GEN-6g: an implementation's own generic default overrides the public one.
+#[test]
+fn a_candidate_override_does_not_read_the_public_default() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+        operator op<const n: i64 = first()>(x: i64) -> i64\n\
+        impl const fn op<const n: i64 = 3>(x: i64) -> i64 => n\n\
+        const fn first() -> i64 => op(1)\n",
+    )]);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+}
+
+/// UNIT-13, GEN-2d, FN-17, GEN-16: retain generic defaults when passing
+/// a static callback or selecting an answer, including a nested answer.
+#[test]
+fn invoked_callbacks_and_answers_read_generic_defaults() {
+    for (call, declarations) in [
+        (
+            "apply(width)",
+            "const fn width<const n: i64 = A>() -> i64 => n\n\
+             const fn apply(f: const fn() -> i64) -> i64 => f()",
+        ),
+        (
+            "go(S(x: 1))",
+            "struct S { x: i64 }\n\
+             operator sc<T>(x: T) -> i64\n\
+             impl const fn sc<const n: i64 = A>(x: S) -> i64 => n\n\
+             const fn go<T>(x: T) -> i64 requires sc(T) -> i64 => sc(x)",
+        ),
+        (
+            "go([S(x: 1)])",
+            "struct S { x: i64 }\n\
+             operator sc<T>(x: T) -> i64\n\
+             impl const fn sc<const n: i64 = A>(x: S) -> i64 => n\n\
+             operator outer<T>(x: T) -> i64\n\
+             impl const fn outer<T>(x: list<T>) -> i64 requires sc(T) -> i64 => sc(x[0])\n\
+             const fn go<T>(x: T) -> i64 requires outer(T) -> i64 => outer(x)",
+        ),
+    ] {
+        let text = format!("module m\nconst A: i64 = {call}\n{declarations}\n");
+        let checked = check(&[("m.hgl", &text)]);
+        assert_eq!(
+            checked.judged(),
+            ["m.hgl:2:7 name/constant.cycle UNIT-13"],
+            "{}",
+            checked.report
+        );
+        // Passing the same target without invoking it reads no default.
+        let independent = text
+            .replace("=> f()", "=> 3")
+            .replace("=> sc(x)", "=> 3")
+            .replace("=> outer(x)", "=> 3");
+        let checked = check(&[("m.hgl", &independent)]);
+        assert_eq!(checked.judged(), NONE, "{}", checked.report);
+    }
+}
+
+/// UNIT-8, UNIT-13, GEN-16: the omitted expression uses the same
+/// requirement bindings as the body, only when selected.
+#[test]
+fn only_an_omitted_argument_invokes_its_defaults_requirement() {
+    let findings = |call: &str| {
+        let text = format!(
+            "module m\nconst A: i64 = {call}\n\
+            operator make<T>() -> T\n\
+            impl const fn make() -> i64 => A\n\
+            const fn pick<T>(input: T, fallback: T = make<T>()) -> T requires make() -> T => fallback\n"
+        );
+        check(&[("m.hgl", &text)]).judged()
+    };
+    assert_eq!(
+        findings("pick(1)"),
+        ["m.hgl:2:7 name/constant.cycle UNIT-13"]
+    );
+    assert_eq!(findings("pick(1, 2)"), NONE);
+}
+
+/// GEN-13, GEN-5: the resolved generic slot must accept the default's
+/// result even when the constant reader cannot evaluate its calls.
+#[test]
+fn an_unfolded_generic_default_must_fit_its_place() {
+    for value in ["two()", "two() + 1"] {
+        let text = format!(
+            "module m\n\
+            const fn two() -> i64 => 2\n\
+            operator hold<V, O>(value: V) -> O\n\
+            impl const fn hold<T, const fallback: T = {value}>(value: T) -> T => fallback\n\
+            const fn fits() -> i64 => hold(1)\n\
+            const fn bad() -> str => hold(\"a\")\n"
+        );
+        let checked = check(&[("m.hgl", &text)]);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:26 operator/operator.no_candidate GEN-5"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-17, GEN-8, UNIT-13: an explicit reference may supply the operator
+/// default before selecting its implementation.
+#[test]
+fn a_callback_reference_keeps_its_public_omissions() {
+    let findings = |reference: &str| {
+        let text = format!(
+            "module m\nconst A: i64 = apply({reference}, 1)\n\
+            operator op<T, const n: i64 = A>(x: T) -> i64\n\
+            impl const fn op<const n: i64>(x: i64) -> i64 => n\n\
+            const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n"
+        );
+        check(&[("m.hgl", &text)]).judged()
+    };
+    assert_eq!(
+        findings("op<i64>"),
+        ["m.hgl:2:7 name/constant.cycle UNIT-13"]
+    );
+    assert_eq!(findings("op<i64, 2>"), NONE);
+}
+
+/// GEN-6g, GEN-16, UNIT-8 and UNIT-13: an omitted default invokes the
+/// selected requirement in the scope that wrote it. Its edge belongs to
+/// the initializer, so a cycle through only functions still names it.
+#[test]
+fn required_answers_are_reads_of_the_selected_default() {
+    for (pick, supplied) in [
+        (
+            "const fn pick<T>(input: T, fallback: T = make<T>()) -> T requires make() -> T => fallback",
+            "pick(1, 2)",
+        ),
+        (
+            "operator pick<T>{fallback: T = make<T>()}(input: T) -> T requires make() -> T\n\
+          impl const fn pick{fallback: i64}(input: i64) -> i64 => fallback",
+            "pick{fallback: 2}(1)",
+        ),
+    ] {
+        let findings = |entry: &str, body: &str| {
+            let text = format!(
+                "module m\noperator make<T>() -> T\nimpl const fn make() -> i64 => {body}\n{pick}\n{entry}\n"
+            );
+            check(&[("m.hgl", &text)]).judged()
+        };
+        let line = 5 + pick.matches('\n').count();
+        assert_eq!(
+            findings("const A: i64 = pick(1)", "A"),
+            [format!("m.hgl:{line}:7 name/constant.cycle UNIT-13")],
+            "{pick}"
+        );
+        assert_eq!(
+            findings(&format!("const A: i64 = {supplied}"), "A"),
+            NONE,
+            "{pick}"
+        );
+        let column = pick.find("make<T>").unwrap() + 1;
+        assert_eq!(
+            findings("", "pick(1)"),
+            [format!("m.hgl:4:{column} name/default.cycle UNIT-8")],
+            "{pick}"
+        );
+        assert_eq!(findings("", supplied), NONE, "{pick}");
+    }
+}
+
+/// GEN-7, GEN-16, UNIT-8 and UNIT-13: relaying evidence preserves the
+/// public arguments and the location of the initializer using it.
+#[test]
+fn relayed_requirements_keep_default_reads() {
+    for (pick, requirement, supplied) in [
+        (
+            "const fn pick<T>(input: T, fallback: T = make<T>()) -> T requires make() -> T => fallback",
+            "make() -> T",
+            "pick(v, v)",
+        ),
+        (
+            "operator pick<T>{fallback: T = make<T>()}(input: T) -> T requires make() -> T\nimpl const fn pick{fallback: i64}(input: i64) -> i64 => fallback",
+            "pick(T) -> T",
+            "pick{fallback: v}(v)",
+        ),
+    ] {
+        let findings = |call: &str, body: &str, entry: &str| {
+            let text = format!(
+                "module m\noperator make<T>() -> T\nimpl const fn make() -> i64 => {body}\n{pick}\nconst fn relay<T>(v: T) -> T requires {requirement} => {call}\n{entry}\n"
+            );
+            check(&[("m.hgl", &text)]).judged()
+        };
+        let entry = "const A: i64 = relay(1)";
+        let line = 6 + pick.matches('\n').count();
+        assert_eq!(
+            findings("pick(v)", "A", entry),
+            [format!("m.hgl:{line}:7 name/constant.cycle UNIT-13")],
+            "{pick}"
+        );
+        assert_eq!(findings(supplied, "A", entry), NONE, "{pick}");
+        let column = pick.find("make<T>").unwrap() + 1;
+        assert_eq!(
+            findings("pick(v)", "relay(1)", ""),
+            [format!("m.hgl:4:{column} name/default.cycle UNIT-8")],
+            "{pick}"
+        );
+        assert_eq!(findings(supplied, "relay(1)", ""), NONE, "{pick}");
+    }
+}
+
+/// GEN-13, GEN-6g: an unfolded call sees the types of sibling options.
+#[test]
+fn unfolded_defaults_read_sibling_types() {
+    for inherited in [false, true] {
+        let findings = |ty: &str, value: &str| {
+            let defaults = format!("<const flag: {ty} = {value}, const n: i64 = take(flag)>");
+            let (public, own) = if inherited {
+                (defaults, format!("<const flag: {ty}, const n: i64>"))
+            } else {
+                (String::new(), defaults)
+            };
+            let text = format!(
+                "module m\nconst fn take(x: i64) -> i64 => x\noperator hold{public}(x: i64) -> i64\nimpl const fn hold{own}(x: i64) -> i64 => n\nconst fn use_it() -> i64 => hold(1)\n"
+            );
+            check(&[("m.hgl", &text)]).judged()
+        };
+        assert_eq!(findings("i64", "1"), NONE);
+        assert_eq!(
+            findings("bool", "true"),
+            ["m.hgl:5:29 operator/operator.no_candidate GEN-5"]
+        );
+    }
+}
+
+/// GEN-7, GEN-16, UNIT-8: both omitted initializers lie on the path
+/// back to the implementation of the forwarded requirement.
+#[test]
+fn nested_stated_defaults_report_both_initializers() {
+    let findings = |outer: &str, inner: &str| {
+        let text = format!(
+            "module m\noperator make<T>() -> T\n\
+            impl const fn make() -> i64 => outer<i64>({outer})\n\
+            const fn inner<T>(x: T = make<T>()) -> T requires make() -> T => x\n\
+            const fn outer<T>(y: T = inner<T>({inner})) -> T requires make() -> T => y\n"
+        );
+        check(&[("m.hgl", &text)]).judged()
+    };
+    assert_eq!(
+        findings("", ""),
+        [
+            "m.hgl:4:26 name/default.cycle UNIT-8",
+            "m.hgl:5:26 name/default.cycle UNIT-8"
+        ]
+    );
+    assert_eq!(findings("1", ""), NONE);
+    assert_eq!(
+        findings("", "make<T>()"),
+        ["m.hgl:5:26 name/default.cycle UNIT-8"]
+    );
+}
+
+/// GEN-8, GEN-13: the explicit argument in a generic default is read
+/// with the inferred type of the selected candidate.
+#[test]
+fn projected_default_calls_use_the_inferred_type() {
+    let text = "module m\n\
+        const fn identity<T>(x: T) -> T => x\n\
+        operator hold<V>(value: V) -> i64\n\
+        impl const fn hold<T, const n: i64 = identity<T>(1)>(value: T) -> i64 => n\n\
+        const fn fits() -> i64 => hold(1)\n\
+        const fn bad() -> i64 => hold(\"a\")\n";
+    let checked = check(&[("m.hgl", text)]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:26 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-16, UNIT-8: a configuration default retains the public options
+/// of a required call, even when no concrete call enters the relay.
+#[test]
+fn open_required_default_in_an_uncalled_relay() {
+    let text = "module m\n\
+        const fn two() -> i64 => 2\n\
+        operator pick<T, const n: i64 = two()>{by: i64 = 1}(v: T) -> T\n\
+        const fn relay<T>(v: T) -> T requires pick(T) -> T => pick(v)\n";
+    let checked = check(&[("m.hgl", text)]);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+}

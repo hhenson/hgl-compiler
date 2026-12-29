@@ -1,10 +1,11 @@
-//! Which compile-time function parameters a value body invokes (FN-17).
+//! Which compile-time function parameters a value body invokes (FN-17),
+//! and which of the operators it requires it calls (GEN-16).
 //!
 //! A call checks the callee's `expect` lines before its body runs
 //! (FN-20), so what a condition invokes counts as the body's. A directly
 //! invoked anonymous function is read through its kept bodies (UNIT-8).
 //!
-//! The summary holds only a slot and the slots given at its invocation.
+//! Requirement summaries also keep the written call and its public bindings.
 //! Passing a callable to a body that does not invoke it adds no use. A
 //! recursive wrapper can repeat a use, but cannot enlarge the source
 //! body's set by producing another runtime instance.
@@ -13,13 +14,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hgl_diagnostics::Location;
 
-use crate::hir::{Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
-use crate::program::{Program, Role};
-use crate::types::{Detail, Type};
+use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
+use crate::instance_set::GenericArg;
+use crate::program::{DeclarationKind, Program, Role};
+use crate::types::{Argument as Generic, Detail, Type};
 
-use super::Declared;
+use super::{Declared, answer_slots, callback_slots};
 
-/// One use of a callable parameter and the argument slots it receives.
+/// One use of a callable parameter, or of a requirement, by its position,
+/// and the argument slots it receives.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Invocation {
     slot: usize,
@@ -34,13 +37,81 @@ struct Invocation {
 #[derive(Default)]
 struct Gathered {
     found: BTreeSet<Invocation>,
+    required: Vec<Required>,
     expanded: HashSet<Location>,
+}
+
+/// The invoking default parameter, if any, and the invocation (UNIT-8).
+type RequirementUses = Vec<(Option<usize>, Required)>;
+
+/// GEN-16: the public arguments belong to the invocation. A relay can
+/// supply its own requirement as evidence for a different owner's default.
+#[derive(Clone)]
+pub(super) struct Required {
+    at: Location,
+    pub(super) slot: usize,
+    pub(super) supplied: Vec<usize>,
+    /// The summary node through which this use was reached, if forwarded.
+    origin: Option<usize>,
+    public: Vec<Generic>,
+}
+
+impl Required {
+    fn new(at: Location, slot: usize, public: &[Generic], supplied: Vec<usize>) -> Self {
+        Self {
+            at,
+            slot,
+            public: public.to_vec(),
+            supplied,
+            origin: None,
+        }
+    }
+
+    // GEN-16: fixed-point identity must be reflexive even for an
+    // unevaluated constant, including one nested in a type. Keep the
+    // original arguments for substitution when the use is forwarded.
+    fn public_keys<'a>(&'a self, program: &'a Program) -> impl Iterator<Item = GenericArg> + 'a {
+        self.public.iter().map(|arg| GenericArg::of(program, arg))
+    }
+
+    /// Place the operator's arguments in the calling instance (GEN-7).
+    pub(super) fn placed(
+        &self,
+        program: &Program,
+        called: Declared,
+        arguments: &[Generic],
+    ) -> Vec<Generic> {
+        let Detail::Callable(signature) = &program.modules[called.0].details[called.1] else {
+            return Vec::new();
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|g| g.at)
+            .zip(arguments)
+            .collect();
+        self.public
+            .iter()
+            .map(|arg| crate::substitution::placed(arg, &map))
+            .collect()
+    }
+}
+
+/// UNIT-8: one node per use in a body or initializer. Two defaults
+/// forwarding the same requirement share the summaries below them.
+struct Origin {
+    initializer: Option<(Declared, usize)>,
+    via: BTreeSet<usize>,
 }
 
 /// Calls of the function parameters of each value declaration.
 #[derive(Default)]
 pub(super) struct CallbackUses {
     bodies: HashMap<Declared, BTreeSet<Invocation>>,
+    /// GEN-16: a requirement invoked by the body (None) or by a
+    /// parameter default (Some(slot)), which only an omission selects.
+    required: HashMap<Declared, RequirementUses>,
+    origins: Vec<Origin>,
     /// Where each directly invoked anonymous function's kept body is: the
     /// module, and its position in `Module::direct_anonymous`.
     direct: HashMap<Location, Vec<(usize, usize)>>,
@@ -62,10 +133,11 @@ impl CallbackUses {
                     .iter()
                     .enumerate()
                     .filter_map(move |(index, body)| {
-                        // FN-20: a native declaration has no `expect`
-                        // lines (the parser rejects them), so a
-                        // declaration with no body has none to read.
-                        let statements = body.as_ref()?.statements.as_slice();
+                        // UNIT-8: even a native declaration with no
+                        // statements can have parameter defaults.
+                        let statements = body
+                            .as_ref()
+                            .map_or(&[][..], |body| body.statements.as_slice());
                         let Detail::Callable(signature) = unit.details.get(index)? else {
                             return None;
                         };
@@ -73,12 +145,17 @@ impl CallbackUses {
                             .expectations
                             .get(index)
                             .map_or(&[][..], |lines| lines.lines.as_slice());
-                        (unit.declarations[index].kind.role() == Some(Role::Value)
-                            && signature
-                                .parameters
-                                .iter()
-                                .any(|parameter| matches!(parameter.ty, Type::Function(_))))
-                        .then_some(((module, index), statements, conditions))
+                        (unit.declarations[index].kind == DeclarationKind::Operator
+                            || unit.declarations[index].kind.role() == Some(Role::Value)
+                                && (!signature.generics.is_empty()
+                                    || signature.parameters.iter().any(|parameter| {
+                                        matches!(parameter.ty, Type::Function(_))
+                                    })))
+                        .then_some((
+                            (module, index),
+                            statements,
+                            conditions,
+                        ))
                     })
             })
             .collect();
@@ -102,16 +179,92 @@ impl CallbackUses {
                         calls.gather_call(program, expression, &mut gathered)
                     });
                 }
-                let found = gathered.found;
                 let known = calls.bodies.entry(declaration).or_default();
                 let before = known.len();
-                known.extend(found);
+                known.extend(gathered.found);
                 changed |= known.len() != before;
+                changed |= calls.record_required(program, declaration, None, gathered.required);
+
+                // UNIT-7: a default has no formal values in scope, but
+                // its calls use the declaration's own requirements.
+                let unit = &program.modules[declaration.0];
+                let Some(defaults) = unit.defaults.get(declaration.1) else {
+                    continue;
+                };
+                for (slot, default) in defaults.iter().enumerate() {
+                    let Some(default) = default else { continue };
+                    if !unit.declarations[declaration.1].declares_default(default) {
+                        continue;
+                    }
+                    let mut used = Gathered::default();
+                    default
+                        .value
+                        .walk(&mut |expr| calls.gather_call(program, expr, &mut used));
+                    changed |=
+                        calls.record_required(program, declaration, Some(slot), used.required);
+                }
             }
             if !changed {
                 return calls;
             }
         }
+    }
+
+    fn record_required(
+        &mut self,
+        program: &Program,
+        declaration: Declared,
+        slot: Option<usize>,
+        uses: Vec<Required>,
+    ) -> bool {
+        let known = self.required.entry(declaration).or_default();
+        let before = known.len();
+        for mut used in uses {
+            let via = used.origin;
+            let matching = known.iter().filter(|(local, old)| {
+                *local == slot
+                    && old.at == used.at
+                    && old.slot == used.slot
+                    && old.supplied == used.supplied
+            });
+            if let Some(node) = matching
+                .clone()
+                .find(|(_, old)| old.public_keys(program).eq(used.public_keys(program)))
+                .and_then(|(_, old)| old.origin)
+            {
+                // Existing parents already refer to this node. A new edge
+                // needs no further propagation through the fixed point.
+                self.origins[node].via.extend(via);
+                continue;
+            }
+            // A recursive relay can keep nesting its generic arguments.
+            // Stop when we revisit this written use on the same path.
+            if let Some(parent) = via
+                && matching
+                    .filter_map(|(_, old)| old.origin)
+                    .any(|node| reachable(&self.origins, parent).contains(&node))
+            {
+                continue;
+            }
+            used.origin = Some(self.origins.len());
+            self.origins.push(Origin {
+                initializer: slot.map(|slot| (declaration, slot)),
+                via: via.into_iter().collect(),
+            });
+            known.push((slot, used));
+        }
+        known.len() != before
+    }
+
+    /// All selected default sites on the way to this answer (UNIT-8).
+    pub(super) fn initializers(&self, used: &Required) -> BTreeSet<(Declared, usize)> {
+        let Some(root) = used.origin else {
+            return BTreeSet::new();
+        };
+        reachable(&self.origins, root)
+            .into_iter()
+            .filter_map(|node| self.origins[node].initializer)
+            .collect()
     }
 
     /// The checked bodies of the directly invoked anonymous function
@@ -152,6 +305,73 @@ impl CallbackUses {
             })
     }
 
+    /// Answers invoked by the body or a selected default, with the slots supplied.
+    pub(super) fn of_answers<'a>(
+        &'a self,
+        called: Declared,
+        answers: &'a [Answer],
+        supplied: &'a [usize],
+    ) -> impl Iterator<Item = (&'a Answer, &'a Required)> + 'a {
+        self.required
+            .get(&called)
+            .into_iter()
+            .flatten()
+            .filter(move |(slot, _)| slot.is_none_or(|slot| !supplied.contains(&slot)))
+            .filter_map(move |(_, used)| Some((answers.get(used.slot)?, used)))
+    }
+
+    /// GEN-16: only requirements used by this public initializer need
+    /// answers in the operator's own scope.
+    pub(super) fn default_uses(
+        &self,
+        owner: Declared,
+        slot: usize,
+    ) -> impl Iterator<Item = &Required> {
+        self.required
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .filter(move |(origin, _)| *origin == Some(slot))
+            .map(|(_, used)| used)
+    }
+
+    /// The enclosing declaration's own requirements that `called` calls
+    /// when they are passed on to it in `answers` (GEN-7).
+    fn gather_answers(
+        &self,
+        program: &Program,
+        called: Declared,
+        arguments: &[Generic],
+        answers: &[Answer],
+        given: &[usize],
+        gathered: &mut Gathered,
+    ) {
+        for (answer, used) in self.of_answers(called, answers, given) {
+            match answer {
+                Answer::Stated(position) => {
+                    gathered.required.push(Required {
+                        slot: *position,
+                        public: used.placed(program, called, arguments),
+                        ..used.clone()
+                    });
+                }
+                Answer::Candidate {
+                    operator,
+                    module,
+                    declaration,
+                    generics,
+                    requirements,
+                    ..
+                } => {
+                    let target = (*module, *declaration);
+                    let slots = answer_slots(program, *operator, target, &used.supplied);
+                    self.gather_answers(program, target, generics, requirements, &slots, gathered);
+                }
+                Answer::Unread => {}
+            }
+        }
+    }
+
     fn gather(&self, program: &Program, statements: &[Stmt], gathered: &mut Gathered) {
         walk_statements(statements, &mut |expression| {
             self.gather_call(program, expression, gathered)
@@ -170,16 +390,22 @@ impl CallbackUses {
                 parameter,
                 temporal: false,
             } => {
-                let mut supplied: Vec<_> = arguments
-                    .iter()
-                    .filter_map(|argument| argument.parameter)
-                    .collect();
-                supplied.sort_unstable();
-                supplied.dedup();
                 gathered.found.insert(Invocation {
                     slot: *parameter,
-                    supplied,
+                    supplied: supplied_slots(arguments),
                 });
+            }
+            Callee::Required {
+                requirement,
+                operator_generics,
+                ..
+            } => {
+                gathered.required.push(Required::new(
+                    expression.at,
+                    *requirement,
+                    operator_generics,
+                    supplied_slots(arguments),
+                ));
             }
             Callee::Anonymous(callback) => {
                 self.gather(program, &callback.body.statements, gathered)
@@ -200,6 +426,16 @@ impl CallbackUses {
                 let Some(called) = callee.declaration() else {
                     return;
                 };
+                if !callee.requirements().is_empty() {
+                    self.gather_answers(
+                        program,
+                        called,
+                        callee.generics(),
+                        callee.requirements(),
+                        &supplied_slots(arguments),
+                        gathered,
+                    );
+                }
                 for (target, supplied) in self.of_call(called, arguments) {
                     match target {
                         Callee::Parameter {
@@ -211,15 +447,57 @@ impl CallbackUses {
                                 supplied: supplied.to_vec(),
                             });
                         }
+                        Callee::Required {
+                            requirement,
+                            operator_generics,
+                            ..
+                        } => {
+                            gathered.required.push(Required::new(
+                                expression.at,
+                                *requirement,
+                                operator_generics,
+                                supplied.to_vec(),
+                            ));
+                        }
                         Callee::Anonymous(callback) => {
                             self.gather(program, &callback.body.statements, gathered)
                         }
-                        _ => {}
+                        _ => {
+                            if let Some(called) = target.declaration() {
+                                let slots = callback_slots(program, called, supplied);
+                                self.gather_answers(
+                                    program,
+                                    called,
+                                    target.generics(),
+                                    target.requirements(),
+                                    &slots,
+                                    gathered,
+                                );
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/// Walk shared branches and recursive links once per node.
+fn reachable(graph: &[Origin], root: usize) -> BTreeSet<usize> {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if seen.insert(node) {
+            pending.extend(&graph[node].via);
+        }
+    }
+    seen
+}
+
+/// The parameters `arguments` give, in order and once each.
+pub(super) fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
+    let slots = arguments.iter().filter_map(|argument| argument.parameter);
+    slots.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 fn supplied_target(arguments: &[Argument], slot: usize) -> Option<&Callee> {
@@ -231,4 +509,77 @@ fn supplied_target(arguments: &[Argument], slot: usize) -> Option<&Callee> {
             }
             _ => None,
         })
+}
+
+/// UNIT-8, GEN-16: two omissions per level give exponentially many
+/// paths, but only two new use sites. No entry call is needed.
+#[test]
+fn branching_defaults_share_forwarded_requirements() {
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+    use std::fmt::Write;
+
+    const DEPTH: usize = 16;
+    let mut text = String::from(
+        "module m\noperator make<T>() -> T\n\
+        const fn f0<T>(x: T = make<T>()) -> T requires make() -> T => x\n",
+    );
+    for level in 1..=DEPTH {
+        let previous = level - 1;
+        writeln!(text, "const fn f{level}<T>(a: T = f{previous}<T>(), b: T = f{previous}<T>()) -> T requires make() -> T => a").unwrap();
+    }
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut files: Vec<_> = crate::CORE_FILES
+        .iter()
+        .map(|&(name, text)| sources.add(name, text).unwrap())
+        .collect();
+    files.push(sources.add("m.hgl", &text).unwrap());
+    let program = crate::tests::analyse_files(&sources, &files, &mut diagnostics);
+    // GEN-16i permits requires.unused warnings for these pure relays.
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program
+        .modules
+        .iter()
+        .position(|unit| unit.path == "m")
+        .unwrap();
+    let calls = CallbackUses::of(&program);
+    let uses: Vec<_> = calls
+        .required
+        .iter()
+        .filter(|((owner, _), _)| *owner == module)
+        .flat_map(|(_, uses)| uses.iter().map(|(_, used)| used))
+        .collect();
+    assert_eq!(uses.len(), 1 + 2 * DEPTH);
+    let links: usize = uses
+        .iter()
+        .map(|used| calls.origins[used.origin.unwrap()].via.len())
+        .sum();
+    assert_eq!(links, 2 + 4 * (DEPTH - 1));
+    let last = program.modules[module].scope[&format!("f{DEPTH}")][0];
+    let first = calls.default_uses((module, last), 0).next().unwrap();
+    assert_eq!(calls.initializers(first).len(), 2 * DEPTH);
+}
+
+/// GEN-16, GEN-13: a direct use with an open public argument reaches
+/// a fixed point even though its value cannot be proved equal to itself.
+#[test]
+fn open_required_arguments_stabilize_on_the_second_pass() {
+    use crate::types::{Constant, ConstantValue};
+    use hgl_source::{SourceMap, Span};
+
+    let program = Program::default();
+    let mut sources = SourceMap::new();
+    let at = Location::new(sources.add("m.hgl", "pick").unwrap(), Span::new(0, 4));
+    let mut calls = CallbackUses::default();
+    for value in [ConstantValue::Unknown, ConstantValue::Unevaluated] {
+        let public = [Generic::Constant(Constant {
+            text: "two()".into(),
+            value,
+        })];
+        let direct = || Required::new(at, 0, &public, vec![0]);
+        assert!(calls.record_required(&program, (0, 0), None, vec![direct()]));
+        assert!(!calls.record_required(&program, (0, 0), None, vec![direct()]));
+    }
+    assert_eq!(calls.origins.len(), 2);
 }
