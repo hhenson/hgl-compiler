@@ -1814,6 +1814,99 @@ eval present(values: [1])
     }
 }
 
+/// TST-2, TYPE-14, NATIVE-7: a generic leaf is registered even when
+/// the parent field is null. Its native dependency follows that registration.
+#[test]
+fn a_generic_leaf_registration_keeps_its_view_and_provider() {
+    for test_only in [true, false] {
+        let leaf = "struct Round<T> : Shape<T> { stream: Held }";
+        let declaration = if test_only {
+            format!("test {{\n    {leaf}\n}}")
+        } else {
+            leaf.to_string()
+        };
+        let cases =
+            format!("module cases\nuse base::{{Shape}}\nuse held::{{Held}}\n{declaration}\n");
+        let (sources, program, mut diagnostics) = analysed(&[
+            (
+                "base.hgl",
+                "module base\nexport abstract struct Shape<T> { id: T }\n",
+            ),
+            (
+                "wires.hgl",
+                "module wires\nexport native type Wire { number: i64 }\n",
+            ),
+            (
+                "held.hgl",
+                "module held\nuse wires::{Wire}\nexport struct Held { wire: Wire }\n",
+            ),
+            ("cases.hgl", &cases),
+            (
+                "consumer.hgl",
+                r#"module consumer
+use base::{Shape}
+export struct Probe { item: Shape<i64>? = null }
+test check_shape { assert Probe().item == null }
+"#,
+            ),
+            (
+                "main.hgl",
+                r#"application live
+use consumer::{Probe}
+fn present(const probe: Probe) -> bool { yield 1s: probe.item == null }
+eval present(probe: Probe())
+"#,
+            ),
+        ]);
+        let lowered = hgl_lower::lower(
+            &program,
+            hgl_hgraph::CALLABLE_LIMITS,
+            hgl_hgraph::RETURNING_PASSES,
+            &mut diagnostics,
+        );
+        let output = hgl_hgraph::transpile_project(
+            &lowered,
+            &|_, _| None,
+            kept(),
+            hgl_hgraph::Entries::All,
+            false,
+            &|at| matches!(sources.file(at.file).name(), "wires.hgl" | "held.hgl"),
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        assert!(output.applications[0].blocked.is_none());
+        let registration = "Round_hgl<::hgraph::Int>>::value_meta()";
+        let file = |path: &str| {
+            &output
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+                .text
+        };
+        let production = file("modules/mod-consumer.h");
+        assert_eq!(
+            production.contains(registration),
+            !test_only,
+            "{production}"
+        );
+        assert_eq!(
+            production.contains("type-cases.h"),
+            !test_only,
+            "{production}"
+        );
+        assert_eq!(output.providers[0].provider.module, "wires");
+        assert_eq!(output.executables[0].providers, [0]);
+        if test_only {
+            assert!(output.applications[0].providers.is_empty());
+            assert!(file("modules/test-mod-consumer.cpp").contains("test-leaves-consumer.h"));
+            assert!(file("modules/test-leaves-consumer.h").contains(registration));
+        } else {
+            assert_eq!(output.applications[0].providers, [0]);
+        }
+    }
+}
+
 /// NATIVE-6, TYPE-9: a native type is a scalar of a struct's bundle, alone and
 /// nullable, so a struct that holds one is written as connections, whole,
 /// nullable and generic.

@@ -35,8 +35,9 @@ hgraph: partial
   registered state among them. Generic instances retain the
   test candidates that answer their requirements (GEN-16). Calls within a test get separate instance identities so their candidate scope cannot change production.
 - A mixed build's production and test objects share their module declaration
-  header. The emitter has defensive reports for a missing test block and a
-  return in a test.
+  header. Applied generic leaf registrations that only tests need go in
+  a header included by test objects. The emitter has defensive reports for
+  a missing test block and a return in a test.
 
 ## TST-3
 
