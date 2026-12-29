@@ -59,3 +59,29 @@ const fn ordinary<T>(rows: list<Point>, args: ...Point) -> i64 {
 
 # expect-error(type, "key.unstable")
 instantiate ordinary<Round>
+
+# CTRL-16, GEN-17, TYPE-1: project Ts[k] only in the selecting pass.
+const fn pack_set<T, ...Ts>() -> i64 {
+    for k in arg_keys(Ts) {
+        if T is i64 && k == 0 { let s: set<Ts[k]>? = null }
+    }
+    return 0
+}
+
+instantiate pack_set<str, f64>
+instantiate pack_set<i64, i64, f64>
+# expect-error(type, "key.unstable")
+instantiate pack_set<i64, f64, i64>
+
+# GEN-7j, TYPE-10: the second pass gives the selected list a negative size.
+const fn pack_size<T, ...Ts>() -> i64 {
+    for k in arg_keys(Ts) {
+        if T is i64 { let xs: list<i64, (0 - k)>? = null }
+    }
+    return 0
+}
+
+const ONE_PASS: i64 = pack_size<i64, str>()
+const SKIPPED: i64 = pack_size<str, str, str>()
+# expect-error(type, "list.size")
+const TWO_PASSES: i64 = pack_size<i64, str, str>()
