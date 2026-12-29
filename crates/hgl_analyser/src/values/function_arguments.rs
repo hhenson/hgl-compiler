@@ -141,7 +141,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let actual = function_type(&taken, value);
-        let matched = matches_template(program, template, &actual);
+        let matched = self.fits_template(template, &actual);
         let reported = self.results.diagnostics.len();
         // Whether the callback's `requires` was tested here.
         let mut tested = false;
