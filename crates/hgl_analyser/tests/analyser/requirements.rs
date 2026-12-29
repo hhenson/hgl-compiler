@@ -16,6 +16,163 @@ use hgl_analyser::hir::{
 /// No lines.
 const NONE: [&str; 0] = [];
 
+/// GEN-7e, GEN-16d: the fallback justifies the more specific candidate.
+/// Keep both selections when recording the evidence for the caller.
+#[test]
+fn a_stated_requirement_keeps_the_candidate_justified_by_a_fallback() {
+    let fallback = "impl const fn p<A, B>(a: A, b: B) -> i64 => 1\n";
+    let specific = "impl const fn p<B>(a: i64, b: B) -> i64 requires p(i64, B) -> i64 => 2\n";
+    for (candidates, first) in [
+        ([fallback, specific], "i64"),
+        ([specific, fallback], "i64"),
+        ([fallback, specific], "_"),
+    ] {
+        let checked = module(&format!(
+            "operator p<A, B>(a: A, b: B) -> i64\n{}\
+             const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
+             fn wired<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
+             const fn value() -> i64 => via(1, \"x\")\n\
+             const fn immediate() -> i64 => p(1, \"x\")\n\
+             fn graph(a: i64, b: str) -> i64 => wired(a, b)\n\
+             instantiate p<{first}, str>\n\
+             test direct {{ assert p(1, \"x\") == 2 }}\n\
+             test forwarded {{ assert via(1, \"x\") == 2 }}\n",
+            candidates.concat()
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(answers(&checked, "value"), ["p(i64, B) [p(A, B)]"]);
+        assert_eq!(answers(&checked, "immediate"), ["p(A, B)"]);
+        let instantiated: Vec<_> = checked.modules()[0]
+            .instantiation_requests
+            .iter()
+            .flat_map(|request| &request.requirements)
+            .map(|one| answer(&checked, one))
+            .collect();
+        assert_eq!(instantiated, ["p(A, B)"]);
+        assert_eq!(answers(&checked, "graph"), ["p(i64, B) [p(A, B)]"]);
+    }
+}
+
+/// GEN-16d: a candidate's guard can itself need recursive evidence.
+#[test]
+fn another_operators_guard_keeps_the_more_specific_answer() {
+    let checked = module(concat!(
+        "operator only<T>(v: T) -> i64\n",
+        "impl const fn only<T>(v: T?) -> i64 => 1\n",
+        "impl const fn only<T>(v: T) -> i64 requires only(T) -> i64 => 2\n",
+        "operator pick<T>(v: T) -> i64\n",
+        "impl const fn pick<T>(v: T) -> i64 requires only(T) -> i64 => only(v)\n",
+        "const fn chosen() -> i64 => pick(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(answers(&checked, "chosen"), ["only(T) [only(T?)]"]);
+}
+
+/// GEN-16d, GEN-7e: the repeat can pass through another operator.
+#[test]
+fn a_mutual_requirement_records_the_remaining_answer() {
+    let checked = module(concat!(
+        "operator same<T>(l: T, r: T) -> str\n",
+        "operator differ<T>(l: T, r: T) -> str\n",
+        "impl const fn same<T>(l: T, r: T) -> str => \"base\"\n",
+        "impl const fn same<T>(l: list<T>, r: list<T>) -> str\n",
+        "    requires differ(list<T>, list<T>) -> str => \"list\"\n",
+        "impl const fn differ<T>(l: T, r: T) -> str requires same(T, T) -> str => \"d\"\n",
+        "const fn shown<T>(v: T) -> str requires same(T, T) -> str => same(v, v)\n",
+        "const fn use_list(v: list<i64>) -> str => shown(v)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        answers(&checked, "use_list"),
+        ["same(list<T>, list<T>) [differ(T, T) [same(T, T)]]"]
+    );
+}
+
+/// GEN-16f, GEN-24: counting the candidate that needed the repeat
+/// exposes a tie, including when the operator is called directly.
+#[test]
+fn a_repeat_cannot_hide_an_ambiguous_requirement() {
+    let checked = module(concat!(
+        "operator p<A, B>(a: A, b: B) -> i64\n",
+        "impl const fn p<B>(a: i64, b: B) -> i64 => 1\n",
+        "impl const fn p<A>(a: A, b: i64) -> i64 requires p(i64, i64) -> i64 => 2\n",
+        "const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n",
+        "const fn g() -> i64 => via(1, 2)\n",
+        "const fn direct() -> i64 => p(1, 2)\n",
+        "const fn untied() -> i64 => via(1, \"x\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:48 constraint/requires.cycle GEN-16",
+            "m.hgl:7:29 constraint/requires.cycle GEN-16",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-15b, GEN-16f: the tie is immaterial if the other arm settles
+/// the condition, whichever arm is read first.
+#[test]
+fn an_independent_alternative_settles_a_tied_repeat() {
+    let checked = module(concat!(
+        "operator p<A, B>(a: A, b: B) -> i64\n",
+        "impl const fn p<B>(a: i64, b: B) -> i64 => 1\n",
+        "impl const fn p<A>(a: A, b: i64) -> i64 requires p(i64, i64) -> i64 => 2\n",
+        "const fn before<A, B>(a: A, b: B) -> i64 requires A == i64 || p(A, B) -> i64 => 0\n",
+        "const fn after<A, B>(a: A, b: B) -> i64 requires (p(A, B) -> i64) || A == i64 => 0\n",
+        "const fn both() -> i64 => before(1, 2) + after(1, 2)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-15b, GEN-16f: only a necessary repeat turns a tie into a cycle.
+/// A resolved strip_null operand denotes the same repeat as the plain type.
+#[test]
+fn a_tied_guard_depends_on_the_resolved_repeat_in_either_order() {
+    for (guard, cycle) in [
+        ("(p(i64, i64) -> i64) || A == i64", false),
+        ("A == i64 || (p(i64, i64) -> i64)", false),
+        ("(p(A, i64) -> i64) || A == str", true),
+        ("(p(strip_null(A), i64) -> i64) || A == str", true),
+    ] {
+        let checked = module(&format!(
+            "operator p<A, B>(a: A, b: B) -> i64\n\
+             impl const fn p<B>(a: i64, b: B) -> i64 => 1\n\
+             impl const fn p<A>(a: A, b: i64) -> i64 requires {guard} => 2\n\
+             const fn direct() -> i64 => p(1, 2)\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let ambiguous = codes.contains(&"operator/operator.ambiguous");
+        let cyclic = codes.contains(&"constraint/requires.cycle");
+        assert_eq!((ambiguous, cyclic), (!cycle, cycle), "{guard}: {codes:?}");
+    }
+}
+
+/// OPS-2, GEN-16d: equality of a recursive field is a separate lookup.
+#[test]
+fn a_part_comparison_does_not_exclude_the_enclosing_candidate() {
+    let checked = module(concat!(
+        "struct Link {\n    tail: Link? = null\n    v: i64\n}\n",
+        "const fn eq_asked<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
+        "const fn links_asked(a: Link, b: Link) -> bool => eq_asked(a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-13d: a doubled type can exhaust substitution before the depth limit.
+#[test]
+fn tuple_growth_in_a_requirement_reports_the_instance_limit() {
+    let checked = module(concat!(
+        "operator grow<T>(v: T) -> i64\n",
+        "impl const fn grow<T>(v: T) -> i64 requires grow(tuple<T, T>) -> i64 => 1\n",
+        "const fn call_grow() -> i64 => grow(1)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.instance_limit");
+}
+
 /// GEN-16: answers found while probing a public requirement belong to that probe.
 #[test]
 fn solver_rollback_discards_public_requirement_answers() {
@@ -4665,6 +4822,24 @@ fn a_repeat_that_flips_the_other_way_stays() {
         "impl const fn show<S>(value: S) -> str\n",
         "    requires S in struct && each T in field_types(S) { show(T) -> str } => \"s\"\n",
         "const fn shown(n: Node) -> str => show(n)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-10g, GEN-16d: a test call can reach the same value candidate
+/// through two nullable fields. Its value-only lookup must still see
+/// the struct candidate, and must still check the other field.
+#[test]
+fn a_mutual_field_repeat_from_a_test_call_holds() {
+    let checked = module(concat!(
+        "struct Link {\n    turn: Knot?\n    strand: str\n}\n",
+        "struct Knot { loopback: Link? }\n",
+        "operator weave<T>(v: T) -> i64\n",
+        "impl const fn weave(v: str) -> i64 => 4\n",
+        "impl const fn weave<U>(v: U?) -> i64 requires weave(U) -> i64 => 7\n",
+        "impl const fn weave<S>(v: S) -> i64\n",
+        "    requires S in struct && each F in field_types(S) { weave(F) -> i64 } => 19\n",
+        "test woven { assert weave(Link(turn: Knot(loopback: null), strand: \"k\")) == 19 }\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

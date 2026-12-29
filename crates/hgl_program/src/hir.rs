@@ -1300,6 +1300,10 @@ pub enum ExprKind {
         name: String,
         /// GEN-8c: the field name awaits generic fitting.
         instance_name: Option<crate::types::Constant>,
+        /// GEN-5: the output requested of a program candidate.
+        expected: Option<Box<Type>>,
+        /// GEN-20e: the outer projection of a plain assignment.
+        writing: bool,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base
