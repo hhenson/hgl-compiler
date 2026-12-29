@@ -2,7 +2,7 @@
 //! held to its own time limit and waited for here, and an interrupt of the
 //! command ends them all (TST-17).
 
-use std::io::{self, Read as _};
+use std::io;
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -180,7 +180,8 @@ fn finish_on(
     let Some(child) = runs.start(|| SharedChild::spawn(command))? else {
         until_exit();
     };
-    let finished = wait(threads, &child, limit);
+    let stderr = child.take_stderr().expect("piped by the caller");
+    let finished = wait(threads, &child, limit, stderr);
     if finished.is_err() {
         // A failed wait must not leave the executable behind.
         let _ = child.kill();
@@ -201,8 +202,8 @@ fn wait(
     threads: &impl Threads,
     child: &Arc<SharedChild>,
     limit: Option<Duration>,
+    mut stderr: impl io::Read + Send + 'static,
 ) -> io::Result<(Output, bool)> {
-    let mut stderr = child.take_stderr().expect("piped by the caller");
     // What it prints is read as it runs, so that it never waits on a full
     // pipe. With no limit this thread can read it before it waits.
     let mut read = move || {
@@ -226,22 +227,21 @@ fn wait(
     let waited = Arc::clone(child);
     let wait = threads.waiter();
     threads.spawn(move || drop(end.send(wait(&waited))))?;
-    let (status, timed_out) = match threads.receive(&ended, limit) {
-        Ok(status) => (status?, false),
+    let status = match threads.receive(&ended, limit) {
+        Ok(status) => status?,
         Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("its wait was lost")),
         Err(RecvTimeoutError::Timeout) => match child.try_wait()? {
-            Some(status) => (status, false),
+            Some(status) => status,
             None => {
                 // It may have ended by itself since.
                 let _ = child.kill();
-                (child.wait()?, true)
+                // TST-17: timeout discards stderr. A helper may still
+                // hold the pipe open after the executable is reaped.
+                return Ok((output(child.wait()?, Vec::new()), true));
             }
         },
     };
-    Ok((
-        output(status, printed.recv().unwrap_or_default()),
-        timed_out,
-    ))
+    Ok((output(status, printed.recv().unwrap_or_default()), false))
 }
 
 /// Holds a thread that has nothing left to do until the stop exits the
@@ -435,6 +435,49 @@ mod tests {
                 "{registered:?}"
             );
         }
+    }
+
+    /// TST-17: the helper holds a copy of the executable's stderr until
+    /// released. Only the executable is killed and reaped on timeout.
+    #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+    #[test]
+    fn timeout_does_not_wait_for_a_helpers_stderr() {
+        struct Expired;
+        impl Threads for Expired {
+            fn receive<T>(&self, _: &Receiver<T>, _: Duration) -> Result<T, RecvTimeoutError> {
+                Err(RecvTimeoutError::Timeout)
+            }
+        }
+        let (reader, writer) = io::pipe().unwrap();
+        let mut helper = Command::new("sh")
+            .args(["-c", "echo ready; read release"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(writer.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 6];
+        io::Read::read_exact(&mut helper.stdout.take().unwrap(), &mut ready).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let child = Arc::new(SharedChild::spawn(endless(directory.path()).stderr(writer)).unwrap());
+        let id = child.id();
+        let (send, received) = channel();
+        std::thread::spawn(move || {
+            let _ = send.send(wait(&Expired, &child, Some(Duration::ZERO), reader));
+        });
+        // Bound a regression so cleanup can still release and reap the helper.
+        let result = received.recv_timeout(Duration::from_secs(30));
+        let done = reaped(id);
+        helper.stdin.take().unwrap().write_all(b"go\n").unwrap();
+        assert!(helper.wait().unwrap().success());
+        let (output, expired) = result.unwrap().unwrap();
+        assert!(done && expired && output.stderr.is_empty());
+
+        let mut normal = Command::new("sh");
+        normal.args(["-c", "echo complete >&2"]);
+        let (output, expired) = finish(&mut normal, Some(Duration::MAX), None).unwrap();
+        assert!(!expired && output.status.success());
+        assert_eq!(output.stderr, b"complete\n");
     }
 
     /// Threads whose limit never passes, whatever the clock says.

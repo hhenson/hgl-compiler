@@ -487,6 +487,7 @@ fn check_const_arguments(
         | Callee::DeferredPackCall
         | Callee::DeferredValue
         | Callee::UnreadWithConnection
+        | Callee::UnreadWithoutResult
         | Callee::Unread => {
             return;
         }
@@ -542,6 +543,10 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
     reports
 }
 
+/// Reports each of `reports`, what an instance's graph is rejected for, at
+/// each call in `from` that makes the instance. `message` labels the place
+/// in the body. ERR-9: a fault that the walk of forwarded instances has
+/// told at that call already is not told there again.
 pub(super) fn report_instance_checks(
     reports: &Diagnostics,
     from: &[Location],
@@ -555,6 +560,10 @@ pub(super) fn report_instance_checks(
             continue;
         }
         for &root in from {
+            let told = |existing: &Diagnostic| super::requirements::told_at(existing, report, root);
+            if diagnostics.as_slice().iter().any(told) {
+                continue;
+            }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
             if !diagnostics.as_slice().contains(&here) {
@@ -673,8 +682,10 @@ fn category_with_functions(
             callee, arguments, ..
         } => {
             let given = all(&mut arguments.iter().map(|argument| &argument.value));
-            if matches!(callee, Callee::Unread | Callee::UnreadWithConnection)
-                && let Some(category) = evaluated
+            if matches!(
+                callee,
+                Callee::Unread | Callee::UnreadWithConnection | Callee::UnreadWithoutResult
+            ) && let Some(category) = evaluated
                     .and_then(|known| known.call_categories)
                     .and_then(|categories| categories.get(&value.at))
             {
@@ -743,6 +754,7 @@ fn category_with_functions(
                 Callee::Required { .. }
                 | Callee::DeferredOperator(_)
                 | Callee::DeferredPackCall
+                | Callee::UnreadWithoutResult
                 | Callee::Unread => join(given, Unsettled),
                 _ => given,
             }

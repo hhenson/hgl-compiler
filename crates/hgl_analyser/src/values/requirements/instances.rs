@@ -1760,7 +1760,11 @@ pub(in crate::values) fn emit_instance_report(
 
 /// True when `existing` tells this rejection at `innermost`, the call
 /// that makes the instance directly.
-fn told_at(existing: &Diagnostic, report: &Diagnostic, innermost: Location) -> bool {
+pub(in crate::values) fn told_at(
+    existing: &Diagnostic,
+    report: &Diagnostic,
+    innermost: Location,
+) -> bool {
     existing.code == report.code
         && existing.message == report.message
         && existing.primary == innermost

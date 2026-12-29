@@ -40,7 +40,7 @@ mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
 use applied::{applied_packs, arguments_by_slot, open_parameters, packed_struct};
-pub(super) use branch_types::{branches_left_out, made_in_branches};
+pub(super) use branch_types::{check_branch_keys, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
@@ -75,7 +75,7 @@ pub(in crate::values) use instances::{
     check_constant_calls, contains_location, cycle, cycle_flip, cycle_reported,
     emit_instance_report, independent_source_bodies, instances_hold, made_forwarded_callee,
     passes_value_on, past_pack_growth_limit, past_the_limit, rejected_instance,
-    report_instance_result_uses, unmet_within,
+    report_instance_result_uses, told_at, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
@@ -257,15 +257,24 @@ impl<'a> Typer<'a> {
         let site = super::tables::branch_site(program, branch.owner, branch.used);
         let within = program.written_in_branch(site);
         let written = program.types_in_branch(site, &within);
-        let given = self.env.instance().to_vec();
+        // CTRL-16, GEN-17: sizes and keys depend on the same loop pass.
+        let instance = !self.env.instance().is_empty();
+        let given: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .chain(self.flow.bound())
+            .chain(self.flow.field_passes())
+            .cloned()
+            .collect();
         let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
         // The sizes of a branch that the declaration reads are held with the
         // rest of its body's ([`Program::judged_branches`]).
-        if given.is_empty() && !self.modes.naming_tests() {
+        if !instance && !self.modes.naming_tests() {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
-        if sized && !given.is_empty() && !self.branch_types_stand(site.owner, &written, &within) {
+        if sized && instance && !self.branch_types_stand(site.owner, &written, &within, &given) {
             return;
         }
         for (key, written) in written.types {
