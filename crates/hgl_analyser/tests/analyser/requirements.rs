@@ -6837,15 +6837,14 @@ fn a_requires_that_is_not_told_for_known_arguments_is_refused() {
     assert!(checked.findings[1].message.contains("not known to hold"));
 }
 
-/// GEN-3, GEN-10: the types of a struct's pack are not given to the check
-/// of its `requires` (#2101), so an application that keeps it is not
-/// refused as one this compiler cannot judge, written or in an instance.
+/// GEN-3, GEN-10: an application whose pack keeps the struct's `requires`
+/// is not refused, written or in an instance.
 #[test]
 fn a_structs_requires_over_its_pack_is_not_refused_as_unjudged() {
     let checked = module(concat!(
         "struct Tagged<...Ts> requires each T in types(Ts) { T == i64 } { value: i64 }\n",
         "const fn read(value: Tagged<i64>) -> i64 => value.value\n",
-        "const fn zero<T>() -> Tagged<T> => {value: 0}\n",
+        "const fn zero<T>() -> Tagged<T> requires T == i64 => {value: 0}\n",
         "const fn made() -> i64 => read(zero<i64>())\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
