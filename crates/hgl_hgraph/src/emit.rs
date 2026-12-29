@@ -210,9 +210,10 @@ pub(crate) fn module(
         runs,
         services,
         trace_feedbacks: services.plans().any(|(_, _, plan)| {
-            plan.graphs.iter().flat_map(|g| &g.serves).any(|served| {
-                [served.arrives, served.response].contains(&Some(Delivery::Wiring))
-            })
+            plan.graphs
+                .iter()
+                .flat_map(|g| &g.serves)
+                .any(|served| [served.arrives, served.response].contains(&Some(Delivery::Wiring)))
         }),
         graphs,
         nodes: &lowered.nodes,

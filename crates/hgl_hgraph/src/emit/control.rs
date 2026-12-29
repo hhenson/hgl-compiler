@@ -943,7 +943,9 @@ impl Emitter<'_> {
                 "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
             ));
             if !traced.is_empty() {
-                wiring.push_str(&format!("{deeper}::hglrt::services::SelectionReads reads_;\n"));
+                wiring.push_str(&format!(
+                    "{deeper}::hglrt::services::SelectionReads reads_;\n"
+                ));
             }
             for graph in &compiled {
                 wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
