@@ -52,7 +52,7 @@ fn rejected_struct_applications_do_not_supply_types_to_later_checks() {
     b: B
 }
 struct Number<T> requires T in {i64, f64} { v: T }
-const fn value_of<T>(n: Number<T>) -> T => n.v
+const fn value_of<T>(n: Number<T>) -> T requires T in {i64, f64} => n.v
 const fn short(x: Two<i64, i64>) -> i64 {
     let z: Two<i64> = x
     return 1

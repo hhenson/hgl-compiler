@@ -38,8 +38,8 @@ fn written_generic_types_constrain_call_arguments() {
         [
             "m.hgl:9:45 type/type.mismatch EXPR-5",
             "m.hgl:10:50 type/type.mismatch EXPR-5",
-            "m.hgl:11:45 type/type.mismatch EXPR-5",
-            "m.hgl:12:55 type/type.mismatch EXPR-5",
+            "m.hgl:11:24 operator/operator.no_candidate GEN-5",
+            "m.hgl:12:24 operator/operator.no_candidate GEN-5",
         ]
     );
 }
@@ -62,8 +62,8 @@ fn written_generics_constrain_a_size_and_a_function_template() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:59 type/type.mismatch EXPR-5",
-            "m.hgl:9:41 type/type.mismatch FN-17",
+            "m.hgl:4:50 operator/operator.no_candidate GEN-5",
+            "m.hgl:9:29 operator/operator.no_candidate GEN-5",
         ]
     );
 }
@@ -79,7 +79,10 @@ fn a_written_generic_checks_a_contextual_argument() {
         "const fn bad() -> i64 => pick<i64>([\"a\"])\n",
         "const fn good() -> i64 => pick<f64>([1])\n",
     ));
-    assert_eq!(checked.summary(), ["m.hgl:5:37 type/type.mismatch EXPR-5"]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 operator/operator.no_candidate GEN-5"]
+    );
 }
 
 /// TYPE-10: a public unsized list takes a fixed list of the same
@@ -110,8 +113,8 @@ fn a_written_list_element_type_keeps_fixed_list_admission() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:55 type/type.mismatch EXPR-5",
-            "m.hgl:17:72 type/type.mismatch EXPR-5",
+            "m.hgl:6:45 operator/operator.no_candidate GEN-5",
+            "m.hgl:17:62 operator/operator.no_candidate GEN-5",
         ]
     );
 }
@@ -160,8 +163,8 @@ fn written_operator_inputs_keep_extents_inside_literals() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:23:73 type/type.mismatch EXPR-5",
-            "m.hgl:24:65 type/type.mismatch EXPR-5",
+            "m.hgl:23:50 operator/operator.no_candidate GEN-5",
+            "m.hgl:24:50 operator/operator.no_candidate GEN-5",
             "m.hgl:25:60 operator/operator.no_candidate GEN-5",
         ],
         "{}",
@@ -199,7 +202,7 @@ fn written_operator_inputs_keep_extents_inside_result_tags() {
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
         [
-            "type/type.mismatch",
+            "operator/operator.no_candidate",
             "operator/operator.no_candidate",
             "type/type.mismatch",
         ],
@@ -239,7 +242,7 @@ fn written_operator_inputs_keep_checked_child_result_extents() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:23:29 type/type.mismatch EXPR-5"],
+        ["m.hgl:23:19 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report,
     );
@@ -279,9 +282,9 @@ fn written_operator_inputs_keep_compound_checked_child_results() {
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
         [
-            "type/type.mismatch",
             "operator/operator.no_candidate",
-            "type/type.mismatch",
+            "operator/operator.no_candidate",
+            "operator/operator.no_candidate",
         ],
         "{}",
         checked.report,
@@ -318,7 +321,7 @@ fn written_operator_inputs_keep_extents_inside_comprehensions() {
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
         [
-            "type/type.mismatch",
+            "operator/operator.no_candidate",
             "operator/operator.no_candidate",
             "type/type.mismatch",
         ],
@@ -369,7 +372,7 @@ fn written_operator_inputs_keep_window_lifting_available() {
             .iter()
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
-        ["type/type.mismatch",],
+        ["operator/operator.no_candidate",],
         "{}",
         checked.report,
     );
