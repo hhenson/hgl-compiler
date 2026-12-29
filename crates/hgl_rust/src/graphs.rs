@@ -251,19 +251,9 @@ impl<'a> Writer<'a> {
         };
         match step {
             Step::Wire(wire) => match &wire.what {
+                Wired::Ask { ask, .. } => Some(ask.site),
                 Wired::Call { call, .. } => {
-                    if let Some((module, declaration)) = call.callee.declaration()
-                        && self.lowered.program.modules[module].declarations[declaration].kind
-                            == DeclarationKind::Mesh
-                    {
-                        return Some(call.site);
-                    }
                     nested(&call.graph.as_deref()?.as_ref().ok()?.graph.body)
-                }
-                Wired::Alias { of: Err(error), .. }
-                    if error.reason == &hgl_lower::reasons::MAP_MESH =>
-                {
-                    Some(error.at)
                 }
                 Wired::Capture { capture, .. } => nested(&capture.child.body),
                 _ => None,

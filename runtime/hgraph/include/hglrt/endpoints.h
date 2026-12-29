@@ -650,6 +650,18 @@ bool has_update(const E& child) {
 /// reader that moves asks it once the part is written (END-3, CTRL-13.2).
 void remember_vacant(const hgraph::TSOutputView& part);
 
+/// Which parts of its source a copy writes.
+enum class Copied { Changed, All };
+
+/// [`remember_vacant`] of each scalar that a copy of `source` to `target`, an
+/// output with storage of its own, is about to write. hgraph writes it, with no
+/// view of a part that the library makes.
+void remember_vacant_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Copied copied);
+
+/// hgraph's `forward_delta`, after [`remember_vacant_parts`]. A copy whose
+/// target can be a struct or a tuple, or hold one, is made through this.
+void forward_change(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
 /// [`newly_given`] of the child `index` of the endpoint `parent`, a view or a
 /// `Child` (TIME-9: a struct in a list, read by itself). An output is given
 /// nothing.

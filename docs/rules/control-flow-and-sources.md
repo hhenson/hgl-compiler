@@ -100,7 +100,8 @@ hgraph: partial
 - `removed` of a struct or a tuple in a growing list or a dictionary names a
   part only where the reader held it before the cycle: not as a branch is entered or at
   a first selection, nor after a move from a source that did not hold it, one that
-  publishes it in that cycle included. A selection that samples the source its reader
+  publishes it in that cycle, itself or through a copy (a list or a dictionary made of
+  connections, a `map`'s result), included. A selection that samples the source its reader
   has already keeps the removal (`newly_given` in `timing.cpp`, #2049; CTRL-13.2,
   END-3). Tests: `review.split_inputs`. For what is left see CTRL-13.
 - Left: several split growing lists (#370).

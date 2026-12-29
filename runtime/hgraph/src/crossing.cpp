@@ -370,7 +370,12 @@ void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
     case Kind::withdrawn: withdraw(far, crossing); return;
     case Kind::sample:
     case Kind::arrival: deliver_window(far, crossing); return;
-    case Kind::value: static_cast<void>(far.begin_mutation(now).copy_value_from(crossing.value->view())); return;
+    case Kind::value:
+        if (!far.valid()) {
+            hglrt::detail::remember_vacant(far);
+        }
+        static_cast<void>(far.begin_mutation(now).copy_value_from(crossing.value->view()));
+        return;
     case Kind::members: {
         auto mutation = far.as_set().begin_mutation(now);
         for (const auto& member : crossing.removed) {

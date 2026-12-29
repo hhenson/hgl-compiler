@@ -433,6 +433,54 @@ test a_field_published_as_the_source_moves {
         ]) == [(true, false), (false, true), (true, false)]
 }
 
+# EXPR-9, EXPR-17: the same of a list and of a dictionary made of connections,
+# which hold a copy of what they are given.
+fn from_made_list(side: bool, p: Pair, b: list<Pair>) -> tuple<bool, bool> {
+    let a: list<Pair> = [p]
+    return other_rows(side, a, b)
+}
+
+fn live_entry_removed(book: dict<str, Pair>) -> tuple<bool, bool> {
+    when modified(book) && valid(book["k"]) && modified(book["k"]) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(book["k"])
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn from_made_dictionary(side: bool, p: Pair, b: dict<str, Pair>) -> tuple<bool, bool> {
+    let a: dict<str, Pair> = ["k": p]
+    return live_entry_removed(if side { a } else { b })
+}
+
+test a_field_published_through_a_copy_as_the_source_moves {
+    assert eval from_made_list(side: [true, false],
+        p: [delta<Pair>(right: 8), delta<Pair>(left: 5)],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+    assert eval from_made_list(side: [true, false],
+        p: [Pair(left: 2, right: 8), delta<Pair>(left: 5)],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true)]
+    assert eval from_made_dictionary(side: [true, false],
+        p: [delta<Pair>(right: 8), delta<Pair>(left: 5)],
+        b: [
+            ["k": Pair(left: 1, right: 7)],
+            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+    assert eval from_made_dictionary(side: [true, false],
+        p: [Pair(left: 2, right: 8), delta<Pair>(left: 5)],
+        b: [
+            ["k": Pair(left: 1, right: 7)],
+            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true)]
+}
+
 # FN-9, ERR-5: a branch composed as it is selected.
 fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
     when modified(v) && valid(v[1]) { return v[1] * by }
@@ -550,4 +598,4 @@ test a_part_read_in_a_map_in_the_branch {
     assert eval mapped_in_branch([true], [Pair(left: 7, right: 99)], [_, 5, _, 6],
         [[1], [2], [3], [4]]) == [[1], [5], [5], [6]]
 }
-# eval-run: compiler, 26 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049
+# eval-run: compiler, 27 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049

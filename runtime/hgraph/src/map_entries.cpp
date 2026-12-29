@@ -470,6 +470,7 @@ void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputV
             // from the previous part. Retire them at handover.
             drop_absent(target, source.as_dict());
         }
+        detail::remember_vacant_parts(target, source, detail::Copied::All);
         hgraph::reconcile_current_state(target, source, {
             .scope = hgraph::TSCurrentReconcileScope::Sample,
             .sample_all = true,
@@ -580,7 +581,7 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         // hgraph's delta of a dictionary does not tell of a key that stays and
         // loses its value (END-5), so a type with one in it goes by its parts.
         detail::withdraw_lost(target, source);
-        hgraph::forward_delta(target, source);
+        detail::forward_change(target, source);
     } else if (is_dictionary(target.schema()) && !source.delta_is_sampled_rebind() &&
                (target.valid() || !target.as_dict().empty())) {
         // An entry with keys and no value takes the changes too, so that a

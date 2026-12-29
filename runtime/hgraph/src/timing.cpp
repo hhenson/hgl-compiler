@@ -9,6 +9,7 @@
 
 #include <hgraph/types/time_series/ts_data/dict_view.h>
 #include <hgraph/types/time_series/ts_data/indexed_view.h>
+#include <hgraph/types/time_series/ts_delta.h>
 #include <hgraph/types/time_series/ts_input/detail.h>
 #include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
@@ -164,6 +165,55 @@ void detail::remember_vacant(const hgraph::TSOutputView& part) {
     if (owner.bound() && !owner.forwarding()) {
         ListGrowth::record_vacant(owner.data_view(), part.evaluation_time());
     }
+}
+
+void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                                   Copied copied) {
+    const auto written = [copied](const hgraph::TSInputView& part) {
+        return part.valid() && (copied == Copied::All || part.modified());
+    };
+    switch (source.schema()->kind) {
+    case hgraph::TSTypeKind::TS:
+        if (!target.valid()) {
+            remember_vacant(target);
+        }
+        return;
+    case hgraph::TSTypeKind::TSB:
+    case hgraph::TSTypeKind::TSL: {
+        // A position the target has not yet is new to its readers too.
+        const auto count =
+            std::min(source.data_view().indexed_child_count(), target.data_view().indexed_child_count());
+        for (std::size_t index = 0; index < count; ++index) {
+            if (const auto part = source.indexed_child_at(index); written(part)) {
+                remember_vacant_parts(target.indexed_child_at(index), part, copied);
+            }
+        }
+        return;
+    }
+    case hgraph::TSTypeKind::TSD: {
+        const auto entries = target.as_dict();
+        const auto parts = source.as_dict();
+        const auto remember = [&](const auto& items) {
+            for (const auto& [key, part] : items) {
+                if (written(part) && entries.contains(key)) {
+                    remember_vacant_parts(entries.at(key), part, copied);
+                }
+            }
+        };
+        if (copied == Copied::All) {
+            remember(parts.items());
+        } else {
+            remember(parts.modified_items());
+        }
+        return;
+    }
+    default: return;
+    }
+}
+
+void detail::forward_change(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    remember_vacant_parts(target, source, Copied::Changed);
+    hgraph::forward_delta(target, source);
 }
 
 bool detail::newly_given(const hgraph::TSInputView& parent, std::size_t index) {
