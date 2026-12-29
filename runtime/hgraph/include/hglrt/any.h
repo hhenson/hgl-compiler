@@ -404,7 +404,9 @@ constexpr std::span<const trait_node* const> trait_children() {
 // instantiate a dependent exception specification.
 struct eq_operator_tag {};
 
-enum class peer_pass { none, direct, all };
+// Each pass includes the earlier ones. Check direct candidates first,
+// then known list or pair competitors, then other ambiguous field lists.
+enum class peer_pass { none, direct, competing, all };
 
 template <class Owner, peer_pass Pass>
 struct eq_dependency_tag {};
@@ -472,18 +474,35 @@ consteval bool check_free() {
     }
 }
 
-// A list overload can accept even two derived elements. A complete
-// field list can initialize an unrelated type with the same layout.
-// Neither ambiguity tells us whether a same-type operator also exists.
-template <class T>
-consteval bool ambiguous_free() {
-    if constexpr (can_derive<T>) {
-        using element = aggregate_operand<T>;
-        return !check_arguments<T, element, element>();
-    } else {
-        return std::is_final_v<T> && std::is_aggregate_v<T> &&
-               std::tuple_size_v<decltype(fields<T>::members)> > 1;
+// A known competing conversion affects only the order of checks. A
+// comparison with a pair or list can coexist with same-type equality,
+// so its own direct dependencies must still be checked first.
+template <class T, class Owner, class... Fields>
+consteval bool competing_fields(const std::tuple<Fields Owner::*...>&) {
+    if constexpr (sizeof...(Fields) == 2) {
+        using pair = std::pair<Fields...>;
+        return !check_arguments<T, aggregate_operand<pair>>();
     }
+    return false;
+}
+
+// Return the dependencies to check before forming T's comparison.
+// Returning all leaves T to its own node in the operator walk.
+template <class T>
+consteval peer_pass free_pass() {
+    if constexpr (can_derive<T>) {
+        // Two elements still match a list but cannot copy one T.
+        using element = aggregate_operand<T>;
+        if constexpr (!check_arguments<T, element, element>()) {
+            return peer_pass::direct;
+        }
+    } else if constexpr (std::is_final_v<T> && std::is_aggregate_v<T> &&
+                         std::tuple_size_v<decltype(fields<T>::members)> > 1) {
+        // Other records can also accept all the fields. Resolve known
+        // competitors before trying this otherwise ambiguous comparison.
+        return competing_fields<T>(fields<T>::members) ? peer_pass::direct : peer_pass::competing;
+    }
+    return peer_pass::all;
 }
 
 // This binds the left operand more closely than a const comparison,
@@ -547,9 +566,11 @@ struct trait_node_holder<eq_dependency_tag<Owner, Pass>, T> {
                              requires { fields<T>::members; }) {
             if constexpr (equality_lookup::needs_check<T>) {
                 return equality_operator_ready<T, peer_pass::none>();
-            } else if constexpr (Pass == peer_pass::all && !equality_lookup::check_free<T>() &&
-                                 equality_lookup::ambiguous_free<T>()) {
-                return equality_operator_ready<T, peer_pass::direct>();
+            } else if constexpr (Pass > peer_pass::direct && !equality_lookup::check_free<T>()) {
+                constexpr auto next = equality_lookup::free_pass<T>();
+                if constexpr (next < Pass) {
+                    return equality_operator_ready<T, next>();
+                }
             }
         }
         return true;

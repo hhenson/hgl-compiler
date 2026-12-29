@@ -130,6 +130,20 @@ struct Outer {
     }
 };
 
+// TYPE-6, TYPE-8: both ends have ambiguous braced lookup. The wrapper
+// depends on the peer even when the peer also accepts a pair or list.
+template <class T>
+    requires (std::same_as<T, signed char> || std::same_as<T, wchar_t>)
+struct Outer<T> final {
+    hglrt::recursive<Inner<T>> value;
+    int id{};
+
+    friend bool operator==(const Outer& a, const Outer& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value && a.id == b.id;
+    }
+};
+
 template <class T>
 struct Inner {
     hglrt::recursive<Outer<T>> back;
@@ -602,6 +616,12 @@ struct hglrt::fields<Outer<T>> {
 };
 
 template <class T>
+    requires (std::same_as<T, signed char> || std::same_as<T, wchar_t>)
+struct hglrt::fields<Outer<T>> {
+    static constexpr auto members = std::tuple{&Outer<T>::value, &Outer<T>::id};
+};
+
+template <class T>
 struct hglrt::fields<Inner<T>> {
     static constexpr auto members = std::tuple{&Inner<T>::back};
 };
@@ -1012,11 +1032,12 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     check_missing_equality(Outer<unsigned short>{Inner<unsigned short>{}});
     // TYPE-6, TYPE-8: pairs, unrelated aggregates and initializer lists
     // all accept braced operands without comparing two peers.
-    check_missing_equality(Outer<signed char>{FinalPeer{}});
+    check_missing_equality(FinalPeer{});
+    check_missing_equality(Outer<signed char>{FinalPeer{}, 7});
     check_missing_equality(Outer<char16_t>{AggregatePeer{}});
     check_missing_equality(AggregatePeer{});
-    static_assert(hglrt::detail::equality_lookup::ambiguous_free<ListPeer>());
-    check_missing_equality(Outer<wchar_t>{ListPeer{}});
+    check_missing_equality(ListPeer{});
+    check_missing_equality(Outer<wchar_t>{ListPeer{}, 7});
     check_missing_equality(Outer<str>{Inner<str>{}});
     // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.
     // Entering through the peer must not select the member first.
