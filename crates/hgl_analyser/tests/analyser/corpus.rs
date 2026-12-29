@@ -325,8 +325,8 @@ fn supported_parts_of_pending_examples_are_accepted() {
 /// `hgl_build_tool check-core` reads too, so that the two agree. Each is
 /// listed under a reason that names the rule not yet built.
 fn unrejected() -> Vec<(String, String)> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../hgl_hgraph/ci/unsupported_cases.toml");
+    let path =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_hgraph/ci/unsupported_cases.toml");
     let text = std::fs::read_to_string(&path).expect("the list of unsupported cases");
     text.lines()
         // The table `[rejections]`, to the end of the file or the next.
@@ -352,8 +352,7 @@ struct ExpectedWarning {
 }
 
 fn expected_warnings() -> Vec<ExpectedWarning> {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance_warnings.toml");
+    let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/conformance_warnings.toml");
     let text = std::fs::read_to_string(&path).expect("the list of expected conformance warnings");
     text.lines()
         .filter_map(|line| {

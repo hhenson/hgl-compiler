@@ -181,6 +181,7 @@ fn run_job(
         }
     };
     command
+        .env("HGL_TEST_ROOT", root)
         .env("HGL_PACKED_SDK_TIMING", timings)
         .env("TMPDIR", work.path())
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());

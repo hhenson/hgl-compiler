@@ -78,7 +78,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
         write(&root, file, written);
     }
     let hgl = |arguments: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(&root)
             .env(super::common::PROGRESS, "off")
             .args(arguments)

@@ -45,6 +45,25 @@ fn a_staged_pin_selects_the_checks_and_names_the_stale_checkout() -> Result<()> 
     Ok(())
 }
 
+/// #2847: even a readable base in the enclosing repository is unrelated.
+#[test]
+fn a_packed_tree_never_uses_the_parent_checkout() -> Result<()> {
+    let parent = repository()?;
+    let root = parent.path();
+    std::fs::write(root.join("layers.toml"), "parent")?;
+    git(root, &["add", "layers.toml"]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["branch", "-M", "main"]);
+    assert_eq!(
+        checkout::base_file(root, "main", "layers.toml")?.1,
+        "parent"
+    );
+    let packed = tempfile::tempdir_in(root)?;
+    let error = checkout::base_file(packed.path(), "main", "layers.toml").unwrap_err();
+    assert!(error.contains("--pins or --no-pins"), "{error}");
+    Ok(())
+}
+
 mod sources {
     //! Run the real tool in a source tree. Only Cargo and Git are stand-ins.
 
@@ -64,14 +83,7 @@ mod sources {
             &root.join("cargo"),
             &format!("echo \"$@\" >> args\n{cargo}"),
         );
-        // The tester puts the relocated tool one directory above the harness.
-        let exe = std::env::current_exe().unwrap();
-        let packed = exe.parent().unwrap().join("../hgl_build_tool");
-        let tool = if packed.is_file() {
-            packed
-        } else {
-            env!("CARGO_BIN_EXE_hgl_build_tool").into()
-        };
+        let tool = hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool");
         let git_log = root.join("git.calls");
         let output = Command::new(tool)
             .current_dir(root)

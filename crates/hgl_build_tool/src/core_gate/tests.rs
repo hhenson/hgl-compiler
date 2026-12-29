@@ -131,7 +131,10 @@ fn every_selected_owner_and_test_has_its_own_outcome() -> Result<()> {
 #[test]
 fn gaps_require_the_exact_failure_and_must_still_occur() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let dir = root.path();
+    // #2847: a Unix directory can itself contain a line-number separator.
+    let dir = &root
+        .path()
+        .join(if cfg!(unix) { "build:1 core" } else { "core" });
     let runtime = &SUITES[2];
     let passing = rows(dir, "programs")?;
     for (table, index, cause, outcome, code) in [
@@ -203,6 +206,8 @@ fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
     for folder in ["programs", "realtime"] {
         let root = tempfile::tempdir()?;
         let mut cases = rows(root.path(), folder)?;
+        // #2847: a declaration can have a one-word label.
+        cases[1].site.name = "instantiate".into();
         if folder == "programs" {
             for row in &mut cases {
                 row.site.module.push_str(".realtime");
@@ -216,6 +221,11 @@ fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
             &Gaps::new(),
             &mut BTreeMap::new(),
         )?;
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("real-time") && p.ends_with("::instantiate"))
+        );
         assert_eq!(
             problems.iter().filter(|p| p.contains("real-time")).count(),
             2

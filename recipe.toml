@@ -160,10 +160,8 @@ needs = ["tool:git"]
 # It serves steps with different `on` and `paths`, so it has neither and always runs. On
 # macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
 #
-# The tests have paths of the checkout compiled in: CARGO_MANIFEST_DIR, CARGO_BIN_EXE_hgl
-# and CARGO_TARGET_TMPDIR. `packed-rustc` compiles them with a path of a fixed length in
-# place of the checkout's. On the tester, `hgl-tests` moves the sources to a directory
-# whose path has that length and writes it into the programs, until #2548.
+# hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
+# hgl_test_paths resolves Cargo paths there without modifying executables.
 [[step]]
 name = "test-programs"
 run = '''

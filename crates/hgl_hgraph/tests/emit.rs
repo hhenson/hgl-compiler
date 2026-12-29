@@ -357,7 +357,7 @@ fn provides(name: &str) -> bool {
 
 /// The directory of the goldens of the program `name`.
 fn goldens(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("tests/goldens")
         .join(name)
 }

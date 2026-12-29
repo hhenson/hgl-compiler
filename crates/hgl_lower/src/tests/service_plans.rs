@@ -4,7 +4,6 @@
 //! short.
 
 use hgl_analyser::ServiceInstances;
-use std::path::PathBuf;
 
 use hgl_analyser::hir::{Expr, ExprKind, ServiceMember, walk_statements};
 use hgl_analyser::{Detail, Program};
@@ -112,7 +111,7 @@ fn golden(name: &str, files: &[(&str, &str)]) {
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let printed = printed(&sources, &lowered);
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens")
         .join(format!("services_{name}.lowered"));
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {

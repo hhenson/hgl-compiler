@@ -319,7 +319,7 @@ pub(crate) enum Source {
 /// Runs the selected checks and says whether every one of them passed.
 pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result<bool> {
     // The tool is a crate two levels below the workspace's root.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
     // A packed tree of sources is no Git checkout: it has no pin to hold the
     // sources to.
     if root.join(".git").exists() {

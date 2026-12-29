@@ -1432,7 +1432,7 @@ fn unsafe_stays_in_memory_and_stored() {
         return;
     }
 
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
     let allowed = [
         "src/memory.rs",
         "src/memory/link.rs",

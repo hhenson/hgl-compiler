@@ -134,7 +134,7 @@ impl World {
     }
 
     fn library_command(&self, command_name: &str, arguments: &[&str]) -> Command {
-        let mut command = self.command(env!("CARGO_BIN_EXE_hgl"));
+        let mut command = self.command(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
         command
             .current_dir(self.project())
             .arg(command_name)

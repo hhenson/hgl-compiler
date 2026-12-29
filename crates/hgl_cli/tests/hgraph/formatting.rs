@@ -873,7 +873,7 @@ test describe_previous {
 }
 "#,
     );
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let output = hgl_in(
         &[
             "test",

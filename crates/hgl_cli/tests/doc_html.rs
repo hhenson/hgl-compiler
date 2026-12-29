@@ -19,7 +19,7 @@ fn input(directory: &Path, line_end: &str) {
 }
 
 fn write_site(directory: &Path, source: &Path, extra: &[&str]) -> PathBuf {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(directory)
         .arg("doc")
         .arg(source)
@@ -750,7 +750,7 @@ fn rejected_source_does_not_create_the_site() {
         "module guide.bad\nexport const fail: i64 = unknown\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(root.path())
         .args(["doc", "bad.hgl"])
         .output()
@@ -773,7 +773,7 @@ fn a_nonempty_unmarked_directory_is_left_alone() {
     fs::write(root.path().join("index.html"), "my index").unwrap();
     fs::write(root.path().join("site.css"), "my CSS").unwrap();
     let before = snapshot(root.path());
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(root.path())
         .args(["doc", "source", "--out", "."])
         .output()
@@ -799,7 +799,7 @@ fn an_output_site_can_be_rebuilt_under_a_read_only_parent() {
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
 
     let generate = || {
-        Command::new(env!("CARGO_BIN_EXE_hgl"))
+        Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(root.path())
             .args(["doc", "source", "--out", "read-only/site"])
             .output()
@@ -896,7 +896,7 @@ fn an_unrelated_file_in_an_owned_site_cannot_be_overwritten() {
     )
     .unwrap();
     let before = snapshot(&site);
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(root.path())
         .args(["doc", "source"])
         .output()
@@ -921,7 +921,7 @@ fn a_site_manifest_cannot_claim_an_unrelated_file() {
     fs::write(site.join("notes.txt"), "local notes").unwrap();
     fs::write(site.join(".hgl-doc-files"), "notes.txt\n").unwrap();
     let before = snapshot(&site);
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(root.path())
         .args(["doc", "source"])
         .output()
@@ -969,7 +969,7 @@ fn concurrent_first_writes_and_rebuilds_leave_one_complete_site() {
     let expected_right = snapshot(&root.path().join("expected-right"));
 
     let publish = |source: &Path| {
-        Command::new(env!("CARGO_BIN_EXE_hgl"))
+        Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(root.path())
             .arg("doc")
             .arg(source)

@@ -631,9 +631,7 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
     copy_directory(&document.sources, scratch);
     let mut problems = Vec::new();
     for command in commands {
-        // Cargo builds the binary before the test and puts its path in
-        // this environment variable at compile time.
-        let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+        let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .args(&command.arguments)
             .current_dir(scratch)
             .output()
@@ -840,7 +838,7 @@ pub fn index(index: &Path, examples: &[PathBuf]) -> Vec<String> {
 /// case, `# expect-error`, is part of what it accepts.
 pub fn sources_accepted(checked: &Checked) -> Vec<String> {
     let sources = checked.sources.display().to_string();
-    let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["test", &sources])
         .output()
         .expect("the hgl binary runs");
@@ -941,7 +939,7 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
-    let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["test", ".", "--target", "hgraph"])
         .current_dir(scratch)
         .output()

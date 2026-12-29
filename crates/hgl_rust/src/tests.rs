@@ -3,7 +3,6 @@
 //! of them with Cargo.
 
 use std::fs;
-use std::path::Path;
 
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
@@ -102,7 +101,8 @@ pub(crate) fn module(source: &str) -> (String, Vec<String>) {
 }
 
 pub(crate) fn golden(path: &str) -> String {
-    let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_rust_driver/tests/goldens");
+    let goldens =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_rust_driver/tests/goldens");
     let text = fs::read_to_string(goldens.join("scalar").join(path)).unwrap();
     text.replace("\r\n", "\n")
 }

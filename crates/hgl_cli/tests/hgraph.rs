@@ -53,7 +53,7 @@ fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     command.env("PATH", path).env("HGL_TEST_REAL_NINJA", ninja);
     command
 }
@@ -496,7 +496,7 @@ fn release_prefixes_follow_the_real_executable() {
     let file = write(&root, "flags.hgl", FLAGS);
     let bundle = root.join("bundle");
     let hgl = bundle.join("bin/hgl");
-    let source = fs::File::open(env!("CARGO_BIN_EXE_hgl")).unwrap();
+    let source = fs::File::open(hgl_test_paths::path!("CARGO_BIN_EXE_hgl")).unwrap();
     let permissions = source.metadata().unwrap().permissions();
     executable::publish_executable(&hgl, source, permissions);
     let linked = root.join("hgl");
@@ -3487,7 +3487,7 @@ fn case_distinct_module_paths_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixtures = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../hgl_hgraph/tests/fixtures/module-stems/case");
     let kept = scratch("case_distinct_module_build");
     let output = hgl_in(
@@ -3816,7 +3816,7 @@ fn an_interrupt_of_hgl_alone_stops_a_run_in_real_time() {
         &[],
     );
     assert!(built.status.success(), "{}", text(&built.stderr));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let mut child = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["run", &sources, "--target", "hgraph", "--keep", &workspace])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -4069,7 +4069,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     );
     // TIME-8, CAP-6: explicit Core adds forwarding documentation examples;
     // an unrelated unread route must not erase either fixed-key rejection.
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let core = core.to_str().unwrap();
     let output = hgl_in(
         &[

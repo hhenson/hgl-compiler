@@ -354,7 +354,7 @@ test values {
     let start = printed.find("=== runs").unwrap();
     let end = printed.find("=== services").unwrap_or(printed.len());
     let runs = &printed[start..end];
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens/test_statements.lowered");
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
         std::fs::write(file, runs).unwrap();

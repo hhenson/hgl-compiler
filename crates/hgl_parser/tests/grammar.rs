@@ -15,7 +15,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::run;
 use hgl_parser::{Entry, SyntaxKind};
@@ -28,9 +28,8 @@ const SHARED_WITH_LEXER: [&str; 3] = ["literal", "NL", "EOF"];
 
 /// The pinned language chapters' directory.
 fn chapters() -> PathBuf {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_spec/spec/language")
+    // The workspace root is two levels above the crate.
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_spec/spec/language")
 }
 
 /// The productions in the fenced `ebnf` blocks of a Markdown document,
@@ -119,7 +118,7 @@ fn pinned_grammar() -> String {
 
 #[test]
 fn the_grammar_fixture_matches_the_pinned_chapters() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grammar.ebnf");
+    let fixture = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/fixtures/grammar.ebnf");
     let pinned = pinned_grammar();
     if std::env::var_os("HGL_UPDATE_GRAMMAR").is_some() {
         fs::write(&fixture, &pinned).expect("the fixture can be written");

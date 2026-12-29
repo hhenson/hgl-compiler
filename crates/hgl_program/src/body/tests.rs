@@ -55,7 +55,7 @@ fn children_are_collected_in_one_pass() {
 }
 
 fn golden_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/body/goldens")
         .join(format!("{name}.txt"))
 }

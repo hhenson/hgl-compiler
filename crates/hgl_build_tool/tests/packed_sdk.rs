@@ -24,14 +24,7 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
     script(&debug.join("hgl_build_tool"), core);
     script(&debug.join("hgl"), hgl);
 
-    // A relocated pack has its own build tool above the test programs.
-    let exe = std::env::current_exe().unwrap();
-    let packed = exe.parent().unwrap().join("../hgl_build_tool");
-    let tool = if packed.is_file() {
-        packed
-    } else {
-        env!("CARGO_BIN_EXE_hgl_build_tool").into()
-    };
+    let tool = hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool");
     Command::new(tool)
         .current_dir(root)
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())

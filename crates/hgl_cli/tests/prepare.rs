@@ -22,7 +22,7 @@ fn prepare(dir: &Path, args: &[&str], status: i32) -> Output {
 
 /// As [`prepare`], with the library cache at `cache`.
 fn prepare_with(dir: &Path, cache: &Path, args: &[&str], status: i32) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(dir)
         .env("HGL_LIBRARY_CACHE", cache)
         .env_remove("HGL_HGRAPH_SDK")
@@ -246,7 +246,7 @@ fn a_librarys_tree_is_not_written() {
     assert!(!error.contains("far") && !error.contains("two"), "{error}");
     assert_eq!(tree(dir), before);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(&far)
         .env("HGL_LIBRARY_CACHE", dir.join("libraries"))
         .arg("prepare")

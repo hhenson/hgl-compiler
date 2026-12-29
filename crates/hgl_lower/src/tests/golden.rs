@@ -19,8 +19,6 @@
 //! and read the diff: each changed line is a change to what lowering
 //! gives a target.
 
-use std::path::PathBuf;
-
 use hgl_diagnostics::Diagnostics;
 
 use crate::instances::CallableLimits;
@@ -130,7 +128,7 @@ const FIXTURES: [(&str, &str, &str); 18] = [
 /// The printed form of each fixture is its golden's.
 #[test]
 fn golden_of_each_fixture() {
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/tests/goldens");
+    let directory = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/tests/goldens");
     let update = std::env::var_os("HGL_UPDATE_GOLDENS").is_some();
     let mut differ = Vec::new();
     for (path, text, golden) in FIXTURES {

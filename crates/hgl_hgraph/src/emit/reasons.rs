@@ -266,15 +266,16 @@ mod tests {
                 TokenTree::Punct(second),
                 TokenTree::Ident(name),
             ] = path
-                && module == "reasons"
+                && module.to_string().trim_start_matches("r#") == "reasons"
                 && first.as_char() == ':'
                 && first.spacing() == Spacing::Joint
                 && second.as_char() == ':'
             {
                 let name = name.to_string();
+                let name = name.trim_start_matches("r#");
                 // A constant's name: `reasons::with` is a function.
                 if !name.contains(|c: char| c.is_ascii_lowercase()) {
-                    found.insert(name);
+                    found.insert(name.to_owned());
                 }
             }
         }
@@ -292,13 +293,15 @@ mod tests {
                 let raw = r#"reasons::RAW"#;
                 refuse(reasons::with(&reasons::USED, &[]));
                 refuse!(at, emit::reasons::IN_A_MACRO_2);
+                refuse(&r#reasons::LOOP_SIZE);
+                refuse(&reasons::r#RAW_NAME);
             }
         "##;
         let mut found = BTreeSet::new();
         references(source.parse().unwrap(), &mut found);
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
-            ["IN_A_MACRO_2", "USED"]
+            ["IN_A_MACRO_2", "LOOP_SIZE", "RAW_NAME", "USED"]
         );
     }
 
