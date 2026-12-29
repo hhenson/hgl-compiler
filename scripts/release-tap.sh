@@ -282,7 +282,7 @@ add_bottle() {
     fi
     started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     gh workflow run homebrew-bottle.yml --repo "$GITHUB_REPOSITORY" --ref main \
-      -f release_tag="$VERSION" -f tap_sha="$PR_HEAD" -F publish=true
+      -f release_tag="$VERSION" -f tap_sha="$PR_HEAD" -F publish=true -F mark_publish=true
     for _ in $(seq 1 30); do
       run=$(bottle_run "$title" "$started") || run=
       [[ -z $run ]] || break

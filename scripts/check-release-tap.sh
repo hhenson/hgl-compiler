@@ -51,6 +51,11 @@ check 'reuse: an open tap pull request reaches the bottle' diff -u - "$scratch/t
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.tap.result == 'success' && needs.tap.outputs.state == 'open' }}
 YAML
 
+# Older release tags dispatch without mark_publish and expect the original title.
+check 'bottle: the publishing title suffix requires an explicit opt-in' \
+  grep -qFx "run-name: Homebrew bottle \${{ inputs.release_tag || 'rehearsal' }} \${{ inputs.tap_sha }}\${{ inputs.mark_publish && inputs.publish && ' publish' || '' }}" \
+  .github/workflows/homebrew-bottle.yml
+
 # A digest that depends on the archive's name alone.
 fake_digest() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 digest_of() { fake_digest "$1"; }
@@ -175,7 +180,7 @@ gh() {
     "api -X PATCH repos/$TAP_REPO/git/refs/heads/"*) return 1 ;;
     "api -X POST repos/$TAP_REPO/git/refs"*) [[ $scenario != branch-read-fails ]] ;;
     "api -X POST repos/$TAP_REPO/pulls"*) echo 7 ;;
-    "workflow run homebrew-bottle.yml"*) touch "$scratch/dispatched" ;;
+    "workflow run homebrew-bottle.yml"*"-F publish=true -F mark_publish=true") touch "$scratch/dispatched" ;;
     "api repos/$GITHUB_REPOSITORY/actions/runs/99 --jq"*)
       if [[ $scenario == running && ! -e $scratch/status-failed ]]; then
         touch "$scratch/status-failed"
@@ -191,7 +196,7 @@ gh() {
       esac
       jq -nc --arg t "Homebrew bottle $VERSION $head_sha" --arg p "$publishing" '
         {workflow_runs: (
-          [{id: 100, display_title: ($t + " read-only"), status: "completed",
+          [{id: 100, display_title: $t, status: "completed",
             conclusion: "success", created_at: "2099-01-02T00:00:00Z"}] +
           if $p == "absent" then [] else
             [{id: 99, display_title: ($t + " publish"), created_at: "2099-01-01T00:00:00Z"} +
