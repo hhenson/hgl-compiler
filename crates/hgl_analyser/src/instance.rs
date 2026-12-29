@@ -1074,6 +1074,16 @@ impl Program {
             | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
             _ => None,
         };
+        // TYPE-14: a nullable computed by a call has no known presence
+        // yet. Lift the named nullable itself at an optional box place.
+        if let Type::Nullable(inner) = ty
+            && **inner == Type::Scalar(Scalar::Any)
+            && let ConstantValue::Boxed(payload, value) = value
+            && let Some(source) = self.declared_constant(value, at)
+            && matches!(&source.ty, Type::Nullable(inner) if inner == payload)
+        {
+            return Some(ExprKind::NullableValue(Box::new(source)));
+        }
         if let Type::Nullable(payload) = ty {
             let inner = match read {
                 Some(read) if read.ty == *ty => return Some(read.kind),
@@ -1097,13 +1107,18 @@ impl Program {
             return Some(ExprKind::NullableValue(Box::new(inner)));
         }
         if let Some(read) = read {
+            // ERR-12: a call can supply a present or absent optional box.
+            if *ty == Type::Scalar(Scalar::Any)
+                && matches!(&read.ty, Type::Nullable(inner) if **inner == *ty)
+            {
+                return Some(ExprKind::NullRead {
+                    value: Box::new(read),
+                    raise: crate::hir::Raise::Execution,
+                    code: crate::hir::NULL_READ_CODE,
+                });
+            }
             return (read.ty == *ty).then_some(read.kind);
         }
-        let of = ty;
-        // A constant under `any`, an element of a `list<any>`, says its
-        // own type: a member its enum, and a list's or a tuple's
-        // elements are each an `any` in turn.
-        let any = matches!(of, Type::Scalar(Scalar::Any));
         let element = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
             Some(Expr {
                 kind: self.constant(value, ty, at)?,
@@ -1114,20 +1129,21 @@ impl Program {
             })
         };
         match value {
+            // TYPE-8, GEN-5k: reconstruct the typed payload before boxing
+            // it. In particular a nullable needs its own NullableValue.
+            ConstantValue::Boxed(payload, value) if *ty == Type::Scalar(Scalar::Any) => {
+                Some(ExprKind::Widen(Box::new(element(value, payload)?)))
+            }
             // TYPE-7: a member is known by its name, and the enum is
             // the parameter's type.
             ConstantValue::Member(named) => {
-                let (module, declaration) = match of {
-                    Type::Named {
-                        module,
-                        declaration,
-                        ..
-                    } => (module, declaration),
-                    _ if any => {
-                        let (module, declaration) = &named.of.as_ref()?.declared;
-                        (module, declaration)
-                    }
-                    _ => return None,
+                let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = ty
+                else {
+                    return None;
                 };
                 let Some(Detail::Enum(read)) = self.modules.get(*module)?.details.get(*declaration)
                 else {
@@ -1144,10 +1160,8 @@ impl Program {
                 })
             }
             ConstantValue::List(values) => {
-                let of = match of {
-                    Type::List { element, .. } => element.as_ref(),
-                    _ if any => of,
-                    _ => return None,
+                let Type::List { element: of, .. } = ty else {
+                    return None;
                 };
                 values
                     .iter()
@@ -1156,7 +1170,7 @@ impl Program {
                     .map(ExprKind::Sequence)
             }
             ConstantValue::StringSet(names) => {
-                let Type::Set(element) = of else {
+                let Type::Set(element) = ty else {
                     return None;
                 };
                 Some(ExprKind::Sequence(
@@ -1173,14 +1187,8 @@ impl Program {
                 ))
             }
             ConstantValue::Tuple(values) => {
-                let anys;
-                let elements = match of {
-                    Type::Tuple(elements) => elements,
-                    _ if any => {
-                        anys = vec![of.clone(); values.len()];
-                        &anys
-                    }
-                    _ => return None,
+                let Type::Tuple(elements) = ty else {
+                    return None;
                 };
                 if elements.len() != values.len() {
                     return None;

@@ -23,15 +23,13 @@ impl Typer<'_> {
             _ => return,
         };
         let mut known = HashMap::new();
-        let mut symbolic: Vec<(Option<String>, ConstantValue, Location)> = Vec::new();
+        let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
         for node in nodes {
-            // TYPE-8: fit erases the source type. Keep it alongside
-            // the key so that, for example, i64? and str? nulls differ.
+            // TYPE-8: fit includes the contained type in the key.
             let expected = super::fit::whole(ty).then_some(ty);
             let Ok(read) = self.typed_value(node, expected) else {
                 continue;
             };
-            let contained = read.contained_at(ty);
             let Ok(value) = crate::constant::fit(read, expected, self.env.program) else {
                 continue;
             };
@@ -40,21 +38,21 @@ impl Typer<'_> {
             self.defer_value_check(&value, node);
             let at = node.at();
             let first = if let Some(key) = value.key() {
-                match known.entry((contained, key)) {
+                match known.entry(key) {
                     Entry::Occupied(entry) => Some(*entry.get()),
                     Entry::Vacant(entry) => {
                         entry.insert(at);
                         None
                     }
                 }
-            } else if let Some((_, _, first)) = symbolic
+            } else if let Some((_, first)) = symbolic
                 .iter()
-                .find(|(ty, old, _)| *ty == contained && old.same(&value) == Some(true))
+                .find(|(old, _)| old.same(&value) == Some(true))
             {
                 Some(*first)
             } else {
                 if value.same(&value) == Some(true) {
-                    symbolic.push((contained, value, at));
+                    symbolic.push((value, at));
                 }
                 None
             };

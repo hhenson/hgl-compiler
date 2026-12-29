@@ -1855,10 +1855,15 @@ fn a_member_keeps_its_enum() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        keys,
-        [Some("m::A.x".to_string()), Some("m::B.x".to_string())]
-    );
+    // TYPE-8: the key records the box's type and its qualified member.
+    assert_ne!(keys[0], keys[1]);
+    for (key, member) in keys.iter().zip(["m::A.x", "m::B.x"]) {
+        let key = key.as_ref().unwrap();
+        assert!(
+            key.starts_with("any<") && key.ends_with(&format!(">({member})")),
+            "{key}"
+        );
+    }
 }
 
 /// Siblings of the member's enum and the list's size: a member

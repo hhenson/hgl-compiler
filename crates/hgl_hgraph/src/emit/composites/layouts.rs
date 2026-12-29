@@ -715,7 +715,13 @@ fn constant_argument(
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => {
             type_tag(value, queries)
         }
-        ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(value),
+        // TYPE-8: the structural tag includes the contained type.
+        ConstantValue::Boxed(..) | ConstantValue::Str(_) | ConstantValue::Duration(_) => {
+            value_tag(value)
+        }
+        ConstantValue::Null if matches!(kind, GenericKind::Value(Type::Nullable(inner)) if **inner == Type::Scalar(hgl_analyser::Scalar::Any)) => {
+            value_tag(value)
+        }
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
             Some(names::template_parameter(name))
         }
@@ -1087,8 +1093,17 @@ fn template_head(
             GenericKind::Value(
                 Type::Unknown
                 | Type::TypeValue
-                | Type::Scalar(hgl_analyser::Scalar::Str | hgl_analyser::Scalar::Duration),
+                | Type::Scalar(
+                    hgl_analyser::Scalar::Any
+                    | hgl_analyser::Scalar::Str
+                    | hgl_analyser::Scalar::Duration,
+                ),
             ) => format!("auto {name}"),
+            GenericKind::Value(Type::Nullable(inner))
+                if **inner == Type::Scalar(hgl_analyser::Scalar::Any) =>
+            {
+                format!("auto {name}")
+            }
             GenericKind::Value(
                 ty @ Type::Scalar(
                     hgl_analyser::Scalar::I64

@@ -435,3 +435,93 @@ fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
         &["2 key.unstable", "2 key.unstable"],
     );
 }
+
+/// TYPE-8, EXPR-7, EXPR-9: projections retain the type in each box.
+#[test]
+fn projected_boxes_compare_by_type_and_value() {
+    let shared = concat!(
+        "struct Flag<const X: bool> { v: i64 }\n",
+        "const NUMS: list<any> = [1, 1.0]\n",
+        "const PAIR: tuple<any, any> = (1, 1.0)\n",
+    );
+    expect(
+        &format!(
+            "{shared}const fn a(x: Flag<(NUMS[0] == NUMS[1])>) -> Flag<false> => x\n\
+             const fn b(x: Flag<(PAIR[0] != PAIR[1])>) -> Flag<true> => x\n\
+             const fn c(x: Flag<(NUMS[0] == PAIR[0])>) -> Flag<true> => x\n\
+             const fn distinct() -> set<any> => {{NUMS[0], PAIR[1]}}\n\
+             const fn distinct_keys() -> dict<any, i64> => {{NUMS[0]: 1, PAIR[1]: 2}}\n"
+        ),
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn duplicate() -> set<any> => {{NUMS[0], PAIR[0]}}\n"),
+        &["5 set.duplicate_member"],
+    );
+}
+
+/// TYPE-8, TYPE-14, GEN-5k: a nullable boxed whole keeps its type in
+/// the instance key. Lifting that box into any? keeps it present.
+#[test]
+fn generic_boxes_keep_their_nullable_type() {
+    let shared = concat!(
+        "struct Tag<const N: any> { v: i64 }\n",
+        "struct Maybe<const N: any?> { v: i64 }\n",
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const BOX_I: any = NONE_I\n",
+        "const BOX_S: any = NONE_S\n",
+        "const PRESENT_I: i64? = 7\n",
+        "const PRESENT_S: str? = \"seven\"\n",
+    );
+    expect(
+        &format!(
+            "{shared}const fn a(x: Tag<NONE_I>) -> Tag<BOX_I> => x\n\
+             const fn b(x: Maybe<NONE_I>) -> Maybe<null> => x\n\
+             const fn c(x: Maybe<PRESENT_I>) -> Maybe<7> => x\n\
+             struct Flag<const X: bool> {{ v: i64 }}\n\
+             const fn check_box<const N: any>(x: Flag<(N == BOX_I)>) -> Flag<(N == BOX_I)> => x\n\
+             const fn check_absent<const N: any?>(x: Flag<(N == null)>) -> Flag<(N == null)> => x\n\
+             const fn d(x: Flag<false>) -> Flag<false> => check_box<NONE_S>(x)\n\
+             const fn e(x: Flag<false>) -> Flag<false> => check_absent<BOX_I>(x)\n"
+        ),
+        &[],
+    );
+    for (from, to) in [
+        ("Tag<NONE_I>", "Tag<NONE_S>"),
+        ("Tag<PRESENT_I>", "Tag<7>"),
+        ("Tag<PRESENT_S>", "Tag<\"seven\">"),
+        ("Maybe<BOX_I>", "Maybe<null>"),
+        ("Maybe<BOX_I>", "Maybe<BOX_S>"),
+    ] {
+        expect(
+            &format!("{shared}const fn bad(x: {from}) -> {to} => x\n"),
+            &["10 type.mismatch"],
+        );
+    }
+}
+
+/// TYPE-3, GEN-8: only a literal can fit its entries individually.
+/// TYPE-14: an any destination supplies no context for a nested null.
+#[test]
+fn boxing_cannot_change_a_collection_or_type_a_bare_null() {
+    expect(
+        concat!(
+            "const MISSING_LIST: list<any?> = [null]\n",
+            "const fn take<const XS: list<any>>() -> i64 => 1\n",
+            "const fn bad() -> i64 => take<MISSING_LIST>()\n",
+        ),
+        &["4 type.mismatch"],
+    );
+    expect(
+        concat!(
+            "const fn take<const XS: list<any>>() -> i64 => 1\n",
+            "const fn bad<const XS: list<any?>>() -> i64 => take<XS>()\n",
+        ),
+        &["3 type.mismatch"],
+    );
+    expect(
+        "const fn bad() -> any => {\"a\": (null, 1)}\n",
+        &["2 null.context_type"],
+    );
+}

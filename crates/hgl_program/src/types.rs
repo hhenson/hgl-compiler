@@ -860,6 +860,9 @@ impl Eq for Constant {}
 /// that `f64`), and compares two ([`ConstantValue::same`]).
 #[derive(Debug, Clone)]
 pub enum ConstantValue {
+    /// TYPE-8, GEN-5k: a present box holds the exact source type, even
+    /// when its value is null. An absent optional box is simply Null.
+    Boxed(Box<Type>, Box<ConstantValue>),
     /// A type's identity, fixed at compilation (TYPE-18, GEN-13).
     Type(Box<Type>),
     /// A cold query whose operand selects its result only after

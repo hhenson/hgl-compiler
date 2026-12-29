@@ -51,6 +51,7 @@ struct Offers {
 /// including in the elementwise comparisons of lists and tuples.
 pub(super) fn contains_float_zero(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Boxed(_, value) => contains_float_zero(value),
         ConstantValue::Float(f) => *f == 0.0,
         ConstantValue::List(items) | ConstantValue::Tuple(items) => {
             items.iter().any(contains_float_zero)

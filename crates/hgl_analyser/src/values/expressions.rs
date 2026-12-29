@@ -1706,7 +1706,8 @@ impl<'a> Typer<'a> {
         if check_key {
             self.check_inferred_key(&ty, node);
         }
-        self.pairs(&items, Some(&ty), fit, expected.is_none())
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
+        self.pairs(&items, Some(&ty), fit, unexpected)
     }
 
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can

@@ -612,6 +612,9 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
     let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
+        ConstantValue::Boxed(ty, value) => {
+            sum(&mut [weight_with(ty, sizes), constant_weight(value)].into_iter())
+        }
         ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
@@ -657,16 +660,18 @@ pub(crate) fn placed_with(
         Argument::Type(ty) => Argument::Type(project(ty)),
         Argument::NoResult => Argument::NoResult,
         Argument::Constant(constant) => match &constant.value {
-            ConstantValue::Type(ty) => Argument::Constant(Constant {
-                text: constant.text.clone(),
-                value: ConstantValue::Type(Box::new(project(ty))),
-            }),
             ConstantValue::Parameter { at, .. } => given(*at)
                 .map(|given| Argument::Constant(given.clone()))
                 .unwrap_or_else(|| argument.clone()),
             value => Argument::Constant(Constant {
                 text: constant.text.clone(),
-                value: value.substituted(&|at| given(at).map(|given| given.value.clone())),
+                value: value.substituted_with_types(
+                    &|at| given(at).map(|given| given.value.clone()),
+                    &|descriptor| match descriptor {
+                        ConstantValue::Type(ty) => ConstantValue::Type(Box::new(project(ty))),
+                        _ => descriptor.clone(),
+                    },
+                ),
             }),
         },
     }
@@ -1214,6 +1219,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
             ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
                 1 + parts.iter().map(length).sum::<usize>()
             }
+            ConstantValue::Boxed(ty, value) => 2 + length_within(ty) + length(value),
             ConstantValue::Type(ty) => 2 + length_within(ty),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 let of = |(_, argument): &(Location, Argument)| match argument {
@@ -1462,6 +1468,16 @@ fn with_simplest_parts(
         ConstantValue::Tuple(values) => {
             let values = simplest_each(values, rules, room)?;
             values.map(ConstantValue::Tuple)
+        }
+        ConstantValue::Boxed(ty, value) => {
+            let new_ty = placed_type(ty, rules, room)?;
+            let new_value = simplest_within(value, rules, room)?;
+            (new_ty.is_some() || new_value.is_some()).then(|| {
+                ConstantValue::Boxed(
+                    new_ty.map(Box::new).unwrap_or_else(|| ty.clone()),
+                    new_value.map(Box::new).unwrap_or_else(|| value.clone()),
+                )
+            })
         }
         // TYPE-18: a type held as a value names constants too.
         ConstantValue::Type(ty) => {

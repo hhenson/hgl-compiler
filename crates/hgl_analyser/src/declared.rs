@@ -2554,17 +2554,23 @@ pub(crate) fn forward_match(
     own: &[Location],
     allow_unresolved: bool,
 ) -> bool {
+    // TYPE-8, TYPE-14: forwarding can widen the whole argument once.
+    let (ty, expected) = match (ty, expected) {
+        (Type::Nullable(left), Type::Nullable(right)) => (left.as_ref(), right.as_ref()),
+        (_, Type::Nullable(inner)) => (ty, inner.as_ref()),
+        _ => (ty, expected),
+    };
+    *expected == Type::Scalar(Scalar::Any) || forward_part(ty, expected, own, allow_unresolved)
+}
+
+// TYPE-3: the element types of an existing list or tuple are fixed.
+fn forward_part(ty: &Type, expected: &Type, own: &[Location], allow_unresolved: bool) -> bool {
     if allow_unresolved && (crate::constant::unknown(ty) || crate::constant::unknown(expected)) {
         return true;
     }
-    // TYPE-8: forwarding into a box widens in one direction only.
-    if *expected == Type::Scalar(Scalar::Any) {
-        return true;
-    }
-    let part = |left: &Type, right: &Type| forward_match(left, right, own, allow_unresolved);
+    let part = |left: &Type, right: &Type| forward_part(left, right, own, allow_unresolved);
     match (ty, expected) {
         (Type::Nullable(left), Type::Nullable(right)) => part(left, right),
-        (_, Type::Nullable(inner)) => part(ty, inner),
         (
             Type::List { element, size },
             Type::List {

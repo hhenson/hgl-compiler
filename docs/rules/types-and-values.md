@@ -239,6 +239,9 @@ analyser: partial
   Constant arithmetic and ordering cannot use a box's numeric payload.
   Constant equality distinguishes absence from a boxed typed null and
   compares contained types, as do duplicate key checks (EXPR-9).
+  List and tuple entries retain their boxes across projection (EXPR-7).
+  Generic constant arguments include the contained type in instance
+  identity and reconstruct that type when read (GEN-5k, GEN-8).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting

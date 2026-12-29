@@ -175,6 +175,9 @@ impl Emitter<'_> {
                 // nullable type. Template deduction cannot recover it
                 // from std::nullopt alone.
                 let mut operand = self.code_value(scope, of);
+                if !matches!(of.ty, Type::Nullable(_)) {
+                    return format!("::{}::any{{{operand}}}", runtime::NAMESPACE);
+                }
                 if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
                     let Some(ty) = self.written_type(&of.ty, of.at) else {
                         return self.missing_reason(at, &reasons::VALUE_EXPRESSION);

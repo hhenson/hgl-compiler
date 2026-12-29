@@ -463,6 +463,7 @@ fn infer_each(
 pub(super) fn value_position(ty: &Type, at: Location) -> bool {
     fn binds(value: &ConstantValue, at: Location) -> bool {
         match value {
+            ConstantValue::Boxed(_, value) => binds(value, at),
             ConstantValue::Parameter { at: slot, .. } => *slot == at,
             ConstantValue::List(items) | ConstantValue::Tuple(items) => {
                 items.iter().any(|item| binds(item, at))
@@ -488,6 +489,13 @@ fn infer_value(
     match (pattern, &actual.value) {
         (ConstantValue::Parameter { at, .. }, _) => {
             find(*at, Argument::Constant(actual.clone()), generics, found);
+        }
+        (ConstantValue::Boxed(a, pattern), ConstantValue::Boxed(b, value)) if a == b => {
+            let payload = Constant {
+                text: value.key().unwrap_or_else(|| actual.text.clone()),
+                value: (**value).clone(),
+            };
+            infer_value(pattern, &payload, generics, found);
         }
         (ConstantValue::List(patterns), ConstantValue::List(values))
         | (ConstantValue::Tuple(patterns), ConstantValue::Tuple(values))

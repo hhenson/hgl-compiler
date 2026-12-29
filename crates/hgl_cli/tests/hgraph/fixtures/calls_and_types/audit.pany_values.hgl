@@ -229,3 +229,42 @@ test unstable_keys_fail {
     assert raises("key.unstable") { let _n = dict_arg_fails_before_div(1.0) }
     assert raises("value.index_out_of_range") { let _b = eval_order_fails_left_first() }
 }
+
+# TYPE-8, TYPE-14, GEN-5k, GEN-8, EXPR-7
+struct Tag<const N: any> { v: i64 }
+const NUMS: list<any> = [1, 1.0]
+const PAIR: tuple<any, any> = (1, 1.0)
+const PRESENT_I: i64? = 7
+const PRESENT_S: str? = "seven"
+const NONE_I: i64? = null
+const NONE_S: str? = null
+const BOX_I: any = NONE_I
+const BOX_S: any = NONE_S
+const CALLED: i64? = make_optional()
+
+const fn make_optional() -> i64? => 7
+const fn take_box<const N: any>() -> any => N
+const fn is_absent<const N: any?>() -> bool => N == null
+
+test projected_boxes {
+    assert NUMS[0] != NUMS[1]
+    assert PAIR[0] != PAIR[1]
+    assert NUMS[0] == PAIR[0]
+    assert take_box<NUMS[0]>() != take_box<PAIR[1]>()
+}
+
+test generic_box_payloads {
+    assert take_box<PRESENT_I>() == box_optional<i64>(7)
+    assert take_box<CALLED>() == box_optional<i64>(7)
+    assert take_box<PRESENT_S>() == box_optional<str>("seven")
+    assert take_box<NONE_I>() == BOX_I
+    assert take_box<NONE_S>() == BOX_S
+    assert take_box<NONE_I>() != take_box<NONE_S>()
+    let i = Tag<NONE_I>(v: 1)
+    let s = Tag<NONE_S>(v: 1)
+    assert type(i) != type(s)
+    assert !is_absent<CALLED>()
+    assert !is_absent<BOX_I>()
+    assert !is_absent<BOX_S>()
+    assert is_absent<NONE_I>()
+}

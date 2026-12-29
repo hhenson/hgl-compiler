@@ -450,6 +450,11 @@ fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
             // Two tests may each declare the name (TST-1).
             Some(owner.qualified_declaration_name(&declared.name, declared.test_owner))
         }
+        ConstantValue::Boxed(ty, value) => Some(format!(
+            "any<{}>({})",
+            ty.identity()?,
+            declared_text(program, value)?
+        )),
         ConstantValue::Octets { read, .. } => declared_text(program, read),
         ConstantValue::Field(of, name) => Some(format!("{}.{name}", declared_text(program, of)?)),
         ConstantValue::Entry(of, key) => Some(format!(

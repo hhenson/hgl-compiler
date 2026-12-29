@@ -290,6 +290,7 @@ pub(super) fn read_out(
             };
             ConstantValue::Entry(boxed(of), Box::new(key))
         }
+        ConstantValue::Boxed(ty, of) => return super::box_value(ty.clone(), part(of)),
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
             return ConstantValue::Binary(*operator, boxed(left), boxed(right));

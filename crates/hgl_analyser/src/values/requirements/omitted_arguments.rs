@@ -142,6 +142,7 @@ impl Typer<'_> {
         // only reads N, so it cannot postpone the default.
         fn binds(value: &ConstantValue, at: Location) -> bool {
             match value {
+                ConstantValue::Boxed(_, value) => binds(value, at),
                 ConstantValue::Parameter { at: named, .. } => *named == at,
                 ConstantValue::Tuple(items) | ConstantValue::List(items) => {
                     items.iter().any(|item| binds(item, at))
