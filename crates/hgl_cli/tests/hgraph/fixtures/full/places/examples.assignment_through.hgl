@@ -75,7 +75,7 @@ test through {
     assert filled(P(x: 10)).x == 4
 }
 
-const fn put(d: dict<str, i64>?) -> dict<str, i64>? {
+const fn add_entry(d: dict<str, i64>?) -> dict<str, i64>? {
     var held = d
     held["new"] = 2
     bump(held["new"])
@@ -88,7 +88,7 @@ const fn change_pair(pair: tuple<i64, i64>?) -> tuple<i64, i64>? {
     return held
 }
 
-const fn add_first(xs: list<i64>?, by: i64) -> list<i64>? {
+const fn add_first(by: i64, xs: list<i64>?) -> list<i64>? {
     var held = xs
     held[0] += 8 // by
     return held
@@ -96,7 +96,7 @@ const fn add_first(xs: list<i64>?, by: i64) -> list<i64>? {
 
 const fn set_to(var target: i64, value: i64) { target = value }
 
-const fn pass_first(xs: list<i64>?, by: i64) -> list<i64>? {
+const fn pass_first(by: i64, xs: list<i64>?) -> list<i64>? {
     var held = xs
     set_to(held[0], 8 // by)
     return held
@@ -125,18 +125,18 @@ const fn fill_compound(xs: list<i64>?) -> list<i64>? {
 }
 
 test collection_places {
-    assert put(["old": 1])["new"] == 3
-    assert raises("value.null") { let lost = put(null) }
+    assert add_entry(["old": 1])["new"] == 3
+    assert raises("value.null") { let lost = add_entry(null) }
     assert change_pair((1, 2))[0] == 5
     assert raises("value.null") { let lost = change_pair(null) }
-    assert add_first([1], 2)[0] == 5
-    assert raises("numeric.division_by_zero") { let lost = add_first(null, 0) }
-    assert raises("value.null") { let lost = add_first(null, 2) }
-    assert pass_first([1], 2)[0] == 4
-    assert raises("numeric.division_by_zero") { let lost = pass_first(null, 0) }
-    assert raises("value.null") { let lost = pass_first(null, 2) }
-    let filled = fill_at_call(null)
-    assert filled[0] == 9 && filled[1] == 2
+    assert add_first(2, [1])[0] == 5
+    assert raises("numeric.division_by_zero") { let lost = add_first(0, null) }
+    assert raises("value.null") { let lost = add_first(2, null) }
+    assert pass_first(2, [1])[0] == 4
+    assert raises("numeric.division_by_zero") { let lost = pass_first(0, null) }
+    assert raises("value.null") { let lost = pass_first(2, null) }
+    let assigned = fill_at_call(null)
+    assert assigned[0] == 9 && assigned[1] == 2
     let compounded = fill_compound(null)
     assert compounded[0] == 10 && compounded[1] == 2
 }
