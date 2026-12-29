@@ -576,6 +576,36 @@ fn a_path_library_with_another_name_is_refused() {
     );
 }
 
+/// LIB-10, #2226: a new lock follows the project umask, and rewrites
+/// preserve the permissions set on the existing lock.
+#[cfg(unix)]
+#[test]
+fn fetch_keeps_a_shared_lock_readable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::new();
+    for name in ["local", "extra"] {
+        let path = world.path(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("hgl.toml"), library(name)).unwrap();
+    }
+    let one = "[dependencies]\nlocal = { path = \"../local\" }\n";
+    let two = format!("{one}extra = {{ path = \"../extra\" }}\n");
+    world.manifest(one);
+    let lock = world.lock_file();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(mode(&lock), mode(&world.project().join("hgl.toml")));
+
+    for (permissions, manifest, libraries) in [(0o664, two.as_str(), 2), (0o640, one, 1)] {
+        fs::set_permissions(&lock, fs::Permissions::from_mode(permissions)).unwrap();
+        world.manifest(manifest);
+        assert_status(&world.fetch(&[]), 0);
+        assert_eq!(world.lock().libraries.len(), libraries);
+        assert_eq!(mode(&lock), permissions);
+    }
+}
+
 /// Item 8: no such address is one message with the library, the address
 /// and git's own last line, status 2.
 #[test]

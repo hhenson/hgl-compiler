@@ -4,13 +4,17 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-/// Whether `path` ends in a separator, or in `.` after one.
-fn needs_directory(path: &Path) -> bool {
+/// The trailing name that `components` drops from a directory lookup.
+fn directory_suffix(path: &Path) -> Option<&'static str> {
     let bytes = path.as_os_str().as_encoded_bytes();
-    let bytes = bytes.strip_suffix(b".").unwrap_or(bytes);
+    let (bytes, suffix) = match bytes.strip_suffix(b".") {
+        Some(prefix) => (prefix, "."),
+        None => (bytes, ""),
+    };
     bytes
         .last()
-        .is_some_and(|&last| std::path::is_separator(last.into()))
+        .filter(|&&last| std::path::is_separator(last.into()))
+        .map(|_| suffix)
 }
 
 /// Resolve each link before processing the next component. The caller
@@ -53,10 +57,10 @@ pub(crate) fn resolve_path(
                 other => resolved.push(other.as_os_str()),
             }
         }
-        // `components` drops a last `/` or `/.`, which only a directory
-        // may have. An empty name keeps it for the lookup.
-        if needs_directory(path) {
-            lookup(&resolved.join(""))?;
+        // A slash requires a directory. Looking up its final dot also
+        // requires search permission inside that directory.
+        if let Some(suffix) = directory_suffix(path) {
+            lookup(&resolved.join(suffix))?;
         }
         Ok(())
     }
