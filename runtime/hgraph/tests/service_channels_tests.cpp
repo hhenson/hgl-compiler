@@ -7,6 +7,8 @@
 
 #include <functional>
 #include <memory>
+#include <source_location>
+#include <type_traits>
 #include <vector>
 
 using namespace hglrt_service_channels_test;
@@ -113,7 +115,46 @@ std::size_t left_of_five(const std::function<void(Wiring&)>& serves, const std::
     return book->held();
 }
 
-TEST_CASE("under `conflate` alone an instance holds the last arrival of the earlier cycles (CSVC-11)") {
+using Members = hgraph::TSS<i64>;
+using Row = hgraph::TSL<Integer, hgraph::unbounded_tsl_size>;
+using RowBook = hgraph::TSD<i64, Row>;
+using Both = hgraph::UnNamedTSB<hgraph::Field<"_0", Integer>, hgraph::Field<"_1", Row>>;
+template <class R>
+using ChangeOf = typename hglrt::endpoint_read<R>::delta_type;
+
+/// The `n`-th change of a result of the form R. Each names what an earlier one
+/// named, and those of a set and of a list remove as well.
+template <class R>
+ChangeOf<R> nth(i64 n) {
+    ChangeOf<R> change{};
+    if constexpr (std::is_same_v<R, Members>) {
+        change.added.insert(n % 2);
+        change.removed.insert((n + 1) % 2);
+    } else if constexpr (std::is_same_v<R, Row>) {
+        // The list has two positions and one in turn.
+        change.updated.emplace(0, n);
+        if (n % 2 == 1) {
+            change.updated.emplace(1, n);
+        } else {
+            change.size_modified = 1;
+        }
+    } else if constexpr (std::is_same_v<R, RowBook>) {
+        change.updated.emplace(1, nth<Row>(n));
+    } else {
+        channels::detail::part_of<0>(change) = n;
+        channels::detail::part_of<1>(change) = nth<Row>(n);
+    }
+    return change;
+}
+template <class R>
+struct WritesNth {
+    static constexpr auto name = "test::writes_nth";
+    static void eval(hgraph::In<"value", Integer> value, hgraph::Out<R> out) {
+        hglrt::publish_as_form(out, nth<R>(value.value()), std::source_location::current());
+    }
+};
+
+TEST_CASE("under `conflate` alone an instance holds the arrivals of the earlier cycles as one (CSVC-11)") {
     const Dense<i64> five{1, 2, 3, 4, 5};
     const auto integers = [&](Wiring& wiring) {
         services::serve_channel<void, Integer>(wiring, wire, replayed(wiring, five));
@@ -127,13 +168,31 @@ TEST_CASE("under `conflate` alone an instance holds the last arrival of the earl
     CHECK(left_of_five(integers, {Form::conflate, Form::burst}) == 5);
     CHECK(left_of_five(integers, {Form::burst, Form::conflate}) == 5);
     CHECK(left_of_five(integers, {Form::plain, Form::burst, Form::conflate}) == 5);
-    // A dictionary's delta leaves what it does not name, so none replaces another.
-    CHECK(left_of_five<Book>(
-              [&](Wiring& wiring) {
-                  services::serve_channel<void, Book>(wiring, wire,
-                                                      hgraph::wire<Books>(wiring, replayed(wiring, five)));
-              },
-              {Form::conflate}) == 5);
+    // A dictionary's delta leaves what it does not name, so the deltas merge.
+    const auto dictionaries = [&](Wiring& wiring) {
+        services::serve_channel<void, Book>(wiring, wire, hgraph::wire<Books>(wiring, replayed(wiring, five)));
+    };
+    CHECK(left_of_five<Book>(dictionaries, {Form::conflate}) == 2);
+    CHECK(left_of_five<Book>(dictionaries, {Form::plain}) == 5);
+    CHECK(left_of_five<Book>(dictionaries, {Form::conflate, Form::burst}) == 5);
+}
+
+/// What an instance of the result R holds of five changes under `conflate`.
+template <class R>
+std::size_t left_of_changes() {
+    return left_of_five<R>(
+        [](Wiring& wiring) {
+            services::serve_channel<void, R>(
+                wiring, wire, hgraph::wire<WritesNth<R>>(wiring, replayed(wiring, Dense<i64>{1, 2, 3, 4, 5})));
+        },
+        {Form::conflate});
+}
+
+TEST_CASE("under `conflate` the deltas of a structured result merge as they arrive (CSVC-11, #2696)") {
+    CHECK(left_of_changes<Members>() == 2);
+    CHECK(left_of_changes<Row>() == 2);
+    CHECK(left_of_changes<RowBook>() == 2);
+    CHECK(left_of_changes<Both>() == 2);
 }
 
 /// `gathered` of a call that says its form before the run, as the compiler has it.
@@ -164,6 +223,29 @@ TEST_CASE("under `conflate` deltas merge into the net change (SVC-16, CSVC-11, E
     CHECK(books<Form::conflate>({11, 22, 13}, {0, _, _, 1}) == Ran{{"3: heard { 1: 3 2: 2 }"}, 4});
     // The key that comes and goes is named by neither.
     CHECK(books<Form::conflate>({11, -22}, {0, _, 1}) == Ran{{"2: heard { 2: 2 }"}, 3});
+}
+
+/// `books` of a `conflate` that says its form before the run, as the compiler has it.
+Ran newest_book(const Dense<i64>& assigned, const Dense<i64>& on) {
+    return run<void, Book>(
+        [&](Wiring& wiring, const auto&) {
+            services::serve_channel<void, Book>(wiring, wire,
+                                                hgraph::wire<Books>(wiring, replayed(wiring, assigned)));
+        },
+        [&](Wiring& wiring, const auto&) {
+            hglrt::channels::receives(wire, Form::conflate);
+            const auto selector = replayed(wiring, on);
+            say(wiring, "heard",
+                selected<CallsWith<Form::conflate, void, Book>, Book>(wiring, selector, selector));
+        });
+}
+
+TEST_CASE("deltas that merge as they arrive come to the same net change (CSVC-11, CSVC-12, END-5)") {
+    CHECK(newest_book({11, 22, 13}, {0, _, _, _, 1}) == Ran{{"4: heard { 1: 3 2: 2 }"}, 4});
+    // A key that is removed and set again.
+    CHECK(newest_book({11, -22, 13}, {0, _, _, _, 1}) == Ran{{"4: heard { 1: 3 2: 2 }"}, 4});
+    // The one made in the cycle of the take waits beside those taken.
+    CHECK(newest_book({11, -22, 13}, {0, _, 1}) == Ran{{"2: heard { 2: 2 }", "3: heard { 1: 3 }"}, 4});
 }
 
 } // namespace

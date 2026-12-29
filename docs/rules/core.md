@@ -2394,7 +2394,7 @@ hgraph: partial
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
 - `emit/channels.rs` writes what uses it for a native adaptor.
-- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
+- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Where every call is a `conflate`, it merges the arrivals of the earlier cycles as they arrive, by `arrivals.h`, and holds one made in the cycle beside them: of a scalar or an atomic the last alone, and of a structured type what the deltas come to. A delta that stays separate above does here too, and is held until the call takes it.
 - Left: the net change alone of a list, and of a dictionary whose entries are structs, tuples or lists (#2026).
 - Left: a partial update to a nullable struct that has no value fails, but not where a later offer in the same batch removes the key, position or field that holds it. The removal alone is then published (#4117).
 
