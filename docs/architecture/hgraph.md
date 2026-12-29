@@ -520,6 +520,7 @@ toolchain, workspace, and processes for native builds and runs.
 | `CXX` | The compiler, of the platform's family: GCC 15 or later on Linux, Apple clang 21 or later on macOS. Otherwise, on Linux, the first of `g++-17`, `g++-16`, `g++-15`, `g++` on the `PATH` that is GCC 15 or later, and on macOS `clang++`. A compiler is known by the macros it defines (`-dM -E`), not by its name |
 | `HGL_CPP_FLAGS` | Flags added to every compile and link, the runtime library's too: `-O2`, `-g`, the sanitizers |
 | `HGL_NATIVE_CACHE` | Where builds are kept; otherwise `hgl/native` in the user's cache directory |
+| `HGL_NATIVE_LIBRARIES` | A directory of ready-made runtime libraries, shared by caches; nothing is kept there where it is not set |
 | `CMAKE_BUILD_PARALLEL_LEVEL` | How many jobs a build, and the executables run, take at once, where [`--jobs`](cli.md#build-jobs) does not say |
 
 Every SDK resolved for `build`, `test` or `run` (named by
@@ -644,6 +645,26 @@ header and checks for both `hgl_pch.h` and its compiled form on reuse
 it skips that step and requires an explicit `null` header in the description.
 The toolchain key is part of the program stamp, so switching modes also
 updates the workspace's Ninja commands.
+
+The toolchain's hash holds the paths of the SDK, its dependencies and the
+compiler, so a cache made with those in another directory is not found.
+`HGL_NATIVE_LIBRARIES` names a directory where the installed `libhglrt` is
+also kept, in `KEY/runtime`, under a digest of contents alone
+(`crates/hgl_hgraph_driver/src/hgraph/sdk/library.rs`): the runtime
+library's sources but for its tests, the SDK's and the dependencies' headers,
+libraries and CMake packages, the compiler's contents, version, banner and
+environment, the flags, the platform and the kind of build. A new toolchain
+takes a copy, checked against `KEY/digest`. When the key is new it compiles
+the library and leaves it there, by a rename, so that runs share the
+directory with no lock. Two runs that meet the same new key both compile it.
+A directory that may only be read is used as it is. `hgl` removes no entry.
+
+The description and the precompiled header are made for each toolchain,
+since both name the headers by absolute paths. A kept library has no run
+paths. The programs that link it get those of the runtime library, the SDK
+and the dependencies. Its debug information names the sources where they
+were compiled. A test of how the library is made unsets the variable.
+
 What differs between the two families is said in one place, `Family` in
 `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
 `-Wl,--disable-new-dtags`, so that the SDK's libraries find their

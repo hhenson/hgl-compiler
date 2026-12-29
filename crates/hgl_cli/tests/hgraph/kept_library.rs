@@ -1,0 +1,75 @@
+//! A runtime library kept ready-made in `HGL_NATIVE_LIBRARIES` (#4136): a
+//! run with an empty cache takes it, and a program links and runs with it.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+
+use super::executable::publish_executable;
+use super::{argument, hgl_in, scratch, sdk_named, text, write};
+
+const SOURCE: &str = "module demo.kept\n\
+    export fn pulse(const value: i64) -> i64 { yield 1s: value }\n\
+    test sums { assert 2 + 3 == 5 }\n";
+
+/// Records each build that CMake is asked for. The runtime library's is
+/// the only one: the description of a program is configured alone.
+const CMAKE: &str = r#"#!/bin/sh
+if [ "$1" = --build ]; then
+    printf '%s\n' "$*" >>"$HGL_TEST_CMAKE_TRACE"
+fi
+exec "$HGL_TEST_REAL_TOOL" "$@"
+"#;
+
+/// The first run compiles the library and keeps it. The second has another
+/// cache, compiles no library, and its program runs.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_second_cache_takes_the_kept_runtime_library() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("kept-library");
+    let source = write(&root, "kept.hgl", SOURCE);
+    let bin = root.join("bin");
+    publish_executable(
+        &bin.join("cmake"),
+        CMAKE.as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let path = path.to_str().unwrap();
+    let real = argument(&which::which("cmake").expect("the SDK's build uses CMake"));
+    let trace = root.join("cmake.log");
+    let traced = argument(&trace);
+    let store = root.join("libraries");
+    let libraries = argument(&store);
+    // CMake quotes the run paths of a cache with a space in its path.
+    for name in ["first", "second cache"] {
+        let cache = argument(&root.join(name));
+        let output = hgl_in(
+            &["test", &source, "--target", "hgraph"],
+            &[
+                ("PATH", path),
+                ("HGL_TEST_REAL_TOOL", &real),
+                ("HGL_TEST_CMAKE_TRACE", &traced),
+                ("HGL_NATIVE_CACHE", &cache),
+                ("HGL_NATIVE_LIBRARIES", &libraries),
+            ],
+            &[],
+        );
+        let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(0), "{name}: {said}");
+        assert!(
+            said.contains("executable cases: 1 passed, 0 failed, 0 not run"),
+            "{name}: {said}"
+        );
+        assert!(!said.contains("is not kept"), "{name}: {said}");
+        // The second run adds no build to the first one's.
+        let builds = fs::read_to_string(&trace).unwrap();
+        assert_eq!(builds.lines().count(), 1, "{name}: {builds}");
+        assert_eq!(fs::read_dir(&store).unwrap().count(), 1, "{name}");
+    }
+}
