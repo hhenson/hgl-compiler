@@ -892,7 +892,12 @@ impl Toolchain {
         if let Some(jobs) = jobs {
             built.arg("--parallel").arg(jobs);
         }
-        run("the runtime library's build", &mut built, interrupt)?;
+        let clock = super::timing::Timing::start();
+        let result = run("the runtime library's build", &mut built, interrupt);
+        if let Some(clock) = clock {
+            clock.ninja(&build.join(".ninja_log"), &[], true);
+        }
+        result?;
         run(
             "the runtime library's installation",
             cmake_command(cmake, held)?.arg("--install").arg(&build),
@@ -1006,13 +1011,14 @@ impl Toolchain {
                     .to_string()
             )
         );
-        run(
-            "the precompiled header",
-            native_command(Path::new("/bin/sh"), held)?
-                .arg("-c")
-                .arg(command),
-            interrupt,
-        )?;
+        let mut shell = native_command(Path::new("/bin/sh"), held)?;
+        shell.arg("-c").arg(command);
+        let clock = super::timing::Timing::start();
+        let result = run("the precompiled header", &mut shell, interrupt);
+        if let Some(clock) = clock {
+            clock.header();
+        }
+        result?;
         Ok(Some(header.display().to_string()))
     }
 }
