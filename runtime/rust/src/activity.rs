@@ -80,13 +80,22 @@ impl Activity {
     }
 
     /// As the node is made: what is passive by declaration, and what it switches.
-    pub(crate) fn starts<P: Piece>(&mut self) {
+    pub(crate) fn starts<P: Piece>(activity: Option<&mut Self>) {
         // END-5, TIME-5, TIME-9: only declared positions can be active or switched.
-        *self = Activity {
-            active: initial::<P>(),
-            switched: bits::<P>(P::SWITCHED),
-            input_woke: false,
-        };
+        let active = initial::<P>();
+        let switched = bits::<P>(P::SWITCHED);
+        if let Some(activity) = activity {
+            *activity = Activity {
+                active,
+                switched,
+                input_woke: false,
+            };
+        } else {
+            assert_eq!(
+                switched, 0,
+                "a node with a `Piece::SWITCHED` gives its `Piece::activity`"
+            );
+        }
     }
 
     /// Which inputs are active, as a bit for each.

@@ -60,7 +60,7 @@ stored! {
     pub struct Wrong { activity: Activity }
 }
 impl Piece for Wrong {
-    const DESC: &'static NodeDesc = &desc("wrong");
+    const DESC: &'static NodeDesc = &desc("wrong", 1);
     const SWITCHED: u64 = 0b10;
     type Consts = Calls;
     type In = (i64, i64);
@@ -95,10 +95,53 @@ impl Piece for Wrong {
     }
 }
 
-const fn desc(name: &'static str) -> NodeDesc {
-    let (file, line) = ("wrong.hgl", 1);
-    let at = Place { file, line };
+const fn desc(name: &'static str, line: u32) -> NodeDesc {
+    let at = Place {
+        file: "wrong.hgl",
+        line,
+    };
     NodeDesc { name, at }
+}
+
+node! {
+    /// A passive bit above the engine's mask, without a switchable input.
+    BadPassive, 1, {},
+    (_x: i64) -> i64,
+    |_own, _out, _cx| {}
+    const PASSIVE: u64 = 1 << 16;
+}
+
+node! {
+    /// A switchable bit above the engine's mask.
+    BadSwitched, 1, { activity: Activity = Activity::new() },
+    (_x: i64) -> i64,
+    |_own, _out, _cx| {}
+    const SWITCHED: u64 = 1 << 63;
+    fn activity(&mut self) -> Option<&mut Activity> {
+        Some(&mut self.activity)
+    }
+}
+
+/// END-5, TIME-5, TIME-9. Validate both declarations at init, before
+/// narrowing, including when the node has no activity field.
+#[test]
+fn an_input_mask_cannot_name_an_absent_input() {
+    fn check<P: Piece<Consts = (), In = (i64,), Out = i64>>() {
+        let mut wiring = Wiring::new();
+        let x = row(&mut wiring, "1");
+        let made = wiring.node::<P>((), (x,));
+        wiring.result(made);
+        let failed = simulate(wiring.plan()).failed.expect("it fails").first;
+        assert_eq!((failed.code, failed.phase), (Failure::PANIC, Phase::Init));
+        assert!(
+            failed
+                .panic
+                .unwrap()
+                .contains("activity outside the node's inputs")
+        );
+    }
+    check::<BadPassive>();
+    check::<BadSwitched>();
 }
 
 /// It is a fault of the emitter, and no wrong answer.
@@ -122,7 +165,7 @@ stored! {
     pub struct Forgets {}
 }
 impl Piece for Forgets {
-    const DESC: &'static NodeDesc = &desc("forgets");
+    const DESC: &'static NodeDesc = &desc("forgets", 1);
     const SWITCHED: u64 = 1;
     type Consts = ();
     type In = (i64,);
@@ -161,7 +204,7 @@ stored! {
     pub struct Counts { activity: Activity, ran: i64 }
 }
 impl Piece for Counts {
-    const DESC: &'static NodeDesc = &desc("counts");
+    const DESC: &'static NodeDesc = &desc("counts", 1);
     const SWITCHED: u64 = 1;
     type Consts = ();
     type In = (i64,);

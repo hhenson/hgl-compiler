@@ -174,14 +174,7 @@ impl<P: Piece> Record<P> {
             Job::Init(start) => {
                 phase = Phase::Init;
                 P::init(consts).map(|mut own| {
-                    let activity = own.activity();
-                    assert!(
-                        P::SWITCHED == 0 || activity.is_some(),
-                        "a node with a `Piece::SWITCHED` gives its `Piece::activity`"
-                    );
-                    if let Some(activity) = activity {
-                        activity.starts::<P>();
-                    }
+                    crate::Activity::starts::<P>(own.activity());
                     let out = Stamped::never(P::Out::default());
                     start.make(*at, Node { out, own });
                 })

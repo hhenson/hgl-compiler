@@ -3,6 +3,7 @@
 // code alone, each run in an hgraph graph in simulation. Each node keeps what it saw
 // in a list of the test's, which the test then reads.
 #include "list_nodes.h"
+#include "../src/map_entries.h"
 
 #include <hgraph/types/subgraph_wiring.h>
 
@@ -790,15 +791,18 @@ struct WriteDroppingBooks {
     }
 };
 
-struct SaveFirstBook {
+template <class B>
+struct SaveBook {
     static constexpr auto name = "test::save_first_book";
 
     static void eval(hgraph::In<"once", hgraph::TS<i64>>,
-                     hgraph::In<"books", Books, hgraph::InputActivity::Passive> books,
-                     hgraph::Out<hgraph::REF<Book>> out_) {
+                     hgraph::In<"books", hgraph::TSL<B>, hgraph::InputActivity::Passive> books,
+                     hgraph::Out<hgraph::REF<B>> out_) {
         out_.set(books.base().indexed_child_at(0).reference());
     }
 };
+
+using SaveFirstBook = SaveBook<Book>;
 
 struct DroppedBookState {
     bool valid;
@@ -851,21 +855,34 @@ struct DropSilentBook {
             hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.updated = {{0, 7}}}}}}}}});
         } else if (step.value() == 1) {
             hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.removed = {0}}}}}}}});
+            // The mapped dictionary loses its last value but keeps the key.
+            hglrt::keyed_detail::withdraw_value(out[0].base());
         } else {
             hglrt::publish(out, Delta{.size_modified = 0});
         }
     }
 };
 
-struct SaveVacantList {
-    static constexpr auto name = "test::save_vacant_list";
+template <class V>
+struct SaveEntry {
+    static constexpr auto name = "test::save_entry";
+    using Rows = hgraph::TSL<hgraph::TSD<i64, V>>;
 
     static void eval(hgraph::In<"once", hgraph::TS<i64>>,
-                     hgraph::In<"books", ListBooks, hgraph::InputActivity::Passive> books,
-                     hgraph::Out<hgraph::REF<Growing>> out) {
+                     hgraph::In<"books", Rows, hgraph::InputActivity::Passive> books,
+                     hgraph::Out<hgraph::REF<V>> out) {
         const hgraph::Value key{i64{1}};
         const auto book = books.base().indexed_child_at(0);
         out.set(book.as_dict().at(key.view()).reference());
+    }
+};
+
+struct WatchSilentBook {
+    static constexpr auto name = "test::watch_silent_book";
+    static inline std::vector<bool> seen;
+
+    static void eval(hgraph::In<"book", ListBook, hgraph::InputValidity::Unchecked> book) {
+        seen.push_back(book.valid());
     }
 };
 
@@ -879,16 +896,68 @@ struct ReadVacantList {
     }
 };
 
-TEST_CASE("a saved list loses its vacant extent on silent key removal (TIME-10, END-10, TYPE-16, EXPR-7)") {
+TEST_CASE("a saved list loses its vacant extent without waking its silent book "
+          "(TIME-7, END-5, TIME-10, END-10, TYPE-16, EXPR-7)") {
     ReadVacantList::sizes.clear();
+    WatchSilentBook::seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
         const auto books = hgraph::wire<DropSilentBook>(wiring, steps);
-        const auto saved =
-            hgraph::wire<SaveVacantList>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Growing>();
+        const auto once = replayed(wiring, Dense<i64>{1});
+        const auto saved = hgraph::wire<SaveEntry<Growing>>(wiring, once, books).as<Growing>();
+        const auto book = hgraph::wire<SaveBook<ListBook>>(wiring, once, books).as<ListBook>();
+        hgraph::wire<WatchSilentBook>(wiring, book);
         hgraph::wire<ReadVacantList>(wiring, steps, saved);
     });
     CHECK(ReadVacantList::sizes == std::vector<std::size_t>{1, 1, 0});
+    CHECK(WatchSilentBook::seen == std::vector<bool>{true, false});
+}
+
+using Warming = hgraph::TSW<i64, 3, 2>;
+using WindowBooks = hgraph::TSL<hgraph::TSD<i64, Warming>>;
+
+struct DropWarmBook {
+    static constexpr auto name = "test::drop_warm_book";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<WindowBooks> out) {
+        if (step.value() == 0) {
+            out.resize(1);
+            auto book = out[0];
+            book[1].push(7);
+        } else if (step.value() == 1) {
+            // Bare SDK invalidation retains the sample beneath this silent key.
+            auto book = out[0];
+            auto child = book[1];
+            static_cast<void>(child.base().begin_mutation(out.evaluation_time()).invalidate());
+            hglrt::keyed_detail::withdraw_value(book.base());
+            CHECK_FALSE(book.valid());
+        } else {
+            using Delta = hglrt::endpoint_read<WindowBooks>::delta_type;
+            hglrt::publish(out, Delta{.size_modified = 0});
+        }
+    }
+};
+
+struct ReadWarmWindow {
+    static constexpr auto name = "test::read_warm_window";
+    static inline std::vector<std::size_t> sizes;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"window", Warming, hgraph::InputValidity::Unchecked> window) {
+        sizes.push_back(window.base().data_view().as_window().size());
+    }
+};
+
+TEST_CASE("a silent key loses retained warmup samples on removal (TIME-10, END-10, TYPE-11)") {
+    ReadWarmWindow::sizes.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
+        const auto books = hgraph::wire<DropWarmBook>(wiring, steps);
+        const auto saved =
+            hgraph::wire<SaveEntry<Warming>>(wiring, replayed(wiring, Dense<i64>{1}), books).as<Warming>();
+        hgraph::wire<ReadWarmWindow>(wiring, steps, saved);
+    });
+    CHECK(ReadWarmWindow::sizes == std::vector<std::size_t>{1, 1, 0});
 }
 
 using EmptyRow = hgraph::TSL<hgraph::TS<i64>, 0>;

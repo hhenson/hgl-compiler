@@ -348,6 +348,38 @@ fn chain(a: bool, b: bool, c: bool) -> bool => all_(a, b, c)
     assert_eq!(said, ["2: the lifted call of `all_`"]);
 }
 
+/// EXPR-2, ERR-9: both connections can hold back the call (FN-11).
+/// Exercise the writer with that admission policy on a lowered named call.
+#[test]
+fn a_lifted_call_reports_the_first_written_input() {
+    use hgl_lower::{selection::Step, services::BodyId, wire::Wired};
+
+    let source = "module m
+fn f(x: i64, y: i64) -> i64 => sub_(rhs: y, lhs: x)
+";
+    crate::tests::lowered(&[("m.hgl", source)], |lowered| {
+        let module = lowered.program.module_index("m").unwrap();
+        let id = BodyId::Declared((module, 0));
+        let mut graph = lowered.graphs.body(id).unwrap().as_ref().unwrap().clone();
+        let Step::Wire(wire) = &mut graph.graph.body[0].steps[0] else {
+            panic!("expected a wire");
+        };
+        let Wired::Lifted { lifted, .. } = &mut wire.what else {
+            panic!("expected a lifted call");
+        };
+        for admission in &mut lifted.admits {
+            admission.as_mut().unwrap().holds_back = true;
+        }
+        let names = crate::names::ProgramNames::of(lowered);
+        let piece = crate::graphs::Writer::new(lowered, &names, module).graph(0, None, &graph);
+        let message = piece.reach.broken.unwrap().message;
+        assert!(
+            message.contains("the input `rhs` of the lifted call of `sub_`"),
+            "{message}"
+        );
+    });
+}
+
 /// EXPR-2, ERR-9: both options are unsupported. The first written wins.
 #[test]
 fn a_lifted_call_reports_the_first_written_refusal() {
