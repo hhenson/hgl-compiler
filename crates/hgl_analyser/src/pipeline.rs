@@ -268,8 +268,8 @@ fn resolve_store(
             declare::declare(module, store, omitted, diagnostics);
         }
     }
-    imports::resolve_except(&mut program, diagnostics, resolved);
-    error_codes::check(&mut program, diagnostics);
+    let graph = imports::resolve_except(&mut program, diagnostics, resolved);
+    error_codes::check(&mut program, &graph, diagnostics);
     let before_bodies = diagnostics.len();
     resolve::resolve_except(&mut program, store, diagnostics, resolved);
     let prefix = installed.map_or(&[][..], |(_, core)| core.selected.owners.as_slice());
