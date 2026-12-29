@@ -1308,6 +1308,30 @@ fn boxed(b: bool, n: i64, const x: any, const y: any) -> i64 {
     debug_print("after")
     return n
 }
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn open_test(b: bool, shape: Shape, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        if shape is Round { return n }
+        return n
+    }
+    debug_print("after")
+    return n
+}
+fn open_cast(b: bool, shape: Shape, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        let round = shape as Round
+        return n
+    }
+    debug_print("after")
+    return n
+}
+const fn area(shape: Shape) -> i64 => 1
+fn open_lift(b: bool, shape: Shape, n: i64) -> i64 {
+    if b { let k = 1 } else { return area(shape) }
+    debug_print("after")
+    return n
+}
 fn passed(n: i64) -> i64 => n
 fn one_graph_more(b: bool, n: i64) -> i64 {
     if b { let k = 1 } else { return passed(n) }
@@ -1400,6 +1424,9 @@ fn argument_followed(b: bool, n: i64) -> i64 {
         ("quiet", Some(true)),
         ("harmless", None),
         ("boxed", Some(true)),
+        ("open_test", Some(true)),
+        ("open_cast", Some(true)),
+        ("open_lift", Some(true)),
         ("one_graph_more", Some(true)),
         ("branch_fails", Some(true)),
         ("tail_fails", Some(true)),

@@ -28,7 +28,9 @@ use crate::{
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
-    wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Collector},
+    wire::{
+        self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector,
+    },
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
@@ -163,9 +165,18 @@ pub struct Graph {
     /// makes a call that sends to a service or an adaptor, or holds a child or
     /// calls a graph for which `holds_sink` is true.
     pub holds_sink: bool,
+    /// GEN-39e, FN-3: the programs in which this graph holds a sink only
+    /// through what a dispatch call in it can choose there. Empty where
+    /// [`Graph::holds_sink`] is true.
+    pub holds_sink_in: Vec<ProgramId>,
 }
 
 impl Graph {
+    /// FN-3: whether this graph holds a sink where `program` wires it.
+    pub fn holds_sink_for(&self, program: ProgramId) -> bool {
+        self.holds_sink || self.holds_sink_in.contains(&program)
+    }
+
     /// The one call a child of a map, a reduction or a capture is, and the
     /// producers before it, whose temps it takes (MAP-1, RED-5, ERR-7).
     ///
@@ -1375,6 +1386,7 @@ fn selection(
                     body,
                     gives: gives.clone(),
                     holds_sink: false,
+                    holds_sink_in: Vec::new(),
                 },
             }
         })

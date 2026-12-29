@@ -1,0 +1,80 @@
+module given.continued
+
+# FN-3, CTRL-5, TIME-9a.1: a returning `if` or `switch` that takes connections
+# with a plain abstract struct in them. Wiring evaluates its branches and what
+# follows them once, in the order written, and each branch knows the struct.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+const fn counted(store: GlobalState, k: f64) -> f64 {
+    let last: f64 = get(store, "given_continued")
+    put(store, "given_continued", last * 10.0 + k)
+    return last * 10.0 + k
+}
+
+fn build(shape: Shape) -> f64 {
+    if shape is Square { return shape.side }
+    if shape is Round { return shape.radius }
+    return -1.0
+}
+
+fn scaled(x: f64, const by: f64) -> f64 { when { return x * by } }
+
+fn followed(b: bool, c: bool, round: Round, square: Square) -> f64 {
+    inject global_state
+    put(global_state, "given_continued", 0.0)
+    var shape: Shape = round
+    if b {
+        let first = counted(global_state, 1.0)
+        if c { return scaled(build(shape), first) }
+    } else {
+        shape = square
+        let second = counted(global_state, 2.0)
+    }
+    return scaled(build(shape), counted(global_state, 3.0))
+}
+
+fn cased(choice: i64, round: Round) -> Shape {
+    inject global_state
+    put(global_state, "given_continued", 0.0)
+    let shape: Shape = round
+    switch choice {
+        case 1: return shape
+        case 2: let first = counted(global_state, 1.0)
+        default: let second = counted(global_state, 2.0)
+    }
+    let third = counted(global_state, 3.0)
+    return shape
+}
+
+fn case_radius(choice: i64, round: Round) -> f64 {
+    inject global_state
+    let chosen = cased(choice, round)
+    let calls: f64 = get(global_state, "given_continued")
+    return scaled(build(chosen), calls)
+}
+
+fn divided(b: bool, round: Round, const by: i64) -> f64 {
+    let shape: Shape = round
+    if b { return scaled(build(shape), if 6 // by == 2 { 2.0 } else { 3.0 }) }
+    return build(shape)
+}
+
+test wired_once {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", side: 3.0)
+    assert eval followed(b: [true, _, false], c: [true, false], round: [round], square: [square]) == [2.0, 246.0, 369.0]
+    assert eval case_radius(choice: [1, 2, 3], round: [round]) == [246.0, 246.0, 246.0]
+}
+
+test work_that_can_fail {
+    let round = Round(name: "r", radius: 2.0)
+    assert eval divided(b: [true, false], round: [round], by: 3) == [4.0, 2.0]
+    assert raises("numeric.division_by_zero") { eval divided(b: [false], round: [round], by: 0) }
+}
+
+# eval-run: compiler, 2 tests: Returning selections over connections of a plain abstract struct, whose branches and what follows them are wired once #2429

@@ -1,0 +1,273 @@
+// The branches of an `if` or a `switch` over a connection, where one takes or
+// gives a connection with a plain abstract struct in it (TIME-9a.1): "One
+// selected while the program runs ... The one that all it is selected from
+// have, where they have one, and else its declared type."
+//
+// hgraph compiles a branch from the declared types of its boundary
+// (`compile_subgraph`), and closes it as it composes it. Here a branch is given
+// each connection as the graph around has it, a source of the wiring around
+// that it captures, and all are composed before one is closed: what they give
+// says then which struct the selection has.
+#pragma once
+
+#include <hglrt/boundary.h>
+#include <hglrt/control.h>
+#include <hglrt/given.h>
+
+#include <hgraph/types/generated.h>
+
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace hglrt {
+
+/// The branches of one selection whose result is a connection of `S`, or that
+/// has none, `void`. `S` holds `several` connections where the selection gives
+/// more than one (CTRL-14).
+template <class S, bool several = false>
+class GivenBranches {
+    struct Open;
+
+  public:
+    /// `inputs` are the connections every branch takes.
+    template <class... P>
+    explicit GivenBranches(hgraph::Wiring& wiring, const P&... inputs)
+        : wiring_(wiring), inputs_{inputs.erased()...}, given_{given(inputs)...} {}
+
+    /// The branch `G` that `key` selects, with its configurations.
+    template <class G, class... A>
+    void add(hgraph::Value key, const A&... scalars) {
+        add(std::move(key), open<G>(scalars...));
+    }
+
+    /// The branch `G` that a key no other has selects. It `takes_key` where it
+    /// fails for it (CTRL-6).
+    template <class G, class... A>
+    void otherwise(bool takes_key, const A&... scalars) {
+        fallback_ = compose<G>(takes_key, scalars...);
+    }
+
+    /// A branch composed and not closed, which `SharedContinuation` can keep.
+    template <class G, class... A>
+    [[nodiscard]] auto open(const A&... scalars) {
+        return compose<G>(false, scalars...);
+    }
+    /// The branch `made` that `key` selects.
+    void add(hgraph::Value key, std::shared_ptr<Open> made) {
+        made->key = std::move(key);
+        open_.push_back(std::move(made));
+    }
+    /// The branch `made` that a key no other has selects.
+    void otherwise(bool, std::shared_ptr<Open> made) { fallback_ = std::move(made); }
+
+    /// CTRL-2, CTRL-13: `if_` over these branches, with the sample of the one
+    /// selected. `keeps` where a branch holds a sink (FN-3).
+    auto if_(const hgraph::Port<hgraph::TS<hgraph::Bool>>& condition, bool keeps) {
+        settle();
+        auto branches = closed();
+        auto key = detail::if_key(wiring_, condition.erased(), branches);
+        return wired(condition, std::move(key), std::move(branches), absent(), keeps);
+    }
+
+    /// CTRL-2, CTRL-6: `switch_` over these branches.
+    template <class K>
+    auto switch_(const hgraph::Port<hgraph::TS<K>>& selector, bool keeps) {
+        settle();
+        auto branches = closed();
+        auto key = detail::switch_key(wiring_, selector, branches, absent());
+        std::optional<hgraph::SwitchBranchGraph> fallback;
+        if (fallback_ != nullptr) {
+            fallback = close(*fallback_);
+        }
+        return wired(selector, std::move(key), std::move(branches), std::move(fallback), keeps);
+    }
+
+  private:
+    static constexpr bool sink = std::is_void_v<S>;
+    using Result = std::conditional_t<sink, std::monostate, hgraph::Port<std::conditional_t<sink, hgraph::SIGNAL, S>>>;
+
+    /// A branch composed and not closed. Its ports name the wiring, which so
+    /// stays where it is.
+    struct Open {
+        std::unique_ptr<hgraph::Wiring> child;
+        std::vector<const detail::SchemaMeta*> schemas;
+        Result result;
+        hgraph::Value key;
+        bool takes_key;
+        std::string label;
+    };
+
+    template <class P>
+    static GivenSource given(const hgraph::Port<P>& input) {
+        if constexpr (detail::holds_abstract<P>) {
+            return input.given();
+        } else {
+            return {};
+        }
+    }
+
+    template <class G, class... A>
+    std::shared_ptr<Open> compose(bool takes_key, const A&... scalars) {
+        using parameters = typename hgraph::StaticGraphSignature<G>::param_types;
+        Open made{std::make_unique<hgraph::Wiring>(wiring_.child_wiring()), {}, {}, {}, takes_key,
+                  std::string{hgraph::static_node_detail::diagnostic_name<G>()}};
+        const auto values = std::forward_as_tuple(scalars...);
+        const auto parameter = [&]<std::size_t I>() {
+            using P = std::remove_cvref_t<std::tuple_element_t<I, parameters>>;
+            if constexpr (detail::is_port<P>) {
+                constexpr std::size_t at = hgraph::subgraph_wiring_detail::ports_before<parameters, I>();
+                const auto* schema = hgraph::schema_descriptor<typename P::schema>::ts_meta();
+                auto boundary = hgraph::WiringPortRef::boundary_source(at, {}, schema);
+                if constexpr (detail::holds_abstract<typename P::schema>) {
+                    const auto& input = given_.at(at - (takes_key ? 1 : 0));
+                    // A part is captured as it is read.
+                    const detail::Reach reach = [child = made.child.get()](const hgraph::WiringPortRef& part) {
+                        return child->capture_outer_source(part);
+                    };
+                    return P{*made.child, GivenSource{detail::within_child(*made.child, input.source, boundary, schema),
+                                                      detail::reached(input.facts, reach)}};
+                } else {
+                    return P{*made.child, std::move(boundary)};
+                }
+            } else {
+                return hgraph::graph_wiring_detail::make_scalar_param<P>(
+                    std::get<hgraph::subgraph_wiring_detail::scalars_before<parameters, I>()>(values));
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            const auto schema = [&]<class P>(std::type_identity<P>) {
+                if constexpr (detail::is_port<P>) {
+                    made.schemas.push_back(hgraph::schema_descriptor<typename P::schema>::ts_meta());
+                }
+            };
+            (schema(std::type_identity<std::remove_cvref_t<std::tuple_element_t<I, parameters>>>{}), ...);
+            const hgraph::WiringPathScope path{*made.child, made.label};
+            if constexpr (sink) {
+                G::compose(*made.child, parameter.template operator()<I>()...);
+            } else {
+                made.result = G::compose(*made.child, parameter.template operator()<I>()...);
+            }
+        }(std::make_index_sequence<std::tuple_size_v<parameters>>{});
+        return std::make_shared<Open>(std::move(made));
+    }
+
+    /// The struct that every connection a branch gives has, none where they
+    /// have more than one or the declared one.
+    void settle() {
+        if constexpr (!sink) {
+            if constexpr (detail::plain_abstract<S>) {
+                bool whole = true;
+                const auto take = [&](const Open& branch) {
+                    selected_.take(branch.result.given_struct());
+                    whole = whole && branch.result.known() == nullptr;
+                };
+                for (const auto& branch : open_) {
+                    take(*branch);
+                }
+                if (fallback_ != nullptr) {
+                    take(*fallback_);
+                }
+                // One that a moving key selected has the declared fields alone.
+                joined_ = whole ? selected_.common() : nullptr;
+            }
+        }
+    }
+
+    hgraph::SwitchBranchGraph close(Open& branch) {
+        const hgraph::WiringPathScope path{*branch.child, branch.label};
+        std::optional<hgraph::WiringPortRef> result;
+        if constexpr (!sink) {
+            result = branch.result.erased();
+            if constexpr (detail::plain_abstract<S>) {
+                if (joined_ != nullptr && branch.result.stands_for_none()) {
+                    keep(*branch.child, branch.result);
+                    result = detail::struct_wiring(joined_).never(*branch.child);
+                    // A field written to one that stands for none still ticks.
+                    if (!detail::stands_for_none(branch.result.own())) {
+                        result = detail::none_as(branch.result.own(), *result);
+                    }
+                } else if (joined_ != nullptr) {
+                    result = detail::declared_view(branch.result.own(), joined_);
+                }
+            }
+        }
+        auto graph = std::move(*branch.child).finish_subgraph(std::move(result), std::move(branch.schemas));
+        graph.graph_builder.label(branch.label);
+        return {std::move(branch.key), std::move(graph), branch.takes_key};
+    }
+
+    std::vector<hgraph::SwitchBranchGraph> closed() {
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        for (auto& branch : open_) {
+            branches.push_back(close(*branch));
+        }
+        return branches;
+    }
+
+    /// CTRL-2: the branch of a condition or a selector that has no value.
+    hgraph::SwitchBranchGraph absent() {
+        if (joined_ == nullptr) {
+            return detail::absent_branch<S>(wiring_, inputs_);
+        }
+        auto child = wiring_.child_wiring();
+        std::vector<const detail::SchemaMeta*> schemas;
+        for (const auto& input : inputs_) {
+            schemas.push_back(input.schema);
+        }
+        auto silent = detail::struct_wiring(joined_).never(child);
+        return {{}, std::move(child).finish_subgraph(std::move(silent), std::move(schemas))};
+    }
+
+    template <class Key>
+    auto wired(const hgraph::Port<Key>& selector, hgraph::WiringPortRef key,
+               std::vector<hgraph::SwitchBranchGraph> branches, std::optional<hgraph::SwitchBranchGraph> fallback,
+               bool keeps) {
+        if constexpr (sink) {
+            hgraph::compiled::switch_sink_(wiring_, std::move(key), inputs_, std::move(branches), std::move(fallback));
+        } else {
+            auto selected = hgraph::compiled::switch_(wiring_, std::move(key), inputs_, std::move(branches),
+                                                      std::move(fallback));
+            selected.schema = joined_ != nullptr ? joined_ : hgraph::schema_descriptor<S>::ts_meta();
+            if (keeps) {
+                keep(wiring_, hgraph::Port<S>{wiring_, selected});
+            }
+            if constexpr (several) {
+                return selected_results(wiring_, selector, hgraph::Port<S>{wiring_, selected});
+            } else {
+                hgraph::Port<S> result{wiring_,
+                                       detail::selected_result(wiring_, selector.erased(), selected, selected, 0)};
+                if constexpr (detail::plain_abstract<S>) {
+                    result.set_facts({.known = joined_ != nullptr ? nullptr : selected_.common(),
+                                      .none = selected_.none()});
+                }
+                return result;
+            }
+        }
+    }
+
+    static const detail::SchemaMeta* declared() {
+        if constexpr (sink) {
+            return nullptr;
+        } else {
+            return hgraph::schema_descriptor<S>::ts_meta();
+        }
+    }
+
+    hgraph::Wiring& wiring_;
+    std::vector<hgraph::WiringPortRef> inputs_;
+    std::vector<GivenSource> given_;
+    std::vector<std::shared_ptr<Open>> open_;
+    std::shared_ptr<Open> fallback_;
+    /// The struct of what the branches give, and that struct where each gives
+    /// every field of it.
+    detail::SelectedStruct selected_{declared()};
+    const detail::SchemaMeta* joined_ = nullptr;
+};
+
+} // namespace hglrt

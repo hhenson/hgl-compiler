@@ -23,7 +23,9 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Callee, Expr, ExprKind, Node, Stmt, UnaryOperator, Value,
     walk_statement_nodes,
 };
-use hgl_analyser::{DeclarationKind, Detail, LayoutChecks as _, Phase, Program, Role};
+use hgl_analyser::{
+    DeclarationKind, Detail, EndpointShapes as _, LayoutChecks as _, Phase, Program, Role,
+};
 
 /// Core's functions that make such a call themselves: those of the store, the
 /// one that writes to a process stream, and the formatters. A call of another
@@ -137,12 +139,19 @@ impl<'p> Search<'p> {
         let null = |value: &Expr| matches!(value.kind, ExprKind::Literal(Value::Null));
         match &value.kind {
             // FN-6: a lifted call runs in its node, but for its configuration.
+            // TIME-9a.1: it takes a connection of a plain abstract struct whole,
+            // for which the graph has to know the struct (`struct.unknown`).
             ExprKind::Call {
                 callee,
                 arguments,
                 lifted: true,
                 ..
-            } => self.omitted_parameters(callee, arguments, false),
+            } => {
+                arguments.iter().any(|given| {
+                    given.value.is_connection()
+                        && given.value.ty.has_abstract_endpoint(self.program)
+                }) || self.omitted_parameters(callee, arguments, false)
+            }
             ExprKind::Call { .. }
             | ExprKind::DeferredBinary { .. }
             | ExprKind::DeferredNegation { .. } => true,
@@ -159,6 +168,13 @@ impl<'p> Search<'p> {
                 module,
                 declaration,
             } => !crate::code::Constant::simple_initializer(self.program, *module, *declaration),
+            // EXPR-34.8, EXPR-34.9: of a connection the graph has to know the
+            // struct here too.
+            ExprKind::StructTest { value, .. } | ExprKind::StructCast { value, .. }
+                if value.is_connection() =>
+            {
+                true
+            }
             // EXPR-7: an ordinary place in a connection may be checked in wiring.
             ExprKind::Index { index, .. } if value.is_connection() => {
                 !index.is_connection() && !matches!(index.kind, ExprKind::Literal(_))
@@ -305,6 +321,14 @@ impl<'p> Search<'p> {
         unit.expectations
             .get(declaration)
             .is_some_and(|expected| !core && !expected.lines.is_empty())
+            // GEN-39e, FN-3: a call of a dispatch wires each candidate that it can
+            // choose. Its own body is the block.
+            || program
+                .dispatch_tables
+                .iter()
+                .filter(|table| table.dispatch.declaration == (module, declaration))
+                .flat_map(|table| table.implementations())
+                .any(|target| self.declared(target.declaration))
             || unit
                 .bodies
                 .get(declaration)

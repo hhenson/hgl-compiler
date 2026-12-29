@@ -68,8 +68,9 @@ use crate::selection::{Branch, Captures, Graph, Key, Output, Selection, Step};
 use crate::services::{BodyId, Id};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
-    self, Admits, Ask, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
-    Operand, Parent, Parts, Position, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
+    self, Admits, Ask, Binding, Call, Capture, CaptureSource, Dispatched, Follow, Input, KeyedMap,
+    MapSource, Operand, Parent, Parts, Position, ProgramId, Read, Reduction, Run, Selector,
+    Unwritten, Wire, Wired,
 };
 
 mod meshes;
@@ -698,6 +699,72 @@ impl<'a> Printer<'a> {
         if let Some(path) = &call.path {
             let path = line.payload("path", &**path);
             let _ = write!(text, " path {path}");
+        }
+        if let Some(dispatched) = &call.dispatch {
+            text.push_str(&self.dispatched(line, dispatched));
+        }
+        text
+    }
+
+    /// What a call of a dispatch chooses, by program (GEN-39e). An arm is
+    /// written with its number.
+    fn dispatched(&self, line: &mut Line, dispatched: &Dispatched) -> String {
+        let mut text = format!(
+            " dispatch p{} of {}",
+            dispatched.selector,
+            self.ty(&dispatched.given)
+        );
+        let programs = |programs: &[ProgramId]| {
+            let programs: Vec<_> = programs
+                .iter()
+                .map(|(module, test)| {
+                    let path = self.program.modules.get(*module).map(|unit| &unit.path);
+                    let path = path.map_or("?", String::as_str);
+                    test.map_or_else(|| path.to_string(), |test| format!("{path} test {test}"))
+                })
+                .collect();
+            programs.join(", ")
+        };
+        for plan in &dispatched.plans {
+            // GEN-39g.4: programs that choose alike can still differ in form.
+            let mut forms: Vec<(&str, Vec<ProgramId>)> = Vec::new();
+            for &program in &plan.programs {
+                let form = match (plan.plain(program), plan.enters.contains(&program)) {
+                    (Some(_), false) => "plain",
+                    (Some(_), true) => "plain entering a round",
+                    (None, true) => "switch entering a round",
+                    (None, false) if plan.rounds.contains(&program) => "switch on a round",
+                    (None, false) => "switch",
+                };
+                match forms.iter().position(|(known, _)| *known == form) {
+                    Some(place) => forms[place].1.push(program),
+                    None => forms.push((form, vec![program])),
+                }
+            }
+            for (form, found) in &forms {
+                let _ = write!(text, " {form} in [{}]", programs(found));
+            }
+            for (number, arm) in plan.arms.iter().enumerate() {
+                let _ = write!(text, " arm {number} {}", self.callee(line, &arm.callee));
+                if let Some(index) = arm.instance {
+                    let _ = write!(text, " instance {}", self.instance(index));
+                }
+                let inputs: Vec<_> = arm
+                    .inputs
+                    .iter()
+                    .map(|input| format!("p{}: {}", input.parameter, self.ty(&input.ty)))
+                    .collect();
+                let _ = write!(text, " ({})", inputs.join(", "));
+            }
+            let structs: Vec<_> = plan
+                .structs
+                .iter()
+                .map(|(ty, arm)| format!("{} {arm}", self.ty(ty)))
+                .collect();
+            let otherwise = plan
+                .otherwise
+                .map_or_else(|| "unmatched".to_string(), |arm| arm.to_string());
+            let _ = write!(text, " takes [{}] else {otherwise}", structs.join(", "));
         }
         text
     }
