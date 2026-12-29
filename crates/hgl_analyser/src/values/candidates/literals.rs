@@ -4,7 +4,6 @@
 //! counts at R3 (GEN-5j).
 
 use super::*;
-use crate::declared::MemberTypes;
 use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -238,20 +237,9 @@ fn retain_float_fields(
     types: &[&Type],
     widest: &mut Vec<usize>,
 ) -> bool {
-    let Detail::Struct(read) = &program.modules[module].details[declaration] else {
-        return false;
-    };
     let fields: Option<Vec<_>> = types
         .iter()
-        .map(|ty| match not_null(Some(ty))? {
-            Type::Named {
-                module: m,
-                declaration: d,
-                arguments,
-                ..
-            } if (*m, *d) == (module, declaration) => program.specialized_members(read, arguments),
-            _ => None,
-        })
+        .map(|ty| constructor_field_places(program, (module, declaration), ty))
         .collect();
     let Some(fields) = fields else { return false };
     let written: Option<Vec<_>> = constructors
@@ -267,7 +255,7 @@ fn retain_float_fields(
         })
         .collect();
     let Some(written) = written else { return false };
-    (0..read.members.len()).all(|slot| {
+    (0..fields[0].len()).all(|slot| {
         let types: Vec<_> = fields.iter().map(|fields| &fields[slot]).collect();
         let entries = written
             .iter()

@@ -9,7 +9,8 @@ use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::constant::ConstantSubstitution;
 use crate::declared::{
-    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
+    MemberTypes, agree, bind_result, names_parameter, substitute_with_members, substitute_within,
+    weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
@@ -56,6 +57,30 @@ use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
 pub(super) use unselected::{DictionaryFallback, UNSETTLED, unreadable, written_tuple};
 use unselected::{core_dictionary_fallback, dictionary_fallback_type};
+
+/// GEN-5h.2 and GEN-5l.2: the field places a candidate supplies to a constructor.
+fn constructor_field_places(
+    program: &Program,
+    constructor: (usize, usize),
+    expected: &Type,
+) -> Option<Vec<Type>> {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        ..
+    } = not_null(Some(expected))?
+    else {
+        return None;
+    };
+    if (*module, *declaration) != constructor {
+        return None;
+    }
+    let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+        return None;
+    };
+    program.specialized_members(read, arguments)
+}
 
 /// The selected candidates, unsettled evidence and any callback diagnostics.
 type Selection<'a> = ((Vec<Chosen<'a>>, bool), Failure);
