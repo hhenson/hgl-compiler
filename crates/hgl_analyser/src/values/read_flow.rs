@@ -3,12 +3,14 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
 use super::read_state::{BoundPack, ChildOrigin};
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
+    declared::same_type,
     hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
     program::LocalKind,
     types::{Argument, Type},
@@ -109,7 +111,18 @@ pub(super) struct Flow {
     /// The structs its `requires` says a type is, or inherits from (GEN-3e,
     /// GEN-7d).
     stated_structs: Vec<(StatedOf, Type)>,
+    /// The combinations of types and values that its `requires` leaves, for
+    /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
+    /// list between the copies of this state.
+    stated_trials: Rc<[Vec<Trial>]>,
+    /// Whether it rules out every combination, so that what it lists
+    /// authorizes nothing (GEN-3b.5).
+    nothing_left: bool,
 }
+
+/// One combination of what a `requires` leaves for the parameters it bounds,
+/// each where it is declared.
+pub(super) type Trial = Vec<(Location, Argument)>;
 
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
@@ -169,6 +182,8 @@ impl FieldBinding {
 pub(super) struct LoopMark {
     ranges: usize,
     fields: usize,
+    stated_trials: Rc<[Vec<Trial>]>,
+    nothing_left: bool,
 }
 
 /// What a read asks of its flow.
@@ -309,6 +324,53 @@ impl Flow {
     /// from (GEN-7d).
     pub(super) fn stated_structs(&self) -> &[(StatedOf, Type)] {
         &self.stated_structs
+    }
+
+    /// GEN-7d, GEN-3b.5: each combination that the `requires` leaves for the
+    /// parameters `named`, with those related to them. `None` where it bounds
+    /// none of them, or where there are more than can be tried.
+    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<Trial>> {
+        // Every trial of a group gives the same parameters.
+        let groups = self
+            .stated_trials
+            .iter()
+            .filter(|trials| (trials.iter().take(1).flatten()).any(|(at, _)| named.contains(at)));
+        let mut all: Option<Vec<Trial>> = None;
+        for group in groups {
+            let so_far = all.unwrap_or_else(|| vec![Vec::new()]);
+            if so_far.len().saturating_mul(group.len()) > crate::INSTANCES {
+                return None;
+            }
+            all = Some(
+                (so_far.iter())
+                    .flat_map(|trial| group.iter().map(move |more| [&trial[..], more].concat()))
+                    .collect(),
+            );
+        }
+        all
+    }
+
+    /// Whether the `requires` rules out all that it lists (GEN-3b.5).
+    pub(super) fn nothing_left(&self) -> bool {
+        self.nothing_left
+    }
+
+    /// The type of the parameter `at` in every combination that is left,
+    /// where that is one type (GEN-3b.5).
+    pub(super) fn only_type_left(&self, at: Location) -> Option<Type> {
+        let mut types = self
+            .stated_trials
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|(of, given)| match given {
+                Argument::Type(ty) if *of == at => Some(ty),
+                _ => None,
+            });
+        let only = types.next()?;
+        types
+            .all(|ty| same_type(ty, only) == Some(true))
+            .then(|| only.clone())
     }
 }
 
@@ -627,6 +689,13 @@ impl Flow {
         self.stated_structs = stated;
     }
 
+    /// Sets the combinations that the `requires` leaves (GEN-7d), `None`
+    /// where it rules out every one.
+    pub(super) fn state_trials(&mut self, stated: Option<Vec<Vec<Trial>>>) {
+        self.nothing_left = stated.is_none();
+        self.stated_trials = stated.unwrap_or_default().into();
+    }
+
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
     /// (FN-19, CTRL-16). Gives what [`Flow::leave_pack_pass`] takes.
     pub(super) fn enter_pack_pass(
@@ -663,6 +732,9 @@ impl Flow {
         LoopMark {
             ranges: self.unrolled_range_bindings.len(),
             fields: self.fields.len(),
+            // Share the outer conversion trials until a field loop replaces them.
+            stated_trials: Rc::clone(&self.stated_trials),
+            nothing_left: self.nothing_left,
         }
     }
 
@@ -687,6 +759,8 @@ impl Flow {
     pub(super) fn leave_loop(&mut self, outer: LoopMark) {
         self.unrolled_range_bindings.truncate(outer.ranges);
         self.fields.truncate(outer.fields);
+        self.stated_trials = outer.stated_trials;
+        self.nothing_left = outer.nothing_left;
     }
 }
 

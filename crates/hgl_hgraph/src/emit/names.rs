@@ -569,6 +569,10 @@ pub(crate) fn string(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../../tests/emit/input.rs"]
+mod input;
+
+#[cfg(test)]
 mod tests {
     use super::{identifier, module_namespace, string};
 
@@ -710,6 +714,166 @@ mod tests {
                     "{name}: {row:?} and {other:?}"
                 );
             }
+        }
+    }
+
+    /// GEN-8, NATIVE-7: renaming the type parameters of these native
+    /// candidates retains their operation rows and runtime providers.
+    #[test]
+    fn renamed_core_candidates_keep_their_runtime_providers() {
+        use super::input::{read_bundled_program, read_program};
+        use super::{Declared, Operations, provider};
+        use hgl_analyser::CORE_FILES;
+        use hgl_diagnostics::render;
+
+        let declarations = [
+            (
+                "capabilities.hgl",
+                "native impl const fn put<V>(store: GlobalState, const key: str, value: V)",
+            ),
+            (
+                "collection_operations.hgl",
+                "native impl const fn len<T>(values: list<T>) -> i64",
+            ),
+            (
+                "collection_operations.hgl",
+                "native impl const fn len<T>(values: set<T>) -> i64\n\
+                 native impl const fn len<K, V>(values: dict<K, V>) -> i64",
+            ),
+            (
+                "collection_operations.hgl",
+                "native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool\n\
+                 native impl const fn has<T>(store: set<T>, key: T) -> bool",
+            ),
+            (
+                "collection_operations.hgl",
+                "native impl const fn remove<K, V>(var values: dict<K, V>, key: K)\n\
+                 native impl const fn remove<T>(var values: set<T>, key: T)",
+            ),
+            (
+                "key_sets.hgl",
+                "native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>\n\
+                 native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>",
+            ),
+            (
+                "mapping.hgl",
+                "native impl fn reduce<V, const associative: bool = associative(f)>(
+    f: fn(V, V) -> V, items: list<V>, zero: V? = null) -> V
+    requires associative",
+            ),
+            (
+                "mapping.hgl",
+                "native impl fn reduce<V,
+    const associative: bool = associative(f),
+    const commutative: bool = commutative(f),
+>(f: fn(V, V) -> V, items: set<V>, zero: V? = null) -> V
+    requires associative && commutative",
+            ),
+            (
+                "mapping.hgl",
+                "native impl fn reduce<K, V,
+    const associative: bool = associative(f),
+    const commutative: bool = commutative(f),
+>(f: fn(V, V) -> V, items: dict<K, V>, zero: V? = null) -> V
+    requires associative && commutative",
+            ),
+            (
+                "mapping.hgl",
+                "native impl fn reduce<L, R, const associative: bool = associative(f)>(
+    f: fn(L, R) -> L, items: list<R>, zero: L) -> L
+    requires !associative",
+            ),
+            (
+                "scalar_operators.hgl",
+                "native impl const fn eq_<T>(lhs: T, rhs: T) -> bool
+    requires !compare_(T, T)",
+            ),
+        ];
+        let files = [("m.hgl", "module m\n")];
+        let (sources, baseline, diagnostics) = read_bundled_program(&files);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+
+        let mut patched = CORE_FILES.map(|(path, text)| (path, text.replace("\r\n", "\n")));
+        for (file, declaration) in declarations {
+            let path = format!("<core>/native/{file}");
+            let (_, text) = patched.iter_mut().find(|(name, _)| *name == path).unwrap();
+            assert_eq!(
+                text.matches(declaration).count(),
+                1,
+                "{file}: {declaration}"
+            );
+            let mut renamed = String::new();
+            let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+            for part in declaration.split_inclusive(separator) {
+                let word = part.trim_end_matches(separator);
+                renamed.push_str(match word {
+                    "K" => "Key",
+                    "V" => "Value",
+                    "T" => "Item",
+                    "L" => "Left",
+                    "R" => "Right",
+                    _ => word,
+                });
+                renamed.push_str(&part[word.len()..]);
+            }
+            *text = text.replacen(declaration, &renamed, 1);
+        }
+        let (sources, renamed, diagnostics) = read_program(
+            files
+                .into_iter()
+                .chain(patched.iter().map(|(path, text)| (*path, text.as_str()))),
+        );
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            render::to_string(&sources, &diagnostics)
+        );
+
+        let core = baseline.core().unwrap();
+        let renamed_core = renamed.core().unwrap();
+        let count = baseline.modules[core].declarations.len();
+        assert_eq!(count, renamed.modules[renamed_core].declarations.len());
+        let baseline_ops = Operations::of(&baseline);
+        let renamed_ops = Operations::of(&renamed);
+        // These substitutions preserve declaration order. Comparing every
+        // listed native also checks the untouched overloads and private alias.
+        let mut changed_providers = Vec::new();
+        for index in 0..count {
+            let Some(before) = Declared::of(&baseline, core, index) else {
+                continue;
+            };
+            let after = Declared::of(&renamed, renamed_core, index).unwrap();
+            let id = baseline_ops.get(core, index).unwrap();
+            assert_eq!(renamed_ops.get(renamed_core, index), Some(id), "{after:?}");
+            assert_eq!(before.form, after.form, "{after:?}");
+            let pinned = provider(&baseline, &baseline_ops, core, index).unwrap();
+            assert_eq!(
+                provider(&renamed, &renamed_ops, renamed_core, index),
+                Some(pinned.clone()),
+                "{after:?}"
+            );
+            if before.name == "_store_put" {
+                assert_eq!(before, after);
+                assert_eq!(pinned.0, "put_GlobalState_str_V");
+            }
+            if before != after {
+                changed_providers.push(pinned.0);
+            }
+        }
+        assert_eq!(changed_providers.len(), 15);
+        for pinned in [
+            "put_GlobalState_str_V",
+            "len_list_T_",
+            "wire_keys_dict_K__V_",
+        ] {
+            assert!(
+                changed_providers.iter().any(|name| name == pinned),
+                "{pinned}"
+            );
         }
     }
 

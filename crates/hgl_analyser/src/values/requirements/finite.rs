@@ -22,6 +22,9 @@ use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 
+/// A stated relation and, inside an `each`, its binder and loop location.
+type DomainRelation = (SourceUse, Option<(Location, Location)>);
+
 impl Typer<'_> {
     /// TYPE-9, TYPE-14, GEN-7d: a generic input whose admitted shapes are
     /// all non-ordinary has an omission marker, including during checking
@@ -85,13 +88,25 @@ impl Typer<'_> {
 
     /// The finite choices that hold throughout this declaration's requirements.
     pub(in crate::values) fn finite_domains(&self) -> FiniteDomains {
-        let mut domains = FiniteDomains::default();
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return domains;
-        };
-        let mut own = self.env.generic_locations();
+        self.domains(false)
+    }
+
+    /// [`Self::finite_domains`], with the one type that `T is S` leaves where
+    /// S is no abstract struct (GEN-3e, condition 3). Only a conversion is
+    /// judged by it (GEN-7d).
+    pub(super) fn conversion_domains(&self) -> FiniteDomains {
+        self.domains(true)
+    }
+
+    /// Collect the implied relations and pair each quantified name with
+    /// the selected field it constrains (GEN-10h).
+    fn domain_relations(
+        &self,
+        condition: &SourceUse,
+        own: &mut Vec<Location>,
+    ) -> Vec<DomainRelation> {
         let mut stated = Vec::new();
-        implied_terms(&condition, true, &|term| term.relation(), &mut stated);
+        implied_terms(condition, true, &|term| term.relation(), &mut stated);
         let mut relations: Vec<_> = stated.into_iter().map(|term| (term, None)).collect();
         // GEN-10h: each loop selects its own field. Only positive universal
         // bounds on this loop's subject constrain that selection.
@@ -99,7 +114,7 @@ impl Typer<'_> {
             let Type::Parameter { at: subject, .. } = &field.over else {
                 continue;
             };
-            for fact in self.field_conditions(&condition, *subject) {
+            for fact in self.field_conditions(condition, *subject) {
                 if !fact.term.relation() {
                     continue;
                 }
@@ -110,17 +125,41 @@ impl Typer<'_> {
                 relations.push((fact.term, Some((name, field.at))));
             }
         }
+        relations
+    }
+
+    fn domains(&self, exact: bool) -> FiniteDomains {
+        let mut domains = FiniteDomains::default();
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return domains;
+        };
+        let mut own = self.env.generic_locations();
+        let relations = self.domain_relations(&condition, &mut own);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
+        // Each `T is S` whose S names a parameter: what is left for that one
+        // tells whether S is an abstract struct.
+        let mut open_exact: Vec<(Location, Type)> = Vec::new();
         for (relation, field) in relations {
             let named = |at: Location| match field {
                 Some((name, item)) if name == at => item,
                 _ => at,
             };
-            if let Some((at, choices)) =
-                self.stated_membership(&relation, &own, true, field.map(|(name, _)| name))
+            let is = relation.predicate() == Some(Predicate::Is);
+            if (exact || !is)
+                && let Some((at, choices)) =
+                    self.stated_membership(&relation, &own, true, field.map(|(name, _)| name))
             {
                 let at = named(at);
+                if let (true, [Argument::Type(only)]) = (is, choices.as_slice()) {
+                    if mentions(only, &own) {
+                        open_exact.push((at, only.clone()));
+                        continue;
+                    }
+                    if !self.exact_alone(only) {
+                        continue;
+                    }
+                }
                 let alternatives: Vec<_> = choices
                     .iter()
                     .map(|choice| TypeAlternative::of(choice, &own))
@@ -167,6 +206,19 @@ impl Typer<'_> {
                 };
                 match (slot(left), slot(right)) {
                     (Some(a), Some(b)) => domains.join(a, b),
+                    // GEN-7d.1: `T == list<U>` says as much as `T in {list<U>}`.
+                    (Some(FiniteSlot::Parameter(at)), None)
+                        if exact && mentions(right, &own) && !self.names_a_pack(right) =>
+                    {
+                        let written = Argument::Type(right.clone());
+                        dependent.push((at, vec![TypeAlternative::of(&written, &own)]));
+                    }
+                    (None, Some(FiniteSlot::Parameter(at)))
+                        if exact && mentions(left, &own) && !self.names_a_pack(left) =>
+                    {
+                        let written = Argument::Type(left.clone());
+                        dependent.push((at, vec![TypeAlternative::of(&written, &own)]));
+                    }
                     (Some(slot), None) => restrict(&mut domains, slot, right),
                     (None, Some(slot)) => restrict(&mut domains, slot, left),
                     (None, None) => {}
@@ -187,7 +239,24 @@ impl Typer<'_> {
         if !present.is_empty() {
             self.apply_present_member_bounds(&mut domains, &present, &own);
         }
-        domains.add_dependent_memberships(dependent);
+        // GEN-3e.3: `T is U` leaves the types of U once each that is left is
+        // known to be no abstract struct. One such bound can settle another.
+        let mut domains = loop {
+            let mut bounded = domains.clone();
+            bounded.add_dependent_memberships(dependent.clone());
+            let waiting = open_exact.len();
+            open_exact.retain(|(at, only)| {
+                let alone = self.exact_as_left(&condition, &bounded, only);
+                if alone {
+                    let only = Argument::Type(only.clone());
+                    dependent.push((*at, vec![TypeAlternative::of(&only, &own)]));
+                }
+                !alone
+            });
+            if open_exact.len() == waiting {
+                break bounded;
+            }
+        };
         // GEN-10h: the cached field bound and operator selection both
         // consume these domains before a helper's combined trials.
         for field in self.flow.fields() {
@@ -199,6 +268,47 @@ impl Typer<'_> {
             }
         }
         domains
+    }
+
+    /// GEN-3e, condition 3: whether `T is only` holds for that type alone.
+    /// Read as resolved: `strip_null(Shape?)` is the abstract `Shape`
+    /// (GEN-3d).
+    fn exact_alone(&self, only: &Type) -> bool {
+        let only = strip_null_where_resolved(only.clone());
+        category_holds(self.env.program, &only, Categories::ABSTRACT_STRUCT) == Some(false)
+    }
+
+    /// GEN-3b.5, GEN-3e: [`Self::exact_alone`] of `only`, which names
+    /// parameters, with each combination that the `requires` leaves for them
+    /// in place.
+    fn exact_as_left(&self, condition: &SourceUse, domains: &FiniteDomains, only: &Type) -> bool {
+        let generics = &self.env.signature.generics;
+        let named: Vec<_> = (generics.iter().map(|generic| generic.at))
+            .filter(|at| mentions(only, &[*at]))
+            .collect();
+        let memberships = domains.memberships();
+        if !(named.iter()).all(|at| memberships.iter().any(|(of, _)| of == at)) {
+            return false;
+        }
+        let exact_with = |choices: &[(Location, Vec<Argument>)]| {
+            let trials = self.admitted_trials(domains, choices);
+            !trials.is_empty()
+                && trials.len() <= crate::INSTANCES
+                && trials.iter().all(|trial| {
+                    let given: Vec<_> = trial.iter().map(|(at, one)| (*at, one)).collect();
+                    self.exact_alone(&substitute_within(only, &given))
+                })
+        };
+        let of = |wanted: &dyn Fn(&Location) -> bool| -> Vec<_> {
+            (memberships.iter().filter(|(at, _)| wanted(at)).cloned()).collect()
+        };
+        // What the named parameters can be on their own often tells, and
+        // keeps a long chain of `A is B && B is C` from multiplying the
+        // choices of each before the first two are joined.
+        exact_with(&of(&|at| named.contains(at))) || {
+            let related = self.related_parameters(condition, generics, named.iter().copied());
+            exact_with(&of(&|at| related.contains(at)))
+        }
     }
 
     /// A positive named key in arg_keys(Ps) guarantees that Ps[key] exists
@@ -414,6 +524,7 @@ fn equal_members(left: &Argument, right: &Argument) -> Option<bool> {
 /// One member of a set of types. A bare type parameter of this declaration
 /// depends on its own domain, and so does a type written with some, `list<U>`,
 /// on the domain of each.
+#[derive(Clone)]
 enum TypeAlternative {
     Parameter(Location),
     Written(Type, Vec<Location>),
@@ -450,7 +561,7 @@ fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
 
 /// A conjunction's finite bounds on ordinary parameters and named members.
 /// Absence of a finite bound differs from an empty intersection (GEN-3, GEN-7).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::values) struct FiniteDomains {
     groups: Vec<FiniteDomain>,
     dependent: Vec<(Location, Vec<TypeAlternative>)>,

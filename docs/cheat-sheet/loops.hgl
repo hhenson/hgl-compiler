@@ -11,7 +11,11 @@ const fn held(book: dict<str, i64>) -> i64 {
     return total
 }
 
+# EXPR-17, GEN-5d: the loop supplies the size.
+const fn width<const N: i64>(values: list<i64, N>) -> i64 => N
+
 test in_value_code {
+    assert width([for i in 0..<3: i]) == 3
     assert sum([1, 2, 3]) == 6
     assert held(["a": 1, "b": 2]) == 3
 }

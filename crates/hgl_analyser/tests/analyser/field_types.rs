@@ -668,6 +668,23 @@ fn a_field_read_by_the_name_of_a_loop_has_the_type_a_second_name_has() {
         (listed, "let text = leaf(FIELD)", None),
         (listed, "let held = inner(FIELD)", None),
         (numbers, "let more = FIELD > 0", None),
+        // GEN-3e.3, GEN-7d, GEN-10h: the exact type of each selected field
+        // proves the conversion for either spelling of the field.
+        (
+            "each T in field_types(S) { T in {i64, str} && T != str }",
+            "let size: i64 = FIELD",
+            None,
+        ),
+        (
+            "each T in field_types(S) { T is i64 }",
+            "let size: i64 = FIELD",
+            None,
+        ),
+        (
+            "each T in field_types(S) { T is str }",
+            "let size: i64 = FIELD",
+            Some("type.mismatch"),
+        ),
         (
             "S in struct",
             "let text = leaf(FIELD)",
