@@ -627,9 +627,11 @@ fn category_with_functions(
             .and_then(|reached| reached.category(id))
             .unwrap_or_else(|| locals.get(id).map_or(Value, |local| local.category))
     };
+    // EXPR-6, EXPR-20: a configured link is a call. Its configuration
+    // and right operand both count even when the left is known.
     if let Some(known) = evaluated
-        && let Some((operator, left, _)) = value.kind.binary()
-        && skips_right(operator, left, known)
+        && let ExprKind::Binary { operator, left, .. } = &value.kind
+        && skips_right(*operator, left, known)
     {
         return category(left);
     }
