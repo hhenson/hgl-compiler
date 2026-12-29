@@ -346,13 +346,19 @@ fn child_sinks_run_on_the_sdk() {
 
     // FN-3: neither an unused configuration nor an empty recording
     // changes the number of readers. Each eval starts a fresh graph.
-    assert_eq!(run("same_reports"), "open\nread 7\nread 8\nclose\nopen\nclose\n");
+    assert_eq!(
+        run("same_reports"),
+        "open\nread 7\nread 8\nclose\nopen\nclose\n"
+    );
     assert_eq!(
         run("different_reports"),
         "open\nopen\nread 7\nread 7\nread 8\nread 8\nclose\nclose\n"
     );
     assert_eq!(run("shared_writer"), "tick 7\ntick 9\n");
-    assert_eq!(run("map_and_loop"), "open\nopen\nopen\nclose\nclose\nclose\n");
+    assert_eq!(
+        run("map_and_loop"),
+        "open\nopen\nopen\nclose\nclose\nclose\n"
+    );
 
     // Five graphs from #3016.
     assert_eq!(run("plain_case"), "paid 1\npaid 2\n");

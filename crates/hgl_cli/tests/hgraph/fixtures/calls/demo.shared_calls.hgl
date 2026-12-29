@@ -1,5 +1,5 @@
 module demo.shared_calls
-# eval-run: compiler, 20 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
+# eval-run: compiler, 23 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
 
 fn pick(second: bool, a: i64, b: i64) -> ref i64 {
     when modified(second) {
@@ -153,4 +153,35 @@ test reordered {
 }
 test exchanged {
     assert eval{start: @2026-01-05T09:30:00Z} stream([false, true, _], {1: 0.0, 2: 0.5}) == [7, 7, 8]
+}
+
+# FN-3, UNIT-8. Compare a constant input even when the node ignores it.
+fn copy_first(x: i64, y: i64, const group: i64, const tag: i64 = 3) -> i64 {
+    when modified(x) { return x }
+}
+fn constant_input(second: bool, x: i64, const other: i64) -> i64 =>
+    tick(pick(second, copy_first(x, 1, 2), copy_first(x, other, 2, 3)))
+test ignored_input {
+    assert eval constant_input([false, true, _], [7, _, 8], 1) == [7, _, 8]
+    assert eval constant_input([false, true, _], [7, _, 8], 2) == [7, 7, 8]
+}
+
+# CEVAL-1, CRUN-2. Compare replay inputs directly, including entries
+# beyond the exclusive end of the run.
+fn pass_f64(x: f64) -> f64 => x
+fn choose_replay<T>(second: bool, x: T, y: T) -> T => hear(select_value(second, x, y))
+fn select_value<T>(second: bool, a: T, b: T) -> ref T {
+    when modified(second) {
+        if second { return b }
+        return a
+    }
+}
+fn hear<T>(x: T) -> T { when modified(x) { return x } }
+test recorded_twice {
+    let xs = eval pass_f64([7.0, _, 8.0])
+    assert eval choose_replay([false, true], xs, xs) == [7.0, _, 8.0]
+}
+test beyond_end {
+    assert eval{length: 2us} choose_replay([false, true], [7, _, 8], [7, _, 9]) == [7, 7]
+    assert eval{length: 2us} choose_replay([false, true], [7, _, 8], [7, _, 8]) == [7]
 }

@@ -831,10 +831,7 @@ impl Emitter<'_> {
             } else {
                 let mut arguments = vec![WIRING.to_string(), origins];
                 arguments.extend(given);
-                format!(
-                    "::hglrt::compile_child<{graph}>({})",
-                    arguments.join(", ")
-                )
+                format!("::hglrt::compile_child<{graph}>({})", arguments.join(", "))
             };
             match (&branch.key, case) {
                 // CTRL-6: "Switch labels are typed source constants ...

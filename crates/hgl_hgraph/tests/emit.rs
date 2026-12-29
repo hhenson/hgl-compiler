@@ -682,7 +682,8 @@ fn own_files(output: &Output) -> Vec<&hgl_hgraph::File> {
 fn snapshot(text: &str) -> String {
     text.split_inclusive('\n')
         .map(|line| {
-            if let Some((indent, key)) = line.split_once("static constexpr auto specialization = ") {
+            if let Some((indent, key)) = line.split_once("static constexpr auto specialization = ")
+            {
                 assert!(key.starts_with('"') && key.ends_with("\";\n"));
                 format!("{indent}static constexpr auto specialization = \"<selection>\";\n")
             } else {
@@ -1214,9 +1215,9 @@ fn temporal_code_is_written() {
         assert!(core.contains(instance), "{instance} in\n{core}");
     }
     // FN-3, CEVAL-1: lookup also sees the complete floating-point recording.
-    assert!(
-        core.contains("::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::replay_hgl::of_f64_hgl::impl_>")
-    );
+    assert!(core.contains(
+        "::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::replay_hgl::of_f64_hgl::impl_>"
+    ));
     // A temporal function's struct is `impl_`, in a namespace of the
     // function's name: one named as a member of it, `name` or `compose`,
     // is no member of the same name as its class.
@@ -4486,7 +4487,9 @@ fn an_instance_only_a_piece_left_out_asks_for_is_not_written() {
         .text;
     assert!(!core.contains("of_duration"), "{core}");
     assert!(
-        core.contains("::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::record_hgl::of_i64_hgl::impl_>"),
+        core.contains(
+            "::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::record_hgl::of_i64_hgl::impl_>"
+        ),
         "{core}"
     );
 }

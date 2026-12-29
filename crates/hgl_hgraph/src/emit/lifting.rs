@@ -542,7 +542,10 @@ impl Emitter<'_> {
         if let Some(context) = self.temporal.as_mut() {
             context.lifted.push(text);
         }
-        Some(format!("::hglrt::shared_node<{name}>({})", wired.join(", ")))
+        Some(format!(
+            "::hglrt::shared_node<{name}>({})",
+            wired.join(", ")
+        ))
     }
 
     /// FN-3, FN-6, FN-17: the selected body, including static functions and

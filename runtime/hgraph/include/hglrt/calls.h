@@ -9,6 +9,7 @@
 #include <any>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -77,19 +78,14 @@ struct Endpoint {
 
 std::size_t producer_id();
 
-template <class Port>
-std::size_t boundary_slot(const Port& port) {
-    if constexpr (requires { port.boundary_index(); }) return port.boundary_index();
-    else if constexpr (requires { port.boundary_input_index(); }) return port.boundary_input_index();
-    else if constexpr (requires { port.boundary_slot(); }) return port.boundary_slot();
-    else if constexpr (requires { port.boundary_input_slot(); }) return port.boundary_input_slot();
-    else if constexpr (requires { port.boundary_input(); }) return port.boundary_input();
-    else return port.boundary_ordinal();
-}
+struct BoundarySlots;
 
 struct Connections {
     std::vector<Endpoint> inputs;
     std::unordered_map<const hgraph::WiringInstance*, std::size_t> producers;
+    std::shared_ptr<BoundarySlots> slots{};
+
+    std::size_t boundary_slot(const PortRef& port);
 
     Endpoint resolve(const PortRef& port) {
         Endpoint result;

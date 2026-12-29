@@ -33,6 +33,21 @@ using hglrt_test::start;
 
 using hglrt_test::replayed;
 
+TEST_CASE("child lookup follows input aliases and appends the local path (FN-3, TIME-10)") {
+    using Port = hgraph::WiringPortRef;
+    const auto* schema = hgraph::schema_descriptor<hgraph::TS<i64>>::ts_meta();
+    hglrt::detail::Connections child;
+    const hglrt::detail::Endpoint whole{1, 0, {1}, {}};
+    const hglrt::detail::Endpoint first{1, 0, {1, 0}, {}};
+    child.inputs = {whole, first, first};
+    // Visit out of order, including a repeat and a different projection.
+    CHECK(child.resolve(Port::boundary_source(2, {}, schema)) == first);
+    CHECK(child.resolve(Port::boundary_source(0, {0}, schema)) == first);
+    CHECK(child.resolve(Port::boundary_source(1, {}, schema)) == first);
+    CHECK_FALSE(child.resolve(Port::boundary_source(0, {1}, schema)) == first);
+    CHECK(child.resolve(Port::boundary_source(0, {}, schema)) == whole);
+}
+
 /// `fn attempt(value: i64) -> i64 { state count: i64 = 0; when { count += 1;
 /// if value < 0 { fail }; return count } }`: counts its evaluations, and
 /// fails on a negative input after it counted it.
