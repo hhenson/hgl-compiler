@@ -378,6 +378,12 @@ const ENTRY_BOX: any = NS[0]
 const FIELD_BOX: any = FIELDS.n
 const ENTRY_AGAIN: any? = ENTRY_BOX
 const FIELD_AGAIN: any? = FIELD_BOX
+# TYPE-14: widening the element's place does not change its source.
+const WRAPPED: list<i64?> = [NS[0], FIELDS.n, OPTIONAL_NS[0], FIELDS.maybe]
+const VIA_ENTRY: any? = WRAPPED[0]
+const VIA_FIELD: any? = WRAPPED[1]
+const VIA_ABSENT_ENTRY: any? = WRAPPED[2]
+const VIA_ABSENT_FIELD: any? = WRAPPED[3]
 const ABSENT_ENTRY: any? = OPTIONAL_NS[0]
 const PRESENT_ENTRY: any? = OPTIONAL_NS[1]
 const ABSENT_FIELD: any? = FIELDS.maybe
@@ -387,6 +393,12 @@ test projected_box_identity {
     let member_tag = Tag<FIELD_BOX>(v: 1)
     assert type(entry) == type(Tag<ENTRY_AGAIN>(v: 1))
     assert type(member_tag) == type(Tag<FIELD_AGAIN>(v: 1))
+    assert type(entry) == type(Tag<VIA_ENTRY>(v: 1))
+    assert type(member_tag) == type(Tag<VIA_FIELD>(v: 1))
+    assert take_box<VIA_ENTRY>() == 3
+    assert take_box<VIA_FIELD>() == 3
+    assert raises("value.null") { relay_value<VIA_ABSENT_ENTRY>() }
+    assert raises("value.null") { relay_value<VIA_ABSENT_FIELD>() }
     assert unpack(entry) == 3
     assert unpack(member_tag) == 3
     assert optional_value<ABSENT_ENTRY>() == null

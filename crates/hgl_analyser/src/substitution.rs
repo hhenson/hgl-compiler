@@ -494,7 +494,7 @@ fn constant_text(value: &ConstantValue) -> usize {
     match value {
         ConstantValue::Str(text)
         | ConstantValue::Parameter { name: text, .. }
-        | ConstantValue::Field(_, text) => text_weight(text),
+        | ConstantValue::Field(_, text, _) => text_weight(text),
         ConstantValue::Temporal(temporal) => temporal.zone.as_deref().map_or(0, text_weight),
         ConstantValue::Member(member) => {
             let of = member.of.as_ref().map_or(0, enum_text);
@@ -623,12 +623,12 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
             sum(&mut parts.iter().map(constant_weight))
         }
         ConstantValue::Constructed { from: part, .. }
-        | ConstantValue::Field(part, _)
+        | ConstantValue::Field(part, _, _)
         | ConstantValue::Octets { read: part, .. }
         | ConstantValue::BoxRead(_, part)
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
         ConstantValue::Binary(_, first, second)
-        | ConstantValue::Entry(first, second)
+        | ConstantValue::Entry(first, second, _)
         | ConstantValue::RangeLength(first, second) => {
             sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
         }
@@ -1226,10 +1226,10 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
         match value {
             ConstantValue::BoxRead(_, part)
             | ConstantValue::Unary(_, part)
-            | ConstantValue::Field(part, _)
+            | ConstantValue::Field(part, _, _)
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
             ConstantValue::Binary(_, first, second)
-            | ConstantValue::Entry(first, second)
+            | ConstantValue::Entry(first, second, _)
             | ConstantValue::RangeLength(first, second) => 2 + length(first) + length(second),
             ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
                 1 + parts.iter().map(length).sum::<usize>()
@@ -1435,13 +1435,13 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Entry(of, key, nullable) => {
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
             };
-            let folded = ConstantValue::entry_of(&of, &key);
+            let folded = ConstantValue::entry_of(&of, &key, *nullable);
             Some(if failed(&folded) {
-                ConstantValue::Entry(boxed(of), boxed(key))
+                ConstantValue::Entry(boxed(of), boxed(key), *nullable)
             } else {
                 folded
             })
@@ -1457,9 +1457,9 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::Field(of, name) => {
+        ConstantValue::Field(of, name, nullable) => {
             let of = simplest_within(of, rules, room)?;
-            of.map(|of| ConstantValue::Field(Box::new(of), name.clone()))
+            of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), *nullable))
         }
         ConstantValue::Constructed { of, members, from } => {
             let Some(from) = simplest_within(from, rules, room)? else {
@@ -2030,7 +2030,7 @@ mod tests {
             // `xs[i + 0] == 1`, `xs[i + 1] == 1`, ...
             let read = |by| {
                 let key = sum(i.clone(), ConstantValue::Int(by));
-                ConstantValue::Entry(Box::new(xs.clone()), Box::new(key))
+                ConstantValue::Entry(Box::new(xs.clone()), Box::new(key), false)
             };
             let mut equal: Vec<_> = (0..names).map(|by| (read(by), one.clone())).collect();
             // Other names of it: `y0 == xs`, `y1 == xs`, ...
@@ -2079,7 +2079,7 @@ mod tests {
     fn a_selected_part_costs_what_it_comes_to_in_either_order() {
         let (xs, k) = (parameter("xs", 0), parameter("k", 2));
         let zero = ConstantValue::Int(0);
-        let entry = ConstantValue::Entry(Box::new(xs.clone()), Box::new(zero.clone()));
+        let entry = ConstantValue::Entry(Box::new(xs.clone()), Box::new(zero.clone()), false);
         let listed = |count| ConstantValue::List(vec![ConstantValue::Int(1); count]);
         let heavy = tag(xs.clone());
         let selected = member(&k, vec![heavy.clone(), heavy.clone()]);
@@ -2116,7 +2116,7 @@ mod tests {
         let unknown = parameter("i", 1);
         let known = ConstantValue::List(vec![ConstantValue::Int(1); 4_000]);
         let entry = |of: &ConstantValue| {
-            ConstantValue::Entry(Box::new(of.clone()), Box::new(unknown.clone()))
+            ConstantValue::Entry(Box::new(of.clone()), Box::new(unknown.clone()), false)
         };
         let zero = ConstantValue::Int(0);
         let equal = vec![(xs.clone(), known.clone()), (k.clone(), zero.clone())];
@@ -2139,7 +2139,7 @@ mod tests {
             assert_eq!(equated.placed_in(&copies(&written, 3)), None);
         }
         // A known key keeps nothing of the list, however often it stands.
-        let first = ConstantValue::Entry(Box::new(xs), Box::new(zero));
+        let first = ConstantValue::Entry(Box::new(xs), Box::new(zero), false);
         let selected = member(&first, vec![Type::Error, whole.clone()]);
         let written = Type::Tuple(vec![selected; 4_000]);
         let placed = Type::Tuple(vec![whole; 4_000]);

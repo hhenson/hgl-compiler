@@ -501,8 +501,10 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             declared_text(program, value)?
         )),
         ConstantValue::Octets { read, .. } => declared_text(program, read),
-        ConstantValue::Field(of, name) => Some(format!("{}.{name}", declared_text(program, of)?)),
-        ConstantValue::Entry(of, key) => Some(format!(
+        ConstantValue::Field(of, name, _) => {
+            Some(format!("{}.{name}", declared_text(program, of)?))
+        }
+        ConstantValue::Entry(of, key, _) => Some(format!(
             "{}[{}]",
             declared_text(program, of)?,
             declared_text(program, key)?

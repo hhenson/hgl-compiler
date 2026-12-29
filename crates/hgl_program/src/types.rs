@@ -969,11 +969,14 @@ pub enum ConstantValue {
     /// A field of a struct that has no value here: of a generic value
     /// parameter, `N.width`, or of a constant that a call computes
     /// (FN-1). It is one constant with the same field of the same.
-    Field(Box<ConstantValue>, String),
+    /// The flag records the field's declared nullability before any
+    /// contextual widening (EXPR-7, TYPE-14).
+    Field(Box<ConstantValue>, String, bool),
     /// An entry at a constant index or key, `N[0]`, of what has no value
     /// here or at one that has none (FN-1). It is worked out once a
     /// parameter in it is given a value.
-    Entry(Box<ConstantValue>, Box<ConstantValue>),
+    /// As for Field, the flag belongs to the original projection.
+    Entry(Box<ConstantValue>, Box<ConstantValue>, bool),
     /// A `bytes` whose octets are worked out: no literal writes one, so it
     /// is held as what names it, a constant or a part of one, with its
     /// octets beside it. An entry of it is known (EXPR-7), and everything

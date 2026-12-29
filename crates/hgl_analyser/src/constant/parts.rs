@@ -216,13 +216,17 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         return Err(Fault::NotConstant);
     }
 
-    let held = steps
-        .iter()
-        .rev()
-        .fold(root.value.clone(), |of, step| match step {
-            Step::Field(name) => ConstantValue::field_of(&of, name),
-            Step::Entry(key) => ConstantValue::entry_of(&of, &key.value),
-        });
+    // EXPR-7, TYPE-14: only the final step can have a nullable result.
+    // Selecting a stored projection keeps its own flag, even when the
+    // containing list or tuple gave it a nullable place.
+    let mut held = root.value.clone();
+    for (index, step) in steps.iter().enumerate().rev() {
+        let nullable = index == 0 && matches!(ty, Type::Nullable(_));
+        held = match step {
+            Step::Field(name) => ConstantValue::field_of(&held, name, nullable),
+            Step::Entry(key) => ConstantValue::entry_of(&held, &key.value, nullable),
+        };
+    }
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
         scope.constants.depth.set(depth + 1);
@@ -236,9 +240,9 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         // GEN-8c: a generic argument says which entry this takes. What it is
         // taken from is known now, and an instance has only this value to
         // judge it by.
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Entry(of, key, nullable) => {
             let of = known_base(at, scope).unwrap_or(*of);
-            ConstantValue::entry_of(&of, &key)
+            ConstantValue::entry_of(&of, &key, nullable)
         }
         held => held,
     };
@@ -279,8 +283,10 @@ pub(super) fn read_out(
     let part = |value: &ConstantValue| read_out(value, program, constants);
     let boxed = |value: &ConstantValue| Box::new(part(value));
     let value = match value {
-        ConstantValue::Field(of, name) => ConstantValue::Field(boxed(of), name.clone()),
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Field(of, name, nullable) => {
+            ConstantValue::Field(boxed(of), name.clone(), *nullable)
+        }
+        ConstantValue::Entry(of, key, nullable) => {
             // `BLOCKS[H.data[0] - 65]`: the entry is found by what its key
             // comes to. A key that fails is kept, and fails the read (ERR-9).
             let key = part(key);
@@ -288,7 +294,7 @@ pub(super) fn read_out(
                 true => key,
                 false => key.substituted(&|_| None),
             };
-            ConstantValue::Entry(boxed(of), Box::new(key))
+            ConstantValue::Entry(boxed(of), Box::new(key), *nullable)
         }
         ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
         ConstantValue::Boxed(ty, of, lifted) => {
@@ -320,6 +326,7 @@ pub(super) fn read_out(
         Some(read) if read.failed => ConstantValue::Entry(
             Box::new(ConstantValue::List(Vec::new())),
             Box::new(ConstantValue::Int(0)),
+            false,
         ),
         Some(read) => read.value,
         None => value,
@@ -337,11 +344,11 @@ fn read_from_its_name(
     let mut root = value;
     let declared = loop {
         root = match root {
-            ConstantValue::Field(of, name) => {
+            ConstantValue::Field(of, name, _) => {
                 steps.push(Step::Field(name.clone()));
                 of
             }
-            ConstantValue::Entry(of, key) => {
+            ConstantValue::Entry(of, key, _) => {
                 let ty = super::given_type(program, key);
                 steps.push(Step::Entry(Box::new(Typed::of((**key).clone(), ty))));
                 of
@@ -1127,13 +1134,17 @@ impl ConstantValue {
 
     /// `of[key]`: the element, or the read held as it is where `of` or
     /// `key` is not known yet.
-    pub(crate) fn entry_of(of: &ConstantValue, key: &ConstantValue) -> ConstantValue {
+    pub(crate) fn entry_of(
+        of: &ConstantValue,
+        key: &ConstantValue,
+        nullable: bool,
+    ) -> ConstantValue {
         match of.entry(key) {
             Selected::Value(value) => return value,
             Selected::Outside => return ConstantValue::Unevaluated,
             Selected::Untold => {}
         }
-        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()));
+        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()), nullable);
         match (of, key) {
             (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
             (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
@@ -1148,10 +1159,12 @@ impl ConstantValue {
     }
 
     /// `of.name`, held as it is: no struct's value is held here.
-    pub(crate) fn field_of(of: &ConstantValue, name: &str) -> ConstantValue {
+    pub(crate) fn field_of(of: &ConstantValue, name: &str, nullable: bool) -> ConstantValue {
         match of {
             ConstantValue::Unknown => ConstantValue::Unknown,
-            of if of.unsettled() => ConstantValue::Field(Box::new(of.clone()), name.to_string()),
+            of if of.unsettled() => {
+                ConstantValue::Field(Box::new(of.clone()), name.to_string(), nullable)
+            }
             _ => ConstantValue::Unevaluated,
         }
     }
@@ -1195,11 +1208,12 @@ mod tests {
             name: name.to_string(),
             at,
         };
-        let read = ConstantValue::entry_of(&parameter("S", text_at), &parameter("I", index_at));
+        let read =
+            ConstantValue::entry_of(&parameter("S", text_at), &parameter("I", index_at), false);
         let text = |at| (at == text_at).then(|| ConstantValue::Str("né".to_string()));
         let held = read.substituted(&text);
         assert!(!fails_when_given(&read, &text));
-        assert!(matches!(&held, ConstantValue::Entry(of, _)
+        assert!(matches!(&held, ConstantValue::Entry(of, _, _)
             if matches!(&**of, ConstantValue::Str(text) if text == "né")));
 
         for (index, character) in [(1, Some("é")), (-2, Some("n")), (2, None), (-3, None)] {

@@ -1273,7 +1273,7 @@ impl Program {
                     ty.clone(),
                 )
             }
-            ConstantValue::Field(of, name) => {
+            ConstantValue::Field(of, name, _) => {
                 let base = self.declared_constant(of, at)?;
                 let Type::Named {
                     module,
@@ -1294,7 +1294,7 @@ impl Program {
             }
             // EXPR-7: the value it is read from is not worked out, so an
             // index outside it fails where the read is evaluated.
-            ConstantValue::Entry(of, key) => {
+            ConstantValue::Entry(of, key, _) => {
                 let base = self.declared_constant(of, at)?;
                 let (index, ty) = self.declared_entry(&base.ty, key, at)?;
                 let (base, index) = (Box::new(base), Box::new(index));

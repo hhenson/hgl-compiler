@@ -100,10 +100,10 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => unworked(operand),
-        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             unworked(left) || unworked(right)
         }
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(unworked),

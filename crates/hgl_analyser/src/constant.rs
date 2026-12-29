@@ -271,8 +271,8 @@ pub(crate) fn box_value(ty: Box<Type>, value: ConstantValue, lifted: bool) -> Co
         && matches!(
             value,
             ConstantValue::Named { nullable: true, .. }
-                | ConstantValue::Entry(..)
-                | ConstantValue::Field(..)
+                | ConstantValue::Entry(_, _, true)
+                | ConstantValue::Field(_, _, true)
                 | ConstantValue::Parameter { .. }
         );
     ConstantValue::Boxed(ty, Box::new(value), lifted)
@@ -3686,11 +3686,11 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => worked_out(operand),
         ConstantValue::Binary(_, left, right)
-        | ConstantValue::Entry(left, right)
+        | ConstantValue::Entry(left, right, _)
         | ConstantValue::RangeLength(left, right) => worked_out(left) && worked_out(right),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().all(worked_out),
         _ => true,
@@ -3890,11 +3890,11 @@ pub(crate) fn fails_when_given(
             fails_when_given(from, given)
                 || *required && matches!(from.substituted(given), ConstantValue::Null)
         }
-        ConstantValue::Boxed(_, from, _) | ConstantValue::Field(from, _) => {
+        ConstantValue::Boxed(_, from, _) | ConstantValue::Field(from, _, _) => {
             fails_when_given(from, given)
         }
         // EXPR-7: an index outside a list "fails where it is evaluated".
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Entry(of, key, _) => {
             fails_when_given(of, given)
                 || fails_when_given(key, given)
                 || matches!(
@@ -4057,8 +4057,10 @@ impl ConstantValue {
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
             }
-            ConstantValue::Field(of, name) => Self::field_of(&part(of), name),
-            ConstantValue::Entry(of, key) => Self::entry_of(&part(of), &part(key)),
+            ConstantValue::Field(of, name, nullable) => Self::field_of(&part(of), name, *nullable),
+            ConstantValue::Entry(of, key, nullable) => {
+                Self::entry_of(&part(of), &part(key), *nullable)
+            }
             // TYPE-7: one that names no member is rejected where it is
             // called, and has no value here.
             ConstantValue::Constructed { of, members, from } => {
