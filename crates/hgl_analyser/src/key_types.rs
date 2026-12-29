@@ -627,7 +627,10 @@ pub(crate) fn call_key_already_reported(report: &Diagnostic, diagnostics: &Diagn
     {
         return false;
     }
-    let at = report.related.first().map_or(report.primary, |r| r.location);
+    let at = report
+        .related
+        .first()
+        .map_or(report.primary, |r| r.location);
     diagnostics.as_slice().iter().any(|previous| {
         previous.code == report.code
             && previous.primary.file == at.file

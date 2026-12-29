@@ -526,7 +526,9 @@ impl<'a> Typer<'a> {
         own: &[Location],
         mut origins: Option<&mut super::reports::ResultOrigins>,
     ) -> Vec<Vec<Type>> {
-        let sets = self.result_memberships(operator, public).unwrap_or_default();
+        let sets = self
+            .result_memberships(operator, public)
+            .unwrap_or_default();
         // An incomplete set contributes neither types nor origins.
         let types_of = |set: &SourceUse| -> Option<Vec<Type>> {
             let mut types = Vec::new();
