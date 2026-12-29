@@ -258,6 +258,8 @@ fn a_value_stays_in_an_exhausted_slot_until_an_edit_in_a_later_cycle() {
     Evaluation::new(&mut place, 2).set(1, Box::default());
     assert_eq!(place.inside().slots().count(), 2);
     assert_eq!(Arc::strong_count(&value), 2);
+    Evaluation::new(&mut place, 3).remove(7);
+    assert_eq!(Arc::strong_count(&value), 2);
     // The first edit of a later cycle drains the old slots.
     Evaluation::new(&mut place, 3).set(2, Box::default());
     assert_eq!(Arc::strong_count(&value), 1);
