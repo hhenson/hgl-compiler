@@ -778,6 +778,26 @@ fn late_graph_key_and_null_checks() {
     );
 }
 
+/// ERR-9, GEN-7: a constructor's first key fault covers only its own field.
+#[test]
+fn late_graph_keys_in_sibling_fields() {
+    let checked = late_graph(
+        "struct PairOfSets<V> { a: set<V>\n b: set<V> }\nconst fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(PairOfSets(b: {1, x}, a: {x, 1}))",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:13:24 type/key.unstable TYPE-1",
+            "m.hgl:13:24 type/key.unstable TYPE-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2b, TYPE-10: only a written or expected type can accept another size.
 #[test]
 fn late_graph_inferred_size() {

@@ -1087,7 +1087,7 @@ impl GraphDestinations {
         if completed && std::mem::take(&mut pending.width) {
             typer.check_settled_pack(at, structure, generic_arguments);
         }
-        for argument in arguments {
+        for argument in arguments.iter_mut() {
             let Some(slot) = argument.parameter else {
                 continue;
             };
@@ -1128,6 +1128,7 @@ impl GraphDestinations {
                 typer.env.program,
                 ty,
                 at,
+                Some((structure, arguments)),
                 typer.results.diagnostics,
             );
             typer.requires_met(at, (*module, *declaration), generic_arguments);

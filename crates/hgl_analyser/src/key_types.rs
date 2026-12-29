@@ -540,6 +540,8 @@ pub(crate) fn check_instantiations(
     }
 }
 
+const KEY_ARGUMENT: &str = "argument with this key";
+
 /// Checks a generic struct construction whose type arguments were inferred
 /// (such as `Keyed(keys: [1.0])`). Returns `true` when the constructed type
 /// still mentions a generic parameter or pack member and must be rechecked per
@@ -548,10 +550,22 @@ pub(crate) fn check_struct_application(
     program: &Program,
     ty: &Type,
     at: Location,
+    graph: Option<(&StructType, &[crate::hir::Argument])>,
     diagnostics: &mut Diagnostics,
 ) -> bool {
     if let Some(fault) = struct_key_fault(program, ty) {
-        diagnostics.emit(fault.report(at, &format!("`{ty}`"), None));
+        let mut report = fault.report(at, &format!("`{ty}`"), None);
+        // ERR-9: a graph literal may settle after the constructor. Match
+        // the outer field by slot even when named inputs are reordered.
+        if let Some((structure, arguments)) = graph
+            && let KeyFault::Invalid { path, .. } = &fault
+            && let Some(field) = path.first()
+            && let Some(slot) = structure.members.iter().position(|m| &m.name == field)
+            && let Some(input) = arguments.iter().find(|arg| arg.parameter == Some(slot))
+        {
+            report = report.with_related(input.value.at, KEY_ARGUMENT);
+        }
+        diagnostics.emit(report);
         return false;
     }
     names_a_parameter(ty)
@@ -603,7 +617,7 @@ pub(crate) fn call_keys(
                 if graph
                     && let Some(input) = arguments.iter().find(|arg| arg.parameter == Some(slot))
                 {
-                    report = report.with_related(input.value.at, "argument with this key");
+                    report = report.with_related(input.value.at, KEY_ARGUMENT);
                 }
                 diagnostics.emit(report);
             }
@@ -617,20 +631,20 @@ pub(crate) fn call_keys(
     }
 }
 
-/// ERR-9, GEN-7: an instance's call check can find a key fault that the
-/// source reading already reported inside that call.
+/// ERR-9, GEN-7: calls and constructors can report the same key fault as
+/// a literal in the offending argument, in either order.
 pub(crate) fn call_key_already_reported(report: &Diagnostic, diagnostics: &Diagnostics) -> bool {
     if !matches!(
         report.code.as_str(),
         codes::KEY_UNSTABLE | codes::NULLABLE_KEY
-    ) || !report.message.starts_with("this call of ")
-    {
+    ) {
         return false;
     }
-    let at = report
-        .related
-        .first()
-        .map_or(report.primary, |r| r.location);
+    let at = match report.related.iter().find(|r| r.message == KEY_ARGUMENT) {
+        Some(input) => input.location,
+        None if report.message.starts_with("this call of ") => report.primary,
+        None => return false,
+    };
     diagnostics.as_slice().iter().any(|previous| {
         previous.code == report.code
             && previous.primary.file == at.file
