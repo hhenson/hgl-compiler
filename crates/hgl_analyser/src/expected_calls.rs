@@ -28,20 +28,24 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
-use crate::call_inputs::{LeftOut, fields_of, left_out};
+use crate::call_inputs::{LeftOut, left_out};
 use crate::codes;
 use crate::const_inputs::ConstInputReads;
 use crate::hir::{
     Answer, Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
+    needs_pack_inputs,
 };
 use crate::instance_set::{
     InstanceInputs, InstanceKey, InstanceState, bounded_instance_key, called_or_referenced,
     walk_body_calls, whole_generics,
 };
 use crate::known_constants::{condition_value, constant_argument, null_value};
+use crate::ordinary::{self, Ask};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Detail, Parameter, Type};
-use crate::values::{BranchTables, InstanceRequests, MakingCall, emit_labeled_instance_report};
+use crate::values::{
+    BranchTables, CallPackInputs, InstanceRequests, MakingCall, emit_labeled_instance_report,
+};
 
 /// A declaration: its module and its place there.
 type Declaration = (usize, usize);
@@ -92,12 +96,20 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
         if let Some(run) = &unit.run_body {
             walk_value(&run.call, &mut calls);
         }
+        // GEN-7 I2: such a body has no declaration of its own to ask.
+        let selected: HashSet<Location> = (0..unit.declarations.len())
+            .flat_map(|index| selected_in_instances(unit, index))
+            .collect();
         for direct in &unit.direct_anonymous {
             let body = Body {
                 locals: Vec::new(),
                 statements: direct.statements.clone(),
             };
-            walk_body_calls(&body, &mut |call| calls.push(call.clone()));
+            walk_body_calls(&body, &mut |call| {
+                if !selected.contains(&call.at) {
+                    calls.push(call.clone());
+                }
+            });
         }
     }
     // Each call is judged where it is written, before any is followed into
@@ -127,6 +139,23 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
+/// GEN-7 I2: the calls `declaration` of `unit` writes whose candidate each
+/// instance selects, in its body, its lines and its defaults.
+fn selected_in_instances(
+    unit: &crate::Module,
+    declaration: usize,
+) -> impl Iterator<Item = Location> + '_ {
+    [
+        &unit.selecting,
+        &unit.expect_selecting,
+        &unit.default_selecting,
+    ]
+    .into_iter()
+    .filter_map(move |selecting| selecting.get(declaration))
+    .flatten()
+    .map(|call| call.at)
+}
+
 /// The calls in the value `value`, and in the functions written in it.
 fn walk_value(value: &Expr, calls: &mut Vec<Expr>) {
     let body = Body {
@@ -146,7 +175,16 @@ fn reaching(program: &Program) -> HashSet<Declaration> {
     for (module, unit) in program.modules.iter().enumerate() {
         for (index, body) in unit.bodies.iter().enumerate() {
             let Some(body) = body else { continue };
-            let mut reaches = unit.selects_per_instance(index);
+            let selects = [&unit.selecting, &unit.expect_selecting];
+            // GEN-7j, CTRL-12: an instance selects a branch and unrolls a
+            // loop over fields; the declared body holds no call of either.
+            let owner = unit.declarations[index].typing_owner();
+            let mut reaches = program.generic_field_loops.contains(&(module, index))
+                || !program.unjudged_branch_places(owner).is_empty()
+                || selects.into_iter().any(|selecting| {
+                    let calls = selecting.get(index);
+                    calls.is_some_and(|calls| !calls.is_empty())
+                });
             let mut visit = |call: &Expr| {
                 let Some(callee) = called_or_referenced(call) else {
                     return;
@@ -163,6 +201,12 @@ fn reaching(program: &Program) -> HashSet<Declaration> {
             if let Some(lines) = unit.expectations.get(index) {
                 walk_body_calls(&lines.as_body(), &mut visit);
             }
+            // A part that only an instance has: a pass of a pack's keys, or a
+            // call of an anonymous function where it is written, whose body
+            // is kept apart.
+            crate::instance_set::walk_nested_calls(&body.statements, &mut |part| {
+                reaches |= matches!(part.kind, ExprKind::Unread) || needs_pack_inputs(part);
+            });
             if reaches && found.insert((module, index)) {
                 pending.push((module, index));
             }
@@ -232,16 +276,7 @@ impl Check<'_> {
             }
         }
         // GEN-7 I2: the candidate is the one each instance selects.
-        let selecting = [
-            &unit.selecting,
-            &unit.expect_selecting,
-            &unit.default_selecting,
-        ]
-        .into_iter()
-        .filter_map(|selecting| selecting.get(index))
-        .flatten()
-        .map(|call| call.at);
-        let selecting: HashSet<Location> = selecting.collect();
+        let selecting: HashSet<Location> = selected_in_instances(unit, index).collect();
         // GEN-7j: a branch that a test of a type selects is judged where an
         // instance selects it.
         let generic = matches!(
@@ -294,9 +329,16 @@ impl Check<'_> {
         let Some(Detail::Callable(signature)) = unit.details.get(called.1) else {
             return None;
         };
+        // The types as this call has them, where the instance says.
+        let parameters = match &instance {
+            Some(instance) => &instance.signature().parameters,
+            None => &signature.parameters,
+        };
         let role = unit.declarations[called.1].kind.role();
         let mut values: Vec<(LocalId, Rc<Expr>)> = Vec::new();
-        for (slot, parameter) in signature.parameters.iter().enumerate() {
+        // The instance can have more, after the declared ones: captures.
+        let own = signature.parameters.len();
+        for (slot, parameter) in parameters.iter().enumerate().take(own) {
             let input =
                 role == Some(Role::Temporal) && !parameter.constant && !parameter.configuration;
             let value = self.argument(callee, arguments, slot, parameter, input);
@@ -318,9 +360,11 @@ impl Check<'_> {
                     .any(|call| within(call.at, line.condition.at))
         };
         let broken = lines.iter().find(|line| {
-            !unselected(line)
+            // A code that is missing or not accepted is reported there.
+            unit.accepts_code(&line.code)
+                && !unselected(line)
                 && reads_only(&line.condition, &values, |local| {
-                    local < signature.parameters.len()
+                    local < parameters.len()
                         || locals
                             .get(local)
                             .is_some_and(|local| local.kind == LocalKind::Parameter)
@@ -366,56 +410,43 @@ impl Check<'_> {
         let given = arguments.iter().find(|given| given.parameter == Some(slot));
         let null = |value: &Expr| matches!(value.kind, ExprKind::Literal(Value::Null));
         match given {
-            Some(given) => constant_argument(self.program, &given.value)
-                .filter(|value| !(input && null(value) && !self.is_ordinary(&parameter.ty))),
+            Some(given) => self
+                .constant(&given.value)
+                .filter(|value| !(input && null(value) && !self.takes_null(&parameter.ty))),
             None => match left_out(self.program, callee, slot, parameter)? {
-                LeftOut::Default(default) => constant_argument(self.program, &default)
+                LeftOut::Default(default) => self
+                    .constant(&default)
                     .filter(|value| !(input && null(value))),
                 LeftOut::Null => (!input).then(|| null_value(parameter.ty.clone(), parameter.at)),
             },
         }
     }
 
-    /// Whether `ty`, a parameter's, is an ordinary value type (TYPE-12), its
-    /// structs' fields read too. One not known is taken not to be.
-    fn is_ordinary(&self, ty: &Type) -> bool {
-        let mut pending = vec![ty.clone()];
-        let mut seen = HashSet::new();
-        while let Some(ty) = pending.pop() {
-            let temporal = |part: &Type| {
+    /// UNIT-8: whether a `null` written for a temporal input of type `ty`
+    /// is a constant: "one whose type is a `V?` of a V that is no ordinary
+    /// value type" (TYPE-12) is left out by it. False where a type is not
+    /// known yet, as a call in a generic body can leave it.
+    fn takes_null(&self, ty: &Type) -> bool {
+        let open = ty.any_part_within(
+            &|part| {
                 matches!(
                     part,
-                    Type::Signal
-                        | Type::RollingWindow { .. }
-                        | Type::Atomic(_)
-                        | Type::Parameter { .. }
-                        | Type::PackMember { .. }
-                        | Type::Unknown
+                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
                 )
-            };
-            if ty.any_part(&temporal, &|_| false) {
-                return false;
-            }
-            let structs = std::cell::RefCell::new(Vec::new());
-            ty.any_part(
-                &|part| {
-                    if matches!(part, Type::Named { .. }) {
-                        structs.borrow_mut().push(part.clone());
-                    }
-                    false
-                },
-                &|_| false,
-            );
-            for named in structs.into_inner() {
-                // A type's own text tells one application from another.
-                if seen.insert(named.to_string())
-                    && let Some(fields) = fields_of(self.program, &named)
-                {
-                    pending.extend(fields.into_iter().map(|(_, ty)| ty));
-                }
-            }
-        }
-        true
+            },
+            &|_| false,
+            // "the argument of `delta` is any type"
+            &|part| !matches!(part, Type::Delta(_)),
+        );
+        !open && !ordinary::never(self.program, &[(ty, Ask::Ordinary)], &[])
+    }
+
+    /// `value`, what a call gives or leaves a parameter to, where it is a
+    /// compile-time constant whose value needs no provider (NATIVE-7).
+    fn constant(&self, value: &Expr) -> Option<Expr> {
+        // Asked of what is written: a call that the evaluation skips needs
+        // one all the same.
+        constant_argument(self.program, value).filter(|_| !needs_provider(self.program, value))
     }
 
     /// The instance that `call`, a call or a function given, makes where it
@@ -433,7 +464,29 @@ impl Check<'_> {
         {
             return None;
         }
+        // FN-19, GEN-7j: a body that waits for what a pack holds, or for a
+        // branch that a type selects, is read only with the call's entries,
+        // none among them. A function given says none of its packs'.
+        let Some(Detail::Callable(signature)) =
+            self.program.modules[called.0].details.get(called.1)
+        else {
+            return None;
+        };
+        let entries = match &call.kind {
+            ExprKind::Call { arguments, .. } => {
+                let inputs = self.program.call_pack_inputs(callee, signature, arguments);
+                Some(inputs)
+            }
+            _ => {
+                let packs = signature
+                    .parameters
+                    .iter()
+                    .any(|given| given.pack.is_some());
+                (!packs).then(Vec::new)
+            }
+        };
         let inputs = InstanceInputs {
+            pack_inputs: entries.as_deref(),
             type_packs: callee.type_packs(),
             constants: &constants.values,
             test_candidates: callee.test_candidates(),

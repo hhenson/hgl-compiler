@@ -151,14 +151,56 @@ pub(crate) fn condition_value(
 }
 
 /// FN-20, GEN-8: the compile-time constant a call gives a parameter, where
-/// `argument` is one that is worked out. A local is none, whatever it is
-/// bound to, nor is what reads a `zoned_datetime` written with no offset
-/// (LEX-12); one that names a zone is left to the run too.
+/// `argument` is one that is worked out: what [`writes_constant`] admits.
+/// That a value was worked out does not make it one: `if false { x } else
+/// { 0 }` reads `x` all the same. Nor is what reads a `zoned_datetime` written with no offset
+/// (LEX-12) one; what names a zone is left to the run too.
 pub(crate) fn constant_argument(program: &Program, argument: &Expr) -> Option<Expr> {
+    if !writes_constant(program, argument) {
+        return None;
+    }
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
     reader.frame = Some(Vec::new());
     reader.read(argument, INPUT_DEPTH, &[]).ok()
+}
+
+/// UNIT-13, GEN-8c: whether `value` is made of what a const expression is:
+/// "of literals, enum members, constructors, other constants, and calls of
+/// value functions and operators, and an `if`, on those". It names no
+/// parameter, local, generic value parameter (GEN-7) or connection, in a
+/// part that its evaluation skips among them.
+fn writes_constant(program: &Program, value: &Expr) -> bool {
+    let mut constant = true;
+    value.walk(&mut |part| {
+        constant &= part.category != ValueCategory::Connection
+            && match &part.kind {
+                ExprKind::Literal(_)
+                | ExprKind::EnumMember { .. }
+                | ExprKind::Constant { .. }
+                | ExprKind::Construct { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Tuple(_)
+                | ExprKind::Sequence(_)
+                | ExprKind::Pairs(_)
+                | ExprKind::Unary { .. }
+                | ExprKind::Binary { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Widen(_)
+                | ExprKind::NullableValue(_) => true,
+                // An arm of an `if`, or a value in braces. A block with a
+                // statement has locals or does something.
+                ExprKind::Block { statements, value } => statements.is_empty() && value.is_some(),
+                ExprKind::Call { callee, .. } => {
+                    callee.declaration().is_some_and(|(module, at)| {
+                        program.modules[module].declarations[at].kind.role() == Some(Role::Value)
+                    })
+                }
+                _ => false,
+            };
+    });
+    constant
 }
 
 /// Normalize a known value in an immediate anonymous call's lexical scope.
@@ -504,12 +546,22 @@ impl<'a> Reader<'a> {
                 else {
                     return Err(Unread);
                 };
+                // EXPR-2: what is written is evaluated in the order written,
+                // and then what is left out.
+                let mut written = Vec::with_capacity(arguments.len());
+                for argument in arguments {
+                    if let Some(position) = argument.parameter
+                        && !written.iter().any(|(given, _)| *given == position)
+                    {
+                        written.push((position, self.read(&argument.value, next, generics)?));
+                    }
+                }
                 let mut fields = Vec::with_capacity(structure.members.len());
                 for (position, member) in structure.members.iter().enumerate() {
-                    let value = if let Some(given) =
-                        arguments.iter().find(|arg| arg.parameter == Some(position))
+                    let value = if let Some(index) =
+                        written.iter().position(|(given, _)| *given == position)
                     {
-                        self.read(&given.value, next, generics)?
+                        written.swap_remove(index).1
                     } else {
                         let default = member.default.ok_or(Unread)?;
                         let value = &self.program.modules[default.module]
@@ -569,12 +621,12 @@ impl<'a> Reader<'a> {
                     let character = crate::hir::character_at(&text, position).ok_or(Unread)?;
                     ExprKind::Literal(Value::Str(character))
                 } else {
-                    let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
-                        return Err(Unread);
-                    };
                     let (ExprKind::Tuple(entries) | ExprKind::Sequence(entries)) =
                         self.read(base, next, generics)?.kind
                     else {
+                        return Err(Unread);
+                    };
+                    let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
                         return Err(Unread);
                     };
                     let position =
@@ -1183,7 +1235,9 @@ impl<'a> Reader<'a> {
         ) || self.reading.contains(&((module, declaration), None))
             // GEN-7: what each instance selects is not what the
             // declaration's own reading says.
-            || unit.selects_per_instance(declaration)
+            || [&unit.selecting, &unit.expect_selecting, &unit.default_selecting]
+                .into_iter()
+                .any(|selecting| selecting.get(declaration).is_some_and(|calls| !calls.is_empty()))
             || signature
                 .parameters
                 .iter()
@@ -1218,18 +1272,20 @@ impl<'a> Reader<'a> {
             }))
             .collect();
         let own: Vec<_> = placed.iter().map(|(at, given)| (*at, given)).collect();
+        // EXPR-2: "in the order written", which a block that assigns can
+        // tell from the order of the parameters.
         let mut frame = Vec::with_capacity(signature.parameters.len());
-        for (slot, parameter) in signature.parameters.iter().enumerate() {
-            let value = match arguments
-                .iter()
-                .find(|argument| argument.parameter == Some(slot))
-            {
-                Some(argument) => self.read(&argument.value, depth, generics)?,
-                None => {
-                    self.omitted_value(callee, (module, declaration), slot, parameter, depth, &own)?
-                }
-            };
+        for argument in arguments {
+            let slot = argument.parameter.ok_or(Unread)?;
+            let value = self.read(&argument.value, depth, generics)?;
             frame.push((slot, Rc::new(value)));
+        }
+        for (slot, parameter) in signature.parameters.iter().enumerate() {
+            if !frame.iter().any(|(given, _)| *given == slot) {
+                let id = (module, declaration);
+                let value = self.omitted_value(callee, id, slot, parameter, depth, &own)?;
+                frame.push((slot, Rc::new(value)));
+            }
         }
         let caller = self.frame.replace(frame);
         self.reading.push(((module, declaration), None));

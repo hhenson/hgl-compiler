@@ -268,28 +268,6 @@ fn a_condition_that_reads_no_constant_is_left_to_the_run() {
     assert_eq!(found(source), NONE);
 }
 
-/// FN-20, UNIT-8: "a `null` written for an input whose type is a `V?` of a V
-/// that is no ordinary value type, or for an optional `signal` input, leaves
-/// it out too".
-#[test]
-fn a_null_that_leaves_an_input_out_is_no_constant() {
-    let source = concat!(
-        "fn ticked(price: f64, tick: signal?) -> f64\n",
-        "    expect tick != null raises \"order.floor\"\n",
-        "{\n",
-        "    when modified(price) { return price }\n",
-        "}\n",
-        "fn f(price: f64) -> f64 => ticked(price, null)\n",
-    );
-    let found = found(source);
-    assert!(
-        !found
-            .iter()
-            .any(|told| told.contains("ticked(price, null)")),
-        "{found:?}"
-    );
-}
-
 /// FN-20, FN-17: "A call of a function that a parameter holds is checked as
 /// the program runs only."
 #[test]
@@ -441,4 +419,153 @@ fn a_line_that_reads_a_zone_is_left_to_the_run() {
         "const fn f(n: i64) -> i64 => guarded(1) + closed(n)\n",
     );
     assert_eq!(found(source), ["8 constraint/order.price closed(n)"]);
+}
+
+/// FN-20, TYPE-12, UNIT-8: a `null` is judged by the type the input has at
+/// the call: of an ordinary `V?` it is a constant, a `V?` of a generic
+/// parameter, a struct with an `atomic` field and a `delta` of any type among
+/// them; of any other it leaves the input out.
+#[test]
+fn a_null_is_judged_by_the_type_the_input_has() {
+    let types = "struct Tree { children: atomic<list<Tree>> }
+";
+    for (generic, ty, call, rejects) in [
+        ("<T>", "T?", "held<f64>(price, null)", true),
+        ("", "Tree?", "held(price, null)", true),
+        (
+            "",
+            "delta<rolling_window<f64, 5>>?",
+            "held(price, null)",
+            true,
+        ),
+        ("", "atomic<list<i64>?>?", "held(price, null)", false),
+    ] {
+        let source = format!(
+            "{types}fn held{generic}(price: f64, w: {ty}) -> f64\n    \
+             expect w != null raises \"order.floor\"\n\
+             {{\n    when modified(price) && valid(price) {{ return price }}\n}}\n\
+             fn f(price: f64) -> f64 => {call}\n"
+        );
+        let expected: Vec<_> = rejects
+            .then(|| format!("7 constraint/order.floor {call}"))
+            .into_iter()
+            .collect();
+        assert_eq!(found(&source), expected, "{ty}");
+    }
+}
+
+/// UNIT-13, GEN-8c, FN-20: an argument is a constant by what it writes and not
+/// by what its evaluation reaches: one that names a parameter, a local or a
+/// connection, or needs a provider, is none though the value skips it.
+#[test]
+fn an_argument_that_reads_no_constant_is_none() {
+    for function in [
+        "const fn f(x: i64) -> result<i64, error> => stepped(if false { x } else { 0 })",
+        "const fn f() -> result<i64, error> => stepped({\n    let a = 0\n    a\n})",
+        "const fn f() -> result<i64, error> => stepped(if false && allowed(1) { 1 } else { 0 })",
+        "fn f(price: f64) -> f64 => clipped(price, if false { price } else { -1.0 })",
+    ] {
+        assert_eq!(found(&format!("{function}\n")), NONE, "{function}");
+    }
+}
+
+/// EXPR-2: arguments are evaluated in the order written, named ones too.
+#[test]
+fn arguments_are_evaluated_in_the_order_written() {
+    let source = concat!(
+        "const fn less(a: i64, b: i64) -> i64 => a - b\n",
+        "const fn swapped(n: i64) -> i64 {\n",
+        "    var x = n\n",
+        "    return less(b: ({\n",
+        "        x = 5\n",
+        "        x\n",
+        "    }), a: x)\n",
+        "}\n",
+        "const fn zero(n: i64) -> i64\n",
+        "    expect swapped(n) == 0 raises \"order.lot\"\n",
+        "=> n\n",
+        "const fn other(n: i64) -> i64\n",
+        "    expect swapped(n) != 0 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn f() -> i64 => zero(1) + other(1)\n",
+    );
+    assert_eq!(found(source), ["15 constraint/order.price other(1)"]);
+}
+
+/// GEN-7j, CTRL-16: a branch that a test of a type selects is judged in the
+/// instance that selects it, and in no other.
+#[test]
+fn a_branch_a_type_selects_is_judged_in_its_instance() {
+    let source = concat!(
+        "const fn by_type<T>(x: T) -> f64 {\n",
+        "    if T is i64 { return rounded{places: -1}(1.0) }\n",
+        "    return 1.0\n",
+        "}\n",
+        "const fn f() -> f64 => by_type(1)\n",
+        "const fn g() -> f64 => by_type(1.0)\n",
+    );
+    assert_eq!(
+        found(source),
+        ["5 constraint/numeric.out_of_range by_type(1)"]
+    );
+}
+
+/// FN-7, GEN-7: a call in an anonymous function that is called where it is
+/// written is judged as one beside it is, in a generic body too.
+#[test]
+fn a_direct_anonymous_call_is_judged_in_its_instance() {
+    let source = concat!(
+        "const fn tidy<const P: i64>(x: f64) -> f64 => (fn(v: f64) -> f64 => rounded{places: P}(v))(x)\n",
+        "const fn a() -> f64 => tidy<16>(1.0)\n",
+        "const fn b() -> f64 => tidy<2>(1.0)\n",
+        "const fn c(x: f64) -> f64 => (fn(v: f64) -> f64 => rounded{places: -1}(v))(x)\n",
+        "operator scaled<T>(value: T, by: i64) -> T\n",
+        "impl const fn scaled(value: i64, by: i64) -> i64\n",
+        "    expect by > 0 raises \"order.lot\"\n",
+        "=> value * by\n",
+        "impl const fn scaled(value: f64, by: i64) -> f64 => value\n",
+        "const fn either<T>(value: T) -> T requires T in {i64, f64} => (fn(v: T) -> T => scaled(v, 0))(value)\n",
+        "const fn d() -> f64 => either(1.0)\n",
+        "const fn e() -> i64 => either(1)\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "2 constraint/numeric.out_of_range tidy<16>(1.0)",
+            "4 constraint/numeric.out_of_range rounded{places: -1}(v)",
+            "12 constraint/order.lot either(1)",
+        ]
+    );
+}
+
+/// GEN-7 I2: a function whose own line or default calls what each instance
+/// selects has no value a condition can take from its declaration.
+#[test]
+fn a_condition_takes_no_provisional_candidate() {
+    let source = concat!(
+        "operator scaled<T>(value: T) -> i64\n",
+        "impl const fn scaled(value: i64) -> i64 => 1\n",
+        "impl const fn scaled(value: f64) -> i64 => 0\n",
+        "const fn lined<T>(value: T) -> i64 requires T in {i64, f64}\n",
+        "    expect scaled(value) == 1 raises \"order.lot\"\n",
+        "=> 0\n",
+        "const fn asked(n: f64) -> f64\n",
+        "    expect lined(n) == 1 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn f() -> f64 => asked(1.0)\n",
+    );
+    assert_eq!(found(source), NONE);
+}
+
+/// ERR-9: a line whose code is reported where it is declared rejects no call.
+#[test]
+fn a_line_with_no_accepted_code_rejects_no_call() {
+    for code in ["order.other", ""] {
+        let source = format!(
+            "const fn lot(n: i64) -> i64\n    expect n > 0 raises \"{code}\"\n=> n\n\
+             const fn f() -> i64 => lot(0)\n"
+        );
+        let told = format!("2 name/error_code.unknown \"{code}\"");
+        assert_eq!(found(&source), [told]);
+    }
 }
