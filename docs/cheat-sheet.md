@@ -25,7 +25,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance; `!=` too | `0.0`: exact | [NUM-4][num] |
-| `impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool`, `live &&{lenient: true} (bid // size > 1)` | A link with an option of your own candidate, in value code and a graph; <code>&#124;&#124;</code> too. Both sides are always evaluated and the left guards nothing on the right: write a guard with a plain `&&` or an `if` | a plain `&&` stops at a false left side in value code | [EXPR-20][expr], [EXPR-6][expr] |
+| `impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool`, `live &&{lenient: true} (bid // size > 1)` | Configured `&&` and <code>&#124;&#124;</code> evaluate the left side, the settings, then the right side. The left side guards nothing. Use a plain `&&` or an `if` to guard the division. | a plain `&&` stops at a false left side in value code | [EXPR-20][expr], [EXPR-6][expr], [EXPR-13][expr] |
 | `requires eq_{abs: f64}(T, T) -> bool` | A generic body may use `==` with `abs` | a warning at a use whose options it leaves out | [GEN-16][gen] |
 | `requires convert{invalid: STRICT}(T) -> i64` | A module constant supplies a generic value option | The candidate’s default when omitted | [GEN-16][gen] |
 | `london =={utc: true} utc` | The same instant, whatever the zone | `false` | [TYPE-2][types] |
@@ -84,6 +84,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type. | [EXPR-19][expr], [TYPE-5][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
+| `shapes: dict<str, atomic<Shape>>`, `sample: atomic<ShapeSample>` with `shape: Shape` | On hgraph, a dictionary entry carries a whole descendant, and a whole sample carries its shape together with its other fields. Read the declared fields with `shapes["main"].area` or `sample.shape.area`. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for an empty `[]`, `{:}` or `{,}` beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
@@ -361,6 +362,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `fixed_origin<Saved>((1, "east"))` | The point gives the receiving slot type `tuple<i64, str>`, which admits `Saved` declared with that type | none | [GEN-10][gen], [GEN-13a][gen], [EXPR-5][expr] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
+| `requires T == delta<strip_null(bool?)>` | A candidate with this requirement accepts `bool` because stripping the outer `?` gives `bool`, whose delta is itself | none | [GEN-3d][gen], [TYPE-16a][types] |
 | `requires N in {-1, -2}`, `from_end<-1>([3.0, 5.0])` | The negative numbers make `N` a value parameter. Here `-1` selects the last reading | none | [GEN-13a][gen], [EXPR-7][expr] |
 | `type(U) == any`, `x: any = U`, `held<type(1)>()` | The query requires `U` itself to have type `any`, which conflicts with `U in {i64, f64}`. The default can box a descriptor while `U` still has type `Type` | none | [GEN-13b][gen], [GEN-5d][gen], [TYPE-8][types], [TYPE-18][types] |
 | `const fn none<P>() -> P requires P == i64? => null` | `none()` returns a null `i64?`. For a membership, every remaining type must admit `null` and at least one must remain | none | [GEN-3b][gen], [GEN-7d][gen], [TYPE-14][types] |
@@ -391,6 +393,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `sizes + more`, `sizes + 3`, `book + late`, `book - late`, `marks + gone`, `marks - gone` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out; sets, or a set and a member, together and apart | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
+| `marks * {4,}`, `marks * {,}` | Your own `mul_` for a set and for a member: braces select the one for a set, as `mul_(marks, {4,})` does | none | [EXPR-9][expr], [EXPR-19][expr] |
 | `point += ({x: 1.0})` | A keyed right operand takes its struct type from the operator candidate | none | [EXPR-10][expr], [EXPR-18][expr] |
 | `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | In value code, the list or the value itself | none | [MAP-11][map], [RED-8][map] |
