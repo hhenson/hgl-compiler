@@ -2641,6 +2641,13 @@ fn unread(constant: &Constant) -> bool {
     constant.value.same(&constant.value) != Some(true)
 }
 
+/// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
+/// once its unknown payload is resolved.
+fn unread_form(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(_) | Type::Delta(_))
+        && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+}
+
 /// Compare the known parts, deciding whether an unresolved constant
 /// can agree according to the kind of comparison.
 fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
@@ -2659,12 +2666,6 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
                     Agreement::AsRead => unread(left) || unread(right),
                     _ => false,
                 })
-    };
-    // An atomic or a delta normalizes once its payload is known (TYPE-9,
-    // TYPE-16): with a part not known it may be another form.
-    let unread_form = |ty: &Type| {
-        matches!(ty, Type::Atomic(_) | Type::Delta(_))
-            && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
     };
     // Two lists of types agree when they are as long as each other and
     // agree place by place.

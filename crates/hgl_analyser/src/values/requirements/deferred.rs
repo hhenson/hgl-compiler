@@ -17,6 +17,87 @@ impl<'a> Typer<'a> {
         resolved
     }
 
+    /// TYPE-18: resolve arguments in order so earlier bindings can give
+    /// a later query its expected type.
+    fn resolve_deferred_arguments(
+        &mut self,
+        at: Location,
+        (module, declaration): (usize, usize),
+        name: &str,
+        arguments: &[Argument],
+    ) -> Vec<Argument> {
+        let read = match self.env.program.modules[module].details.get(declaration) {
+            Some(Detail::Struct(read)) => Some(read),
+            _ => None,
+        };
+        let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().enumerate() {
+            let next = match argument {
+                Argument::Type(inner) => {
+                    Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
+                }
+                Argument::NoResult => Argument::NoResult,
+                Argument::Constant(constant)
+                    if crate::constant::has_deferred_type_query(&constant.value) =>
+                {
+                    let count = arguments.len();
+                    let map = read.map_or(Vec::new(), |read| {
+                        read.first_arguments(&resolved_args, count)
+                    });
+                    let (expected, place) = match read.and_then(|read| read.taker(index, count)) {
+                        Some(generic) => {
+                            let expected = match &generic.kind {
+                                GenericKind::Value(pattern) => {
+                                    let substituted = substitute_within(pattern, &map);
+                                    whole(&substituted).then_some(substituted)
+                                }
+                                _ => None,
+                            };
+                            (expected, Some(format!("`{}` of `{name}`", generic.name)))
+                        }
+                        None => (None, None),
+                    };
+                    let value = if let ConstantValue::DeferredDefaultQuery(default) = constant.value
+                    {
+                        crate::values::type_queries::applied_default(
+                            self.env.program,
+                            default,
+                            &map,
+                            expected.as_ref(),
+                            place.as_deref(),
+                            self.results.diagnostics,
+                        )
+                    } else {
+                        self.resolve_deferred_value(
+                            at,
+                            &constant.value,
+                            expected.as_ref(),
+                            place.as_deref(),
+                        )
+                    };
+                    Argument::Constant(Constant {
+                        text: constant.text.clone(),
+                        value,
+                    })
+                }
+                Argument::Constant(_) => argument.clone(),
+            };
+            resolved_args.push(next);
+        }
+        resolved_args
+    }
+
+    /// TYPE-11, TYPE-18: both window bounds can contain a deferred query.
+    fn resolve_window_bound(&mut self, at: Location, bound: &Constant, place: &str) -> Constant {
+        if !crate::constant::has_deferred_type_query(&bound.value) {
+            return bound.clone();
+        }
+        Constant {
+            text: bound.text.clone(),
+            value: self.resolve_deferred_value(at, &bound.value, None, Some(place)),
+        }
+    }
+
     fn resolve_deferred_in_type_inner(&mut self, at: Location, ty: &Type) -> Type {
         if !crate::constant::type_has_deferred_query(ty) {
             return ty.clone();
@@ -29,76 +110,19 @@ impl<'a> Typer<'a> {
                 declaration,
                 arguments,
                 kind,
-            } => {
-                let read = match self.env.program.modules[*module].details.get(*declaration) {
-                    Some(Detail::Struct(read)) => Some(read),
-                    _ => None,
-                };
-                let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-                for (index, argument) in arguments.iter().enumerate() {
-                    let next = match argument {
-                        Argument::Type(inner) => {
-                            Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
-                        }
-                        Argument::NoResult => Argument::NoResult,
-                        Argument::Constant(constant)
-                            if crate::constant::has_deferred_type_query(&constant.value) =>
-                        {
-                            let count = arguments.len();
-                            let map = read.map_or(Vec::new(), |read| {
-                                read.first_arguments(&resolved_args, count)
-                            });
-                            let (expected, place) =
-                                match read.and_then(|read| read.taker(index, count)) {
-                                    Some(generic) => {
-                                        let expected = match &generic.kind {
-                                            GenericKind::Value(pattern) => {
-                                                let substituted = substitute_within(pattern, &map);
-                                                whole(&substituted).then_some(substituted)
-                                            }
-                                            _ => None,
-                                        };
-                                        (expected, Some(format!("`{}` of `{name}`", generic.name)))
-                                    }
-                                    None => (None, None),
-                                };
-                            let value = if let ConstantValue::DeferredDefaultQuery(default) =
-                                constant.value
-                            {
-                                crate::values::type_queries::applied_default(
-                                    self.env.program,
-                                    default,
-                                    &map,
-                                    expected.as_ref(),
-                                    place.as_deref(),
-                                    self.results.diagnostics,
-                                )
-                            } else {
-                                self.resolve_deferred_value(
-                                    at,
-                                    &constant.value,
-                                    expected.as_ref(),
-                                    place.as_deref(),
-                                )
-                            };
-                            Argument::Constant(Constant {
-                                text: constant.text.clone(),
-                                value,
-                            })
-                        }
-                        Argument::Constant(_) => argument.clone(),
-                    };
-                    resolved_args.push(next);
-                }
-                Type::Named {
-                    widths: widths.clone(),
-                    name: name.clone(),
-                    module: *module,
-                    declaration: *declaration,
-                    arguments: resolved_args,
-                    kind: *kind,
-                }
-            }
+            } => Type::Named {
+                widths: widths.clone(),
+                name: name.clone(),
+                module: *module,
+                declaration: *declaration,
+                arguments: self.resolve_deferred_arguments(
+                    at,
+                    (*module, *declaration),
+                    name,
+                    arguments,
+                ),
+                kind: *kind,
+            },
             Type::List { element, size } => Type::List {
                 element: Box::new(self.resolve_deferred_in_type_inner(at, element)),
                 size: size.as_ref().map(|size| {
@@ -124,33 +148,9 @@ impl<'a> Typer<'a> {
                 minimum,
             } => Type::RollingWindow {
                 value: Box::new(self.resolve_deferred_in_type_inner(at, value)),
-                maximum: if crate::constant::has_deferred_type_query(&maximum.value) {
-                    Constant {
-                        text: maximum.text.clone(),
-                        value: self.resolve_deferred_value(
-                            at,
-                            &maximum.value,
-                            None,
-                            Some("a window's size"),
-                        ),
-                    }
-                } else {
-                    maximum.clone()
-                },
+                maximum: self.resolve_window_bound(at, maximum, "a window's size"),
                 minimum: minimum.as_ref().map(|minimum| {
-                    if crate::constant::has_deferred_type_query(&minimum.value) {
-                        Constant {
-                            text: minimum.text.clone(),
-                            value: self.resolve_deferred_value(
-                                at,
-                                &minimum.value,
-                                None,
-                                Some("a window's minimum size"),
-                            ),
-                        }
-                    } else {
-                        minimum.clone()
-                    }
+                    self.resolve_window_bound(at, minimum, "a window's minimum size")
                 }),
             },
             Type::PackMember {
