@@ -544,7 +544,7 @@ impl<'a> Typer<'a> {
 
     /// Follow value operands, including fields, indices and call arguments.
     /// Type inputs and the symbolic key of a pack pass can stay unresolved.
-    fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
+    pub(super) fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
         let expression = expression.ungrouped();
         if expression.type_input() || self.is_pack_member_type_argument(&expression) {
             return false;
@@ -578,6 +578,9 @@ impl<'a> Typer<'a> {
                 .view()
                 .arguments()
                 .any(|(_, argument)| self.reads_runtime_binding(&argument.retain())),
+            Term::Select { .. } if expression.conditional() => expression
+                .guard()
+                .is_some_and(|guard| self.reads_runtime_binding(&guard)),
             // In particular, a cold type query reads no value (TYPE-18).
             _ => false,
         }

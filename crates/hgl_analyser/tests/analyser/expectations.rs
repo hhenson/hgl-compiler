@@ -1470,12 +1470,22 @@ fn a_line_with_no_condition_keeps_no_text() {
 /// FN-20 and TIME-9: a node's condition cannot ask whether its wake is due.
 #[test]
 fn a_nodes_condition_cannot_read_its_schedule() {
-    for service in ["scheduler", "alarm"] {
+    for (declaration, service, argument) in [
+        ("fn", "scheduler", ""),
+        ("fn", "alarm", ""),
+        ("fn", "scheduler", "\"a\""),
+        ("impl fn", "scheduler", ""),
+    ] {
+        let operator = if declaration == "impl fn" {
+            "operator sample<T>(x: T) -> T\n"
+        } else {
+            ""
+        };
         let checked = check(&[(
             "m.hgl",
             &module(&format!(
-                "fn sample(x: i64) -> i64\n\
-                 expect !scheduled() raises \"order.floor\"\n\
+                "{operator}{declaration} sample(x: i64) -> i64\n\
+                 expect !scheduled({argument}) raises \"order.floor\"\n\
                  {{\n\
                      inject {service}\n\
                      when modified(x) {{ return x }}\n\
@@ -1484,6 +1494,51 @@ fn a_nodes_condition_cannot_read_its_schedule() {
         )]);
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         assert_eq!(checked.findings[0].code, "phase/endpoint.argument");
-        assert_eq!(checked.findings[0].primary, "scheduled()");
+        assert_eq!(checked.findings[0].primary, format!("scheduled({argument})"));
     }
+}
+
+/// FN-20: a condition gives a bool, and its parameters are read-only.
+#[test]
+fn expectation_blocks_must_give_a_bool_and_cannot_assign_parameters() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(
+            r#"const fn no_bool(x: i64) -> i64
+    expect { return 5 } raises "order.floor"
+    expect x > 0 raises "order.floor"
+{
+    return x
+}
+
+const fn assigns(var x: i64) -> i64
+    expect {
+        x = 3
+        x > 0
+    } raises "order.floor"
+{
+    return x
+}
+
+const fn control(var x: i64) -> i64
+    expect {
+        let y = x + 1
+        y > 0
+    } raises "order.floor"
+{
+    x = 3
+    return x
+}
+"#,
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:12 type/type.mismatch FN-20",
+            "m.hgl:12:9 name/binding.immutable EXPR-3",
+        ],
+        "{}",
+        checked.report,
+    );
 }

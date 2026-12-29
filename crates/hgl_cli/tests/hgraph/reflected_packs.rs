@@ -431,3 +431,48 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
         );
     }
 }
+
+/// FN-19: a spread or a bound comprehension needs a constant guard.
+#[test]
+fn computed_pack_guards_cannot_read_runtime_values() {
+    let cases = [
+        ("const fn", "one(...{for k in arg_keys(Ts): if pos(c) { 1 }})"),
+        ("const fn", "one(...{for k in arg_keys(Ts): if flag.on { 1 }})"),
+        (
+            "const fn",
+            "one(...{for k in arg_keys(Ts): if (if c > 0 { true } else { false }) { 1 }})",
+        ),
+        (
+            "const fn",
+            "{ let p = {for k in arg_keys(Ts): if flag.on { 1 }}\n return one(...p) }",
+        ),
+        (
+            "const fn",
+            "{ let p = {for k in arg_keys(Ts): if xs[k] > 0 { 1 }}\n return one(...p) }",
+        ),
+        ("fn", "one(...{for k in arg_keys(Ts): if xs[k] > 0 { 1 }})"),
+    ];
+    for (index, (role, entry)) in cases.into_iter().enumerate() {
+        let root = scratch(&format!("computed-pack-guard-{index}"));
+        let body = if entry.starts_with('{') { "" } else { "=> " };
+        let file = write(
+            &root,
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 struct Flag {{ on: bool }}\n\
+                 const fn one(a: i64 = 7) -> i64 => a\n\
+                 const fn pos(n: i64) -> bool => n > 0\n\
+                 {role} g<...Ts>(c: i64, flag: Flag, xs: ...{{Ts}}) -> i64 {body}{entry}\n"
+            ),
+        );
+        let checked = hgl_in(&["check", &file], &[], &[]);
+        let stderr = text(&checked.stderr);
+        assert_eq!(checked.status.code(), Some(1), "{entry}\n{stderr}");
+        assert!(
+            stderr.contains("error[type/type.mismatch]")
+                && stderr.contains("a pack loop condition must be constant"),
+            "{entry}\n{stderr}",
+        );
+    }
+}

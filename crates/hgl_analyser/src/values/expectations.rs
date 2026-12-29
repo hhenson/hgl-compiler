@@ -97,7 +97,8 @@ impl Typer<'_> {
     /// Declares the parameters as the body's reading does, parameters
     /// first. FN-20: "A parameter is its value there, in a node and a
     /// graph as in a value function"; in a graph a temporal one is a
-    /// connection, which the condition cannot read (FN-1).
+    /// connection, which the condition cannot read (FN-1). Even a
+    /// parameter declared `var` is read-only in the condition.
     fn declare_parameters(&mut self, graph: bool) {
         let signature = self.env.signature;
         for parameter in &signature.parameters {
@@ -105,12 +106,7 @@ impl Typer<'_> {
                 Some(_) => Type::Unknown,
                 None => parameter.ty.clone(),
             };
-            let kind = if parameter.var {
-                LocalKind::Var
-            } else {
-                LocalKind::Parameter
-            };
-            let local = self.declare(&parameter.name, parameter.at, kind, ty, true);
+            let local = self.declare(&parameter.name, parameter.at, LocalKind::Parameter, ty, true);
             if graph && !parameter.constant && !matches!(parameter.ty, Type::Function(_)) {
                 self.flow.settle_category(local, ValueCategory::Connection);
             }
@@ -129,7 +125,21 @@ impl Typer<'_> {
                 let selected = self.results.selections_recorded();
                 let direct = self.results.direct_bodies();
                 let value = self.expression(&condition, Some(&BOOL));
-                let value = self.boolean_condition(value);
+                let value = if self.flow.returned() {
+                    // FN-20: a return supplies no condition. Read the
+                    // next line on its own path.
+                    self.flow.begin_path();
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        value.at,
+                        "an `expect` condition must give a bool".to_string(),
+                        "FN-20",
+                    ));
+                    value
+                } else {
+                    self.boolean_condition(value)
+                };
                 self.fixed_condition(&value, reported);
                 // GEN-7: what each instance selects and what the selected
                 // candidate asks of the call (I1, I2), and the uses of the

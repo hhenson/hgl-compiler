@@ -151,7 +151,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Keep the whole spread unread when the constant reader cannot yet
-    /// choose a branch. A known type error is reported by the pass itself.
+    /// choose a branch. A known type error or runtime guard is reported
+    /// by the pass itself (FN-19).
     pub(super) fn computed_spread_ready(&self, comprehension: &SourceUse) -> bool {
         let (Some(pack), Some(name), Some(entry)) = (
             self.computed_pack(comprehension),
@@ -175,10 +176,11 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
-            matches!(
-                self.selected_pack_entry(entry.ungrouped(), (binding, &argument)),
-                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum))
-            )
+            match self.selected_pack_entry(entry.ungrouped(), (binding, &argument)) {
+                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
+                Err((condition, Fault::NotConstant)) => self.reads_runtime_binding(&condition),
+                Err(_) => false,
+            }
         })
     }
 
