@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::body::terms::Operand;
+use crate::declared::MemberTypes;
 use crate::values::Written;
 use crate::values::operands::SourceOperands;
 use crate::values::shared_packs::dictionary_entries;
@@ -150,6 +151,51 @@ impl<'a> Typer<'a> {
                             left_value,
                             right_value,
                         ))
+                })
+            }
+            (
+                ExprKind::Construct {
+                    module,
+                    declaration,
+                    arguments,
+                    infer_types: true,
+                    ..
+                },
+                Some(Type::Named {
+                    module: left_module,
+                    declaration: left_declaration,
+                    arguments: left,
+                    ..
+                }),
+                Some(Type::Named {
+                    module: right_module,
+                    declaration: right_declaration,
+                    arguments: right,
+                    ..
+                }),
+            ) if (module, declaration) == (left_module, left_declaration)
+                && (module, declaration) == (right_module, right_declaration) =>
+            {
+                // GEN-5l.2: a constructor field has its own place in
+                // each specialization, just as a written tuple entry does.
+                let program = self.env.program;
+                let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+                    return Specific::Same;
+                };
+                let (Some(left), Some(right)) = (
+                    program.specialized_members(read, left),
+                    program.specialized_members(read, right),
+                ) else {
+                    return Specific::Same;
+                };
+                arguments.iter().fold(Specific::Same, |order, field| {
+                    let places = field
+                        .parameter
+                        .and_then(|slot| left.get(slot).zip(right.get(slot)));
+                    match places {
+                        Some((left, right)) => order.and(compare(&field.value, None, left, right)),
+                        None => order,
+                    }
                 })
             }
             _ => Specific::Same,
